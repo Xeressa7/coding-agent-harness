@@ -42,3 +42,10 @@ def test_legacy_home_is_moved_once_and_linked(tmp_path: Path) -> None:
     assert legacy.is_symlink() and (legacy / "settings.json").is_file()
     assert migrate_home(home, legacy) is None  # ikinci açılışta bir şey yapmaz
     assert migrate_home(tmp_path / "yeni", tmp_path / "yok") is None
+
+
+def test_default_homes_point_to_the_old_and_new_names() -> None:
+    from openhood.core.config import LEGACY_HOME, OPENHOOD_HOME
+
+    assert (LEGACY_HOME.name, OPENHOOD_HOME.name) == (".harness", ".openhood")
+    assert LEGACY_HOME.parent == OPENHOOD_HOME.parent

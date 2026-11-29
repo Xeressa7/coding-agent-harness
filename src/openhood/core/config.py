@@ -11,7 +11,7 @@ from pydantic import BaseModel
 
 OPENHOOD_HOME = Path.home() / ".openhood"
 # Ürünün eski adı harness'tı; ayarlar, anahtarlar ve oturumlar ilk açılışta buradan taşınır.
-LEGACY_HOME = Path.home() / ".openhood"
+LEGACY_HOME = Path.home() / ".harness"
 DEFAULT_SETTINGS_PATH = OPENHOOD_HOME / "settings.json"
 # Oturum kayıtları ajanın çalıştığı projeye değil buraya yazılır: harness misafirdir.
 DEFAULT_SESSIONS_HOME = OPENHOOD_HOME / "sessions"
