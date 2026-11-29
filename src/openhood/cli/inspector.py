@@ -314,7 +314,7 @@ def render_report(events: Sequence[Event], source: str) -> str:
         'base-uri &#39;none&#39;; form-action &#39;none&#39;">'
         f"<title>Koşu incelemesi · Openhood</title><style>{css}</style></head>"
         '<body><a class="skip" href="#main">Kayda geç</a><main id="main">'
-        '<header><p class="eyebrow">HARNESS / KOŞU İNCELEMESİ</p>'
+        '<header><p class="eyebrow">OPENHOOD / KOŞU İNCELEMESİ</p>'
         "<h1>Koşu incelemesi</h1>"
         f'<p class="source">{escape(source)}</p>'
         "<p class='sub'>Yerel kayıt; istemler ve dosya içerikleri hassas bilgi içerebilir. "
