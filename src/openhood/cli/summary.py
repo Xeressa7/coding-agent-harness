@@ -12,6 +12,7 @@ from typing import Any
 
 from rich.text import Text
 
+from openhood.cli import glyphs as g
 from openhood.cli.render import plan_lines
 from openhood.core.events import (
     Event,
@@ -142,7 +143,7 @@ class WorkSummary:
         if self.started is not None:
             took = elapsed(time.monotonic() - self.started)
             text.append(f"TUR {self.turn} · adım {self.step} · {took}\n", style="bold")
-            text.append(f"● {self.activity}\n")
+            text.append(f"{g.RUNNING} {self.activity}\n")
         else:
             took = f" · {elapsed(self.last_duration)}" if self.last_duration is not None else ""
             text.append(f"TUR {self.turn} · {self.last_finish}{took}\n", style="bold")

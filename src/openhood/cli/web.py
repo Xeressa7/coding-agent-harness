@@ -15,10 +15,11 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse
+from fastapi.responses import HTMLResponse
 from pydantic import TypeAdapter
 
 from openhood.cli.commands import new_session_log
+from openhood.cli.themes import web_css
 from openhood.core.agent import Agent
 from openhood.core.anatomy import Anatomy
 from openhood.core.events import Event, PermissionRequested
@@ -47,8 +48,9 @@ def create_app(
     app = FastAPI()
 
     @app.get("/")
-    async def index() -> FileResponse:
-        return FileResponse(_STATIC_DIR / "index.html")
+    async def index() -> HTMLResponse:
+        page = (_STATIC_DIR / "index.html").read_text(encoding="utf-8")
+        return HTMLResponse(page.replace("/*OPENHOOD_CSS*/", web_css()))
 
     @app.websocket("/ws")
     async def ws(websocket: WebSocket) -> None:

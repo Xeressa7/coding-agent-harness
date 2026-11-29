@@ -2,57 +2,9 @@
    Kategori renkleri sabit sırayla (model, okuma, arama, yazma, komut, ağ, plan) ve
    renk körlüğü denetiminden geçmiş paletten; her şeridin yanında yazılı etiket var. */
 :root {
-  color-scheme: light;
-  --bg: #f6f6f4;
-  --surface: #fcfcfb;
-  --line: #e4e3df;
-  --ink: #0b0b0b;
-  --ink-2: #52514e;
-  --muted: #7a7974;
-  --model: #2a78d6;
-  --think: #cde2fb;
-  --read: #eb6834;
-  --search: #1baf7a;
-  --write: #eda100;
-  --exec: #e87ba4;
-  --network: #008300;
-  --plan: #6250d6;
-  --other: #8a8984;
-  --wait: #b9b8b2;
-  --carried: #d6d5d0;
-  --fresh: #2a78d6;
-  --critical: #d03b3b;
+  /* Renkler cli/themes.py'den eklenir (report_css); burada yalnız yazı tipleri. */
   --sans: system-ui, "Segoe UI", Inter, sans-serif;
   --mono: ui-monospace, Consolas, "Geist Mono", monospace;
-}
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
-    color-scheme: dark;
-    --bg: #121211;
-    --surface: #1a1a19;
-    --line: #2e2e2c;
-    --ink: #f0efec;
-    --ink-2: #c3c2b7;
-    --muted: #97968f;
-    --model: #3987e5;
-    --think: #1c3a5e;
-    --read: #d95926;
-    --search: #199e70;
-    --write: #c98500;
-    --exec: #d55181;
-    --network: #008300;
-    --plan: #9085e9;
-    --wait: #55554f;
-    --carried: #3a3a37;
-    --fresh: #3987e5;
-  }
-}
-:root[data-theme="dark"] {
-  color-scheme: dark;
-  --bg: #121211; --surface: #1a1a19; --line: #2e2e2c; --ink: #f0efec; --ink-2: #c3c2b7;
-  --muted: #97968f; --model: #3987e5; --think: #1c3a5e; --read: #d95926; --search: #199e70;
-  --write: #c98500; --exec: #d55181; --plan: #9085e9; --wait: #55554f; --carried: #3a3a37;
-  --fresh: #3987e5;
 }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 var(--sans); }

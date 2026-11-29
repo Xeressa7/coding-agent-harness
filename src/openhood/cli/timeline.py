@@ -16,6 +16,7 @@ from datetime import datetime
 from html import escape
 from typing import Any
 
+from openhood.cli import glyphs as g
 from openhood.core.events import (
     CodeBlocksSaved,
     ContextAssembled,
@@ -827,7 +828,7 @@ def _plan_html(turn: Turn) -> str:
     ]
     if not snapshots:
         return ""
-    mark = {"completed": "✓", "in_progress": "▸", "pending": "·"}
+    mark = {"completed": g.OK, "in_progress": g.CURRENT, "pending": g.PENDING}
     final_steps: list[dict[str, Any]] = snapshots[-1][1].get("steps") or []
     final = "".join(
         f"<li class='plan-{escape(str(s.get('status')))}'>{mark.get(str(s.get('status')), '·')} "

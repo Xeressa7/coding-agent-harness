@@ -80,8 +80,12 @@ async def test_theme_command_lists_picks_saves_and_cycles(tmp_path: Path) -> Non
     reply = await session.choose("theme", "renk-körü")
     assert reply.theme == "renk-körü" and session.theme == "renk-körü"
     assert "yok" in (await session.run("/theme mor")).text and reply.theme
+    assert (
+        session.cycle_theme() == list(themes.PALETTES)[list(themes.PALETTES).index("renk-körü") + 1]
+    )
+    session.theme = list(themes.PALETTES)[-1]
     assert session.cycle_theme() == "koyu"  # son paletten başa döner
-    assert saved == ["renk-körü", "koyu"]
+    assert saved == ["renk-körü", "gece", "koyu"]
 
 
 def _luminance(hex_color: str) -> float:

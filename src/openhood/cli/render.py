@@ -9,6 +9,7 @@ from rich.panel import Panel
 from rich.prompt import Prompt
 from rich.text import Text
 
+from openhood.cli import glyphs as g
 from openhood.cli.inspector import code_blocks_summary, intervention_summary
 from openhood.core.events import (
     CodeBlocksSaved,
@@ -110,7 +111,7 @@ def _describe(call: ToolCall) -> str:
     return f"{call.name}({shown})"
 
 
-_PLAN_MARK = {"completed": "✓", "in_progress": "▸", "pending": "·"}
+_PLAN_MARK = {"completed": g.OK, "in_progress": g.CURRENT, "pending": g.PENDING}
 
 
 def live_outcome(event: ToolFinished) -> str:
@@ -122,7 +123,7 @@ def live_outcome(event: ToolFinished) -> str:
     if event.result.is_error:
         refused = event.outcome == "izin verilmedi"
         return f"! {event.call.name} · {'izin verilmedi' if refused else 'hata'}"
-    return f"✓ {event.call.name}" + (f" · {event.outcome}" if event.outcome else "")
+    return f"{g.OK} {event.call.name}" + (f" · {event.outcome}" if event.outcome else "")
 
 
 def plan_lines(details: dict[str, Any]) -> list[str]:

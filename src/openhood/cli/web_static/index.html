@@ -4,15 +4,7 @@
 <meta charset="utf-8" />
 <title>Openhood</title>
 <style>
-  :root {
-    --bg: #0f1216;
-    --surface: #171b20;
-    --border: #2a2e34;
-    --text: #ebeff5;
-    --muted: #9199a5;
-    --primary: #6895f4;
-    --danger: #e2585a;
-  }
+  /*OPENHOOD_CSS*/
   * { box-sizing: border-box; }
   body {
     margin: 0;
@@ -31,7 +23,7 @@
     color: var(--muted);
     font-size: 12px;
   }
-  header b { color: var(--primary); }
+  header b { color: var(--accent); }
   #log {
     flex: 1;
     overflow-y: auto;
@@ -53,18 +45,18 @@
     border-radius: 6px;
     cursor: pointer;
   }
-  #welcome .example:hover { border-color: var(--primary); color: var(--primary); }
+  #welcome .example:hover { border-color: var(--accent); color: var(--accent); }
   .msg { margin-bottom: 14px; max-width: 70ch; }
-  .msg .role { color: var(--primary); font-weight: 600; margin-bottom: 2px; }
-  .msg.user { border-left: 2px solid var(--primary); padding-left: 10px; }
+  .msg .role { color: var(--accent); font-weight: 600; margin-bottom: 2px; }
+  .msg.user { border-left: 2px solid var(--accent); padding-left: 10px; }
   .tool { color: var(--muted); margin: 4px 0; font-size: 13px; }
-  .tool.error { color: var(--danger); }
+  .tool.error { color: var(--err); }
   .status { color: var(--muted); font-size: 12px; margin-top: 4px; }
   #permission {
     display: none;
     margin: 8px 0;
     padding: 10px 12px;
-    border: 1px solid var(--primary);
+    border: 1px solid var(--accent);
     border-radius: 6px;
     background: var(--surface);
   }
@@ -79,7 +71,7 @@
     cursor: pointer;
     font-family: inherit;
   }
-  #permission button.primary { border-color: var(--primary); color: var(--primary); }
+  #permission button.primary { border-color: var(--accent); color: var(--accent); }
   #composer {
     display: flex;
     gap: 8px;
@@ -100,9 +92,9 @@
   #send {
     padding: 8px 16px;
     border-radius: 6px;
-    border: 1px solid var(--primary);
+    border: 1px solid var(--accent);
     background: transparent;
-    color: var(--primary);
+    color: var(--accent);
     cursor: pointer;
     font-family: inherit;
   }

@@ -22,6 +22,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Literal
 
+from openhood.cli import glyphs as g
 from openhood.cli.deps_view import deps_notice, deps_table
 from openhood.cli.inspector import reread_text, work_rows
 from openhood.cli.themes import THEME_FILE, available, palette_for
@@ -1313,11 +1314,11 @@ def transcript_markdown(events: list[Event]) -> str:
                 "",
             ]
         elif isinstance(event, ToolFinished):
-            mark = "✗" if event.result.is_error else "✓"
+            mark = g.FAIL if event.result.is_error else g.OK
             what = f"{event.call.name} · {event.summary}" if event.summary else event.call.name
             lines.append(f"- {mark} `{what}`" + (f" → {event.outcome}" if event.outcome else ""))
         elif isinstance(event, HarnessIntervened):
-            lines.append(f"- ⚑ openhood · {event.layer}: {event.summary}")
+            lines.append(f"- {g.INTERVENTION} openhood · {event.layer}: {event.summary}")
     return "\n".join(lines).strip() + "\n"
 
 

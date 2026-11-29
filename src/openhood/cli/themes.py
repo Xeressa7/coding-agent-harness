@@ -113,9 +113,85 @@ PALETTES: dict[str, Palette] = {
             harness="#cc79a7",
             agent="#f0e442",
         ),
+        # Önceden yalnız canlı panelde tanımlı üç tema; artık her ön yüzde aynı.
+        Palette(
+            name="gece",
+            description="derin lacivert, camgöbeği vurgu",
+            dark=True,
+            primary="#5ad1ff",
+            foreground="#dde6ff",
+            background="#0a0f1e",
+            surface="#111a2e",
+            muted="#8693b8",
+            border="#25314f",
+            success="#4fd1a1",
+            warning="#ffb454",
+            error="#ff6b8a",
+            harness="#b18cff",
+            agent="#ffd479",
+        ),
+        Palette(
+            name="kâğıt",
+            description="sıcak, basılı sayfa gibi",
+            dark=False,
+            primary="#9a4520",
+            foreground="#3a2e1f",
+            background="#f3ead6",
+            surface="#fbf6e9",
+            muted="#6b5c45",
+            border="#d8cba8",
+            success="#44691f",
+            warning="#8a5a10",
+            error="#a33030",
+            harness="#6e4592",
+            agent="#7a3f6e",
+        ),
+        Palette(
+            name="fosfor",
+            description="eski terminal ekranı",
+            dark=True,
+            primary="#39ff14",
+            foreground="#b9ffb0",
+            background="#040904",
+            surface="#0a140a",
+            muted="#5fa65a",
+            border="#1d3a1d",
+            success="#39ff14",
+            warning="#e6ff3a",
+            error="#ff5f56",
+            harness="#00e5ff",
+            agent="#d4ff7a",
+        ),
     )
 }
 DEFAULT_THEME = "koyu"
+# Açık/koyu sistem tercihinde kullanılan iki palet (web sayfalarının varsayılanı).
+LIGHT_THEME = "açık"
+
+# Kategori renkleri (inceleme raporunun zaman çizelgesi: model, okuma, arama, yazma, komut, ağ,
+# plan): renk körlüğü denetiminden geçmiş sabit sıra; her şeridin yanında yazılı etiket var.
+CATEGORY_COLORS: dict[bool, dict[str, str]] = {
+    False: {
+        "model": "#2a78d6",
+        "read": "#eb6834",
+        "search": "#1baf7a",
+        "write": "#eda100",
+        "exec": "#e87ba4",
+        "network": "#008300",
+        "plan": "#6250d6",
+        "other": "#8a8984",
+    },
+    True: {
+        "model": "#3987e5",
+        "read": "#d95926",
+        "search": "#199e70",
+        "write": "#c98500",
+        "exec": "#d55181",
+        "network": "#008300",
+        "plan": "#9085e9",
+        "other": "#8a8984",
+    },
+}
 _COLOR_FIELDS = [f.name for f in fields(Palette) if f.name not in {"name", "description", "dark"}]
 
 
@@ -168,8 +244,9 @@ def rich_theme(palette: Palette) -> RichTheme:
         {
             "h.user": f"bold {palette.primary}",
             "h.agent": f"bold {palette.agent}",
-            "h.muted": "dim",
-            "h.thought": "dim italic",
+            # "dim" (SGR 2) bazı terminallerde hiç uygulanmıyor: soluk metin paletin rengiyle.
+            "h.muted": palette.muted,
+            "h.thought": f"italic {palette.muted}",
             "h.ok": palette.success,
             "h.ok.strong": f"bold {palette.success}",
             "h.warn": palette.warning,
@@ -187,3 +264,101 @@ def _is_hex(value: str) -> bool:
         and len(digits) in {3, 6}
         and all(c in "0123456789abcdefABCDEF" for c in digits)
     )
+
+
+# ---------------------------------------------------------------------------- web sayfaları
+# Canlı panel, inceleme raporu ve tarayıcı sohbeti renklerini buradan alır; sayfalarda sabit
+# renk yoktur (tests/test_themes.py bekçisi). Değişken adları web tarafının sözlüğüdür.
+
+
+def label(palette: Palette) -> str:
+    return palette.name.replace("-", " ").capitalize()
+
+
+def web_vars(palette: Palette) -> dict[str, str]:
+    """Bir paletin web CSS değişkenleri (ad → renk); `surface2` yüzeyle metin arası ton."""
+    return {
+        "bg": palette.background,
+        "surface": palette.surface,
+        "surface2": _mix(palette.surface, palette.foreground, 0.07),
+        "text": palette.foreground,
+        "muted": palette.muted,
+        "border": palette.border,
+        "accent": palette.primary,
+        "ok": palette.success,
+        "warn": palette.warning,
+        "err": palette.error,
+        "harness": palette.harness,
+        "agent": palette.agent,
+    }
+
+
+def web_themes_json() -> str:
+    """Canlı panelin tema listesi: {ad: {label, note, dark, ...renkler}}."""
+    import json
+
+    data = {
+        name: {"label": label(p), "note": p.description, "dark": p.dark, **web_vars(p)}
+        for name, p in PALETTES.items()
+    }
+    return json.dumps(data, ensure_ascii=False)
+
+
+def _css_block(selector: str, variables: dict[str, str], dark: bool) -> str:
+    body = " ".join(f"--{k.replace('surface2', 'surface-2')}: {v};" for k, v in variables.items())
+    return f"{selector} {{ color-scheme: {'dark' if dark else 'light'}; {body} }}"
+
+
+def web_css() -> str:
+    """Varsayılan tema değişkenleri: sistem açıksa açık palet, koyuysa koyu palet."""
+    light, dark = PALETTES[LIGHT_THEME], PALETTES[DEFAULT_THEME]
+    return (
+        _css_block(":root", web_vars(light), False)
+        + " @media (prefers-color-scheme: dark) { "
+        + _css_block(":root:not([data-theme='light'])", web_vars(dark), True)
+        + " } "
+        + _css_block(":root[data-theme='dark']", web_vars(dark), True)
+    )
+
+
+def report_vars(palette: Palette) -> dict[str, str]:
+    """İnceleme raporunun değişkenleri: arayüz rolleri + kategori renkleri."""
+    ink2 = _mix(palette.foreground, palette.muted, 0.5)
+    return {
+        "bg": palette.background,
+        "surface": palette.surface,
+        "line": palette.border,
+        "ink": palette.foreground,
+        "ink-2": ink2,
+        "muted": palette.muted,
+        "fresh": palette.primary,
+        "critical": palette.error,
+        "think": _mix(palette.background, CATEGORY_COLORS[palette.dark]["model"], 0.22),
+        "wait": _mix(palette.background, palette.muted, 0.45),
+        "carried": _mix(palette.background, palette.border, 0.8),
+        **CATEGORY_COLORS[palette.dark],
+    }
+
+
+def report_css() -> str:
+    light, dark = PALETTES[LIGHT_THEME], PALETTES[DEFAULT_THEME]
+
+    def block(selector: str, palette: Palette) -> str:
+        body = " ".join(f"--{k}: {v};" for k, v in report_vars(palette).items())
+        scheme = "dark" if palette.dark else "light"
+        return f"{selector} {{ color-scheme: {scheme}; {body} }}"
+
+    return (
+        block(":root", light)
+        + " @media (prefers-color-scheme: dark) { "
+        + block(":root:not([data-theme='light'])", dark)
+        + " } "
+        + block(":root[data-theme='dark']", dark)
+    )
+
+
+def _mix(a: str, b: str, amount: float) -> str:
+    """a'dan b'ye `amount` oranında karışım (#rrggbb)."""
+    ca = [int(a.lstrip("#")[i : i + 2], 16) for i in (0, 2, 4)]
+    cb = [int(b.lstrip("#")[i : i + 2], 16) for i in (0, 2, 4)]
+    return "#" + "".join(f"{round(x + (y - x) * amount):02x}" for x, y in zip(ca, cb, strict=True))

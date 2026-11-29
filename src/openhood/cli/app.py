@@ -34,6 +34,7 @@ from rich.table import Table
 from rich.text import Text
 from rich.theme import ThemeStackError
 
+from openhood.cli import glyphs as g
 from openhood.cli.attachments import AttachmentError, from_file
 from openhood.cli.clipboard import copy_text
 from openhood.cli.commands import (
@@ -776,7 +777,7 @@ def pick(picker: Picker) -> Choice | None:
         if choice.enabled:
             numbered.append(choice)
             number = str(len(numbered))
-        mark = "●" if choice.current else " "
+        mark = g.SELECTED if choice.current else " "
         table.add_row(f"{mark} {number}", Text(choice.label), Text(choice.detail, style="h.muted"))
     console.print(table)
     while True:
@@ -862,7 +863,8 @@ def models(
     if notes:
         table.add_column("Not")  # ör. OpenCode'da modelin API biçimi, "ücretsiz"
     for m in found:
-        mark = "● " if m.slug == settings.model and current.name == settings.provider else ""
+        chosen = m.slug == settings.model and current.name == settings.provider
+        mark = f"{g.SELECTED} " if chosen else ""
         row = [f"{mark}{current.name}/{m.slug}", m.display_name]
         row.append(", ".join(e.name for e in m.efforts) or "—")
         table.add_row(*row, *([short(m.description, 40)] if notes else []))

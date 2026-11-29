@@ -23,6 +23,7 @@ from textual.widgets.markdown import MarkdownStream
 from textual.widgets.option_list import Option
 from textual.worker import Worker, WorkerCancelled
 
+from openhood.cli import glyphs as g
 from openhood.cli.attachments import (
     AttachmentError,
     dropped_paths,
@@ -409,7 +410,7 @@ class PickerScreen(ModalScreen[Choice | None]):
                 group = choice.group
                 options.append(Option(Text(group, style="bold"), disabled=True))
                 self.shown.append(None)
-            line = Text(("● " if choice.current else "  ") + choice.label)
+            line = Text((f"{g.SELECTED} " if choice.current else "  ") + choice.label)
             if choice.detail:
                 line.append(f"  {choice.detail}", style="dim")
             if choice.current and current is None:
@@ -583,7 +584,7 @@ class HarnessApp(App[None]):
             driver.write(sequence)
 
     def window_title(self) -> str:
-        mark = "● " if self._busy else ""
+        mark = f"{g.RUNNING} " if self._busy else ""
         return f"{mark}Openhood · {self.session.root.name}"
 
     def update_window_title(self) -> None:
@@ -1097,7 +1098,8 @@ class HarnessApp(App[None]):
                             self._reply = None
                             self._thought = None
                             self.set_status("Model bekleniyor…")
-                            self._model_entry = await self.add_flow(f"● Model · adım {step}")
+                            running = f"{g.RUNNING} Model · adım {step}"
+                            self._model_entry = await self.add_flow(running)
                         case ModelTextDelta(text=text):
                             if self._reply is None:
                                 self._reply = self.new_reply()
@@ -1132,7 +1134,7 @@ class HarnessApp(App[None]):
                                 )
                             if self._reply is not None:
                                 await self._reply.finish(text)
-                            done = f"✓ Model · adım {step} · {seconds(duration)}"
+                            done = f"{g.OK} Model · adım {step} · {seconds(duration)}"
                             if self._model_entry is not None:
                                 self._model_entry.update(Text(done))
                                 self._model_entry = None
@@ -1152,8 +1154,8 @@ class HarnessApp(App[None]):
                         case ToolStarted(call=call):
                             self.set_status(f"{call.name} çalışıyor…")
                             self._tool_entries[call.id] = (
-                                await self.add_flow(f"● {call.name}"),
-                                await self.add_tool_line(f"● {call.name} …"),
+                                await self.add_flow(f"{g.RUNNING} {call.name}"),
+                                await self.add_tool_line(f"{g.RUNNING} {call.name} …"),
                             )
                         case ToolFinished(
                             call=call,
@@ -1184,9 +1186,10 @@ class HarnessApp(App[None]):
                             if call.name == "update_plan" and not result.is_error:
                                 await self.add_flow("PLAN\n" + "\n".join(plan_lines(details)))
                         case CodeBlocksSaved():
-                            await self.add_flow(f"✓ {code_blocks_summary(event)}")
+                            await self.add_flow(f"{g.OK} {code_blocks_summary(event)}")
                         case HarnessIntervened():
-                            await self.add_flow(f"⚑ openhood · {intervention_summary(event)}")
+                            note = intervention_summary(event)
+                            await self.add_flow(f"{g.INTERVENTION} openhood · {note}")
                         case TaskFinished(reason=reason):
                             finished = True
                             if reason in {"cancelled", "error"}:

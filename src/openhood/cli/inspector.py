@@ -5,6 +5,7 @@ from collections.abc import Sequence
 from html import escape
 from pathlib import Path
 
+from openhood.cli.themes import report_css
 from openhood.cli.timeline import build_turns, render_turn
 from openhood.core.events import (
     CodeBlocksSaved,
@@ -304,7 +305,9 @@ def render_report(events: Sequence[Event], source: str) -> str:
             + "</ol></details></section>"
         )
     content = "".join(sections) if sections else "<p>Bu kayıtta henüz olay yok.</p>"
-    css = Path(__file__).with_name("inspector.css").read_text(encoding="utf-8")
+    css = (
+        report_css() + "\n" + Path(__file__).with_name("inspector.css").read_text(encoding="utf-8")
+    )
     return (
         '<!doctype html><html lang="tr"><head><meta charset="utf-8">'
         f"{REPORT_MARK}"

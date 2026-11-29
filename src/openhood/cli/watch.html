@@ -4,24 +4,13 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Openhood · canlı panel</title>
+<script id="openhood-themes" type="application/json">/*OPENHOOD_THEMES*/</script>
+<script id="openhood-glyphs" type="application/json">/*OPENHOOD_GLYPHS*/</script>
+<script>window.OPENHOOD_GLYPHS = JSON.parse(document.getElementById("openhood-glyphs").textContent);</script>
 <style>
-  :root {
-    --bg: #f6f7f9; --surface: #ffffff; --surface-2: #eef0f4; --text: #1c2030;
-    --muted: #5d6475; --border: #d9dde5; --accent: #3f5bd8; --ok: #1f8a4c;
-    --warn: #a36a00; --err: #c23b3b; --harness: #7a3fc4; --mono: ui-monospace, "Cascadia Mono", Consolas, monospace;
-  }
-  @media (prefers-color-scheme: dark) {
-    :root:not([data-theme="light"]) {
-      --bg: #14161c; --surface: #1c1f27; --surface-2: #252935; --text: #e4e7ef;
-      --muted: #9aa1b2; --border: #323746; --accent: #8ea2ff; --ok: #5cc98a;
-      --warn: #e0a83a; --err: #f07878; --harness: #c39bff;
-    }
-  }
-  :root[data-theme="dark"] {
-    --bg: #14161c; --surface: #1c1f27; --surface-2: #252935; --text: #e4e7ef;
-    --muted: #9aa1b2; --border: #323746; --accent: #8ea2ff; --ok: #5cc98a;
-    --warn: #e0a83a; --err: #f07878; --harness: #c39bff;
-  }
+  /* Renkler cli/themes.py'den sunucuda eklenir (web_css); burada sabit renk yok. */
+  /*OPENHOOD_CSS*/
+  :root { --mono: ui-monospace, "Cascadia Mono", Consolas, monospace; }
   * { box-sizing: border-box; }
   [hidden] { display: none !important; }  /* display: flex kuralları hidden özniteliğini ezmesin */
   html, body { overflow-x: hidden; }
@@ -408,28 +397,9 @@ document.addEventListener("click", (e) => {
 // ---- renk temaları: TUI'deki paletler (cli/themes.py) + yalnız web'e özgü üç tema
 const THEMES = {
   "sistem": { label: "Sistem", note: "işletim sisteminin açık/koyu tercihi" },
-  "koyu": { label: "Koyu", note: "varsayılan koyu (Openhood)", dark: true, bg: "#101418", surface: "#171c22", surface2: "#1f262e",
-            text: "#e8eaed", muted: "#8b95a1", border: "#27303a", accent: "#56b4e9", ok: "#009e73", warn: "#e69f00",
-            err: "#e8743b", harness: "#cc79a7" },
-  "açık": { label: "Açık", note: "aydınlık ortam (Openhood)", dark: false, bg: "#fafaf7", surface: "#ffffff", surface2: "#f0f0eb",
-            text: "#171a1f", muted: "#5c6670", border: "#d8d8d0", accent: "#005a8c", ok: "#00785a", warn: "#8a5a00",
-            err: "#b34700", harness: "#9c4a7f" },
-  "gece": { label: "Gece mavisi", note: "derin lacivert, camgöbeği vurgu", dark: true, bg: "#0a0f1e", surface: "#111a2e",
-            surface2: "#1a2542", text: "#dde6ff", muted: "#8693b8", border: "#25314f", accent: "#5ad1ff", ok: "#4fd1a1",
-            warn: "#ffb454", err: "#ff6b8a", harness: "#b18cff" },
-  "kağıt": { label: "Kâğıt", note: "sıcak, basılı sayfa gibi", dark: false, bg: "#f3ead6", surface: "#fbf6e9",
-             surface2: "#eadfc4", text: "#3a2e1f", muted: "#7a6a52", border: "#d8cba8", accent: "#b0532c", ok: "#4f7a28",
-             warn: "#a8701a", err: "#b23a3a", harness: "#7b4fa0" },
-  "fosfor": { label: "Fosfor", note: "eski terminal ekranı", dark: true, bg: "#040904", surface: "#0a140a",
-              surface2: "#122012", text: "#b9ffb0", muted: "#5fa65a", border: "#1d3a1d", accent: "#39ff14", ok: "#39ff14",
-              warn: "#e6ff3a", err: "#ff5f56", harness: "#00e5ff" },
-  "yüksek-kontrast": { label: "Yüksek kontrast", note: "en yüksek okunurluk", dark: true, bg: "#000000", surface: "#000000",
-                       surface2: "#1a1a1a", text: "#ffffff", muted: "#d0d0d0", border: "#ffffff", accent: "#ffd400",
-                       ok: "#00e676", warn: "#ffd400", err: "#ff5252", harness: "#40c4ff" },
-  "renk-körü": { label: "Renk körü", note: "Okabe-Ito: mavi/turuncu ayrımı", dark: true, bg: "#0f1216", surface: "#171b20",
-                 surface2: "#222730", text: "#ebeff5", muted: "#9199a5", border: "#2a2e34", accent: "#56b4e9",
-                 ok: "#009e73", warn: "#e69f00", err: "#e8743b", harness: "#cc79a7" },
+  ...JSON.parse(document.getElementById("openhood-themes").textContent),  // cli/themes.py
 };
+const GLYPHS = JSON.parse(document.getElementById("openhood-glyphs").textContent);  // cli/glyphs.py
 const VARS = { bg: "--bg", surface: "--surface", surface2: "--surface-2", text: "--text", muted: "--muted",
                border: "--border", accent: "--accent", ok: "--ok", warn: "--warn", err: "--err", harness: "--harness" };
 let theme = THEMES[recall("harness-theme", "sistem")] ? recall("harness-theme", "sistem") : "sistem";

@@ -481,7 +481,7 @@
             const line = el("button", "fl-visit");
             const what = f.cells[c.key].map((m) => {
               const range = (m.rec.summary || "").split(" · ").slice(1).join(" · ");  // "satır 1–160"
-              return NAME[m.kind] + (range ? ` (${range})` : "") + (m.rec.failed ? " ✗" : "");
+              return NAME[m.kind] + (range ? ` (${range})` : "") + (m.rec.failed ? " " + ((globalThis.OPENHOOD_GLYPHS || {}).fail || "✗") : "");
             });
             line.append(el("b", "", `adım ${c.label} · `), document.createTextNode(what.join(", ")));
             line.onclick = () => { selected = { key: c.key, row: f.path, file: f.path }; draw(); };

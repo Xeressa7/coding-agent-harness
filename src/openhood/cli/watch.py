@@ -19,6 +19,9 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, quote, urlparse
 
+from openhood.cli.glyphs import glyphs_json
+from openhood.cli.themes import web_css, web_themes_json
+
 _POLL_SECONDS = 0.25
 _HEARTBEAT_SECONDS = 10.0
 _STATIC = {
@@ -92,7 +95,14 @@ class WatchServer:
 
 
 def _handler(folder: Path) -> type[BaseHTTPRequestHandler]:
-    page = files("openhood.cli").joinpath("watch.html").read_text(encoding="utf-8")
+    page = (
+        files("openhood.cli")
+        .joinpath("watch.html")
+        .read_text(encoding="utf-8")
+        .replace("/*OPENHOOD_CSS*/", web_css())
+        .replace("/*OPENHOOD_THEMES*/", web_themes_json())
+        .replace("/*OPENHOOD_GLYPHS*/", glyphs_json())
+    )
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:
