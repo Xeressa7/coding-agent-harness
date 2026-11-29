@@ -682,6 +682,16 @@ class HarnessApp(App[None]):
             await self.handle_reply(self.initial_reply)
         if self.initial_task:
             await self.submit(self.initial_task)
+        self.run_worker(self.show_deps_notice(), group="deps", exit_on_error=False)
+
+    async def show_deps_notice(self) -> None:
+        """Önbellekteki bağımlılık bilgisinde açık ya da büyük güncelleme varsa tek satır not."""
+        try:
+            notice = await self.session.deps_notice()
+        except Exception:  # not gösterilemezse sohbet etkilenmesin
+            return
+        if notice and not self.busy:
+            self.set_status(notice)
 
     def on_resize(self, event: events.Resize) -> None:
         self.set_class(event.size.height < 25, "compact")

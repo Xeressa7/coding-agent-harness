@@ -689,6 +689,12 @@ def run_chat(
 
 async def plain_loop(session: ChatSession) -> None:
     has_turns = False  # rapor ancak bir tur kaydedildiyse üretilebilir
+    try:
+        notice = await session.deps_notice()
+    except Exception:  # not gösterilemezse sohbet etkilenmesin
+        notice = None
+    if notice:
+        console.print(Text(notice, style="h.warn"))
     while True:
         try:
             console.rule("[h.user]Sen", align="left")

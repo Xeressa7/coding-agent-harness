@@ -22,12 +22,15 @@ from datetime import datetime
 from pathlib import Path
 from typing import Literal
 
+from harness.cli.deps_view import deps_notice, deps_table
 from harness.cli.inspector import reread_text, work_rows
 from harness.cli.themes import THEME_FILE, available, palette_for
 from harness.cli.watch import WatchServer
 from harness.core.agent import Agent
 from harness.core.anatomy import LAYERS, PRESETS, Anatomy, compose, get_preset
 from harness.core.checkpoints import Checkpoints, CheckpointUnavailable
+from harness.core.dependencies import scan as scan_dependencies
+from harness.core.dependency_lookup import check as check_dependencies
 from harness.core.events import (
     Event,
     HarnessIntervened,
@@ -92,6 +95,7 @@ COMMANDS: tuple[Command, ...] = (
     Command("/status", "Model, effort, anatomi, proje ve kayıt", "Bilgi"),
     Command("/usage", "Bu oturumun token, süre ve araç toplamları (`/cost`)", "Bilgi"),
     Command("/diff", "Çalışma dizinindeki değişiklikler (git diff)", "Bilgi"),
+    Command("/deps", "Bağımlılıklar: ne işe yarar, güncel mi, açığı var mı", "Bilgi", "[yenile]"),
     Command("/watch", "Canlı paneli tarayıcıda açar: sohbet burada, akış orada", "İzleme"),
     Command("/inspect", "Son HTML incelemesini açar", "İzleme"),
     Command("/theme", "Renk teması: koyu, açık, yüksek kontrast, renk körü, kişisel", "Görünüm"),
@@ -130,6 +134,7 @@ PANEL_COMMANDS = {
     "/tools": "Araçlar",
     "/usage": "Kullanım",
     "/diff": "Çalışma dizinindeki değişiklikler",
+    "/deps": "Bağımlılıklar",
     # Adres/yol veren komutlar: 8 sn'lik bildirimde kaybolmasın, pencerede kalsın.
     "/watch": "Canlı panel",
     "/export": "Dışa aktarma",
@@ -398,6 +403,8 @@ class ChatSession:
                 return self._sessions(argument)
             case "/diff":
                 return CommandReply(await self._diff())
+            case "/deps":
+                return CommandReply(await self._deps(argument))
             case "/copy":
                 return self._copy()
             case "/export":
@@ -1105,6 +1112,29 @@ class ChatSession:
             f'"{restored.label}" turundan önceki hâle dönüldü: {restored.summary()}.\n\n'
             f"{shown}\n\nAjan bunu bir sonraki mesajınla öğrenecek.{more}"
         )
+
+    async def _deps(self, argument: str) -> str:
+        words = {w.strip().lower() for w in argument.split()}
+        found = await asyncio.to_thread(scan_dependencies, self.root)
+        if not found.dependencies:
+            extra = (
+                f" Ayrıştırılamayan dosyalar: {', '.join(found.unparsed)}."
+                if found.unparsed
+                else ""
+            )
+            return "Bağımlılık dosyası bulunamadı." + extra
+        reports, error = await check_dependencies(
+            found, refresh="yenile" in words, offline=bool(words & {"cevrimdisi", "çevrimdışı"})
+        )
+        return deps_table(reports, found.unparsed, found.errors, error)
+
+    async def deps_notice(self) -> str | None:
+        """Açılışta durum satırı: yalnız önbellekten (ağa çıkmaz); dikkat gerektiren yoksa None."""
+        found = await asyncio.to_thread(scan_dependencies, self.root)
+        if not found.dependencies:
+            return None
+        reports, _ = await check_dependencies(found, offline=True)
+        return deps_notice(reports)
 
     async def _diff(self) -> str:
         try:

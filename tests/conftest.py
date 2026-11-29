@@ -76,3 +76,13 @@ def skills_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr(skill, "HOME", home)
     monkeypatch.setattr(skill, "BUILTIN_DIR", tmp_path / "builtin-skills")  # ayrı testte gerçeği
     return home
+
+
+@pytest.fixture(autouse=True)
+def packages_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Bağımlılık sürüm önbelleği gerçek ~/.harness/cache'e yazılmasın."""
+    from harness.core import dependency_lookup
+
+    path = tmp_path / "packages.json"
+    monkeypatch.setattr(dependency_lookup, "CACHE_PATH", path)
+    return path
