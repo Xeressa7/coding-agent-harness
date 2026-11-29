@@ -7,12 +7,12 @@ from types import SimpleNamespace
 import pytest
 from typer.testing import CliRunner
 
-from harness.cli import app as cli
-from harness.cli import tui
-from harness.cli.commands import ChatSession
-from harness.core.anatomy import DEFAULT_PRESET
-from harness.llm.scripted import ScriptedLLM
-from harness.messages import AssistantMessage
+from openhood.cli import app as cli
+from openhood.cli import tui
+from openhood.cli.commands import ChatSession
+from openhood.core.anatomy import DEFAULT_PRESET
+from openhood.llm.scripted import ScriptedLLM
+from openhood.messages import AssistantMessage
 
 
 def test_interactive_chat_routes_to_tui(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from harness.core.config import find_project_root
+from openhood.core.config import find_project_root
 
 
 def test_finds_git_root_from_a_subfolder(tmp_path: Path) -> None:
@@ -26,3 +26,19 @@ def test_home_folder_is_never_the_project_even_if_it_is_a_repo(tmp_path: Path) -
     folder.mkdir(parents=True)
 
     assert find_project_root(folder, home=tmp_path) == folder.resolve()
+
+
+def test_legacy_home_is_moved_once_and_linked(tmp_path: Path) -> None:
+    from openhood.core.config import migrate_home
+
+    legacy, home = tmp_path / ".harness", tmp_path / ".openhood"
+    (legacy / "sessions").mkdir(parents=True)
+    (legacy / "settings.json").write_text("{}", encoding="utf-8")
+
+    message = migrate_home(home, legacy)
+
+    assert message is not None and "taşındı" in message
+    assert (home / "settings.json").is_file() and (home / "sessions").is_dir()
+    assert legacy.is_symlink() and (legacy / "settings.json").is_file()
+    assert migrate_home(home, legacy) is None  # ikinci açılışta bir şey yapmaz
+    assert migrate_home(tmp_path / "yeni", tmp_path / "yok") is None

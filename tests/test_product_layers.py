@@ -11,16 +11,16 @@ from pathlib import Path
 
 import pytest
 
-from harness.cli.app import load_system_prompt
-from harness.core.agent import Agent, harness_fingerprint
-from harness.core.anatomy import DEFAULT_PRESET, LAYERS, get_preset
-from harness.core.events import TaskStarted
-from harness.core.permissions import PermissionManager
-from harness.environments.base import CommandResult
-from harness.llm.scripted import ScriptedLLM
-from harness.messages import AssistantMessage, ToolCall
-from harness.tools.base import ToolRegistry
-from harness.tools.bash import TIMEOUT_HINT, Bash
+from openhood.cli.app import load_system_prompt
+from openhood.core.agent import Agent, harness_fingerprint
+from openhood.core.anatomy import DEFAULT_PRESET, LAYERS, get_preset
+from openhood.core.events import TaskStarted
+from openhood.core.permissions import PermissionManager
+from openhood.environments.base import CommandResult
+from openhood.llm.scripted import ScriptedLLM
+from openhood.messages import AssistantMessage, ToolCall
+from openhood.tools.base import ToolRegistry
+from openhood.tools.bash import TIMEOUT_HINT, Bash
 
 pytestmark = pytest.mark.anyio
 

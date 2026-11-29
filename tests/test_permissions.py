@@ -2,15 +2,15 @@
 
 from pathlib import Path
 
-from harness.core.permissions import Decision, PermissionManager
-from harness.environments.local import LocalEnvironment
-from harness.messages import ToolCall
-from harness.tools.base import ToolRegistry
-from harness.tools.bash import Bash
-from harness.tools.edit_file import EditFile
-from harness.tools.read_file import ReadFile
-from harness.tools.search import Search
-from harness.tools.write_file import WriteFile
+from openhood.core.permissions import Decision, PermissionManager
+from openhood.environments.local import LocalEnvironment
+from openhood.messages import ToolCall
+from openhood.tools.base import ToolRegistry
+from openhood.tools.bash import Bash
+from openhood.tools.edit_file import EditFile
+from openhood.tools.read_file import ReadFile
+from openhood.tools.search import Search
+from openhood.tools.write_file import WriteFile
 
 
 def make_manager(root: Path) -> PermissionManager:

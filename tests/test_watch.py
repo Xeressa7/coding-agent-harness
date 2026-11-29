@@ -7,15 +7,15 @@ from pathlib import Path
 import httpx
 import pytest
 
-from harness.cli.commands import ChatSession
-from harness.cli.watch import WatchServer, list_logs
-from harness.core.anatomy import get_preset
-from harness.core.events import TaskFinished, TaskStarted
-from harness.core.session_log import SessionLogger
-from harness.llm.base import ModelInfo
-from harness.llm.providers import get_provider
-from harness.llm.scripted import ScriptedLLM
-from harness.messages import AssistantMessage
+from openhood.cli.commands import ChatSession
+from openhood.cli.watch import WatchServer, list_logs
+from openhood.core.anatomy import get_preset
+from openhood.core.events import TaskFinished, TaskStarted
+from openhood.core.session_log import SessionLogger
+from openhood.llm.base import ModelInfo
+from openhood.llm.providers import get_provider
+from openhood.llm.scripted import ScriptedLLM
+from openhood.messages import AssistantMessage
 
 
 @pytest.fixture

@@ -5,7 +5,7 @@ from typing import Any
 
 import pytest
 
-from harness.cli import clipboard
+from openhood.cli import clipboard
 
 
 class FakeRun:

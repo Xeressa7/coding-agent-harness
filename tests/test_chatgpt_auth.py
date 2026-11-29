@@ -11,7 +11,7 @@ import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 
-from harness.llm.chatgpt_auth import (
+from openhood.llm.chatgpt_auth import (
     DYNAMIC_CLIENT,
     ISSUER,
     AuthError,

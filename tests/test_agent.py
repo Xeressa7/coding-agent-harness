@@ -4,8 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from harness.core.agent import Agent
-from harness.core.events import (
+from openhood.core.agent import Agent
+from openhood.core.events import (
     ContextAssembled,
     Event,
     ModelReplied,
@@ -16,12 +16,12 @@ from harness.core.events import (
     ToolFinished,
     ToolStarted,
 )
-from harness.core.permissions import PermissionManager
-from harness.llm.scripted import ScriptedLLM
-from harness.messages import AssistantMessage, ToolCall, ToolResult, UserMessage
-from harness.tools.base import ToolRegistry
-from harness.tools.read_file import ReadFile
-from harness.tools.write_file import WriteFile
+from openhood.core.permissions import PermissionManager
+from openhood.llm.scripted import ScriptedLLM
+from openhood.messages import AssistantMessage, ToolCall, ToolResult, UserMessage
+from openhood.tools.base import ToolRegistry
+from openhood.tools.read_file import ReadFile
+from openhood.tools.write_file import WriteFile
 
 pytestmark = pytest.mark.anyio
 

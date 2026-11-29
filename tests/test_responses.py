@@ -7,12 +7,12 @@ from typing import Any
 import httpx
 import pytest
 
-from harness.core.agent import Agent
-from harness.core.events import TaskFinished
-from harness.core.permissions import PermissionManager
-from harness.llm.base import LLMClient
-from harness.llm.responses import ResponsesError, ResponsesLLM, build_request
-from harness.messages import (
+from openhood.core.agent import Agent
+from openhood.core.events import TaskFinished
+from openhood.core.permissions import PermissionManager
+from openhood.llm.base import LLMClient
+from openhood.llm.responses import ResponsesError, ResponsesLLM, build_request
+from openhood.messages import (
     AssistantMessage,
     ReasoningDelta,
     SystemMessage,
@@ -23,7 +23,7 @@ from harness.messages import (
     ToolSpec,
     UserMessage,
 )
-from harness.tools.base import ToolRegistry
+from openhood.tools.base import ToolRegistry
 
 pytestmark = pytest.mark.anyio
 

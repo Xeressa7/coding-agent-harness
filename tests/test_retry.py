@@ -7,9 +7,9 @@ from pathlib import Path
 import httpx
 import pytest
 
-from harness.llm.base import LLMError, StreamingLLMClient, retry_after_seconds
-from harness.llm.retry import RetryingStreamingLLM, RetryPolicy, with_retry
-from harness.messages import AssistantMessage, Message, TextDelta, ToolSpec
+from openhood.llm.base import LLMError, StreamingLLMClient, retry_after_seconds
+from openhood.llm.retry import RetryingStreamingLLM, RetryPolicy, with_retry
+from openhood.messages import AssistantMessage, Message, TextDelta, ToolSpec
 
 pytestmark = pytest.mark.anyio
 REPLY = AssistantMessage(text="tamam")
@@ -115,12 +115,13 @@ async def test_waits_go_to_the_retry_log_only_when_asked(
 ) -> None:
     log = tmp_path / "retry.jsonl"
     monkeypatch.delenv("HARNESS_RETRY_LOG", raising=False)
+    monkeypatch.delenv("OPENHOOD_RETRY_LOG", raising=False)
     _, sleep = recorder()
     inner = Flaky([LLMError("HTTP 429", status=429, retry_after=3)])
     await collect(RetryingStreamingLLM(inner, RetryPolicy(), sleep))  # type: ignore[arg-type]
     assert not log.exists()
 
-    monkeypatch.setenv("HARNESS_RETRY_LOG", str(log))
+    monkeypatch.setenv("OPENHOOD_RETRY_LOG", str(log))
     inner = Flaky(
         [LLMError("HTTP 429", status=429, retry_after=3), LLMError("HTTP 503", status=503)]
     )

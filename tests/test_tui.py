@@ -12,10 +12,10 @@ from textual.events import MouseScrollDown
 from textual.pilot import Pilot
 from textual.widgets import Button, Input, OptionList, Static
 
-from harness.cli.commands import ChatSession
-from harness.cli.inspector import write_report
-from harness.cli.render import PermissionChoice
-from harness.cli.tui import (
+from openhood.cli.commands import ChatSession
+from openhood.cli.inspector import write_report
+from openhood.cli.render import PermissionChoice
+from openhood.cli.tui import (
     ChatMessage,
     ComposeInput,
     HarnessApp,
@@ -26,15 +26,15 @@ from harness.cli.tui import (
     ThoughtBlock,
     load_keymap,
 )
-from harness.core.anatomy import get_preset
-from harness.core.events import TaskFinished, TaskStarted
-from harness.core.session_log import read_session
-from harness.environments.local import find_bash
-from harness.llm.base import Effort, ModelInfo
-from harness.llm.credentials import load_keys
-from harness.llm.providers import Provider, get_provider
-from harness.llm.scripted import ScriptedLLM
-from harness.messages import (
+from openhood.core.anatomy import get_preset
+from openhood.core.events import TaskFinished, TaskStarted
+from openhood.core.session_log import read_session
+from openhood.environments.local import find_bash
+from openhood.llm.base import Effort, ModelInfo
+from openhood.llm.credentials import load_keys
+from openhood.llm.providers import Provider, get_provider
+from openhood.llm.scripted import ScriptedLLM
+from openhood.messages import (
     AssistantMessage,
     Message,
     ReasoningDelta,
@@ -940,7 +940,7 @@ async def test_copy_also_uses_the_system_clipboard_tool(
         copied.append(text)
         return True
 
-    monkeypatch.setattr("harness.cli.tui.copy_text", copy)
+    monkeypatch.setattr("openhood.cli.tui.copy_text", copy)
     app = make_app(ScriptedLLM([]), tmp_path)
     async with app.run_test() as pilot:
         app.copy_to_clipboard("merhaba")
@@ -957,7 +957,7 @@ async def test_ctrl_v_pastes_the_system_clipboard(
     def paste() -> str | None:
         return "panodan gelen"
 
-    monkeypatch.setattr("harness.cli.tui.paste_text", paste)
+    monkeypatch.setattr("openhood.cli.tui.paste_text", paste)
     app = make_app(ScriptedLLM([]), tmp_path)
     async with app.run_test() as pilot:
         await pilot.press("ctrl+v")
@@ -988,7 +988,7 @@ PNG_BYTES = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
 @pytest.fixture
 def attachments_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     folder = tmp_path / "ekler"
-    monkeypatch.setattr("harness.cli.attachments.ATTACHMENTS_HOME", folder)
+    monkeypatch.setattr("openhood.cli.attachments.ATTACHMENTS_HOME", folder)
     return folder
 
 
@@ -1076,8 +1076,8 @@ async def test_ctrl_v_attaches_a_clipboard_image_when_there_is_no_text(
     def screenshot() -> bytes | None:
         return PNG_BYTES
 
-    monkeypatch.setattr("harness.cli.tui.paste_text", no_text)
-    monkeypatch.setattr("harness.cli.tui.paste_image", screenshot)
+    monkeypatch.setattr("openhood.cli.tui.paste_text", no_text)
+    monkeypatch.setattr("openhood.cli.tui.paste_image", screenshot)
     app = make_app(ScriptedLLM([]), tmp_path)
     async with app.run_test() as pilot:
         editor = app.query_one(ComposeInput)

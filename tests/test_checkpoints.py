@@ -6,15 +6,15 @@ from pathlib import Path
 
 import pytest
 
-from harness.cli.commands import ChatSession
-from harness.core import checkpoints as checkpoints_module
-from harness.core.anatomy import get_preset
-from harness.core.checkpoints import Checkpoints, CheckpointUnavailable
-from harness.core.events import HarnessIntervened, TaskStarted
-from harness.llm.base import ModelInfo
-from harness.llm.providers import Provider, get_provider
-from harness.llm.scripted import ScriptedLLM
-from harness.messages import AssistantMessage, ToolCall
+from openhood.cli.commands import ChatSession
+from openhood.core import checkpoints as checkpoints_module
+from openhood.core.anatomy import get_preset
+from openhood.core.checkpoints import Checkpoints, CheckpointUnavailable
+from openhood.core.events import HarnessIntervened, TaskStarted
+from openhood.llm.base import ModelInfo
+from openhood.llm.providers import Provider, get_provider
+from openhood.llm.scripted import ScriptedLLM
+from openhood.messages import AssistantMessage, ToolCall
 
 pytestmark = pytest.mark.anyio
 

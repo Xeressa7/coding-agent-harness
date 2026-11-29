@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from harness.cli.attachments import (
+from openhood.cli.attachments import (
     MAX_BYTES,
     AttachmentError,
     dropped_paths,
@@ -17,11 +17,11 @@ from harness.cli.attachments import (
     split_pasted_paths,
     store,
 )
-from harness.core.events import TaskStarted
-from harness.core.session_log import history_from_events
-from harness.llm import anthropic_messages, chat_completions, responses
-from harness.llm.opencode import parse_catalog
-from harness.messages import ImageAttachment, UserMessage
+from openhood.core.events import TaskStarted
+from openhood.core.session_log import history_from_events
+from openhood.llm import anthropic_messages, chat_completions, responses
+from openhood.llm.opencode import parse_catalog
+from openhood.messages import ImageAttachment, UserMessage
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
 JPEG = b"\xff\xd8\xff\xe0" + b"\x00" * 16

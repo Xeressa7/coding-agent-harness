@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-LEDGER_JS = Path(__file__).resolve().parent.parent / "src" / "harness" / "cli" / "watch_ledger.js"
+LEDGER_JS = Path(__file__).resolve().parent.parent / "src" / "openhood" / "cli" / "watch_ledger.js"
 
 pytestmark = pytest.mark.skipif(shutil.which("node") is None, reason="node kurulu değil")
 
@@ -251,7 +251,7 @@ def test_expand_context_matches_python_reader(tmp_path: Path) -> None:
     """Panel kaydı ham satırlardan okur: JS açması `read_session` ile aynı bağlamı vermeli."""
     from test_session_log import growing_contexts
 
-    from harness.core.session_log import SessionLogger, read_session
+    from openhood.core.session_log import SessionLogger, read_session
 
     log = SessionLogger(tmp_path / "oturum.jsonl")
     for context in growing_contexts():

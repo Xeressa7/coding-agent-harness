@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from harness.tools import skill
-from harness.tools.skill import SkillProblem, discover_skills, parse_skill
+from openhood.tools import skill
+from openhood.tools.skill import SkillProblem, discover_skills, parse_skill
 
 SKILL_DIR = Path(skill.__file__).resolve().parent.parent / "skills" / "architecture-docs"
 SCRIPT = SKILL_DIR / "scripts" / "archdoc.py"

@@ -7,14 +7,14 @@ from pathlib import Path
 import httpx
 import pytest
 
-from harness.cli.commands import ChatSession, Choice, Picker
-from harness.core.anatomy import get_preset
-from harness.llm.base import Effort, LLMError, ModelInfo
-from harness.llm.credentials import environment, key_source, load_keys, remove_key, save_key
-from harness.llm.opencode import OpenCodeError, OpenCodeLLM
-from harness.llm.providers import Provider, ProviderError, get_provider, make_llm, readiness
-from harness.llm.scripted import ScriptedLLM
-from harness.messages import AssistantMessage
+from openhood.cli.commands import ChatSession, Choice, Picker
+from openhood.core.anatomy import get_preset
+from openhood.llm.base import Effort, LLMError, ModelInfo
+from openhood.llm.credentials import environment, key_source, load_keys, remove_key, save_key
+from openhood.llm.opencode import OpenCodeError, OpenCodeLLM
+from openhood.llm.providers import Provider, ProviderError, get_provider, make_llm, readiness
+from openhood.llm.scripted import ScriptedLLM
+from openhood.messages import AssistantMessage
 
 pytestmark = pytest.mark.anyio
 

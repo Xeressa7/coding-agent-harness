@@ -6,9 +6,9 @@ kendisinin doğru çalıştığından emin oluyoruz.
 
 import pytest
 
-from harness.llm.base import LLMClient
-from harness.llm.scripted import ScriptedLLM, ScriptExhaustedError
-from harness.messages import AssistantMessage, Message, UserMessage
+from openhood.llm.base import LLMClient
+from openhood.llm.scripted import ScriptedLLM, ScriptExhaustedError
+from openhood.messages import AssistantMessage, Message, UserMessage
 
 pytestmark = pytest.mark.anyio
 

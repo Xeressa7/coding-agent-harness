@@ -7,9 +7,9 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-from harness.cli import app as cli
-from harness.core.anatomy import get_preset
-from harness.core.evaluation import (
+from openhood.cli import app as cli
+from openhood.core.anatomy import get_preset
+from openhood.core.evaluation import (
     TaskResult,
     Variant,
     read_results,
@@ -19,11 +19,11 @@ from harness.core.evaluation import (
     summarize,
     wilson_interval,
 )
-from harness.core.session_log import read_session
-from harness.llm.base import LLMClient
-from harness.llm.providers import Provider
-from harness.llm.scripted import ScriptedLLM
-from harness.messages import AssistantMessage, TokenUsage, ToolCall
+from openhood.core.session_log import read_session
+from openhood.llm.base import LLMClient
+from openhood.llm.providers import Provider
+from openhood.llm.scripted import ScriptedLLM
+from openhood.messages import AssistantMessage, TokenUsage, ToolCall
 
 pytestmark = pytest.mark.anyio
 

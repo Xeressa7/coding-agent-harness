@@ -6,15 +6,15 @@ from pathlib import Path
 
 import pytest
 
-from harness.core import agent as agent_module
-from harness.core import project_context
-from harness.core.agent import Agent
-from harness.core.anatomy import get_preset
-from harness.core.events import ContextAssembled, Event, HarnessIntervened, ToolFinished
-from harness.core.permissions import PermissionManager
-from harness.core.project_context import load_instructions
-from harness.llm.scripted import ScriptedLLM
-from harness.messages import AssistantMessage, SystemMessage, ToolCall
+from openhood.core import agent as agent_module
+from openhood.core import project_context
+from openhood.core.agent import Agent
+from openhood.core.anatomy import get_preset
+from openhood.core.events import ContextAssembled, Event, HarnessIntervened, ToolFinished
+from openhood.core.permissions import PermissionManager
+from openhood.core.project_context import load_instructions
+from openhood.llm.scripted import ScriptedLLM
+from openhood.messages import AssistantMessage, SystemMessage, ToolCall
 
 pytestmark = pytest.mark.anyio
 

@@ -5,9 +5,9 @@ from typing import Any, cast
 import httpx
 import pytest
 
-from harness.llm.anthropic_messages import AnthropicLLM
-from harness.llm.chat_completions import StreamingChatCompletionsLLM
-from harness.llm.providers import (
+from openhood.llm.anthropic_messages import AnthropicLLM
+from openhood.llm.chat_completions import StreamingChatCompletionsLLM
+from openhood.llm.providers import (
     DEFAULT_PROVIDER,
     PROVIDERS,
     ProviderError,
@@ -16,8 +16,8 @@ from harness.llm.providers import (
     make_llm,
     readiness,
 )
-from harness.llm.responses import ResponsesLLM
-from harness.llm.retry import RetryingLLM
+from openhood.llm.responses import ResponsesLLM
+from openhood.llm.retry import RetryingLLM
 
 
 def adapter(*args: Any) -> object:

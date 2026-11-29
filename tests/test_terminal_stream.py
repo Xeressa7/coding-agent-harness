@@ -11,16 +11,16 @@ import httpx
 import pytest
 from rich.console import Console
 
-from harness.cli import app as cli
-from harness.core import agent as agent_module
-from harness.core.agent import Agent
-from harness.core.events import ModelReplied, ModelTextDelta, TaskFinished
-from harness.core.permissions import PermissionManager
-from harness.core.session_log import SessionLogger, read_session
-from harness.llm.responses import ResponsesError, ResponsesLLM
-from harness.messages import AssistantMessage
-from harness.tools.base import ToolRegistry
-from harness.tools.read_file import ReadFile
+from openhood.cli import app as cli
+from openhood.core import agent as agent_module
+from openhood.core.agent import Agent
+from openhood.core.events import ModelReplied, ModelTextDelta, TaskFinished
+from openhood.core.permissions import PermissionManager
+from openhood.core.session_log import SessionLogger, read_session
+from openhood.llm.responses import ResponsesError, ResponsesLLM
+from openhood.messages import AssistantMessage
+from openhood.tools.base import ToolRegistry
+from openhood.tools.read_file import ReadFile
 
 
 def sse(kind: str, **data: Any) -> bytes:

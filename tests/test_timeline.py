@@ -2,9 +2,9 @@
 
 from datetime import UTC, datetime, timedelta
 
-from harness.cli.inspector import render_report
-from harness.cli.timeline import build_turns, render_turn
-from harness.core.events import (
+from openhood.cli.inspector import render_report
+from openhood.cli.timeline import build_turns, render_turn
+from openhood.core.events import (
     Event,
     ModelReplied,
     ModelStarted,
@@ -14,7 +14,7 @@ from harness.core.events import (
     ToolFinished,
     ToolStarted,
 )
-from harness.messages import TokenUsage, ToolCall, ToolResult
+from openhood.messages import TokenUsage, ToolCall, ToolResult
 
 T0 = datetime(2026, 10, 26, 12, 0, tzinfo=UTC)
 

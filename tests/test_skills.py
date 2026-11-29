@@ -5,15 +5,15 @@ from pathlib import Path
 
 import pytest
 
-from harness.cli.commands import ChatSession
-from harness.core.agent import Agent
-from harness.core.anatomy import get_preset
-from harness.core.events import Event, HarnessIntervened
-from harness.core.permissions import PermissionManager
-from harness.llm.providers import get_provider
-from harness.llm.scripted import ScriptedLLM
-from harness.messages import AssistantMessage, ToolCall
-from harness.tools.skill import (
+from openhood.cli.commands import ChatSession
+from openhood.core.agent import Agent
+from openhood.core.anatomy import get_preset
+from openhood.core.events import Event, HarnessIntervened
+from openhood.core.permissions import PermissionManager
+from openhood.llm.providers import get_provider
+from openhood.llm.scripted import ScriptedLLM
+from openhood.messages import AssistantMessage, ToolCall
+from openhood.tools.skill import (
     SkillProblem,
     SkillTool,
     discover_skills,
@@ -68,8 +68,8 @@ def test_project_wins_over_user_and_problems_are_collected(
     write_skill(root / ".claude/skills", "ortak", "description: claude kopyası")
     write_skill(root / ".claude/skills", "yalniz-claude", "description: c")
     write_skill(skills_home / ".agents/skills", "ortak", "description: kullanıcıdan")
-    write_skill(skills_home / ".harness/skills", "kisisel", "description: k")
-    write_skill(skills_home / ".harness/skills", "bozuk", "name: bozuk")
+    write_skill(skills_home / ".openhood/skills", "kisisel", "description: k")
+    write_skill(skills_home / ".openhood/skills", "bozuk", "name: bozuk")
 
     found = discover_skills(root)
 
@@ -212,7 +212,7 @@ async def test_builtin_skill_outside_the_project_names_the_project(tmp_path: Pat
     project = tmp_path / "project"
     project.mkdir()
     skills = discover_skills(project, home=tmp_path / "ev")
-    from harness.tools.skill import parse_skill as parse
+    from openhood.tools.skill import parse_skill as parse
 
     found = parse(elsewhere / "doc" / "SKILL.md", "builtin")
     assert not isinstance(found, SkillProblem)

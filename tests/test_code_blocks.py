@@ -4,14 +4,14 @@ from pathlib import Path
 
 import pytest
 
-from harness.cli.app import load_system_prompt
-from harness.core.agent import Agent
-from harness.core.anatomy import get_preset
-from harness.core.code_blocks import CodeBlock, extract_code_blocks
-from harness.core.events import CodeBlocksSaved, ModelReplied, TaskFinished
-from harness.core.permissions import PermissionManager
-from harness.llm.scripted import ScriptedLLM
-from harness.messages import AssistantMessage
+from openhood.cli.app import load_system_prompt
+from openhood.core.agent import Agent
+from openhood.core.anatomy import get_preset
+from openhood.core.code_blocks import CodeBlock, extract_code_blocks
+from openhood.core.events import CodeBlocksSaved, ModelReplied, TaskFinished
+from openhood.core.permissions import PermissionManager
+from openhood.llm.scripted import ScriptedLLM
+from openhood.messages import AssistantMessage
 
 pytestmark = pytest.mark.anyio
 

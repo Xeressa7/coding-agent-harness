@@ -8,12 +8,12 @@ import httpx
 from fastapi.testclient import TestClient
 from starlette.testclient import WebSocketTestSession
 
-from harness.cli.web import create_app
-from harness.core.anatomy import get_preset
-from harness.core.events import TaskStarted
-from harness.core.session_log import read_session
-from harness.llm.scripted import ScriptedLLM
-from harness.messages import AssistantMessage, ToolCall
+from openhood.cli.web import create_app
+from openhood.core.anatomy import get_preset
+from openhood.core.events import TaskStarted
+from openhood.core.session_log import read_session
+from openhood.llm.scripted import ScriptedLLM
+from openhood.messages import AssistantMessage, ToolCall
 
 
 def write_call(call_id: str, path: str, content: str) -> AssistantMessage:

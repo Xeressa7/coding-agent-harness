@@ -6,28 +6,28 @@ from pathlib import Path
 import httpx
 import pytest
 
-from harness.core.agent import Agent
-from harness.core.anatomy import get_preset
-from harness.core.events import (
+from openhood.core.agent import Agent
+from openhood.core.anatomy import get_preset
+from openhood.core.events import (
     Event,
     PermissionRequested,
     ToolFinished,
     ToolStarted,
 )
-from harness.core.permissions import Decision, PermissionManager
-from harness.environments.base import CommandResult
-from harness.llm.scripted import ScriptedLLM
-from harness.messages import AssistantMessage, ToolCall
-from harness.tools.base import ToolRegistry
-from harness.tools.bash import Bash
-from harness.tools.delete_file import DeleteFile
-from harness.tools.edit_file import EditFile
-from harness.tools.fetch_url import FetchUrl, html_to_text
-from harness.tools.list_dir import ListDir
-from harness.tools.read_file import ReadFile
-from harness.tools.search import Search
-from harness.tools.update_plan import UpdatePlan
-from harness.tools.write_file import WriteFile
+from openhood.core.permissions import Decision, PermissionManager
+from openhood.environments.base import CommandResult
+from openhood.llm.scripted import ScriptedLLM
+from openhood.messages import AssistantMessage, ToolCall
+from openhood.tools.base import ToolRegistry
+from openhood.tools.bash import Bash
+from openhood.tools.delete_file import DeleteFile
+from openhood.tools.edit_file import EditFile
+from openhood.tools.fetch_url import FetchUrl, html_to_text
+from openhood.tools.list_dir import ListDir
+from openhood.tools.read_file import ReadFile
+from openhood.tools.search import Search
+from openhood.tools.update_plan import UpdatePlan
+from openhood.tools.write_file import WriteFile
 
 pytestmark = pytest.mark.anyio
 

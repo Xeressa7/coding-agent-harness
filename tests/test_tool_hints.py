@@ -5,15 +5,15 @@ from pathlib import Path
 
 import pytest
 
-from harness.cli.commands import ChatSession
-from harness.core.anatomy import get_preset
-from harness.core.pruning import STUB_PREFIX
-from harness.llm.base import ModelInfo
-from harness.llm.providers import Provider, get_provider
-from harness.llm.scripted import ScriptedLLM
-from harness.messages import AssistantMessage, ToolCall, ToolResult
-from harness.tools.base import ToolRegistry
-from harness.tools.hints import closest_line
+from openhood.cli.commands import ChatSession
+from openhood.core.anatomy import get_preset
+from openhood.core.pruning import STUB_PREFIX
+from openhood.llm.base import ModelInfo
+from openhood.llm.providers import Provider, get_provider
+from openhood.llm.scripted import ScriptedLLM
+from openhood.messages import AssistantMessage, ToolCall, ToolResult
+from openhood.tools.base import ToolRegistry
+from openhood.tools.hints import closest_line
 
 pytestmark = pytest.mark.anyio
 

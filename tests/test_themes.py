@@ -6,13 +6,13 @@ from pathlib import Path
 import pytest
 from rich.console import Console
 
-from harness.cli import themes
-from harness.cli.commands import ChatSession
-from harness.core.anatomy import get_preset
-from harness.llm.base import ModelInfo
-from harness.llm.providers import get_provider
-from harness.llm.scripted import ScriptedLLM
-from harness.messages import AssistantMessage
+from openhood.cli import themes
+from openhood.cli.commands import ChatSession
+from openhood.core.anatomy import get_preset
+from openhood.llm.base import ModelInfo
+from openhood.llm.providers import get_provider
+from openhood.llm.scripted import ScriptedLLM
+from openhood.messages import AssistantMessage
 
 CLI = Path(themes.__file__).parent
 

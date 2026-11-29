@@ -7,9 +7,9 @@ from typing import Any
 import httpx
 import pytest
 
-from harness.cli.deps_view import deps_notice, deps_table
-from harness.core.dependencies import compare, gap, in_range, is_prerelease, purl, scan
-from harness.core.dependency_lookup import check, usage
+from openhood.cli.deps_view import deps_notice, deps_table
+from openhood.core.dependencies import compare, gap, in_range, is_prerelease, purl, scan
+from openhood.core.dependency_lookup import check, usage
 
 pytestmark = pytest.mark.anyio
 
@@ -293,10 +293,10 @@ async def test_offline_and_network_errors_never_invent_status(tmp_path: Path) ->
 
 
 async def test_chat_command_shows_the_table_offline(tmp_path: Path) -> None:
-    from harness.cli.commands import ChatSession
-    from harness.core.anatomy import get_preset
-    from harness.llm.providers import get_provider
-    from harness.llm.scripted import ScriptedLLM
+    from openhood.cli.commands import ChatSession
+    from openhood.core.anatomy import get_preset
+    from openhood.llm.providers import get_provider
+    from openhood.llm.scripted import ScriptedLLM
 
     session = ChatSession(
         root=tmp_path,

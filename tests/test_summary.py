@@ -2,9 +2,9 @@
 
 from datetime import UTC, datetime
 
-from harness.cli.summary import WorkSummary, elapsed, fit_path
-from harness.core.events import ModelReplied, TaskFinished, TaskStarted, ToolFinished
-from harness.messages import TokenUsage, ToolCall, ToolResult
+from openhood.cli.summary import WorkSummary, elapsed, fit_path
+from openhood.core.events import ModelReplied, TaskFinished, TaskStarted, ToolFinished
+from openhood.messages import TokenUsage, ToolCall, ToolResult
 
 NOW = datetime(2026, 11, 23, tzinfo=UTC)
 

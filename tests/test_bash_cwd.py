@@ -5,11 +5,11 @@ from pathlib import Path
 
 import pytest
 
-from harness.core.anatomy import get_preset
-from harness.environments.local import LocalEnvironment, find_bash
-from harness.messages import ToolCall
-from harness.tools.base import ToolRegistry
-from harness.tools.bash import Bash
+from openhood.core.anatomy import get_preset
+from openhood.environments.local import LocalEnvironment, find_bash
+from openhood.messages import ToolCall
+from openhood.tools.base import ToolRegistry
+from openhood.tools.bash import Bash
 
 pytestmark = [
     pytest.mark.anyio,

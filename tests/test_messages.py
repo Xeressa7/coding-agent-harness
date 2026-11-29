@@ -8,7 +8,7 @@ değiştirilemezliğini denetler.
 import pytest
 from pydantic import TypeAdapter, ValidationError
 
-from harness.messages import (
+from openhood.messages import (
     AssistantMessage,
     Message,
     SystemMessage,

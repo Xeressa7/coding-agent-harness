@@ -6,15 +6,15 @@ from typing import Any
 import httpx
 import pytest
 
-from harness.llm.base import StreamingLLMClient
-from harness.llm.chat_completions import (
+from openhood.llm.base import StreamingLLMClient
+from openhood.llm.chat_completions import (
     ChatCompletionsError,
     StreamingChatCompletionsLLM,
     build_request,
     list_chat_models,
     parse_response,
 )
-from harness.messages import AssistantMessage, ReasoningDelta, TextDelta, ToolCall, UserMessage
+from openhood.messages import AssistantMessage, ReasoningDelta, TextDelta, ToolCall, UserMessage
 
 pytestmark = pytest.mark.anyio
 

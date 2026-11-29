@@ -4,13 +4,13 @@ from pathlib import Path
 
 import pytest
 
-from harness.core.agent import Agent
-from harness.core.anatomy import get_preset
-from harness.core.events import ContextAssembled, Event, HarnessIntervened
-from harness.core.permissions import PermissionManager
-from harness.core.pruning import STUB_PREFIX, ContextPruner, prune
-from harness.llm.scripted import ScriptedLLM
-from harness.messages import (
+from openhood.core.agent import Agent
+from openhood.core.anatomy import get_preset
+from openhood.core.events import ContextAssembled, Event, HarnessIntervened
+from openhood.core.permissions import PermissionManager
+from openhood.core.pruning import STUB_PREFIX, ContextPruner, prune
+from openhood.llm.scripted import ScriptedLLM
+from openhood.messages import (
     AssistantMessage,
     Message,
     SystemMessage,

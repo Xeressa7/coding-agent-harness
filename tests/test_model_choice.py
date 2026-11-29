@@ -6,14 +6,14 @@ import httpx
 import pytest
 from typer.testing import CliRunner
 
-from harness.cli import app as cli
-from harness.core.anatomy import DEFAULT_PRESET
-from harness.core.config import Settings, load_settings, save_settings
-from harness.llm.base import Effort, ModelInfo
-from harness.llm.providers import Provider
-from harness.llm.responses import build_request, list_models, parse_output
-from harness.llm.scripted import ScriptedLLM
-from harness.messages import UserMessage
+from openhood.cli import app as cli
+from openhood.core.anatomy import DEFAULT_PRESET
+from openhood.core.config import Settings, load_settings, save_settings
+from openhood.llm.base import Effort, ModelInfo
+from openhood.llm.providers import Provider
+from openhood.llm.responses import build_request, list_models, parse_output
+from openhood.llm.scripted import ScriptedLLM
+from openhood.messages import UserMessage
 
 
 class FixedToken:
@@ -188,7 +188,7 @@ def test_models_lists_any_provider_and_old_choice_commands_are_gone(saved: Path)
 
 def test_version_flag() -> None:
     result = CliRunner().invoke(cli.app, ["--version"])
-    assert result.exit_code == 0 and result.output.startswith("harness")
+    assert result.exit_code == 0 and result.output.startswith("openhood")
 
 
 def test_reasoning_summary_is_read_from_reasoning_items() -> None:

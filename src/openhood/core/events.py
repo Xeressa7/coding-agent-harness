@@ -1,0 +1,191 @@
+"""Çekirdek → ön yüz sözleşmesi; JSONL'de eski kayıtlar da okunabilir."""
+
+from datetime import datetime
+from typing import Annotated, Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from openhood.core.anatomy import Anatomy
+from openhood.messages import ImageAttachment, Message, TokenUsage, ToolCall, ToolResult, ToolSpec
+
+
+class _Event(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    timestamp: datetime | None = None
+
+
+class TaskStarted(_Event):
+    kind: Literal["task_started"] = "task_started"
+    task: str
+    images: tuple[ImageAttachment, ...] = ()  # kullanıcının eklediği görseller (dosya yolları)
+    provider: str | None = None  # None: sağlayıcı kaydı öncesinden kalma oturum (ChatGPT)
+    model: str | None = None
+    effort: str | None = None
+    anatomy: Anatomy | None = None  # None: anatomi kaydı öncesinden kalma oturum
+    root: str | None = None  # ajanın çalıştığı klasör (harita ağacı); eski kayıtta None
+    # Harness'ın modele kendi verdiği her şeyin özeti: talimat (AGENTS.md eklenmeden) + araç
+    # şemaları, sha256'nın ilk 16 hanesi. Aynı parmak izi = aynı harness ayarı; adlar ve
+    # sürümler değişse de kayıtlar arası aynılık buradan doğrulanır. Eski kayıtta None.
+    fingerprint: str | None = None
+
+
+class ContextAssembled(_Event):
+    """Bu adımda modele giden her şeyin birebir kopyası: mesajlar ve sunulan araç şemaları.
+
+    "Model neyi gördü?" sorusunun cevabıdır; tahmin değil, gerçektir.
+
+    Kayıt dosyasında tekrar yazılmaz: `reused` > 0 ise önceki bağlamın ilk `reused` mesajı
+    aynen geçerlidir ve `messages` yalnız sonrasını taşır; `tools_reused` araç şemaları için
+    aynısını söyler. `read_session` bunları açar; bellekteki olay hep tam kopyadır (0/False).
+    """
+
+    kind: Literal["context_assembled"] = "context_assembled"
+    step: int
+    messages: tuple[Message, ...]
+    tools: tuple[ToolSpec, ...] = ()
+    reused: int = 0
+    tools_reused: bool = False
+
+
+class ModelStarted(_Event):
+    kind: Literal["model_started"] = "model_started"
+    step: int
+
+
+class ModelTextDelta(_Event):
+    """Kısmi kullanıcı metni; tamamlanma/başarı veya token sayımı değildir."""
+
+    kind: Literal["model_text_delta"] = "model_text_delta"
+    step: int
+    text: str
+
+
+class ModelReasoningDelta(_Event):
+    """Sağlayıcının gösterdiği düşünce metninin parçası; tamamı ModelReplied.reasoning'dedir."""
+
+    kind: Literal["model_reasoning_delta"] = "model_reasoning_delta"
+    step: int
+    text: str
+
+
+class ModelReplied(_Event):
+    kind: Literal["model_replied"] = "model_replied"
+    step: int
+    text: str
+    tool_calls: tuple[ToolCall, ...] = ()
+    duration_seconds: float | None = Field(default=None, ge=0)
+    first_text_seconds: float | None = Field(default=None, ge=0)
+    usage: TokenUsage | None = None
+    reasoning: str = ""  # sağlayıcının gösterdiği düşünce özeti; gizli düşünce değildir
+
+
+class PermissionRequested(_Event):
+    """İzin katmanının "sor" dediği an; devam etmek için ön yüzün cevabı (asend ile) beklenir.
+
+    Cevapsız geçilirse (örn. eski bir tüketici hâlâ `async for` kullanıyorsa) güvenli
+    taraf seçilir: araç reddedilmiş sayılır.
+    """
+
+    kind: Literal["permission_requested"] = "permission_requested"
+    call: ToolCall
+    summary: str = ""  # aracın kendi anlatımı: "notes.txt", "$ pytest -q"
+
+
+class QuestionAsked(_Event):
+    """Model `ask_user` ile kullanıcıya soru sordu; cevap (metin) ön yüzden `asend` ile gelir.
+
+    Cevapsız geçilirse (tek görevlik koşu, eski tüketici) model varsayımla devam eder.
+    Cevabın kendisi aynı çağrının `ToolFinished` sonucundadır.
+    """
+
+    kind: Literal["question_asked"] = "question_asked"
+    step: int
+    call_id: str
+    question: str
+    options: tuple[str, ...] = ()
+
+
+class ToolStarted(_Event):
+    """Araç çalışmaya başladı. `category` ve `summary` telemetri içindir, modele gitmez."""
+
+    kind: Literal["tool_started"] = "tool_started"
+    call: ToolCall
+    category: str | None = None  # read, search, write, exec, network, plan; eski kayıtta None
+    summary: str = ""  # ne yapacak: "README.md · satır 1–40"
+
+
+class ToolFinished(_Event):
+    """Araç bitti. `outcome` sonucun kısa özeti ("40 satır", "çıkış kodu 1"),
+    `details` aracın ölçümleri (satır, bayt, çıkış kodu, plan adımları...).
+
+    `result` modele gidendir (harness notları ve kesme dahil). Çıktı sınırı
+    sonucu kestiyse aracın döndürdüğü tam metin `full_content`'tedir.
+    """
+
+    kind: Literal["tool_finished"] = "tool_finished"
+    call: ToolCall
+    result: ToolResult
+    duration_seconds: float | None = Field(default=None, ge=0)
+    category: str | None = None
+    summary: str = ""
+    outcome: str = ""
+    details: dict[str, Any] = {}
+    full_content: str | None = None  # yalnız kesildiyse dolu; eski kayıtlarda yok
+
+
+class CodeBlocksSaved(_Event):
+    """Seviye 0: harness, modelin cevabındaki adlı kod bloklarını dosyaya yazdı.
+
+    Bunu model değil harness yapar; araç çağrısı gibi gösterilmez.
+    """
+
+    kind: Literal["code_blocks_saved"] = "code_blocks_saved"
+    step: int
+    saved: tuple[str, ...] = ()
+    rejected: tuple[str, ...] = ()  # çalışma dizini dışı ya da klasör
+    unnamed: int = 0  # yolu olmayan, yazılmayan bloklar
+
+
+class HarnessIntervened(_Event):
+    """Bir harness katmanı modelin akışına karıştı (ör. takılma uyarısı).
+
+    Modelin kendi kararı değildir; harness'ın payını ölçmek için her müdahale
+    ayrı kayda geçer. `layer` Anatomy'deki katmanın adıdır.
+    """
+
+    kind: Literal["harness_intervened"] = "harness_intervened"
+    step: int
+    layer: str
+    # "warn": çağrı çalıştı, sonuca not eklendi · "block": çağrı çalıştırılmadı ·
+    # "truncate": sonucun ortası kesildi, modele söylendi (output_limit)
+    action: str
+    summary: str
+    call_id: str | None = None
+
+
+class TaskFinished(_Event):
+    """done yalnız modelin araç istemeyi bıraktığıdır; test başarısı değildir."""
+
+    kind: Literal["task_finished"] = "task_finished"
+    reason: Literal["done", "step_limit", "error", "cancelled"]
+    steps: int
+    duration_seconds: float | None = Field(default=None, ge=0)
+    error: str | None = None
+
+
+Event = Annotated[
+    TaskStarted
+    | ContextAssembled
+    | ModelStarted
+    | ModelTextDelta
+    | ModelReasoningDelta
+    | ModelReplied
+    | PermissionRequested
+    | QuestionAsked
+    | ToolStarted
+    | ToolFinished
+    | CodeBlocksSaved
+    | HarnessIntervened
+    | TaskFinished,
+    Field(discriminator="kind"),
+]

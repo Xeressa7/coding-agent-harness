@@ -10,34 +10,34 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-from harness.cli import app as cli
-from harness.cli.commands import (
+from openhood.cli import app as cli
+from openhood.cli.commands import (
     CHAT_STEP_LIMIT,
     ChatSession,
     is_command,
     matching_commands,
     usage_text,
 )
-from harness.core.anatomy import get_preset
-from harness.core.config import project_sessions_dir
-from harness.core.events import (
+from openhood.core.anatomy import get_preset
+from openhood.core.config import project_sessions_dir
+from openhood.core.events import (
     HarnessIntervened,
     ModelReplied,
     TaskFinished,
     TaskStarted,
     ToolFinished,
 )
-from harness.core.permissions import Decision
-from harness.core.session_log import (
+from openhood.core.permissions import Decision
+from openhood.core.session_log import (
     SessionLogger,
     history_from_events,
     list_sessions,
     read_session,
 )
-from harness.llm.base import Effort, ModelInfo
-from harness.llm.providers import Provider, get_provider
-from harness.llm.scripted import ScriptedLLM
-from harness.messages import (
+from openhood.llm.base import Effort, ModelInfo
+from openhood.llm.providers import Provider, get_provider
+from openhood.llm.scripted import ScriptedLLM
+from openhood.messages import (
     AssistantMessage,
     Message,
     TokenUsage,

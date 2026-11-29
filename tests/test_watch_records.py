@@ -5,17 +5,17 @@ from pathlib import Path
 import httpx
 import pytest
 
-from harness.cli.watch import WatchServer
-from harness.core.agent import Agent
-from harness.core.anatomy import get_preset
-from harness.core.events import TaskStarted
-from harness.core.permissions import PermissionManager
-from harness.core.session_log import SessionLogger
-from harness.llm.scripted import ScriptedLLM
-from harness.messages import AssistantMessage
-from harness.tools.base import ToolError
-from harness.tools.read_file import ReadFile, ReadFileParams
-from harness.tools.search import Search, SearchParams
+from openhood.cli.watch import WatchServer
+from openhood.core.agent import Agent
+from openhood.core.anatomy import get_preset
+from openhood.core.events import TaskStarted
+from openhood.core.permissions import PermissionManager
+from openhood.core.session_log import SessionLogger
+from openhood.llm.scripted import ScriptedLLM
+from openhood.messages import AssistantMessage
+from openhood.tools.base import ToolError
+from openhood.tools.read_file import ReadFile, ReadFileParams
+from openhood.tools.search import Search, SearchParams
 
 
 @pytest.mark.anyio

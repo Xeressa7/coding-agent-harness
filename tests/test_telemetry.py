@@ -7,16 +7,16 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from harness.cli.app import run_turn
-from harness.core import agent as agent_module
-from harness.core.agent import Agent
-from harness.core.events import Event, ModelReplied, TaskFinished, ToolFinished
-from harness.core.permissions import PermissionManager
-from harness.core.session_log import SessionLogger, read_session
-from harness.llm.scripted import ScriptedLLM
-from harness.messages import AssistantMessage, Message, TokenUsage, ToolCall, ToolSpec
-from harness.tools.base import ToolRegistry
-from harness.tools.read_file import ReadFile
+from openhood.cli.app import run_turn
+from openhood.core import agent as agent_module
+from openhood.core.agent import Agent
+from openhood.core.events import Event, ModelReplied, TaskFinished, ToolFinished
+from openhood.core.permissions import PermissionManager
+from openhood.core.session_log import SessionLogger, read_session
+from openhood.llm.scripted import ScriptedLLM
+from openhood.messages import AssistantMessage, Message, TokenUsage, ToolCall, ToolSpec
+from openhood.tools.base import ToolRegistry
+from openhood.tools.read_file import ReadFile
 
 
 def test_usage_rejects_negative_numbers() -> None:

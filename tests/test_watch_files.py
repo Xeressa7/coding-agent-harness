@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-CLI = Path(__file__).resolve().parent.parent / "src" / "harness" / "cli"
+CLI = Path(__file__).resolve().parent.parent / "src" / "openhood" / "cli"
 
 pytestmark = pytest.mark.skipif(shutil.which("node") is None, reason="node kurulu değil")
 

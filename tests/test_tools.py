@@ -5,14 +5,14 @@ from pathlib import Path
 
 import pytest
 
-from harness.environments.base import CommandResult
-from harness.messages import ToolCall
-from harness.tools.base import ToolRegistry
-from harness.tools.bash import Bash
-from harness.tools.edit_file import EditFile
-from harness.tools.read_file import ReadFile
-from harness.tools.search import Search
-from harness.tools.write_file import WriteFile
+from openhood.environments.base import CommandResult
+from openhood.messages import ToolCall
+from openhood.tools.base import ToolRegistry
+from openhood.tools.bash import Bash
+from openhood.tools.edit_file import EditFile
+from openhood.tools.read_file import ReadFile
+from openhood.tools.search import Search
+from openhood.tools.write_file import WriteFile
 
 pytestmark = pytest.mark.anyio
 

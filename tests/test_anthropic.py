@@ -7,13 +7,13 @@ import httpx2
 import pytest
 from anthropic import AsyncAnthropic
 
-from harness.llm.anthropic_messages import (
+from openhood.llm.anthropic_messages import (
     FALLBACK_BETA,
     AnthropicError,
     AnthropicLLM,
     build_request,
 )
-from harness.messages import (
+from openhood.messages import (
     AssistantMessage,
     Message,
     ReasoningDelta,

@@ -5,14 +5,14 @@ from pathlib import Path
 
 import pytest
 
-from harness.cli.app import load_system_prompt
-from harness.core.agent import Agent
-from harness.core.anatomy import get_preset
-from harness.core.events import Event, HarnessIntervened, ToolFinished
-from harness.core.guards import TestGuard, assertion_lines, is_test_file
-from harness.core.permissions import PermissionManager
-from harness.llm.scripted import ScriptedLLM
-from harness.messages import AssistantMessage, ToolCall
+from openhood.cli.app import load_system_prompt
+from openhood.core.agent import Agent
+from openhood.core.anatomy import get_preset
+from openhood.core.events import Event, HarnessIntervened, ToolFinished
+from openhood.core.guards import TestGuard, assertion_lines, is_test_file
+from openhood.core.permissions import PermissionManager
+from openhood.llm.scripted import ScriptedLLM
+from openhood.messages import AssistantMessage, ToolCall
 
 pytestmark = pytest.mark.anyio
 

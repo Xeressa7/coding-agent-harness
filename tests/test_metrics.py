@@ -2,11 +2,11 @@
 
 import json
 
-from harness.cli.inspector import reread_text, summary_items
-from harness.core.evaluation import TaskResult, summarize
-from harness.core.events import Event, ModelReplied, TaskFinished, TaskStarted, ToolFinished
-from harness.core.metrics import read_stats, work_stats
-from harness.messages import TokenUsage, ToolCall, ToolResult
+from openhood.cli.inspector import reread_text, summary_items
+from openhood.core.evaluation import TaskResult, summarize
+from openhood.core.events import Event, ModelReplied, TaskFinished, TaskStarted, ToolFinished
+from openhood.core.metrics import read_stats, work_stats
+from openhood.messages import TokenUsage, ToolCall, ToolResult
 
 
 def read(

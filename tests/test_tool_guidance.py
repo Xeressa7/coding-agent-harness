@@ -14,12 +14,12 @@ from typing import Any
 
 import pytest
 
-from harness.cli.app import load_system_prompt
-from harness.core.anatomy import compose, get_preset
-from harness.environments.local import LocalEnvironment
-from harness.tools.bash import Bash
-from harness.tools.edit_file import EditFile, EditFileParams
-from harness.tools.read_file import ReadFile, ReadFileParams
+from openhood.cli.app import load_system_prompt
+from openhood.core.anatomy import compose, get_preset
+from openhood.environments.local import LocalEnvironment
+from openhood.tools.bash import Bash
+from openhood.tools.edit_file import EditFile, EditFileParams
+from openhood.tools.read_file import ReadFile, ReadFileParams
 
 pytestmark = pytest.mark.anyio
 

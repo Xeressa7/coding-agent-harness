@@ -1,7 +1,7 @@
 [project]
-name = "harness"
+name = "openhood"
 version = "0.1.0"
-description = "LLM tabanlı coding agent harness'i — bitirme projesi"
+description = "Openhood — kaputu açık coding agent: katmanları görünen ve ölçülen harness"
 readme = "README.md"
 authors = [
     { name = "Xeressa7", email = "onur5966@hotmail.com" }
@@ -22,7 +22,9 @@ dependencies = [
 ]
 
 [project.scripts]
-harness = "harness.cli.app:main"
+openhood = "openhood.cli.app:main"
+# Geçiş dönemi: eski komut adı da çalışır (deney betikleri, alışkanlık).
+harness = "openhood.cli.app:main"
 
 [dependency-groups]
 dev = [
@@ -60,15 +62,15 @@ testpaths = ["tests"]
 # `|` ile ayrılanlar aynı katmanda ve birbirinden bağımsızdır.
 # tests/test_architecture.py bu kuralı her test koşumunda denetler.
 [tool.importlinter]
-root_package = "harness"
+root_package = "openhood"
 
 [[tool.importlinter.contracts]]
 name = "Katmanlar: cli -> core -> llm | tools -> environments -> messages"
 type = "layers"
 layers = [
-    "harness.cli",
-    "harness.core",
-    "harness.llm | harness.tools",
-    "harness.environments",
-    "harness.messages",
+    "openhood.cli",
+    "openhood.core",
+    "openhood.llm | openhood.tools",
+    "openhood.environments",
+    "openhood.messages",
 ]

@@ -6,7 +6,7 @@ from time import perf_counter
 
 import pytest
 
-from harness.environments.local import LocalEnvironment, find_bash
+from openhood.environments.local import LocalEnvironment, find_bash
 
 pytestmark = [
     pytest.mark.anyio,

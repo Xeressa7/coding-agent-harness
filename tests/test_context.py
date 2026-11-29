@@ -5,15 +5,15 @@ from pathlib import Path
 import pytest
 from pydantic import BaseModel
 
-from harness.core.agent import Agent
-from harness.core.anatomy import compose, get_preset
-from harness.core.context import limit_output
-from harness.core.events import ContextAssembled, Event, HarnessIntervened, ToolFinished
-from harness.core.permissions import PermissionManager
-from harness.llm.scripted import ScriptedLLM
-from harness.messages import AssistantMessage, ToolCall, ToolResult
-from harness.tools.base import Tool, ToolRegistry
-from harness.tools.read_file import MAX_CHARS, MAX_LINES, ReadFile, ReadFileParams
+from openhood.core.agent import Agent
+from openhood.core.anatomy import compose, get_preset
+from openhood.core.context import limit_output
+from openhood.core.events import ContextAssembled, Event, HarnessIntervened, ToolFinished
+from openhood.core.permissions import PermissionManager
+from openhood.llm.scripted import ScriptedLLM
+from openhood.messages import AssistantMessage, ToolCall, ToolResult
+from openhood.tools.base import Tool, ToolRegistry
+from openhood.tools.read_file import MAX_CHARS, MAX_LINES, ReadFile, ReadFileParams
 
 pytestmark = pytest.mark.anyio
 

@@ -6,12 +6,12 @@ from pathlib import Path
 import httpx
 import pytest
 
-from harness.core.agent import Agent
-from harness.core.events import TaskFinished
-from harness.core.permissions import PermissionManager
-from harness.llm.base import LLMClient
-from harness.llm.chat_completions import ChatCompletionsError, ChatCompletionsLLM, build_request
-from harness.messages import (
+from openhood.core.agent import Agent
+from openhood.core.events import TaskFinished
+from openhood.core.permissions import PermissionManager
+from openhood.llm.base import LLMClient
+from openhood.llm.chat_completions import ChatCompletionsError, ChatCompletionsLLM, build_request
+from openhood.messages import (
     AssistantMessage,
     SystemMessage,
     ToolCall,
@@ -19,7 +19,7 @@ from harness.messages import (
     ToolSpec,
     UserMessage,
 )
-from harness.tools.base import ToolRegistry
+from openhood.tools.base import ToolRegistry
 
 pytestmark = pytest.mark.anyio
 

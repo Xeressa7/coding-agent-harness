@@ -6,8 +6,8 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-from harness.cli.app import app
-from harness.core.events import (
+from openhood.cli.app import app
+from openhood.core.events import (
     ContextAssembled,
     Event,
     ModelReplied,
@@ -17,8 +17,8 @@ from harness.core.events import (
     TaskStarted,
     ToolFinished,
 )
-from harness.core.session_log import SessionLogger, read_session
-from harness.messages import SystemMessage, ToolCall, ToolResult, ToolSpec, UserMessage
+from openhood.core.session_log import SessionLogger, read_session
+from openhood.messages import SystemMessage, ToolCall, ToolResult, ToolSpec, UserMessage
 
 
 def test_events_survive_a_round_trip_through_the_log(tmp_path: Path) -> None:

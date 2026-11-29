@@ -6,12 +6,12 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-from harness.cli import app as cli
-from harness.core.events import ModelReplied, TaskFinished, TaskStarted, ToolFinished
-from harness.core.session_log import read_session
-from harness.llm.responses import ResponsesError
-from harness.llm.scripted import ScriptedLLM
-from harness.messages import AssistantMessage, Message, ToolCall, ToolSpec, UserMessage
+from openhood.cli import app as cli
+from openhood.core.events import ModelReplied, TaskFinished, TaskStarted, ToolFinished
+from openhood.core.session_log import read_session
+from openhood.llm.responses import ResponsesError
+from openhood.llm.scripted import ScriptedLLM
+from openhood.messages import AssistantMessage, Message, ToolCall, ToolSpec, UserMessage
 
 
 def install_model(monkeypatch: pytest.MonkeyPatch, model: object) -> None:
@@ -223,7 +223,7 @@ def test_print_mode_sends_images_given_with_image_option(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr("harness.cli.attachments.ATTACHMENTS_HOME", tmp_path / "ekler")
+    monkeypatch.setattr("openhood.cli.attachments.ATTACHMENTS_HOME", tmp_path / "ekler")
     (tmp_path / "ekran.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 32)
     (tmp_path / "not.txt").write_text("görsel değil", encoding="utf-8")
     model = ScriptedLLM([AssistantMessage(text="bir ekran")])

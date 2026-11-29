@@ -4,8 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from harness.cli.inspector import render_report, summary_items, write_report
-from harness.core.events import (
+from openhood.cli.inspector import render_report, summary_items, write_report
+from openhood.core.events import (
     ContextAssembled,
     Event,
     ModelReplied,
@@ -13,8 +13,8 @@ from harness.core.events import (
     TaskStarted,
     ToolFinished,
 )
-from harness.core.session_log import SessionLogger
-from harness.messages import SystemMessage, TokenUsage, ToolCall, ToolResult, ToolSpec, UserMessage
+from openhood.core.session_log import SessionLogger
+from openhood.messages import SystemMessage, TokenUsage, ToolCall, ToolResult, ToolSpec, UserMessage
 
 
 def turn(usage: TokenUsage | None = None) -> list[Event]:

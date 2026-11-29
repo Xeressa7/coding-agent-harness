@@ -6,15 +6,15 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-from harness.cli.app import app
-from harness.core.agent import Agent
-from harness.core.anatomy import PRESETS, Anatomy, get_preset
-from harness.core.events import Event, PermissionRequested, TaskStarted, ToolFinished
-from harness.core.permissions import PermissionManager
-from harness.core.session_log import SessionLogger, read_session
-from harness.environments.local import find_bash
-from harness.llm.scripted import ScriptedLLM
-from harness.messages import AssistantMessage, ToolCall
+from openhood.cli.app import app
+from openhood.core.agent import Agent
+from openhood.core.anatomy import PRESETS, Anatomy, get_preset
+from openhood.core.events import Event, PermissionRequested, TaskStarted, ToolFinished
+from openhood.core.permissions import PermissionManager
+from openhood.core.session_log import SessionLogger, read_session
+from openhood.environments.local import find_bash
+from openhood.llm.scripted import ScriptedLLM
+from openhood.messages import AssistantMessage, ToolCall
 
 pytestmark = pytest.mark.anyio
 

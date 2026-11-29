@@ -7,9 +7,9 @@ from typing import Any, cast
 import httpx
 import pytest
 
-from harness.llm.anthropic_messages import AnthropicLLM, build_request
-from harness.llm.chat_completions import StreamingChatCompletionsLLM
-from harness.llm.opencode import (
+from openhood.llm.anthropic_messages import AnthropicLLM, build_request
+from openhood.llm.chat_completions import StreamingChatCompletionsLLM
+from openhood.llm.opencode import (
     CATALOG_MAX_AGE,
     CATALOG_URL,
     GO_URL,
@@ -23,10 +23,10 @@ from harness.llm.opencode import (
     load_catalog,
     parse_catalog,
 )
-from harness.llm.providers import ProviderError, get_provider, make_llm, readiness
-from harness.llm.responses import ResponsesLLM
-from harness.llm.retry import RetryingLLM
-from harness.messages import AssistantMessage, ToolSpec, UserMessage
+from openhood.llm.providers import ProviderError, get_provider, make_llm, readiness
+from openhood.llm.responses import ResponsesLLM
+from openhood.llm.retry import RetryingLLM
+from openhood.messages import AssistantMessage, ToolSpec, UserMessage
 
 
 def adapter(*args: Any) -> object:
@@ -152,7 +152,7 @@ async def test_chat_model_goes_to_chat_completions_with_identity_headers() -> No
     assert first.text == "Bir" and llm.route == "chat"
     assert str(seen[0].url) == f"{GO_URL}/openai/v1/chat/completions"
     assert seen[0].headers["Authorization"] == "Bearer oc-key"
-    assert seen[0].headers["User-Agent"].startswith("harness")
+    assert seen[0].headers["User-Agent"].startswith("openhood")
     # Oturum kimliği sohbet boyunca sabittir (OpenCode önbelleği ve kotası ona bağlı).
     session = seen[0].headers["x-opencode-session"]
     assert session and seen[1].headers["x-opencode-session"] == session

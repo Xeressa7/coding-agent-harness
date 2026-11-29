@@ -5,14 +5,14 @@ from pathlib import Path
 
 import pytest
 
-from harness.core.agent import Agent
-from harness.core.anatomy import get_preset
-from harness.core.events import Event, HarnessIntervened, QuestionAsked, ToolFinished
-from harness.core.permissions import PermissionManager
-from harness.core.session_log import history_from_events
-from harness.llm.scripted import ScriptedLLM
-from harness.messages import AssistantMessage, ToolCall, ToolResult
-from harness.tools.ask_user import NO_ANSWER, pick_answer
+from openhood.core.agent import Agent
+from openhood.core.anatomy import get_preset
+from openhood.core.events import Event, HarnessIntervened, QuestionAsked, ToolFinished
+from openhood.core.permissions import PermissionManager
+from openhood.core.session_log import history_from_events
+from openhood.llm.scripted import ScriptedLLM
+from openhood.messages import AssistantMessage, ToolCall, ToolResult
+from openhood.tools.ask_user import NO_ANSWER, pick_answer
 
 pytestmark = pytest.mark.anyio
 

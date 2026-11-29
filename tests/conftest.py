@@ -4,11 +4,11 @@ from pathlib import Path
 
 import pytest
 
-from harness.cli import app as cli
-from harness.cli import commands, themes
-from harness.core import checkpoints
-from harness.core.config import Settings, load_settings, save_settings
-from harness.llm import credentials, providers
+from openhood.cli import app as cli
+from openhood.cli import commands, themes
+from openhood.core import checkpoints
+from openhood.core.config import Settings, load_settings, save_settings
+from openhood.llm import credentials, providers
 
 
 @pytest.fixture(autouse=True)
@@ -70,7 +70,7 @@ def theme_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 @pytest.fixture(autouse=True)
 def skills_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Kullanıcının gerçek ~/.agents/skills klasörü testlere sızmasın."""
-    from harness.tools import skill
+    from openhood.tools import skill
 
     home = tmp_path / "skills-home"
     monkeypatch.setattr(skill, "HOME", home)
@@ -81,7 +81,7 @@ def skills_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 @pytest.fixture(autouse=True)
 def packages_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Bağımlılık sürüm önbelleği gerçek ~/.harness/cache'e yazılmasın."""
-    from harness.core import dependency_lookup
+    from openhood.core import dependency_lookup
 
     path = tmp_path / "packages.json"
     monkeypatch.setattr(dependency_lookup, "CACHE_PATH", path)

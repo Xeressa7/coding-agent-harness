@@ -10,11 +10,11 @@ from time import perf_counter
 import anyio
 import pytest
 
-from harness.core.anatomy import get_preset
-from harness.environments.jobs import MAX_JOBS
-from harness.environments.local import LocalEnvironment, find_bash
-from harness.messages import ToolCall
-from harness.tools.base import ToolRegistry
+from openhood.core.anatomy import get_preset
+from openhood.environments.jobs import MAX_JOBS
+from openhood.environments.local import LocalEnvironment, find_bash
+from openhood.messages import ToolCall
+from openhood.tools.base import ToolRegistry
 
 pytestmark = [
     pytest.mark.anyio,
