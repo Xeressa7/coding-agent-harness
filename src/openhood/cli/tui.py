@@ -589,7 +589,7 @@ class HarnessApp(App[None]):
         home = str(Path.home())
         if root == home or root.startswith(home + "/"):
             root = "~" + root[len(home) :]
-        head = f" HARNESS  ·  {self.model_label}"
+        head = f" OPENHOOD  ·  {self.model_label}"
         room = max(self.size.width - len(head) - 6, 12)
         return Text(f"{head}  ·  {fit_path(root, room)}", no_wrap=True, overflow="ellipsis")
 
