@@ -174,29 +174,38 @@ def skill_index(skills: SkillSet) -> str:
     )
 
 
-def render_skill(skill: Skill) -> str:
-    """Aracın ve `/<ad>` çağrısının modele verdiği metin: konum + yan dosyalar + gövde."""
+def render_skill(skill: Skill, root: Path | None = None) -> str:
+    """Aracın ve `/<ad>` çağrısının modele verdiği metin: konum + yan dosyalar + gövde.
+
+    Proje kökü ayrıca yazılır: yerleşik skill'in klasörü harness'ın kurulduğu yerdedir ve
+    model onu proje sanıp oraya `cd` edebilir (2026-11-29 uçtan uca koşuda oldu)."""
     files = skill.files()
     listed = "\n".join(f"- {f}" for f in files[:MAX_LISTED_FILES])
     if len(files) > MAX_LISTED_FILES:
         listed += f"\n- (+{len(files) - MAX_LISTED_FILES} dosya daha)"
     head = [
         f'<skill name="{skill.name}">',
-        f"Klasör: {skill.folder}",
-        "Gövdedeki göreli yollar bu klasöre göredir. Betikleri `bash` ile mutlak yolla "
-        f'çalıştır; yan dosyaları `skill` aracıyla (name="{skill.name}", file="<yol>") oku.',
+        f"Skill klasörü: {skill.folder}",
+        "Gövdedeki göreli yollar (scripts/, references/) bu klasöre göredir. Betikleri `bash` ile "
+        f'mutlak yolla çalıştır; yan dosyaları `skill` aracıyla (name="{skill.name}", '
+        'file="<yol>") oku.',
     ]
+    if root is not None and root.resolve() not in skill.folder.resolve().parents:
+        head.append(
+            f"Proje (çalışma dizini): {root}. Skill klasörü proje DEĞİLDİR: oraya `cd` etme, "
+            "dosya yazma; işi ve komutları proje dizininde yap."
+        )
     if listed:
         head.append(f"Yan dosyalar:\n{listed}")
     return "\n".join(head) + f"\n\n{skill.body()}\n</skill>"
 
 
-def invocation_text(skill: Skill, argument: str) -> str:
+def invocation_text(skill: Skill, argument: str, root: Path | None = None) -> str:
     """Kullanıcı `/<ad> argüman` yazdığında modele giden görev metni."""
     request = argument.strip() or "(argüman yok; skill'in talimatına göre başla)"
     return (
         f"Kullanıcı `/{skill.name}` skill'ini çağırdı. Talimatı aşağıda; ona uy.\n\n"
-        f"{render_skill(skill)}\n\nKullanıcının isteği: {request}"
+        f"{render_skill(skill, root)}\n\nKullanıcının isteği: {request}"
     )
 
 
@@ -220,8 +229,9 @@ class SkillTool(Tool[SkillParams]):
     params_model = SkillParams
     category = "read"
 
-    def __init__(self, skills: SkillSet) -> None:
+    def __init__(self, skills: SkillSet, root: Path | None = None) -> None:
         self.skills = skills
+        self.root = root
 
     def describe(self, params: SkillParams) -> str:
         return params.name + (f" · {params.file}" if params.file else "")
@@ -233,7 +243,7 @@ class SkillTool(Tool[SkillParams]):
             raise ToolError(f"'{params.name}' adında skill yok. Var olanlar: {known}")
         details: dict[str, Any] = {"skill": skill.name, "source": skill.source}
         if params.file is None:
-            text = render_skill(skill)
+            text = render_skill(skill, self.root)
             return ToolOutput(text, summary=f"{skill.name} yüklendi", details=details)
         target = (skill.folder / params.file).resolve()
         if skill.folder.resolve() not in target.parents or not target.is_file():

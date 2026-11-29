@@ -119,7 +119,7 @@ class Anatomy(BaseModel):
         if self.ask_user:
             tools.append(AskUser())
         if self.skills:
-            tools.append(SkillTool(discover_skills(root)))
+            tools.append(SkillTool(discover_skills(root), root))
         return ToolRegistry(tools)
 
 

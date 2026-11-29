@@ -202,3 +202,24 @@ async def test_slash_unknown_says_how_to_enable_skills(tmp_path: Path) -> None:
 
     assert off.task is None and "/anatomy +skills" in off.text
     assert on.task is None and "Bilinmeyen komut" in on.text and "+skills" not in on.text
+
+
+async def test_builtin_skill_outside_the_project_names_the_project(tmp_path: Path) -> None:
+    elsewhere = tmp_path / "kurulum" / "skills"
+    write_skill(elsewhere, "doc", "description: d")
+    project = tmp_path / "proje"
+    project.mkdir()
+    skills = discover_skills(project, home=tmp_path / "ev")
+    from harness.tools.skill import parse_skill as parse
+
+    found = parse(elsewhere / "doc" / "SKILL.md", "yerleşik")
+    assert not isinstance(found, SkillProblem)
+    tool = SkillTool(type(skills)((found,)), project)
+    text = (await tool.run(tool.params_model(name="doc"))).content
+    assert f"Proje (çalışma dizini): {project}" in text and "cd` etme" in text
+
+    inside = write_skill(project / ".agents/skills", "yerel", "description: d")
+    local = parse(inside, "proje")
+    assert not isinstance(local, SkillProblem)
+    tool = SkillTool(type(skills)((local,)), project)
+    assert "Proje (çalışma dizini)" not in (await tool.run(tool.params_model(name="yerel"))).content

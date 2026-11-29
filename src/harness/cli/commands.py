@@ -499,7 +499,7 @@ class ChatSession:
         if skill is None:
             hint = " Skill'ler kapalı: `/anatomy +skills`." if skills is None else ""
             return CommandReply(f"Bilinmeyen komut: `{name}`. Liste için `/help`.{hint}")
-        return CommandReply(task=invocation_text(skill, argument))
+        return CommandReply(task=invocation_text(skill, argument, self.root))
 
     def _skills_table(self) -> str:
         skills = self.skills()

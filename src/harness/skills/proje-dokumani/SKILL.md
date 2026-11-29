@@ -11,13 +11,16 @@ Doküman varsayılan olarak `docs/mimari/README.md`'dir (kullanıcı başka yer 
 Üç tür bilgi vardır; her cümlenin sonunda kaynağı yazılır:
 - **(kod)** — betiğin koddan çıkardığı. `<!-- uret:… -->` blokları içindedir; ona elle dokunma.
 - **(çıkarım)** — sen kodu okuyarak yazdın; doğrulanmadı.
-- **(kullanıcı, YYYY-AA-GG)** — kullanıcıdan öğrenildi. Sonraki güncellemelerde **asla silme ya da
-  değiştirme**; çelişki görürsen kullanıcıya sor.
+- **(kullanıcı, YYYY-AA-GG)** — bu oturumda kullanıcı söyledi. Sonraki güncellemelerde **asla
+  silme ya da değiştirme**; çelişki görürsen kullanıcıya sor.
+- **(belge: yol)** — projedeki bir notta, README'de ya da karar kaydında yazıyor (ör.
+  `(belge: .memory/decisions/dil-python.md)`). Kullanıcıya sorulmuş sayılmaz.
 
 Bilmediğin şeyi uydurma: `Açık soru: …` satırı yaz.
 
 Betik: bu skill'in klasöründe `scripts/mimari.py` (yalnız standart kütüphane). Aşağıda `M`
-onun mutlak yolu; Windows'ta `python3` yerine `python`.
+onun mutlak yolu; Windows'ta `python3` yerine `python`. **Bütün komutları proje dizininde
+(çalışma dizini) çalıştır**; skill klasörü harness'ın kendi kurulumudur, proje değildir.
 
 ## Akış
 
