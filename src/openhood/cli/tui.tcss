@@ -111,8 +111,20 @@ PermissionDialog { align: center middle; }
 #permission-scroll { height: auto; max-height: 10; scrollbar-size: 1 1; }
 #permission-args { color: $text-muted; }
 #permission-keys { color: $text-muted; margin-bottom: 1; }
-#permission-actions { height: 3; align: right middle; }
-#permission-actions Button { min-width: 12; margin-left: 1; }
+/* İzin düğmeleri: tek satırlık sade etiketler; odaktaki (Enter'ın basacağı) vurgu zeminli. */
+#permission-actions { height: 2; padding: 0 0 1 0; align: right top; }
+#permission-actions Button {
+    height: 1;
+    min-width: 12;
+    margin-left: 2;
+    padding: 0 1;
+    border: none;
+    background: $panel;
+    color: $foreground;
+    text-style: none;
+}
+#permission-actions Button:hover { background: $primary 30%; }
+#permission-actions Button:focus { background: $primary; color: $background; text-style: bold; }
 #permission-actions #always { min-width: 22; }
 PickerScreen, KeyScreen, InfoScreen { align: center middle; }
 .dialog {
@@ -133,3 +145,19 @@ PickerScreen, KeyScreen, InfoScreen { align: center middle; }
 #picker-search, #key-input { border: round $primary-muted; background: $background; }
 #picker-search:focus, #key-input:focus { border: round $primary; }
 #picker-options { height: auto; max-height: 22; background: $background; border: none; }
+
+/* Markdown (sohbet, /help, bilgi pencereleri): satır içi kod paletin vurgusuyla, tablo
+   çizgileri çerçeve renginde; Textual'ın varsayılan sarı/kırmızı kod rengi paletle uyuşmuyordu. */
+MarkdownBlock > .code_inline { background: $primary 12%; color: $primary; }
+MarkdownBlock:dark > .code_inline, MarkdownBlock:light > .code_inline {
+    background: $primary 12%;
+    color: $primary;
+}
+MarkdownTableContent { keyline: thin $border; }
+MarkdownTable { background: transparent; }
+#info-body, #permission-scroll, #picker-options {
+    scrollbar-background: $surface;
+    scrollbar-background-hover: $surface;
+    scrollbar-background-active: $surface;
+    scrollbar-color: $border;
+}

@@ -109,7 +109,7 @@ PALETTES: dict[str, Palette] = {
             border="#2a2e34",
             success="#009e73",
             warning="#e69f00",
-            error="#d55e00",
+            error="#e8743b",
             harness="#cc79a7",
             agent="#f0e442",
         ),

@@ -913,7 +913,10 @@ class ChatSession:
                 Choice(name, name, palette.description, current=name == self.theme)
                 for name, palette in themes.items()
             )
-            hint = f"Renk teması (kişisel tema: {THEME_FILE})"
+            home = str(Path.home())
+            where = str(THEME_FILE)
+            where = "~" + where[len(home) :] if where.startswith(home) else where
+            hint = f"Renk teması · kişisel tema dosyası: {where}"
             return CommandReply(picker=Picker("theme", hint, choices))
         if argument not in themes:
             return CommandReply(f"`{argument}` adlı tema yok. Liste için `/theme`.")

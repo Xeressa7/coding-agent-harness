@@ -82,3 +82,38 @@ async def test_theme_command_lists_picks_saves_and_cycles(tmp_path: Path) -> Non
     assert "yok" in (await session.run("/theme mor")).text and reply.theme
     assert session.cycle_theme() == "koyu"  # son paletten başa döner
     assert saved == ["renk-körü", "koyu"]
+
+
+def _luminance(hex_color: str) -> float:
+    channels = [int(hex_color.lstrip("#")[i : i + 2], 16) / 255 for i in (0, 2, 4)]
+    linear = [c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4 for c in channels]
+    return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+
+
+def _contrast(a: str, b: str) -> float:
+    high, low = sorted((_luminance(a), _luminance(b)), reverse=True)
+    return (high + 0.05) / (low + 0.05)
+
+
+def test_every_text_color_is_readable_on_background_and_surface() -> None:
+    """WCAG 1.4.3: normal metin >= 4.5:1. Soluk metin dahil; çerçeve rengi metin değil."""
+    from openhood.cli.themes import PALETTES
+
+    text_roles = (
+        "primary",
+        "foreground",
+        "muted",
+        "success",
+        "warning",
+        "error",
+        "harness",
+        "agent",
+    )
+    failures = [
+        f"{palette.name}.{role} {getattr(palette, role)} / {ground} {ratio:.2f}"
+        for palette in PALETTES.values()
+        for role in text_roles
+        for ground in (palette.background, palette.surface)
+        if (ratio := _contrast(getattr(palette, role), ground)) < 4.5
+    ]
+    assert not failures, failures
