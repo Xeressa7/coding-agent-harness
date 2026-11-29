@@ -656,7 +656,7 @@ async def test_model_window_filters_as_you_type_and_then_asks_the_effort(tmp_pat
         await pilot.pause()
         assert not isinstance(app.screen, PickerScreen)
         assert app.session.label == "sol · effort: high · chatgpt"
-        assert "sol · effort: high" in str(app.query_one("#topbar", Static).render())
+        assert "sol · effort: high" in str(app.query_one("#infobar", Static).render())
 
 
 async def test_escape_closes_the_window_without_changing_anything(tmp_path: Path) -> None:
@@ -798,7 +798,7 @@ async def test_blank_enter_answers_the_ask_user_question_with_no_answer(tmp_path
 
 
 @pytest.mark.skipif(find_bash() is None, reason="bash yok")
-async def test_topbar_follows_the_folder_bash_moved_into(tmp_path: Path) -> None:
+async def test_infobar_follows_the_folder_bash_moved_into(tmp_path: Path) -> None:
     """Üst bar komutların başladığı klasörü gösterir: `cd alt` sonrası yol .../alt olur."""
 
     def cd(call_id: str, where: str) -> AssistantMessage:
@@ -820,16 +820,16 @@ async def test_topbar_follows_the_folder_bash_moved_into(tmp_path: Path) -> None
     app = make_app(model, tmp_path, "bash")
     app.session.permissions.grant("bash")
     async with app.run_test(size=(140, 40)) as pilot:
-        topbar = app.query_one("#topbar", Static)
-        assert str(topbar.render()).rstrip().endswith(tmp_path.name)
+        infobar = app.query_one("#infobar", Static)
+        assert str(infobar.render()).rstrip().endswith(tmp_path.name)
         await app.submit("alt klasöre geç")
         await app.wait_turn()
         await pilot.pause()
-        assert str(topbar.render()).rstrip().endswith("alt")
+        assert str(infobar.render()).rstrip().endswith("alt")
         await app.submit("geri dön")
         await app.wait_turn()
         await pilot.pause()
-        assert str(topbar.render()).rstrip().endswith(tmp_path.name)
+        assert str(infobar.render()).rstrip().endswith(tmp_path.name)
 
 
 async def test_thinking_view_open_and_hidden_apply_to_past_thoughts(tmp_path: Path) -> None:
@@ -1105,3 +1105,43 @@ async def test_slash_skill_shows_the_command_and_sends_the_skill_to_the_agent(
         assert "Önce tara." in user.text and user.text.endswith("Kullanıcının isteği: core katmanı")
         cards = [(c.role, c.source) for c in app.query(ChatMessage)]
         assert cards == [("Sen", "/uml core katmanı"), ("Ajan", "tamam")]
+
+
+async def test_flow_pairs_never_glue_label_and_value(tmp_path: Path) -> None:
+    app = make_app(ScriptedLLM([]), tmp_path)
+    app.session.panel = "akis"
+    async with app.run_test(size=(120, 36)) as pilot:
+        await pilot.pause()
+        items = [("Durum", "Tamamlandı"), ("Openhood müdahalesi", "1"), ("Önbellekten girdi", "—")]
+        lines = app.pairs_text(items).plain.splitlines()
+        assert lines[0].startswith("Durum ") and lines[0].endswith("Tamamlandı")
+        for line in lines:
+            assert "müdahalesi1" not in line and "girdi—" not in line
+
+
+async def test_window_title_names_the_project_and_marks_a_running_turn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = make_app(ScriptedLLM([]), tmp_path)
+    written: list[str] = []
+    monkeypatch.setattr(HarnessApp, "is_headless", property(lambda self: False))
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        driver = app._driver  # pyright: ignore[reportPrivateUsage]
+        assert driver is not None
+        monkeypatch.setattr(driver, "write", written.append)
+        app.push_window_title()
+        app.busy = True
+        app.busy = False
+        app.pop_window_title()
+        monkeypatch.setenv("OPENHOOD_NO_TITLE", "1")
+        app.push_window_title()
+    name = tmp_path.name
+    written = [w for w in written if w.startswith(("\x1b]2;", "\x1b[22;", "\x1b[23;"))]
+    assert written == [
+        "\x1b[22;0t",
+        f"\x1b]2;Openhood · {name}\x07",
+        f"\x1b]2;● Openhood · {name}\x07",
+        f"\x1b]2;Openhood · {name}\x07",
+        "\x1b[23;0t",
+    ]

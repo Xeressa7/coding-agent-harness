@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 import time
 from collections.abc import Callable
 from contextlib import aclosing, suppress
@@ -50,7 +51,7 @@ from openhood.cli.inspector import (
     write_report,
 )
 from openhood.cli.render import PermissionChoice, live_outcome, plan_lines
-from openhood.cli.summary import WorkSummary, elapsed, fit_path
+from openhood.cli.summary import WorkSummary, elapsed
 from openhood.cli.themes import available, textual_theme
 from openhood.core.agent import Agent
 from openhood.core.config import OPENHOOD_HOME
@@ -233,7 +234,8 @@ class ChatMessage(Vertical):
         self._stream: MarkdownStream | None = None
 
     def compose(self) -> ComposeResult:
-        yield Static(Text(self.role), classes="message-role")
+        if self.role:  # boş rol: aynı turda ajanın devam cevabı, başlık tekrarlanmaz
+            yield Static(Text(self.role), classes="message-role")
         yield self.markdown
 
     async def append_delta(self, text: str) -> None:
@@ -537,9 +539,11 @@ class HarnessApp(App[None]):
         self.session = session
         self.initial_task = initial_task
         self.initial_reply = initial_reply
-        self.busy = False
+        self._busy = False
         self.failed = False
         self.report: Path | None = None
+        self._title_pushed = False
+        self._replied_this_turn = False
         self._turn: Worker[None] | None = None
         self._reply: ChatMessage | None = None
         self._thought: ThoughtBlock | None = None
@@ -557,6 +561,45 @@ class HarnessApp(App[None]):
         for palette in available().values():
             self.register_theme(textual_theme(palette))
         self.theme = f"harness-{session.theme}"
+
+    @property
+    def busy(self) -> bool:
+        return self._busy
+
+    @busy.setter
+    def busy(self, value: bool) -> None:
+        self._busy = value
+        self.update_window_title()
+
+    # ---- terminal pencere başlığı: "Openhood · proje", çalışırken başında ●. OSC 2 ile yazılır;
+    # açılışta eski başlık terminalin yığınına itilir (XTWINOPS 22), çıkışta geri alınır (23).
+    # Desteklemeyen terminal dizileri yok sayar. OPENHOOD_NO_TITLE tanımlıysa hiç dokunulmaz.
+
+    def _write_terminal(self, sequence: str) -> None:
+        if os.environ.get("OPENHOOD_NO_TITLE") or self.is_headless:
+            return
+        driver = getattr(self, "_driver", None)
+        if driver is not None:
+            driver.write(sequence)
+
+    def window_title(self) -> str:
+        mark = "● " if self._busy else ""
+        return f"{mark}Openhood · {self.session.root.name}"
+
+    def update_window_title(self) -> None:
+        if not self._title_pushed:
+            return
+        self._write_terminal(f"\x1b]2;{self.window_title()}\x07")
+
+    def push_window_title(self) -> None:
+        self._write_terminal("\x1b[22;0t")
+        self._title_pushed = True
+        self.update_window_title()
+
+    def pop_window_title(self) -> None:
+        if self._title_pushed:
+            self._write_terminal("\x1b[23;0t")
+            self._title_pushed = False
 
     # Model, ajan ve kayıt /komutlarla değişebilir; her seferinde oturumdan okunur.
     @property
@@ -583,15 +626,20 @@ class HarnessApp(App[None]):
         cwd = getattr(bash, "cwd", ".")
         return self.session.root if cwd in ("", ".") else self.session.root / cwd
 
-    def topbar_text(self) -> Text:
-        """Tek satır: model solda, komutların çalıştığı yol sağda; sığmazsa yol baştan kısalır."""
-        root = str(self.workdir)
-        home = str(Path.home())
-        if root == home or root.startswith(home + "/"):
-            root = "~" + root[len(home) :]
-        head = f" OPENHOOD  ·  {self.model_label}"
-        room = max(self.size.width - len(head) - 6, 12)
-        return Text(f"{head}  ·  {fit_path(root, room)}", no_wrap=True, overflow="ellipsis")
+    def infobar_text(self) -> Text:
+        """Alt bilgi satırı: model ve sağlayıcı, sonda komutların çalıştığı klasör.
+
+        Klasör proje adıyla başlar (tam yol `/status`'ta); bash `cd` ettiyse alt yol eklenir.
+        """
+        folder = self.session.root.name
+        work = self.workdir
+        if work != self.session.root:
+            folder = f"{folder}/{work.relative_to(self.session.root).as_posix()}"
+        text = Text(no_wrap=True, overflow="ellipsis")
+        text.append(" open", style="dim")
+        text.append("hood", style="bold")
+        text.append(f"  ·  {self.model_label}  ·  {folder}")
+        return text
 
     def keys_hint(self) -> str:
         """Alt satırdaki kısayol listesi; keybindings.json'daki değişiklikleri yansıtır."""
@@ -602,10 +650,8 @@ class HarnessApp(App[None]):
             return "+".join(names.get(part, part.capitalize()) for part in chosen.split("+"))
 
         return (
-            " Enter gönder · Ctrl+J satır · "
-            f"{key('stop', 'escape')}/{key('interrupt', 'ctrl+c')} durdur · "
-            f"{key('panel', 'ctrl+b')} panel · {key('theme', 'ctrl+t')} tema · "
-            f"{key('quit', 'ctrl+q')} çık"
+            f"{key('stop', 'escape')} durdur · {key('panel', 'ctrl+b')} panel · "
+            f"{key('theme', 'ctrl+t')} tema · {key('quit', 'ctrl+q')} çık "
         )
 
     def apply_display(self) -> None:
@@ -618,8 +664,8 @@ class HarnessApp(App[None]):
             self.set_class(self.session.panel == mode, f"panel-{mode}")
         for mode in THINKING_MODES:
             self.set_class(self.session.thinking == mode, f"thinking-{mode}")
-        title = {"ozet": "ÖZET", "akis": "AKIŞ"}.get(self.session.panel, "")
-        self.query_one("#flow-title", Static).update(title)
+        title = {"ozet": "Özet", "akis": "Akış"}.get(self.session.panel, "")
+        self.query_one("#flow-pane").border_title = title
         collapsed = self.session.thinking == "katli"
         for thought in self.query(ThoughtBlock):
             thought.collapsed = collapsed
@@ -629,27 +675,25 @@ class HarnessApp(App[None]):
         width = max(self.query_one("#flow-pane").size.width - 3, 16)
         self.query_one("#summary", Static).update(self.summary.render(width))
 
+    def welcome_text(self) -> str:
+        """Açılış: yazı logosu, ne olduğu, proje ve model; altında ilk adımlar."""
+        return (
+            "[$text-muted]open[/][b $primary]hood[/]\n"
+            "[$text-muted]kaputu açık kodlama ajanı[/]\n\n"
+            f"{self.session.root.name}  ·  {self.session.model}\n\n"
+            "[$text-muted]Mesajını aşağıya yaz; yanıtlar burada, işin durumu sağda akar.\n"
+            "[b]/[/] komutlar  ·  [b]/model[/] model  ·  [b]/sessions[/] geçmiş  ·  "
+            "[b]/help[/] yardım[/]"
+        )
+
     def compose(self) -> ComposeResult:
-        yield Static(self.topbar_text(), id="topbar")
         with Horizontal(id="body"):
-            with Vertical(id="chat-pane"):
-                with Horizontal(id="chat-heading"):
-                    yield Static("SOHBET", id="chat-title")
-                    yield Button("↓ En alta", id="latest", variant="default", compact=True)
-                with VerticalScroll(id="conversation", can_focus=True):
-                    yield Static(
-                        Text(
-                            "Birlikte ne yapalım?\n\n"
-                            "Mesajını aşağıya yaz. Yanıtlar burada akar; "
-                            "işlem durumu sağda kalır.\n"
-                            "Yukarı kaydırdığında okuduğun yer korunur.\n"
-                            "/ yazıp Enter: komut listesi · /sessions: geçmiş oturumlar · "
-                            "/model: model seç"
-                        ),
-                        id="welcome",
-                    )
+            with (
+                Vertical(id="chat-pane"),
+                VerticalScroll(id="conversation", can_focus=True),
+            ):
+                yield Static(self.welcome_text(), id="welcome")
             with Vertical(id="flow-pane"):
-                yield Static("ÖZET", id="flow-title")
                 with VerticalScroll(id="flow", can_focus=True):
                     yield Static(Text("Hazır.\nHenüz görev yok."), id="flow-empty")
                 with VerticalScroll(id="summary-scroll", can_focus=True):
@@ -658,24 +702,34 @@ class HarnessApp(App[None]):
             yield Static(id="attachments")
             yield ComposeInput(
                 id="message-input",
-                placeholder="Mesajını yaz…  (Ctrl+J ya da \\ + Enter: yeni satır)",
+                placeholder="Mesajını yaz…   Enter gönder · Ctrl+J yeni satır",
                 soft_wrap=True,
                 show_line_numbers=False,
                 highlight_cursor_line=False,
             )
             with Horizontal(id="actions"):
-                yield Static("Hazır · Enter gönder", id="status")
+                yield Static("Hazır", id="status")
+                # Yalnız sohbet yukarı kaydırılmışken görünür (`show_latest`); yer kaplamaz.
+                yield Button("↓ En alta", id="latest", compact=True)
                 yield Button("Rapor", id="inspect", disabled=True, compact=True)
                 yield Button("Durdur", id="stop", disabled=True, compact=True)
                 yield Button("Gönder", id="send", variant="primary", compact=True)
-        yield Static(self.keys_hint(), id="keys")
+        with Horizontal(id="footer"):
+            yield Static(self.infobar_text(), id="infobar")
+            yield Static(self.keys_hint(), id="keys")
 
     async def on_mount(self) -> None:
+        self.query_one("#chat-pane").border_title = "Sohbet"
+        self.push_window_title()
         self.set_interval(1.0, self.tick)
         if self._keymap:
             self.set_keymap(self._keymap)
         self.apply_display()
-        self.query_one("#conversation", VerticalScroll).anchor()
+        conversation = self.query_one("#conversation", VerticalScroll)
+        conversation.anchor()
+        self.query_one("#latest", Button).display = False
+        self.watch(conversation, "scroll_y", self.show_latest, init=False)
+        self.watch(conversation, "max_scroll_y", self.show_latest, init=False)
         self.query_one("#flow", VerticalScroll).anchor()
         self.query_one(ComposeInput).focus()
         if self.initial_reply is not None:  # harness -c / -r: önceki oturum ya da seçim listesi
@@ -697,7 +751,7 @@ class HarnessApp(App[None]):
         self.set_class(event.size.height < 25, "compact")
         # Dar terminalde panel sohbeti ezer: görünüm ayarı korunur, panel yalnız gizlenir.
         self.set_class(event.size.width < NARROW_WIDTH, "narrow")
-        self.query_one("#topbar", Static).update(self.topbar_text())
+        self.refresh_infobar()
         self.call_after_refresh(self.refresh_summary)
 
     def set_status(self, text: str) -> None:
@@ -707,6 +761,49 @@ class HarnessApp(App[None]):
         entry = Static(Text(text), classes="flow-entry")
         await self.query_one("#flow", VerticalScroll).mount(entry)
         return entry
+
+    def show_latest(self, _: float = 0) -> None:
+        """ "En alta" düğmesi yalnız okuyucu sohbetin sonunda değilken görünür."""
+        chat = self.query_one("#conversation", VerticalScroll)
+        self.query_one("#latest", Button).display = chat.scroll_y < chat.max_scroll_y - 1
+
+    def refresh_infobar(self) -> None:
+        self.query_one("#infobar", Static).update(self.infobar_text())
+        self.fit_footer()
+
+    def fit_footer(self) -> None:
+        """Kısayollar yalnız bilgi satırıyla birlikte sığıyorsa görünür; öncelik model/klasör."""
+        room = self.size.width - len(self.infobar_text().plain) - 2
+        self.query_one("#keys", Static).display = room >= len(self.keys_hint())
+
+    def new_reply(self) -> ChatMessage:
+        """Turun ilk cevabı "Ajan" başlığıyla; araçlardan sonra gelen devamı başlıksız."""
+        message = ChatMessage("" if self._replied_this_turn else "Ajan")
+        if self._replied_this_turn:
+            message.add_class("continued")
+        self._replied_this_turn = True
+        return message
+
+    def pairs_text(self, items: list[tuple[str, str]]) -> Text:
+        """Etiket: değer listesi panel genişliğine göre: sığarsa yan yana hizalı, sığmazsa
+        etiket bir satırda, değer altında girintili. Etiketler soluk."""
+        # çerçeve (2) + iç boşluk (2) + kaydırma çubuğu (1)
+        width = max(self.query_one("#flow-pane").size.width - 5, 16)
+        fitting = [len(label) for label, value in items if len(label) + 2 + len(value) <= width]
+        column = max(fitting, default=0) + 2
+        text = Text()
+        for label, value in items:
+            if len(label) + 2 <= column and column + len(value) <= width:
+                text.append(f"{label:<{column}}", style="dim")
+                text.append(f"{value}\n")
+            elif len(label) + 1 + len(value) <= width:
+                text.append(f"{label} ", style="dim")
+                text.append(f"{value}\n")
+            else:
+                text.append(f"{label}\n", style="dim")
+                text.append(f"  {value}\n")
+        text.rstrip()
+        return text
 
     async def add_tool_line(self, text: str) -> Static:
         """Sohbette tek satırlık araç izi (akış paneli görünmüyorken ne olduğunu söyler)."""
@@ -911,7 +1008,7 @@ class HarnessApp(App[None]):
                 await self.push_screen(InfoScreen(reply.title or "Openhood", reply.text))
             else:
                 self.notify(note_text(reply.text), title="Openhood", timeout=8, markup=False)
-        self.query_one("#topbar", Static).update(self.topbar_text())
+        self.refresh_infobar()
         self.set_status("Görev sürüyor…" if self.busy else "Hazır · Enter gönder")
 
     @on(ComposeInput.AttachmentsChanged)
@@ -994,6 +1091,7 @@ class HarnessApp(App[None]):
                     self.refresh_summary()
                     match event:
                         case TaskStarted():
+                            self._replied_this_turn = False
                             await self.add_flow(f"TUR {self._turn_number}")
                         case ModelStarted(step=step):
                             self._reply = None
@@ -1002,7 +1100,7 @@ class HarnessApp(App[None]):
                             self._model_entry = await self.add_flow(f"● Model · adım {step}")
                         case ModelTextDelta(text=text):
                             if self._reply is None:
-                                self._reply = ChatMessage("Ajan")
+                                self._reply = self.new_reply()
                                 await self.query_one("#conversation", VerticalScroll).mount(
                                     self._reply
                                 )
@@ -1028,7 +1126,7 @@ class HarnessApp(App[None]):
                                 self._thought.finish()
                             self._thought = None
                             if self._reply is None and text:
-                                self._reply = ChatMessage("Ajan")
+                                self._reply = self.new_reply()
                                 await self.query_one("#conversation", VerticalScroll).mount(
                                     self._reply
                                 )
@@ -1082,7 +1180,7 @@ class HarnessApp(App[None]):
                             line.set_class(result.is_error, "tool-error")
                             if call.name == "bash":
                                 # Kalıcı `cd` komutun bittiği klasörü değiştirir; üst barı tazele.
-                                self.query_one("#topbar", Static).update(self.topbar_text())
+                                self.refresh_infobar()
                             if call.name == "update_plan" and not result.is_error:
                                 await self.add_flow("PLAN\n" + "\n".join(plan_lines(details)))
                         case CodeBlocksSaved():
@@ -1093,12 +1191,13 @@ class HarnessApp(App[None]):
                             finished = True
                             if reason in {"cancelled", "error"}:
                                 self.failed = True
-                            await self.add_flow(
-                                "\n".join(
-                                    f"{label}: {value}"
-                                    for label, value in summary_items(events_seen)
-                                )
+                            entry = Static(
+                                self.pairs_text(
+                                    [(str(k), str(v)) for k, v in summary_items(events_seen)]
+                                ),
+                                classes="flow-entry",
                             )
+                            await self.query_one("#flow", VerticalScroll).mount(entry)
                             self.set_status(
                                 {
                                     "done": "Tamamlandı · Enter ile yeni mesaj",
@@ -1242,6 +1341,9 @@ class HarnessApp(App[None]):
                 self.set_status("Durduruldu · /new ya da /resume ile devam et")
                 self.query_one("#send", Button).disabled = True
                 self.query_one("#stop", Button).disabled = True
+
+    def on_unmount(self) -> None:
+        self.pop_window_title()
 
     async def action_quit(self) -> None:
         await self.action_stop()

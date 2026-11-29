@@ -160,7 +160,7 @@ class WorkSummary:
                 text.append(f"… +{len(ordered) - MAX_FILES} dosya\n", style="dim")
             present = set("".join(self.files.values()))
             legend = [f"{m} {w}" for m, w in LEGEND.items() if m in present]
-            text.append(" · ".join(legend) + "\n", style="dim")
+            text.append("harf: " + " · ".join(legend) + "\n", style="dim")
         text.append("\nOTURUM\n", style="bold")
         rows: list[tuple[str, Any]] = [
             ("model", self.model_calls),

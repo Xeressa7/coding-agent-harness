@@ -3,35 +3,30 @@ Screen {
     color: $foreground;
     layout: vertical;
 }
-#topbar {
-    height: 1;
-    text-wrap: nowrap;
-    text-overflow: ellipsis;
-    padding-top: 0;
-    color: $text-muted;
-    background: $surface;
-}
-#body { height: 1fr; min-height: 3; }
-#chat-pane { width: 4fr; min-width: 20; height: 1fr; }
-#flow-pane {
-    width: 1fr;
-    min-width: 18;
+/* Bölmeler: ince yuvarlak çerçeve, başlık çerçevenin üstünde ("╭─ Sohbet ─"). Ayrım zemin
+   rengiyle değil çerçeveyle yapılır; bütün bölmeler aynı zeminde. */
+#body { height: 1fr; min-height: 3; padding: 0 0; }
+#chat-pane, #flow-pane {
     height: 1fr;
-    border-left: solid $border;
-    background: $surface;
+    border: round $border;
+    border-title-color: $primary;
+    border-title-style: bold;
+    border-title-align: left;
+    background: $background;
 }
-#chat-heading { height: 1; padding: 0 1; margin-top: 1; }
-#chat-title { width: 1fr; height: 1; content-align: left middle; color: $primary; text-style: bold; }
-#latest { min-width: 12; height: 1; margin: 0; background: $background; border: none; }
-#flow-title { height: 1; padding: 0 1; margin-top: 1; color: $primary; text-style: bold; }
+#chat-pane { width: 4fr; min-width: 20; }
+#flow-pane { width: 1fr; min-width: 18; }
+
 #conversation, #flow, #summary-scroll {
     height: 1fr;
     overflow-x: hidden;
     overflow-y: scroll;
     scrollbar-gutter: stable;
     scrollbar-size: 1 1;
-    scrollbar-background: $surface;
-    scrollbar-color: $primary-muted;
+    scrollbar-background: $background;
+    scrollbar-background-hover: $background;
+    scrollbar-background-active: $background;
+    scrollbar-color: $border;
     scrollbar-color-hover: $primary;
     scrollbar-color-active: $primary;
 }
@@ -50,8 +45,9 @@ Screen {
 .narrow .tool-line { display: block; }
 /* Düşünce görünümü (/thinking): gizliyken hiç çizilmez; kayıtta durur. */
 .thinking-gizli .thought { display: none; }
-#welcome { height: auto; padding: 1; color: $text-muted; }
+#welcome { height: 1fr; width: 1fr; padding: 1 2; content-align: center middle; text-align: center; }
 .message { height: auto; margin: 0 0 1 0; padding: 0 1; }
+.message.continued { margin-top: 1; }
 .user-message { background: $surface; border-left: solid $primary; }
 .command-message { border-left: solid $text-muted; }
 .command-message .message-role { color: $text-muted; }
@@ -66,26 +62,41 @@ Screen {
 .message MarkdownFence { margin: 1 0; padding: 0 1; }
 .flow-entry { height: auto; margin-bottom: 1; }
 #flow-empty { height: auto; color: $text-muted; }
-#composer { height: auto; max-height: 8; padding: 0 1; background: $surface; }
+#composer { height: auto; max-height: 8; padding: 0 0; background: $background; }
 #attachments { height: 1; color: $primary; display: none; }
 #message-input {
     height: 5;
     min-height: 3;
-    border: round $primary-muted;
+    border: round $border;
     background: $background;
     padding: 0 1;
 }
 #message-input:focus { border: round $primary; }
-#actions { height: 1; }
+/* Durum satırı: solda durum, sağda sade metin düğmeler; altında bilgi satırı (model, klasör)
+   ve kısayollar. */
+#actions { height: 1; padding: 0 1; }
 #status { width: 1fr; height: 1; content-align: left middle; overflow: hidden hidden; }
-#actions Button { min-width: 10; width: 10; height: 1; margin-left: 1; }
-#keys { height: 1; color: $text-muted; background: $surface; }
-.compact #topbar { height: 1; }
+#actions Button {
+    min-width: 8;
+    width: auto;
+    height: 1;
+    margin-left: 2;
+    padding: 0;
+    border: none;
+    background: $background;
+    color: $text-muted;
+    text-style: none;
+}
+#actions Button:hover { color: $primary; text-style: underline; }
+#actions #send { color: $primary; text-style: bold; }
+#actions Button:disabled { color: $text-disabled; text-style: none; }
+#footer { height: 1; background: $surface; }
+#infobar { width: 1fr; height: 1; color: $text-muted; text-wrap: nowrap; text-overflow: ellipsis; }
+#keys { width: auto; height: 1; color: $text-muted; }
+.narrow #keys { display: none; }
 .compact #composer { max-height: 5; }
 .compact #message-input { height: 3; }
 .compact #keys { display: none; }
-.compact #chat-heading, .compact #flow-title { height: 1; padding: 0 1; margin-top: 0; }
-.compact #chat-title { height: 1; }
 PermissionDialog { align: center middle; }
 #permission-dialog {
     width: 96;
@@ -103,7 +114,6 @@ PermissionDialog { align: center middle; }
 #permission-actions { height: 3; align: right middle; }
 #permission-actions Button { min-width: 12; margin-left: 1; }
 #permission-actions #always { min-width: 22; }
-.compact #latest { height: 1; min-height: 1; border: none; }
 PickerScreen, KeyScreen, InfoScreen { align: center middle; }
 .dialog {
     width: 96;
