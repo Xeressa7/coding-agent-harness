@@ -85,8 +85,8 @@ class Dependency:
     declared: str = ""  # dosyada yazan aralık: "^1.2", ">=0.28", "" (sürümsüz)
     installed: str | None = None  # kilit dosyasından ya da kesin sabitlemeden
     manifest: str = ""  # proje köküne göre yol
-    group: str = "çalışma"  # çalışma | geliştirme | araç (CI, imaj)
-    installed_from: str = ""  # kurulu sürümün kaynağı: kilit dosyası adı ya da "sabit"
+    group: str = "runtime"  # runtime | dev | indirect | tooling (CI, imaj)
+    installed_from: str = ""  # kurulu sürümün kaynağı: kilit dosyası adı ya da "pinned"
 
     @property
     def purl(self) -> str:
@@ -167,11 +167,11 @@ def gap(installed: str, latest: str) -> str:
     """Kurulu sürüm son sürümün ne kadar gerisinde: güncel, yama, küçük, büyük (ya da ileride)."""
     order = compare(installed, latest)
     if order >= 0:
-        return "güncel" if order == 0 else "ileride"
+        return "current" if order == 0 else "ahead"
     a, b = numbers(installed) + [0, 0, 0], numbers(latest) + [0, 0, 0]
     if a[0] != b[0]:
-        return "büyük"
-    return "küçük" if a[1] != b[1] else "yama"
+        return "major"
+    return "minor" if a[1] != b[1] else "patch"
 
 
 def in_range(version: str, spec: str) -> bool:
@@ -249,11 +249,11 @@ def _pep508(line: str) -> tuple[str, str] | None:
 
 def _with_pin(dep: Dependency) -> Dependency:
     pinned = _exact(dep.declared, dep.ecosystem)
-    return replace(dep, installed=pinned, installed_from="sabit") if pinned else dep
+    return replace(dep, installed=pinned, installed_from="pinned") if pinned else dep
 
 
 def parse_requirements(path: Path, rel: str) -> Iterator[Dependency]:
-    group = "geliştirme" if re.search(r"dev|test|lint|doc", path.name) else "çalışma"
+    group = "dev" if re.search(r"dev|test|lint|doc", path.name) else "runtime"
     for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
         if parsed := _pep508(line):
             yield _with_pin(Dependency(parsed[0], "pypi", parsed[1], manifest=rel, group=group))
@@ -262,12 +262,12 @@ def parse_requirements(path: Path, rel: str) -> Iterator[Dependency]:
 def parse_pyproject(path: Path, rel: str) -> Iterator[Dependency]:
     data: Any = _toml(path)
     project = data.get("project", {})
-    groups: list[tuple[str, list[Any]]] = [("çalışma", project.get("dependencies", []))]
+    groups: list[tuple[str, list[Any]]] = [("runtime", project.get("dependencies", []))]
     for extra in project.get("optional-dependencies", {}).values():
-        groups.append(("çalışma", extra))
+        groups.append(("runtime", extra))
     for items in data.get("dependency-groups", {}).values():
-        groups.append(("geliştirme", items))
-    groups.append(("geliştirme", data.get("tool", {}).get("uv", {}).get("dev-dependencies", [])))
+        groups.append(("dev", items))
+    groups.append(("dev", data.get("tool", {}).get("uv", {}).get("dev-dependencies", [])))
     seen: set[str] = set()
     for group, items in groups:
         for item in items:
@@ -276,10 +276,10 @@ def parse_pyproject(path: Path, rel: str) -> Iterator[Dependency]:
                 seen.add(parsed[0].lower())
                 yield _with_pin(Dependency(parsed[0], "pypi", parsed[1], manifest=rel, group=group))
     poetry = data.get("tool", {}).get("poetry", {})
-    tables = [("çalışma", poetry.get("dependencies", {}))]
-    tables.append(("geliştirme", poetry.get("dev-dependencies", {})))
+    tables = [("runtime", poetry.get("dependencies", {}))]
+    tables.append(("dev", poetry.get("dev-dependencies", {})))
     for spec in poetry.get("group", {}).values():
-        tables.append(("geliştirme", spec.get("dependencies", {})))
+        tables.append(("dev", spec.get("dependencies", {})))
     for group, table in tables:
         for name, value in table.items():
             if name.lower() == "python" or name.lower() in seen:
@@ -296,7 +296,7 @@ def parse_pyproject(path: Path, rel: str) -> Iterator[Dependency]:
 
 def parse_pipfile(path: Path, rel: str) -> Iterator[Dependency]:
     data: Any = _toml(path)
-    for key, group in (("packages", "çalışma"), ("dev-packages", "geliştirme")):
+    for key, group in (("packages", "runtime"), ("dev-packages", "dev")):
         for name, value in data.get(key, {}).items():
             spec = value if isinstance(value, str) else value.get("version", "")
             yield _with_pin(
@@ -307,10 +307,10 @@ def parse_pipfile(path: Path, rel: str) -> Iterator[Dependency]:
 def parse_package_json(path: Path, rel: str) -> Iterator[Dependency]:
     data: Any = _json(path)
     for key, group in (
-        ("dependencies", "çalışma"),
-        ("devDependencies", "geliştirme"),
-        ("peerDependencies", "çalışma"),
-        ("optionalDependencies", "çalışma"),
+        ("dependencies", "runtime"),
+        ("devDependencies", "dev"),
+        ("peerDependencies", "runtime"),
+        ("optionalDependencies", "runtime"),
     ):
         for name, spec in (data.get(key) or {}).items():
             if isinstance(spec, str) and not spec.startswith(
@@ -322,10 +322,10 @@ def parse_package_json(path: Path, rel: str) -> Iterator[Dependency]:
 def parse_cargo(path: Path, rel: str) -> Iterator[Dependency]:
     data: Any = _toml(path)
     tables = [
-        ("çalışma", data.get("dependencies", {})),
-        ("geliştirme", data.get("dev-dependencies", {})),
-        ("geliştirme", data.get("build-dependencies", {})),
-        ("çalışma", data.get("workspace", {}).get("dependencies", {})),
+        ("runtime", data.get("dependencies", {})),
+        ("dev", data.get("dev-dependencies", {})),
+        ("dev", data.get("build-dependencies", {})),
+        ("runtime", data.get("workspace", {}).get("dependencies", {})),
     ]
     for group, table in tables:
         for name, value in table.items():
@@ -344,8 +344,8 @@ def parse_go_mod(path: Path, rel: str) -> Iterator[Dependency]:
     for block in re.findall(r"require\s*\((.*?)\)", text, re.DOTALL):
         lines += re.findall(r"^\s*(\S+)\s+(v\S+)(.*)$", block, re.MULTILINE)
     for module, version, rest in lines:
-        group = "dolaylı" if "indirect" in rest else "çalışma"
-        yield Dependency(module, "golang", version, version, rel, group, "sabit")
+        group = "indirect" if "indirect" in rest else "runtime"
+        yield Dependency(module, "golang", version, version, rel, group, "pinned")
 
 
 def parse_gemfile(path: Path, rel: str) -> Iterator[Dependency]:
@@ -356,7 +356,7 @@ def parse_gemfile(path: Path, rel: str) -> Iterator[Dependency]:
 
 def parse_composer(path: Path, rel: str) -> Iterator[Dependency]:
     data: Any = _json(path)
-    for key, group in (("require", "çalışma"), ("require-dev", "geliştirme")):
+    for key, group in (("require", "runtime"), ("require-dev", "dev")):
         for name, spec in (data.get(key) or {}).items():
             if "/" in name:  # php, ext-* platform gereksinimidir
                 yield _with_pin(Dependency(name, "composer", str(spec), manifest=rel, group=group))
@@ -376,7 +376,7 @@ def parse_pom(path: Path, rel: str) -> Iterator[Dependency]:
         version = re.sub(r"\$\{([^}]+)\}", lambda m: props.get(m.group(1), m.group(0)), version)
         scope = dep.findtext(f"{p}scope", "", ns).strip()
         if group and artifact and "${" not in group:
-            kind = "geliştirme" if scope == "test" else "çalışma"
+            kind = "dev" if scope == "test" else "runtime"
             yield _with_pin(
                 Dependency(f"{group}:{artifact}", "maven", version, manifest=rel, group=kind)
             )
@@ -387,7 +387,7 @@ def parse_gradle(path: Path, rel: str) -> Iterator[Dependency]:
     text = path.read_text(encoding="utf-8", errors="replace")
     pattern = r"""(\w+)\s*\(?\s*['"]([\w.\-]+):([\w.\-]+):([\w.\-+]+)['"]"""
     for config, group, artifact, version in re.findall(pattern, text):
-        kind = "geliştirme" if "test" in config.lower() else "çalışma"
+        kind = "dev" if "test" in config.lower() else "runtime"
         yield _with_pin(
             Dependency(f"{group}:{artifact}", "maven", version, manifest=rel, group=kind)
         )
@@ -419,7 +419,7 @@ def parse_csproj(path: Path, rel: str) -> Iterator[Dependency]:
 
 def parse_pubspec(path: Path, rel: str) -> Iterator[Dependency]:
     data: Any = _yaml(path)
-    for key, group in (("dependencies", "çalışma"), ("dev_dependencies", "geliştirme")):
+    for key, group in (("dependencies", "runtime"), ("dev_dependencies", "dev")):
         for name, spec in (data.get(key) or {}).items():
             if isinstance(spec, dict):
                 continue  # sdk: flutter, path:, git:
@@ -452,7 +452,7 @@ def parse_dockerfile(path: Path, rel: str) -> Iterator[Dependency]:
         name, _, tag = image.split("@")[0].partition(":")
         if "." in name.split("/")[0]:  # ghcr.io/..., kayıt adresi: Docker Hub dışı
             continue
-        yield _with_pin(Dependency(name, "docker", tag, manifest=rel, group="araç"))
+        yield _with_pin(Dependency(name, "docker", tag, manifest=rel, group="tooling"))
 
 
 def parse_workflow(path: Path, rel: str) -> Iterator[Dependency]:
@@ -460,7 +460,7 @@ def parse_workflow(path: Path, rel: str) -> Iterator[Dependency]:
     for action, ref in re.findall(
         r"uses:\s*['\"]?([\w.\-]+/[\w.\-]+)(?:/[^@\s]*)?@([\w.\-]+)", text
     ):
-        yield Dependency(action, "githubactions", ref, ref, rel, "araç", "sabit")
+        yield Dependency(action, "githubactions", ref, ref, rel, "tooling", "pinned")
 
 
 # Kilit dosyaları: ad → (ekosistem, {paket adı: kurulu sürüm})

@@ -1,15 +1,15 @@
 ---
-name: proje-dokumani
+name: architecture-docs
 description: Projenin mimari dokümanını (arc42 + C4/UML diyagramları) koddan çıkarır ya da günceller; bilineni yerleştirir, bilinmeyeni kullanıcıya sorar. "UML/mimari diyagram çıkar", "proje dokümanı yaz", "yeni gelen projeyi anlasın" isteklerinde kullan.
 ---
 
 # Proje dokümanı (arc42 + C4)
 
 Amaç: projeye yeni gelen birinin okuyup projeyi anlayacağı, **kodla güncel** bir mimari doküman.
-Doküman varsayılan olarak `docs/mimari/README.md`'dir (kullanıcı başka yer söylerse orası).
+Doküman varsayılan olarak `docs/architecture/README.md`'dir (kullanıcı başka yer söylerse orası).
 
 Üç tür bilgi vardır; her cümlenin sonunda kaynağı yazılır:
-- **(kod)** — betiğin koddan çıkardığı. `<!-- uret:… -->` blokları içindedir; ona elle dokunma.
+- **(kod)** — betiğin koddan çıkardığı. `<!-- gen:… -->` blokları içindedir; ona elle dokunma.
 - **(çıkarım)** — sen kodu okuyarak yazdın; doğrulanmadı.
 - **(kullanıcı, YYYY-AA-GG)** — bu oturumda kullanıcı söyledi. Sonraki güncellemelerde **asla
   silme ya da değiştirme**; çelişki görürsen kullanıcıya sor.
@@ -18,23 +18,23 @@ Doküman varsayılan olarak `docs/mimari/README.md`'dir (kullanıcı başka yer 
 
 Bilmediğin şeyi uydurma: `Açık soru: …` satırı yaz.
 
-Betik: bu skill'in klasöründe `scripts/mimari.py` (yalnız standart kütüphane). Aşağıda `M`
+Betik: bu skill'in klasöründe `scripts/archdoc.py` (yalnız standart kütüphane). Aşağıda `M`
 onun mutlak yolu; Windows'ta `python3` yerine `python`. **Bütün komutları proje dizininde
 (çalışma dizini) çalıştır**; skill klasörü harness'ın kendi kurulumudur, proje değildir.
 
 ## Akış
 
-1. **Olguları al.** `python3 M ozet .` — bileşenler, bağımlılıklar, sınıflar, giriş noktaları,
+1. **Olguları al.** `python3 M facts .` — bileşenler, bağımlılıklar, sınıflar, giriş noktaları,
    dağıtım dosyaları, dış paketler, son commit'ler. Bunu okumadan yazmaya başlama.
-2. **Dokümanı kur ya da yenile.** `python3 M yaz docs/mimari/README.md .` — dosya yoksa arc42
-   şablonundan kurulur; varsa yalnız `uret` blokları yenilenir, geri kalan olduğu gibi kalır.
+2. **Dokümanı kur ya da yenile.** `python3 M write docs/architecture/README.md .` — dosya yoksa arc42
+   şablonundan kurulur; varsa yalnız `gen` blokları yenilenir, geri kalan olduğu gibi kalır.
 3. **Dokümanı oku.** Her bölümün başındaki `<!-- kaynak: … -->` ipucu neyin nereden geleceğini
    söyler. Bölümleri üçe ayır: koddan dolu, senin çıkarabileceğin, kullanıcıya sorulacak.
 4. **Çıkarımları yaz** (bölüm 3, 4, 5 açıklamaları, 6, 7, 8, 11). Önce ilgili dosyaları oku;
    en çok bağımlılık alan bileşenlerden ve giriş noktasından başla. Her bileşene tek cümle
    sorumluluk. Diyagram kuralları:
    - Bölüm 3: C4 Seviye 1 (`flowchart`): sistem tek kutu, etrafında kullanıcılar ve dış
-     sistemler. Dış sistem adaylarını `dis-paketler` bloğu verir (ör. `httpx` → bir HTTP API).
+     sistemler. Dış sistem adaylarını `external-packages` bloğu verir (ör. `httpx` → bir HTTP API).
    - Bölüm 6: en önemli 1-3 akış için `sequenceDiagram`. Katılımcı adları **koddaki** sınıf ya
      da modül adı olsun (`participant Agent`); dış aktör `actor Kullanici`. Her ok gerçek bir
      çağrıya dayansın: emin değilsen kodu oku.
@@ -48,7 +48,7 @@ onun mutlak yolu; Windows'ta `python3` yerine `python`. **Bütün komutları pro
    - Cevap gelirse kaynağıyla yaz: `(kullanıcı, 2026-11-29)`. "Bilmiyorum", "atla" ya da cevap
      yoksa: `Açık soru: …`.
    - Soru aracı yoksa soruları sonda tek listede ver, dokümana `Açık soru:` olarak yaz.
-6. **Doğrula.** `python3 M dogrula docs/mimari/README.md .` Çıktıdaki her `HATA`yı düzelt:
+6. **Doğrula.** `python3 M check docs/architecture/README.md .` Çıktıdaki her `HATA`yı düzelt:
    - "kodda import yok" → oku sil ya da gerçek çağrı yolunu çiz; okları kod uydurmaz.
    - "boş bölüm" → doldur ya da `Açık soru:` yaz.
    - "bayat" ya da "blok farklı" → 2. adımı yeniden çalıştır.
@@ -59,13 +59,13 @@ onun mutlak yolu; Windows'ta `python3` yerine `python`. **Bütün komutları pro
 
 ## Güncelleme (doküman zaten varsa)
 
-Kod değişti, doküman eskidi: 2. adımla blokları yenile, `dogrula` çalıştır. Değişen bloklara
+Kod değişti, doküman eskidi: 2. adımla blokları yenile, `check` çalıştır. Değişen bloklara
 bakarak yalnız etkilenen çıkarımları güncelle; `(kullanıcı, …)` satırlarına dokunma. Yeni çıkan
 bilinmeyenler için yalnız onları sor; eski `Açık soru`ları kullanıcı isterse yeniden sor.
 
 ## Yapma
 
-- `uret` bloklarının içini elle düzenleme (sonraki `yaz` siler; `dogrula` hata verir).
+- `gen` bloklarının içini elle düzenleme (sonraki `write` siler; `check` hata verir).
 - Kodda olmayan bileşen, sınıf ya da ok çizme; "olması gereken" mimariyi değil var olanı yaz.
 - Bütün dosyaları okumaya çalışma: olgular + giriş noktası + en çok bağımlılık alan modüller yeter.
-- Python dışı projede `ozet` boş döner: yapıyı okuyarak çıkar ve bölüm 5'i **(çıkarım)** diye işaretle.
+- Python dışı projede `facts` boş döner: yapıyı okuyarak çıkar ve bölüm 5'i **(çıkarım)** diye işaretle.

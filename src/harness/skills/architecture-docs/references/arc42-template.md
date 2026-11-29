@@ -1,7 +1,7 @@
 # Mimari doküman
 
-<!-- uret:kunye -->
-<!-- /uret:kunye -->
+<!-- gen:header -->
+<!-- /gen:header -->
 
 Bu doküman [arc42](https://arc42.org) şablonunu izler; diyagramlar [C4](https://c4model.com)
 seviyelerine göre çizilir. Her bilginin kaynağı yazılıdır: **(kod)** koddan çıkarıldı ve
@@ -18,8 +18,8 @@ kalite hedefi (ör. güvenilirlik, anlaşılırlık, hız) ve paydaşlar (kim, b
 <!-- kaynak: kod + kullanıcı. Teknik kısıtlar koddan (dil sürümü, bağımlılıklar); organizasyon
 kısıtları (süre, ekip, lisans, zorunlu platform) kullanıcıdan. -->
 
-<!-- uret:kisitlar -->
-<!-- /uret:kisitlar -->
+<!-- gen:constraints -->
+<!-- /gen:constraints -->
 
 ## 3. Bağlam ve kapsam
 
@@ -27,8 +27,8 @@ kısıtları (süre, ekip, lisans, zorunlu platform) kullanıcıdan. -->
 dış sistemler (API'ler, veritabanları, dosya sistemi) etrafında. Dış paketler aşağıda: bunlar dış
 sistem adayıdır. Diyagram `flowchart` ile; sistemin kendi kutusunun adı kök paket olsun. -->
 
-<!-- uret:dis-paketler -->
-<!-- /uret:dis-paketler -->
+<!-- gen:external-packages -->
+<!-- /gen:external-packages -->
 
 ## 4. Çözüm stratejisi
 
@@ -42,13 +42,13 @@ bileşen için tek cümle sorumluluk yaz (çıkarım). -->
 
 ### 5.1 Bileşenler (C4 Seviye 3)
 
-<!-- uret:bilesenler -->
-<!-- /uret:bilesenler -->
+<!-- gen:components -->
+<!-- /gen:components -->
 
 ### 5.2 Sınıflar (UML)
 
-<!-- uret:siniflar -->
-<!-- /uret:siniflar -->
+<!-- gen:classes -->
+<!-- /gen:classes -->
 
 ## 6. Çalışma zamanı
 
@@ -61,8 +61,8 @@ karşılaştırır); kullanıcı gibi dış aktörler `actor` ile. -->
 <!-- kaynak: kod + çıkarım. Giriş noktaları ve dağıtım dosyaları koddan; C4 Seviye 2 (konteyner:
 çalışan süreçler, veri depoları) ve nasıl kurulup çalıştırıldığı çıkarım. -->
 
-<!-- uret:dagitim -->
-<!-- /uret:dagitim -->
+<!-- gen:deployment -->
+<!-- /gen:deployment -->
 
 ## 8. Kesişen kavramlar
 
@@ -74,8 +74,8 @@ her biri 1-3 cümle ve örnek dosya yolu. -->
 <!-- kaynak: git + kullanıcı. Önemli kararlar (ADR biçimi kısa): karar · neden · tarih/commit.
 "Neden" koddan çıkmaz; bilinmiyorsa kullanıcıya sor. -->
 
-<!-- uret:kararlar-git -->
-<!-- /uret:kararlar-git -->
+<!-- gen:git-decisions -->
+<!-- /gen:git-decisions -->
 
 ## 10. Kalite gereksinimleri
 
@@ -87,8 +87,8 @@ her biri 1-3 cümle ve örnek dosya yolu. -->
 <!-- kaynak: çıkarım + kullanıcı. Koddan görülen riskler (testsiz bileşen, büyük modül, TODO
 yoğunluğu) ve ekibin bildiği borçlar. -->
 
-<!-- uret:borc -->
-<!-- /uret:borc -->
+<!-- gen:debt -->
+<!-- /gen:debt -->
 
 ## 12. Sözlük
 

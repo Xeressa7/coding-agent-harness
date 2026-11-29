@@ -54,7 +54,7 @@ class Skill:
     name: str
     description: str
     path: Path  # SKILL.md
-    source: str  # "proje", "kullanıcı" ya da "yerleşik"
+    source: str  # "project", "user" ya da "builtin"
 
     @property
     def folder(self) -> Path:
@@ -125,8 +125,8 @@ def parse_skill(path: Path, source: str) -> Skill | SkillProblem:
 def skill_dirs(root: Path | None, home: Path | None = None) -> list[tuple[Path, str]]:
     """Aranacak klasörler, öncelik sırasıyla."""
     home = home if home is not None else HOME
-    dirs = [(root / d, "proje") for d in PROJECT_DIRS] if root is not None else []
-    return [*dirs, *((home / d, "kullanıcı") for d in USER_DIRS), (BUILTIN_DIR, "yerleşik")]
+    dirs = [(root / d, "project") for d in PROJECT_DIRS] if root is not None else []
+    return [*dirs, *((home / d, "user") for d in USER_DIRS), (BUILTIN_DIR, "builtin")]
 
 
 def discover_skills(root: Path | None, home: Path | None = None) -> SkillSet:

@@ -6,7 +6,7 @@
 
 ecosyste.ms 70'ten fazla paket kaynağını tek API'de toplar; paket adresiyle (purl) toplu sorgu
 yapılır, anahtar gerekmez (anonim sınır saatte 5000 istek). Giden yalnız paket adlarıdır; kod ya
-da dosya içeriği gitmez. Sonuç bir gün önbellekte kalır; ağ yoksa durum "bilinmiyor" olur, yanlış
+da dosya içeriği gitmez. Sonuç bir gün önbellekte kalır; ağ yoksa durum "unknown" olur, yanlış
 uyarı verilmez.
 
 Bildirimler (advisories) paketin bütün geçmiş açıklarıdır; yalnız kurulu sürümü kapsayan, geri
@@ -96,7 +96,9 @@ class Report:
     dependency: Dependency
     description: str = ""
     latest: str | None = None
-    status: str = "bilinmiyor"  # güncel | yama | küçük | büyük | ileride | bilinmiyor | kilit yok
+    status: str = (
+        "unknown"  # current | patch | minor | major | ahead | unknown | unlocked | not-found
+    )
     advisories: list[Advisory] = field(default_factory=lambda: list[Advisory]())
     deprecated: str = ""  # kaynağın bildirdiği durum (deprecated, removed…)
     used_in: int | None = None  # kaç dosya import ediyor; None: sayılmadı
@@ -336,7 +338,7 @@ def build_reports(
             continue
         if data is None:
             report.found = False
-            report.status = "katalogda yok"
+            report.status = "not-found"
             reports.append(report)
             continue
         report.description = " ".join(str(data.get("description") or "").split())
@@ -345,7 +347,7 @@ def build_reports(
         if report.latest and dep.installed:
             report.status = gap(dep.installed, report.latest)
         elif report.latest:
-            report.status = "kilit yok"
+            report.status = "unlocked"
         report.advisories = _advisories(dep, data)
         reports.append(report)
     return reports

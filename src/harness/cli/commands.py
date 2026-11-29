@@ -95,7 +95,7 @@ COMMANDS: tuple[Command, ...] = (
     Command("/status", "Model, effort, anatomi, proje ve kayıt", "Bilgi"),
     Command("/usage", "Bu oturumun token, süre ve araç toplamları (`/cost`)", "Bilgi"),
     Command("/diff", "Çalışma dizinindeki değişiklikler (git diff)", "Bilgi"),
-    Command("/deps", "Bağımlılıklar: ne işe yarar, güncel mi, açığı var mı", "Bilgi", "[yenile]"),
+    Command("/deps", "Bağımlılıklar: ne işe yarar, güncel mi, açığı var mı", "Bilgi", "[refresh]"),
     Command("/watch", "Canlı paneli tarayıcıda açar: sohbet burada, akış orada", "İzleme"),
     Command("/inspect", "Son HTML incelemesini açar", "İzleme"),
     Command("/theme", "Renk teması: koyu, açık, yüksek kontrast, renk körü, kişisel", "Görünüm"),
@@ -260,6 +260,9 @@ class CommandReply:
     clipboard: str | None = None  # ön yüz bu metni panoya kopyalar
     # Ön yüz bunu görev olarak ajana verir (ekranda kullanıcının yazdığı komut görünür): `/<skill>`.
     task: str | None = None
+
+
+SOURCE_LABELS = {"project": "proje", "user": "kullanıcı", "builtin": "yerleşik"}
 
 
 def is_command(text: str) -> bool:
@@ -1124,7 +1127,7 @@ class ChatSession:
             )
             return "Bağımlılık dosyası bulunamadı." + extra
         reports, error = await check_dependencies(
-            found, refresh="yenile" in words, offline=bool(words & {"cevrimdisi", "çevrimdışı"})
+            found, refresh="refresh" in words, offline="offline" in words
         )
         return deps_table(reports, found.unparsed, found.errors, error)
 

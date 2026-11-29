@@ -5,29 +5,30 @@ from harness.tools.base import short
 
 # Dikkat sırası: en üstte güvenlik açığı, sonra büyük güncelleme…
 _ORDER = {
-    "büyük": 1,
-    "küçük": 2,
-    "yama": 3,
-    "kilit yok": 4,
-    "katalogda yok": 5,
-    "bilinmiyor": 6,
-    "ileride": 7,
-    "güncel": 8,
+    "major": 1,
+    "minor": 2,
+    "patch": 3,
+    "unlocked": 4,
+    "not-found": 5,
+    "unknown": 6,
+    "ahead": 7,
+    "current": 8,
 }
 _LABEL = {
-    "büyük": "büyük güncelleme",
-    "küçük": "küçük güncelleme",
-    "yama": "yama",
-    "kilit yok": "kurulu sürüm bilinmiyor",
-    "katalogda yok": "katalogda yok",
-    "bilinmiyor": "sorulamadı",
-    "ileride": "kurulu > son",
-    "güncel": "güncel",
+    "major": "büyük güncelleme",
+    "minor": "küçük güncelleme",
+    "patch": "yama",
+    "unlocked": "kurulu sürüm bilinmiyor",
+    "not-found": "katalogda yok",
+    "unknown": "sorulamadı",
+    "ahead": "kurulu > son",
+    "current": "güncel",
 }
+_GROUP = {"dev": "geliştirme", "indirect": "dolaylı", "tooling": "araç"}
 
 
 def _unused(report: Report) -> bool:
-    return report.used_in == 0 and report.dependency.group == "çalışma"
+    return report.used_in == 0 and report.dependency.group == "runtime"
 
 
 def _rank(report: Report) -> tuple[int, str]:
@@ -41,10 +42,10 @@ def deps_table(
     reports: list[Report], unparsed: list[str], errors: list[str], network: str | None
 ) -> str:
     risky = [r for r in reports if r.advisories]
-    updates = [r for r in reports if r.status in {"büyük", "küçük", "yama"}]
-    major = sum(r.status == "büyük" for r in updates)
+    updates = [r for r in reports if r.status in {"major", "minor", "patch"}]
+    major = sum(r.status == "major" for r in updates)
     unused = [r for r in reports if _unused(r)]
-    missing = [r for r in reports if r.status == "katalogda yok"]
+    missing = [r for r in reports if r.status == "not-found"]
     head = [
         f"**{len(reports)} bağımlılık** · {len(risky)} güvenlik açığı · "
         f"{len(updates)} güncelleme ({major} büyük) · {len(unused)} kullanılmıyor olabilir"
@@ -65,7 +66,7 @@ def deps_table(
         if r.deprecated:
             status += f" · {r.deprecated}"
         used = "—" if r.used_in is None else ("**0**" if _unused(r) else str(r.used_in))
-        group = "" if dep.group == "çalışma" else f" _{dep.group}_"
+        group = f" _{_GROUP[dep.group]}_" if dep.group in _GROUP else ""
         rows.append(
             f"| `{dep.name}`{group} | {short(r.description, 60) or '—'} | {used} | "
             f"{dep.installed or (dep.declared or '—')} | {r.latest or '—'} | {status} |"
@@ -92,14 +93,14 @@ def deps_table(
         foot.append("Bozuk dosyalar: " + "; ".join(errors))
     foot.append(
         "Kaynak: dosyalar + kilitler (kurulu), ecosyste.ms (son sürüm, açıklama, açıklar; 1 gün "
-        "önbellek). Taze sorgu: `/deps yenile`."
+        "önbellek). Taze sorgu: `/deps refresh`."
     )
     return "\n\n".join(["\n".join(head), "\n".join(rows), "\n".join(foot)])
 
 
 def deps_notice(reports: list[Report]) -> str | None:
     risky = sum(bool(r.advisories) for r in reports)
-    major = sum(r.status == "büyük" for r in reports)
+    major = sum(r.status == "major" for r in reports)
     if not risky and not major:
         return None
     parts = ([f"{risky} bağımlılıkta güvenlik açığı"] if risky else []) + (

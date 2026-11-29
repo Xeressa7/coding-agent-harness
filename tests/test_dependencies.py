@@ -30,11 +30,11 @@ def test_version_rules() -> None:
     )
     assert not is_prerelease("2023.08.00") and not is_prerelease("v7.0.1")
     assert [gap("1.2.3", v) for v in ("1.2.3", "1.2.4", "1.3.0", "2.0.0", "1.0")] == [
-        "güncel",
-        "yama",
-        "küçük",
-        "büyük",
-        "ileride",
+        "current",
+        "patch",
+        "minor",
+        "major",
+        "ahead",
     ]
     assert in_range("5.1.2", ">= 5.1, < 5.2") and not in_range("5.2", ">= 5.1, < 5.2")
     assert in_range("1.0", "= 1.0") and in_range("0.9", "< 1") and not in_range("6.0.3", "< 5.4")
@@ -147,20 +147,19 @@ def test_scan_reads_many_ecosystems_and_their_locks(tmp_path: Path) -> None:
     by = {d.name: d for d in found.dependencies}
 
     assert (by["httpx"].installed, by["httpx"].installed_from) == ("0.28.1", "uv.lock")
-    assert by["PyYAML"].installed == "6.0.3" and by["pytest"].group == "geliştirme"
-    assert by["pytest"].installed == "9.1" and by["pytest"].installed_from == "sabit"
+    assert by["PyYAML"].installed == "6.0.3" and by["pytest"].group == "dev"
+    assert by["pytest"].installed == "9.1" and by["pytest"].installed_from == "pinned"
     assert by["react"].installed == "19.1.0" and "local" not in by and "gizli" not in by
-    assert by["vite"].installed == "7.1.0" and by["vite"].group == "geliştirme"
+    assert by["vite"].installed == "7.1.0" and by["vite"].group == "dev"
     assert by["serde"].installed == "1.0.200" and "mine" not in by
     assert (
-        by["golang.org/x/net"].group == "dolaylı"
+        by["golang.org/x/net"].group == "indirect"
         and by["github.com/gin-gonic/gin"].installed == "v1.9.0"
     )
     assert by["rails"].installed == "7.1.3" and "php" not in by and "laravel/framework" in by
     assert by["com.squareup.okhttp3:okhttp"].installed == "4.12.0"
     assert (
-        by["junit:junit"].group == "geliştirme"
-        and by["com.google.code.gson:gson"].installed == "2.10.1"
+        by["junit:junit"].group == "dev" and by["com.google.code.gson:gson"].installed == "2.10.1"
     )
     assert by["com.squareup.retrofit2:retrofit"].installed == "2.9.0"
     assert by["Newtonsoft.Json"].installed == "13.0.1" and by["http"].declared == "^1.2.0"
@@ -170,7 +169,7 @@ def test_scan_reads_many_ecosystems_and_their_locks(tmp_path: Path) -> None:
         and "base" not in by
         and len([d for d in found.dependencies if d.ecosystem == "docker"]) == 1
     )
-    assert by["actions/checkout"].installed == "v4" and by["actions/checkout"].group == "araç"
+    assert by["actions/checkout"].installed == "v4" and by["actions/checkout"].group == "tooling"
     assert found.unparsed == ["setup.py"]
     assert len(found.errors) == 1 and found.errors[0].startswith("bozuk/package.json")
 
@@ -258,12 +257,12 @@ async def test_check_reports_updates_advisories_and_uses_cache(
     by = {r.dependency.name: r for r in reports}
 
     assert error is None and calls == ["/api/v1/packages/bulk_lookup", "/v/python"]
-    assert by["pyyaml"].status == "büyük" and by["pyyaml"].used_in == 1
+    assert by["pyyaml"].status == "major" and by["pyyaml"].used_in == 1
     assert [a.ids[0] for a in by["pyyaml"].advisories] == ["CVE-2019-20477"]
     assert by["pyyaml"].advisories[0].fixed == "5.2"
-    assert by["httpx"].status == "güncel" and by["httpx"].used_in == 0
-    assert by["python"].latest == "3.15.0" and by["python"].status == "küçük"
-    assert by["ozel-paket"].status == "katalogda yok" and not by["ozel-paket"].found
+    assert by["httpx"].status == "current" and by["httpx"].used_in == 0
+    assert by["python"].latest == "3.15.0" and by["python"].status == "minor"
+    assert by["ozel-paket"].status == "not-found" and not by["ozel-paket"].found
 
     again, _ = await check(found, transport=httpx.MockTransport(handler))
     assert len(calls) == 2 and {r.status for r in again} == {r.status for r in reports}
@@ -283,13 +282,13 @@ async def test_offline_and_network_errors_never_invent_status(tmp_path: Path) ->
     found = scan(tmp_path)
 
     offline, error = await check(found, offline=True)
-    assert error is None and offline[0].status == "bilinmiyor" and deps_notice(offline) is None
+    assert error is None and offline[0].status == "unknown" and deps_notice(offline) is None
 
     def broken(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("yok", request=request)
 
     reports, error = await check(found, transport=httpx.MockTransport(broken))
-    assert error is not None and "ulaşılamadı" in error and reports[0].status == "bilinmiyor"
+    assert error is not None and "ulaşılamadı" in error and reports[0].status == "unknown"
     assert "⚠" in deps_table(reports, [], [], error)
 
 
@@ -310,9 +309,9 @@ async def test_chat_command_shows_the_table_offline(tmp_path: Path) -> None:
         load_prompt=lambda anatomy: "talimat",
         sessions_dir=tmp_path / "logs",
     )
-    empty = await session.run("/deps çevrimdışı")
+    empty = await session.run("/deps offline")
     write(tmp_path, "requirements.txt", "httpx==0.28.1\n")
-    table = await session.run("/deps çevrimdışı")
+    table = await session.run("/deps offline")
 
     assert empty.text.startswith("Bağımlılık dosyası bulunamadı")
     assert table.view == "panel" and "`httpx`" in table.text and "sorulamadı" in table.text

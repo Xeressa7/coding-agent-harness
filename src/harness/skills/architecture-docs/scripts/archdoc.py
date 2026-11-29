@@ -3,11 +3,11 @@
 
 Yalnız standart kütüphane; hangi harness ya da model çalıştırırsa çalıştırsın aynı sonucu verir.
 
-    python3 mimari.py ozet [proje]               koddan çıkan olgular (model okusun)
-    python3 mimari.py yaz <doküman> [proje]      yoksa şablondan kurar, üretilen blokları yeniler
-    python3 mimari.py dogrula <doküman> [proje]  bayat blok, boş bölüm, kodda olmayan ok
+    python3 archdoc.py facts [proje]             koddan çıkan olgular (model okusun)
+    python3 archdoc.py write <doküman> [proje]   yoksa şablondan kurar, üretilen blokları yeniler
+    python3 archdoc.py check <doküman> [proje]   bayat blok, boş bölüm, kodda olmayan ok
 
-Üretilen bloklar `<!-- uret:ad -->` … `<!-- /uret:ad -->` arasındadır ve her `yaz`da baştan
+Üretilen bloklar `<!-- gen:ad -->` … `<!-- /gen:ad -->` arasındadır ve her `write`ta baştan
 yazılır; dokümanın geri kalanı (kullanıcının cevapları, modelin yazdıkları) hiç değişmez.
 Şimdilik Python projelerini çözümler; başka dilde olgular boş döner ve bu söylenir.
 """
@@ -67,10 +67,10 @@ MAX_COMPONENTS = 15
 MAX_CLASSES_PER_DIAGRAM = 12
 MAX_CLASS_DIAGRAMS = 8
 SECTION = re.compile(r"^## (\d+)\. ", re.MULTILINE)
-BLOCK = re.compile(r"<!-- uret:([\w-]+) -->\n(.*?)<!-- /uret:\1 -->", re.DOTALL)
-HINT = re.compile(r"<!--(?! /?uret:).*?-->", re.DOTALL)
+BLOCK = re.compile(r"<!-- gen:([\w-]+) -->\n(.*?)<!-- /gen:\1 -->", re.DOTALL)
+HINT = re.compile(r"<!--(?! /?gen:).*?-->", re.DOTALL)
 OPEN_QUESTION = "Açık soru"
-TEMPLATE = Path(__file__).resolve().parent.parent / "references" / "arc42-sablon.md"
+TEMPLATE = Path(__file__).resolve().parent.parent / "references" / "arc42-template.md"
 
 
 # ------------------------------------------------------------------------------ olgular
@@ -466,22 +466,23 @@ def blocks(facts: Facts) -> dict[str, str]:
     todos = todo_counts(facts)
     log = git(root, "log", "--no-merges", "-n", "15", "--format=%h %ad %s", "--date=short")
     return {
-        "kunye": (
+        "header": (
             f"> Koddan üretildi: commit `{commit}`, {date.today().isoformat()}. "
-            "`uret` blokları her `mimari.py yaz`da yenilenir; elle düzenleme bloğun dışına."
+            "`gen` blokları her `archdoc.py write` ile yenilenir; elle düzenleme bloğun dışına."
         ),
-        "kisitlar": ("Bağımlılıklar (pyproject): " + (", ".join(f"`{d}`" for d in deps) or "—")),
-        "dis-paketler": (
+        "constraints": ("Bağımlılıklar (pyproject): " + (", ".join(f"`{d}`" for d in deps) or "—")),
+        "external-packages": (
             "Kodun import ettiği dış paketler (dış sistemlere köprü adayları): "
             + (", ".join(f"`{n}` ({c})" for n, c in third) or "—")
         ),
-        "bilesenler": component_diagram(facts) + "\n\n" + component_table,
-        "siniflar": class_diagrams(facts),
-        "dagitim": "\n".join(deploy_lines) or "_Giriş noktası ya da dağıtım dosyası bulunamadı._",
-        "kararlar-git": "Son commit'ler (karar adayları):\n\n```text\n"
+        "components": component_diagram(facts) + "\n\n" + component_table,
+        "classes": class_diagrams(facts),
+        "deployment": "\n".join(deploy_lines)
+        or "_Giriş noktası ya da dağıtım dosyası bulunamadı._",
+        "git-decisions": "Son commit'ler (karar adayları):\n\n```text\n"
         + (log or "git yok")
         + "\n```",
-        "borc": (
+        "debt": (
             "TODO/FIXME/HACK sayısı: "
             + (", ".join(f"`{c}` {n}" for c, n in sorted(todos.items())) or "yok")
         ),
@@ -501,7 +502,7 @@ def write(doc: Path, facts: Facts) -> list[str]:
             return match.group(0)
         if match.group(2).strip() != fresh[name].strip():
             changed.append(name)
-        return f"<!-- uret:{name} -->\n{fresh[name]}\n<!-- /uret:{name} -->"
+        return f"<!-- gen:{name} -->\n{fresh[name]}\n<!-- /gen:{name} -->"
 
     text = BLOCK.sub(replace, text)
     doc.parent.mkdir(parents=True, exist_ok=True)
@@ -594,7 +595,7 @@ def check_diagram(body: str, facts: Facts) -> tuple[list[str], set[str]]:
 
 def verify(doc: Path, facts: Facts) -> int:
     if not doc.is_file():
-        print(f"HATA: {doc} yok; önce `mimari.py yaz {doc}`")
+        print(f"HATA: {doc} yok; önce `archdoc.py write {doc}`")
         return 1
     text = doc.read_text(encoding="utf-8")
     errors: list[str] = []
@@ -602,12 +603,12 @@ def verify(doc: Path, facts: Facts) -> int:
     head = git(facts.root, "rev-parse", "--short", "HEAD")
     stamp = re.search(r"commit `(\w+)`", text)
     if head and stamp and stamp.group(1) != head:
-        errors.append(f"bayat: doküman `{stamp.group(1)}`ten, HEAD `{head}` → `mimari.py yaz`")
+        errors.append(f"bayat: doküman `{stamp.group(1)}`ten, HEAD `{head}` → `archdoc.py write`")
     fresh = blocks(facts)
     for name, body in BLOCK.findall(text):
-        if name in fresh and name != "kunye" and body.strip() != fresh[name].strip():
+        if name in fresh and name != "header" and body.strip() != fresh[name].strip():
             errors.append(
-                f"`uret:{name}` bloğu koddan farklı (elle mi düzenlendi?) → `mimari.py yaz`"
+                f"`gen:{name}` bloğu koddan farklı (elle mi düzenlendi?) → `archdoc.py write`"
             )
     outside = BLOCK.sub("", text)
     starts = list(SECTION.finditer(outside))
@@ -673,19 +674,19 @@ def summary(facts: Facts) -> str:
 
 
 def main(argv: list[str]) -> int:
-    if not argv or argv[0] not in {"ozet", "yaz", "dogrula"}:
+    if not argv or argv[0] not in {"facts", "write", "check"}:
         print(__doc__)
         return 2
     command, rest = argv[0], argv[1:]
-    if command == "ozet":
+    if command == "facts":
         print(summary(collect(Path(rest[0] if rest else "."))))
         return 0
     if not rest:
-        print(f"kullanım: mimari.py {command} <doküman> [proje]")
+        print(f"kullanım: archdoc.py {command} <doküman> [proje]")
         return 2
     doc = Path(rest[0])
     facts = collect(Path(rest[1] if len(rest) > 1 else "."))
-    if command == "yaz":
+    if command == "write":
         existed = doc.is_file()
         changed = write(doc, facts)
         state = "güncellendi" if existed else "şablondan kuruldu"

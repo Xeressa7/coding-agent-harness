@@ -33,13 +33,15 @@ def write_skill(base: Path, folder: str, front: str, body: str = "Gövde.") -> P
 
 
 def test_name_defaults_to_folder_and_description_is_required(tmp_path: Path) -> None:
-    ok = parse_skill(write_skill(tmp_path, "uml-cikar", "description: Diyagram çıkarır."), "proje")
+    ok = parse_skill(
+        write_skill(tmp_path, "uml-cikar", "description: Diyagram çıkarır."), "project"
+    )
     assert not isinstance(ok, SkillProblem)
     assert (ok.name, ok.description, ok.body()) == ("uml-cikar", "Diyagram çıkarır.", "Gövde.")
 
-    empty = parse_skill(write_skill(tmp_path, "bos", "name: bos"), "proje")
-    bad_name = parse_skill(write_skill(tmp_path, "x", "name: Büyük Ad\ndescription: d"), "proje")
-    bad_yaml = parse_skill(write_skill(tmp_path, "y", "description: [kapanmayan"), "proje")
+    empty = parse_skill(write_skill(tmp_path, "bos", "name: bos"), "project")
+    bad_name = parse_skill(write_skill(tmp_path, "x", "name: Büyük Ad\ndescription: d"), "project")
+    bad_yaml = parse_skill(write_skill(tmp_path, "y", "description: [kapanmayan"), "project")
     raw = tmp_path / "z" / "SKILL.md"
     raw.parent.mkdir()
     raw.write_text("ön bilgi yok", encoding="utf-8")
@@ -47,13 +49,13 @@ def test_name_defaults_to_folder_and_description_is_required(tmp_path: Path) -> 
     assert isinstance(empty, SkillProblem) and "açıklama" in empty.reason
     assert isinstance(bad_name, SkillProblem) and "geçersiz ad" in bad_name.reason
     assert isinstance(bad_yaml, SkillProblem) and "okunamadı" in bad_yaml.reason
-    no_front = parse_skill(raw, "proje")
+    no_front = parse_skill(raw, "project")
     assert isinstance(no_front, SkillProblem) and "ön bilgi" in no_front.reason
 
 
 def test_multiline_description_is_flattened(tmp_path: Path) -> None:
     front = "name: cok-satir\ndescription: >\n  Birinci satır,\n  ikinci satır."
-    skill = parse_skill(write_skill(tmp_path, "cok-satir", front), "proje")
+    skill = parse_skill(write_skill(tmp_path, "cok-satir", front), "project")
     assert not isinstance(skill, SkillProblem)
     assert skill.description == "Birinci satır, ikinci satır."
 
@@ -61,7 +63,7 @@ def test_multiline_description_is_flattened(tmp_path: Path) -> None:
 def test_project_wins_over_user_and_problems_are_collected(
     tmp_path: Path, skills_home: Path
 ) -> None:
-    root = tmp_path / "proje"
+    root = tmp_path / "project"
     write_skill(root / ".agents/skills", "ortak", "description: projeden", "proje gövdesi")
     write_skill(root / ".claude/skills", "ortak", "description: claude kopyası")
     write_skill(root / ".claude/skills", "yalniz-claude", "description: c")
@@ -73,8 +75,8 @@ def test_project_wins_over_user_and_problems_are_collected(
 
     assert [s.name for s in found.skills] == ["ortak", "yalniz-claude", "kisisel"]
     ortak = found.get("ortak")
-    assert ortak is not None and ortak.source == "proje" and ortak.body() == "proje gövdesi"
-    assert found.get("kisisel") is not None and found.get("kisisel").source == "kullanıcı"  # type: ignore[union-attr]
+    assert ortak is not None and ortak.source == "project" and ortak.body() == "proje gövdesi"
+    assert found.get("kisisel") is not None and found.get("kisisel").source == "user"  # type: ignore[union-attr]
     assert [p.path.parent.name for p in found.problems] == ["bozuk"]
 
 
@@ -207,19 +209,19 @@ async def test_slash_unknown_says_how_to_enable_skills(tmp_path: Path) -> None:
 async def test_builtin_skill_outside_the_project_names_the_project(tmp_path: Path) -> None:
     elsewhere = tmp_path / "kurulum" / "skills"
     write_skill(elsewhere, "doc", "description: d")
-    project = tmp_path / "proje"
+    project = tmp_path / "project"
     project.mkdir()
     skills = discover_skills(project, home=tmp_path / "ev")
     from harness.tools.skill import parse_skill as parse
 
-    found = parse(elsewhere / "doc" / "SKILL.md", "yerleşik")
+    found = parse(elsewhere / "doc" / "SKILL.md", "builtin")
     assert not isinstance(found, SkillProblem)
     tool = SkillTool(type(skills)((found,)), project)
     text = (await tool.run(tool.params_model(name="doc"))).content
     assert f"Proje (çalışma dizini): {project}" in text and "cd` etme" in text
 
     inside = write_skill(project / ".agents/skills", "yerel", "description: d")
-    local = parse(inside, "proje")
+    local = parse(inside, "project")
     assert not isinstance(local, SkillProblem)
     tool = SkillTool(type(skills)((local,)), project)
     assert "Proje (çalışma dizini)" not in (await tool.run(tool.params_model(name="yerel"))).content
