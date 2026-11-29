@@ -52,7 +52,7 @@ def test_lists_logs_newest_first_with_their_first_task(panel: tuple[WatchServer,
     (item,) = response.json()
     assert item["path"] == "proje/20261029-1.jsonl" and item["task"] == "ilk görev"
     assert list_logs(server.folder) == response.json()
-    assert "Harness canlı panel" in httpx.get(server.start()).text
+    assert "Openhood · canlı panel" in httpx.get(server.start()).text
 
 
 def test_stream_replays_then_follows_new_lines_and_resumes_after_an_id(

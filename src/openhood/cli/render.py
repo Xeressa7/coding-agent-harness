@@ -58,9 +58,9 @@ def render(console: Console, event: Event) -> None:
             body = Text(_shorten(result.content))
             console.print(Panel(body, title=Text(title), border_style=style))
         case CodeBlocksSaved():
-            console.print(Text(f"[harness] {code_blocks_summary(event)}", style="h.harness"))
+            console.print(Text(f"[openhood] {code_blocks_summary(event)}", style="h.harness"))
         case HarnessIntervened():
-            console.print(Text(f"[harness] {intervention_summary(event)}", style="h.harness"))
+            console.print(Text(f"[openhood] {intervention_summary(event)}", style="h.harness"))
         case TaskFinished(reason="done", steps=steps):
             console.print()
             console.rule(f"[h.ok.strong]Görev bitti · {steps} adım")

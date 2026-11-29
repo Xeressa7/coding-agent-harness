@@ -104,7 +104,7 @@ async def run_task(
     task_id = task_dir.name
     task_text = (task_dir / "task.md").read_text(encoding="utf-8")
 
-    with tempfile.TemporaryDirectory(prefix=f"harness-eval-{task_id}-") as raw_work:
+    with tempfile.TemporaryDirectory(prefix=f"openhood-eval-{task_id}-") as raw_work:
         work = Path(raw_work)
         shutil.copytree(task_dir / "repo", work, dirs_exist_ok=True)
 

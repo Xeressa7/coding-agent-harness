@@ -28,14 +28,14 @@
     checkpoint: "Kontrol noktası", finish_check: "Bitiş kontrolü",
   };
   const LAYER_HELP = {
-    loop_guard: "Aynı araç çağrısı art arda gelince harness modeli uyarır ya da çağrıyı durdurur.",
+    loop_guard: "Aynı araç çağrısı art arda gelince Openhood modeli uyarır ya da çağrıyı durdurur.",
     output_limit: "40.000 karakteri aşan araç çıktısının ortası kesilir; model kesildiğini sonuçtan okur.",
     agents_md: "Projedeki AGENTS.md (yoksa CLAUDE.md) sistem talimatının sonuna eklenir; ctx'in hafıza bölümü ayrılır (o bölüm hafıza katmanına ait).",
     memory: "agent-context: görev başında not haritası, dosya okunup yazılınca o dosyayı anan notlar.",
-    code_blocks: "Seviye 0: modelin cevabındaki adlı kod bloklarını harness dosyaya yazar.",
-    test_guard: "Dosya araçlarıyla yapılan düzenleme görevden önce var olan bir test dosyasından doğrulama satırı eksiltirse harness bunu sonuca not olarak yazar; engellemez.",
+    code_blocks: "Seviye 0: modelin cevabındaki adlı kod bloklarını Openhood dosyaya yazar.",
+    test_guard: "Dosya araçlarıyla yapılan düzenleme görevden önce var olan bir test dosyasından doğrulama satırı eksiltirse Openhood bunu sonuca not olarak yazar; engellemez.",
     context_prune: "Bağlam 60k token'ı aşınca son 5 adım dışındaki araç sonuçları kısa bir notla değiştirilir; seyrek ve toplu, önbellek bir kez kırılsın diye.",
-    finish_check: "Model bitirmek isteyince harness, model çağırmadan, olaylara bakar: son düzenlemeden sonra komut çalıştı mı, planda yarım adım var mı, test koruyucusunun uyarısı özette cevaplandı mı. Eksik varsa bir kez hatırlatır.",
+    finish_check: "Model bitirmek isteyince Openhood, model çağırmadan, olaylara bakar: son düzenlemeden sonra komut çalıştı mı, planda yarım adım var mı, test koruyucusunun uyarısı özette cevaplandı mı. Eksik varsa bir kez hatırlatır.",
     checkpoint: "Sohbette her turdan önce çalışma dizininin görüntüsü ayrı bir gölge git deposuna alınır; /undo dosya değiştiren son turu geri alır. Model bunu görmez.",
   };
   const ACTIONS = {
@@ -405,7 +405,7 @@
       const x = (t) => LABEL_W + ((virtual(t, model.gaps) - v0) / span) * (width - LABEL_W - 8);
       const H = 112;
       const g = svg("svg", { width, height: H, class: "lg-ov" });
-      const lanes = [["model", 6], ["araç", 26], ["harness", 46], ["bağlam", 66]];
+      const lanes = [["model", 6], ["araç", 26], ["openhood", 46], ["bağlam", 66]];
       for (const [name, y] of lanes) {
         g.append(svg("line", { x1: LABEL_W, x2: width - 8, y1: y + 7, y2: y + 7, class: "ov-lane" }));
         const label = svg("text", { x: 4, y: y + 11, class: "ov-label" }); label.textContent = name; g.append(label);
@@ -539,7 +539,7 @@
     }
     function harnessRow(h) {
       const what = cell("what", `${LAYERS[h.layer] || h.layer}: ${h.summary}`);
-      return row(h, [cell("kind", el("span", "lg-who harness", "harness")), what, cell("res", ACTIONS[h.action] || h.action), cell("time", "")], "t-harness");
+      return row(h, [cell("kind", el("span", "lg-who harness", "openhood")), what, cell("res", ACTIONS[h.action] || h.action), cell("time", "")], "t-harness");
     }
 
     function drawLedger() {
@@ -552,7 +552,7 @@
         ledger.append(head);
         const prep = tr.prep.filter((r) => shown.has(r.id));
         if (prep.length) {
-          ledger.append(el("div", "lg-step", "Hazırlık · harness modele ne ekledi"));
+          ledger.append(el("div", "lg-step", "Hazırlık · Openhood modele ne ekledi"));
           for (const r of prep) ledger.append(harnessRow(r));
         }
         for (const s of tr.steps) {
@@ -713,7 +713,7 @@
         const defs = [];
         if (change) defs.push(["Fark", (box) => diffTab(box, change, rec)]);
         defs.push(
-          ["Modele giden", (box) => pre(box, rec.result ?? "(henüz sonuç yok)", rec.full ? "Harness'ın kestiği hâl; model bunu gördü." : rec.oldCut ? "Eski kayıt: bu sonuç modele 2.000+2.000 karaktere kesilerek gitmiş olabilir." : "Model bu sonucu birebir gördü.")],
+          ["Modele giden", (box) => pre(box, rec.result ?? "(henüz sonuç yok)", rec.full ? "Openhood'un kestiği hâl; model bunu gördü." : rec.oldCut ? "Eski kayıt: bu sonuç modele 2.000+2.000 karaktere kesilerek gitmiş olabilir." : "Model bu sonucu birebir gördü.")],
         );
         if (rec.full) defs.push(["Aracın tam çıktısı", (box) => pre(box, rec.full, `${num(rec.full.length)} karakter · modele gitmedi, yalnız kayıtta`)]);
         defs.push(["Argümanlar", (box) => pre(box, pretty(rec.call?.arguments))]);
@@ -723,7 +723,7 @@
         }]);
         tabs(defs);
       } else {
-        inspector.append(el("h3", "", `${LAYERS[rec.layer] || rec.layer} · harness`));
+        inspector.append(el("h3", "", `${LAYERS[rec.layer] || rec.layer} · openhood`));
         kv(box(), [["Ne oldu", rec.summary], ["Eylem", ACTIONS[rec.action] || rec.action], ["Adım", rec.step === 0 ? "hazırlık (model çağrılmadan önce)" : rec.step]]);
         inspector.append(el("p", "meta", LAYER_HELP[rec.layer] || ""));
         if (rec.step === 0) inspector.append(el("p", "meta", "Eklenen metnin kendisi: 1. adımın model satırı → \"Model ne gördü\" → system mesajı."));

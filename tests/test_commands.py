@@ -388,7 +388,7 @@ def test_usage_shows_the_cache_share_and_harness_interventions() -> None:
     guard = HarnessIntervened(step=2, layer="loop_guard", action="warn", summary="read_file 3. kez")
     text = usage_text([TaskStarted(task="t"), reply(1, 0), reply(2, 750), guard])
     assert "| önbellekten | 750 (%38) |" in text.replace("  ", "")
-    assert "| Harness müdahalesi | 1 (loop_guard ×1) |" in text
+    assert "| Openhood müdahalesi | 1 (loop_guard ×1) |" in text
     # Bir çağrı sayım vermediyse yüzde uydurulmaz.
     partial = usage_text([TaskStarted(task="t"), reply(1, None), reply(2, 750)])
     assert "en az 750 |" in partial and "%" not in partial

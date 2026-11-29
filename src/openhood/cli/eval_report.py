@@ -67,7 +67,7 @@ def summary_table(summaries: Sequence[VariantSummary]) -> Table:
         )
     table.caption = (
         "Adım, süre ve token koşu başına ortalamadır. Önbellek: girdinin önbellekten okunan payı. "
-        "Müdahale: harness katmanlarının araya girişi. "
+        "Müdahale: Openhood katmanlarının araya girişi. "
         "Tekrar okuma: okunan satırların daha önce okunmuş payı. "
         "Aralıklar örtüşüyorsa fark kanıtlanmış sayılmaz."
     )

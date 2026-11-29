@@ -728,7 +728,7 @@ def _steps_html(turn: Turn, total: float | None) -> str:
         rows.append(_step_html(step, total))
     return (
         "<section class='card'><h3>Adım adım</h3><p class='sub'>Her adımda model bir karar "
-        "verir, harness istenen araçları çalıştırır. ≈ sayı, o aracın sonucunun bir sonraki "
+        "verir, Openhood istenen araçları çalıştırır. ≈ sayı, o aracın sonucunun bir sonraki "
         "adımda bağlama eklediği tahmini tokendır.</p><ol class='steps'>"
         + "".join(rows)
         + "</ol></section>"

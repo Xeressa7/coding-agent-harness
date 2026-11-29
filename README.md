@@ -1,4 +1,6 @@
-# harness
+# Openhood
+
+> *Open the hood* — kaputu açık kodlama ajanı. Eski adı `harness`; komut olarak `harness` da bir süre çalışır.
 
 LLM tabanlı coding agent harness'i: büyük dil modeline dosya okuma, yazma,
 düzenleme, arama ve terminal araçları verip bunları denetimli bir döngüde
@@ -15,28 +17,28 @@ Bilgisayar Mühendisliği bitirme projesi.
 Alışılmış kodlama ajanı CLI'larının biçimi:
 
 ```sh
-harness                          # sohbet: terminalde tam ekran, boruda sade akış
-harness -p "soru"                # tek görev; yalnız cevap stdout'a (betiklerde kullanılır)
-harness -p "düzelt" --allow write_file --allow bash   # -p'de izin önceden verilir
-harness -c                       # bu projenin son oturumuna devam (-p ile de olur)
-harness -r                       # açılışta geçmiş oturumlardan birini seç
-harness -m opencode-go/glm-5.3 --effort high   # yalnız bu koşu için başka model
-harness models [sağlayıcı]       # modeller ve effort seviyeleri (betikler için)
-harness sessions                 # bu projenin oturumları
-harness eval -m opencode-go/glm-5.3 --anatomy files --anatomy bash -n 3   # deney
-harness eval --report <deney klasörü>  # biten deneyin özetini yeniden göster
-harness watch [--evals]          # canlı panel: kayıtlar tarayıcıda akar
-harness inspect <kayıt>.jsonl --open   # koşu incelemesini (HTML) üret ve aç
-harness replay <kayıt>.jsonl     # ayrıntılı terminal gösterimiyle yeniden oynat
-harness demo [--tui]             # sahte modelle hazır görev (eğitim; sağlayıcı çağrısı yok)
-harness login | logout           # ChatGPT girişi terminalden (sohbette: /connect chatgpt)
-harness -V                       # sürüm
+openhood                          # sohbet: terminalde tam ekran, boruda sade akış
+openhood -p "soru"                # tek görev; yalnız cevap stdout'a (betiklerde kullanılır)
+openhood -p "düzelt" --allow write_file --allow bash   # -p'de izin önceden verilir
+openhood -c                       # bu projenin son oturumuna devam (-p ile de olur)
+openhood -r                       # açılışta geçmiş oturumlardan birini seç
+openhood -m opencode-go/glm-5.3 --effort high   # yalnız bu koşu için başka model
+openhood models [sağlayıcı]       # modeller ve effort seviyeleri (betikler için)
+openhood sessions                 # bu projenin oturumları
+openhood eval -m opencode-go/glm-5.3 --anatomy files --anatomy bash -n 3   # deney
+openhood eval --report <deney klasörü>  # biten deneyin özetini yeniden göster
+openhood watch [--evals]          # canlı panel: kayıtlar tarayıcıda akar
+openhood inspect <kayıt>.jsonl --open   # koşu incelemesini (HTML) üret ve aç
+openhood replay <kayıt>.jsonl     # ayrıntılı terminal gösterimiyle yeniden oynat
+openhood demo [--tui]             # sahte modelle hazır görev (eğitim; sağlayıcı çağrısı yok)
+openhood login | logout           # ChatGPT girişi terminalden (sohbette: /connect chatgpt)
+openhood -V                       # sürüm
 ```
 
 `-m` sağlayıcı adıyla başlarsa sağlayıcı da değişir; OpenRouter'ın kendi `/`'lu
 model adları için tam yol yazılır (`openrouter/openai/gpt-oss-120b`). `ask` ve
 `chat` eski adlarıyla da çalışır. Geliştirme sırasında komutların başına `uv run`
-eklenir; `uv tool install -e .` ile `harness` her klasörden çağrılır.
+eklenir; `uv tool install -e .` ile `openhood` her klasörden çağrılır.
 
 ### Sohbet içinde seçim ve bağlantı
 
@@ -48,7 +50,7 @@ yazdıkça süzülen bir pencere (↑/↓, Enter, Esc), sade akışta numaralı 
   gruplu; bağlı olmayan sağlayıcılar sonda, seçilince bağlanmaya gider. Model
   seçilince düşünme seviyesi sorulur. Doğrudan: `/model opencode-go/glm-5.3`.
 - `/connect`: sağlayıcılar ve durumları. ChatGPT seçilince tarayıcıda giriş açılır;
-  diğerlerinde API anahtarı gizli bir alana girilir, `~/.harness/auth.json`'a
+  diğerlerinde API anahtarı gizli bir alana girilir, `~/.openhood/auth.json`'a
   (yalnız sahibinin okuyacağı izinle) kaydedilir ve o sağlayıcının modelleri gelir.
   `/disconnect <ad>` kaydı siler.
 - Yalnız `/` yazıp Enter: aranabilir komut listesi. `/` ile başlayınca eşleşen komutlar
@@ -66,29 +68,29 @@ yazdıkça süzülen bir pencere (↑/↓, Enter, Esc), sade akışta numaralı 
 - `/watch`: canlı paneli tarayıcıda açar. Sohbet terminalde sürer, panel aynı
   kaydı okuyup akıtır; hiçbir şey kaybolmaz, onaylar terminalde verilir.
   **Akış** sekmesi bir defterdir: üstte koşunun durumu (tamamlandı / adım sınırı /
-  hata) ve harness müdahaleleri, altında zaman çizelgesi (model çağrısı "ilk token
-  bekleme" ve "üretim" diye ikiye bölünür; araçlar, harness işaretleri ve her adımda
+  hata) ve Openhood müdahaleleri, altında zaman çizelgesi (model çağrısı "ilk token
+  bekleme" ve "üretim" diye ikiye bölünür; araçlar, Openhood işaretleri ve her adımda
   modele giden bağlamın boyutu; sürükleyince defter o aralığa süzülür). Defterde her
   kayıt bir satırdır (adım adım); satıra tıklayınca sağdaki denetçide model satırı
   için **Model ne gördü** (o adımda modele giden mesajların birebir kopyası, yeniler
   işaretli, kesik sonuçlar etiketli), araç satırı için **Modele giden** ve kesildiyse
-  **Aracın tam çıktısı** ayrı sekmelerde. Eski kayıtlarda harness'ın sessizce kestiği
+  **Aracın tam çıktısı** ayrı sekmelerde. Eski kayıtlarda Openhood'un sessizce kestiği
   sonuçlar "sessiz kesme" diye görünür.
   **Dosyalar** sekmesi bir tablodur: her satır ajanın dokunduğu bir dosya, her sütun
   bir adım; hücredeki harf ne yapıldığını söyler (O okudu, D düzenledi, Y yazdı,
   S sildi, • aramada çıktı). Üstte komut ve arama şeritleri, düz cümleyle özet
   ("12 adımda 6 dosyaya dokundu, 2'sini değiştirdi... okunan satırların %24'ü tekrar").
   Hücreye tıklayınca o adımda modelin ne dediği ve sonuç; oradan Akış'ta açılır.
-  Biten bir kayıt doğrudan açılır: `harness watch <kayıt>.jsonl`. Defterde düzenleme
+  Biten bir kayıt doğrudan açılır: `openhood watch <kayıt>.jsonl`. Defterde düzenleme
   ve yazma satırlarında **Fark** sekmesi var (yazmada eski hâl, dosya önceden tam
   okunduysa o okumadan çıkarılır).
-- `/theme`: renk teması (koyu, açık, yüksek-kontrast, renk-körü; `~/.harness/theme.toml`
+- `/theme`: renk teması (koyu, açık, yüksek-kontrast, renk-körü; `~/.openhood/theme.toml`
   ile kişisel). Tam ekranda Ctrl+T sıradakine geçer. `NO_COLOR` sade akışı renksiz yapar.
 - `/panel` (`/flow`): sağ panel görünümü (özet, akış, kapalı; Ctrl+B dolaşır).
   `/thinking` (`/thoughts`): düşünce görünümü (katlı, açık, gizli). İkisi de kalıcıdır.
 - `/status` · `/tools` · `/usage` (`/cost`) · `/new` (`/clear`) · `/inspect` · `/help` · `/exit` (`/quit`).
 
-Model, effort, anatomi ve tema seçimleri kalıcıdır: bir sonraki `harness` aynı
+Model, effort, anatomi ve tema seçimleri kalıcıdır: bir sonraki `openhood` aynı
 seçimlerle açılır. Geçiş sırasında geçmiş korunur; "oturum boyu" izinler `/new`,
 `/resume` ve anatomi değişiminde sıfırlanır.
 
@@ -115,17 +117,17 @@ DeepSeek `reasoning_content`) sohbette canlı görünür, kayda ve incelemeye ya
 API biçimiyle konuşur: GPT/Grok Responses, Claude ve bazı Qwen/MiniMax modelleri
 Anthropic Messages, geri kalanı Chat Completions. Hangi modelin hangi biçimle
 gittiği [models.dev](https://models.dev) kataloğundan okunur (OpenCode da oradan
-okur); katalog `~/.harness/cache/` altında bir gün saklanır, ağ yoksa model
+okur); katalog `~/.openhood/cache/` altında bir gün saklanır, ağ yoksa model
 ailesine bakan kurallar kullanılır. Gemini modelleri (Google API biçimi) henüz
 desteklenmez ve listede çıkmaz. Ücretsiz modeller yalnız OpenCode'un kendi
-uygulamasında çalışır; harness gibi dış istemciler Zen bakiyesi ya da Go
-aboneliği ister. `/model` listesi ve `harness models opencode-go` her modelin biçimini gösterir.
+uygulamasında çalışır; Openhood gibi dış istemciler Zen bakiyesi ya da Go
+aboneliği ister. `/model` listesi ve `openhood models opencode-go` her modelin biçimini gösterir.
 
 ## Anatomi ve araçlar
 
 | Anatomi | Seviye | Araçlar |
 |---|---|---|
-| `raw` | 0 | yok; harness cevaptaki adlı kod bloklarını dosyaya yazar |
+| `raw` | 0 | yok; Openhood cevaptaki adlı kod bloklarını dosyaya yazar |
 | `files` | 1 | `read_file`, `list_dir`, `search`, `write_file`, `edit_file`, `delete_file`, `update_plan` |
 | `bash` | 2 | `files` + `bash` |
 | `full` | 3 | `bash` + `fetch_url` |
@@ -151,10 +153,10 @@ sohbette `/anatomy` listesinde tek tıkla):
 | `scope_focus` | Talimata ekler: kurulu ortamı yeniden kurma, isteğin dışında biçim/tip/lint cilası yapma. Depo talimatıyla çatışabilir, ölçülmeden açılmaz |
 
 Her araya giriş `HarnessIntervened` olayı olarak kayda geçer; `/usage`, inceleme
-sayfası, canlı panel ve `harness eval` "harness kaç kez müdahale etti" sorusunu
+sayfası, canlı panel ve `openhood eval` "Openhood kaç kez müdahale etti" sorusunu
 buradan sayar.
 
-### Deney: `harness eval`
+### Deney: `openhood eval`
 
 `tasks/` altındaki her görev (`task.md` + `repo/` + gizli `tests/`) her varyantla
 (model × anatomi) `-n` kez koşulur, gizli testlerle puanlanır. Tekrarlar iç içe
@@ -162,7 +164,7 @@ koşar (önce her şeyin 1. tekrarı), yarıda kesilen deney de dengeli kalır. 
 geçme oranı ve %95 Wilson aralığı, "bitti" diyen koşu sayısı (geçmekten ayrı),
 ortalama adım, süre, token, önbellek payı, araç hatası, müdahale ve tekrar okuma
 (okunan satırların aynı dosyada daha önce okunmuş payı). Her koşunun
-kaydı `~/.harness/evals/<deney>/runs/` altındadır; `--watch` deneyi canlı izletir.
+kaydı `~/.openhood/evals/<deney>/runs/` altındadır; `--watch` deneyi canlı izletir.
 
 Okuma, arama ve plan araçları sormadan çalışır; yazma, komut ve ağ araçları izin
 ister (çalışma dizini dışı her zaman reddedilir). Her araç ne yapacağını
@@ -196,7 +198,7 @@ olarak `wl-copy`/`xclip` ile de yazar, çünkü VTE tabanlı terminaller OSC 52'
 Wayland'da `wl-clipboard` paketi önerilir. **Ctrl+C** sırayla: seçili metni kopyalar,
 çalışan turu durdurur, taslağı siler; boştayken art arda iki kez basılırsa çıkar.
 
-Kısayollar `~/.harness/keybindings.json` ile değiştirilir: `{"panel": "f2",
+Kısayollar `~/.openhood/keybindings.json` ile değiştirilir: `{"panel": "f2",
 "quit": "ctrl+q,ctrl+d"}`. Adlar: `quit`, `stop`, `interrupt`, `panel`, `theme`,
 `latest`, `page_up`, `page_down`; değer Textual tuş adıdır (virgül: birden çok tuş).
 Alt satırdaki kısayol listesi değişikliği gösterir.
@@ -205,13 +207,13 @@ Alt satırdaki kısayol listesi değişikliği gösterir.
 
 - Panoda metin yoksa **Ctrl+V** panodaki görseli ekler (ekran görüntüsü). Linux'ta `wl-paste` ya da `xclip` gerekir.
 - Görsel dosyasını terminale **sürükleyip bırakmak** onu ekler. Terminal yolu yapıştırır; tırnaklı, `file://` ya da kaçışlı boşluklu yollar tanınır. Yapıştırılanın tamamı var olan görsel dosyaları değilse metin olarak kalır.
-- Tek görevde `harness -p "bu ne?" -i ekran.png` (`--image` tekrarlanabilir; sohbette değil, yalnız `-p` ile).
+- Tek görevde `openhood -p "bu ne?" -i ekran.png` (`--image` tekrarlanabilir; sohbette değil, yalnız `-p` ile).
 
 Ek, imlecin yerine `[Görsel 1]` etiketi olarak girer. Mesaj kutusunun üstündeki satır ekleri gösterir. Etiket metinden silinirse ek de düşer.
 
 PNG, JPEG, GIF ve WebP kabul edilir; tür dosya adından değil ilk baytlardan anlaşılır. Görsel başına sınır 5 MB'tır (Anthropic API'sinin sınırı).
 
-Baytlar mesajın içine yazılmaz: görsel, içeriğinin özetiyle `~/.harness/attachments/` altına kaydedilir, mesaj ve kayıt yalnız yolu taşır. `/resume` görselleri de geri yükler; dosya silinmişse modele bunu söyleyen bir not gider.
+Baytlar mesajın içine yazılmaz: görsel, içeriğinin özetiyle `~/.openhood/attachments/` altına kaydedilir, mesaj ve kayıt yalnız yolu taşır. `/resume` görselleri de geri yükler; dosya silinmişse modele bunu söyleyen bir not gider.
 
 Model listesi görsel desteğini bildiriyorsa ona bakılır: OpenCode modellerinde models.dev, ChatGPT ve OpenRouter'da API'nin giriş türleri; Claude modelleri her zaman görsel okur. Görsel desteklemeyen modelde mesaj gönderilmez, taslak korunur ve durum satırı `/model` önerir. Destek bilinmiyorsa görsel gönderilir.
 

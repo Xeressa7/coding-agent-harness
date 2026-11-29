@@ -67,7 +67,9 @@ class WatchServer:
             self.folder.mkdir(parents=True, exist_ok=True)
             server = ThreadingHTTPServer(("127.0.0.1", port), _handler(self.folder))
             server.daemon_threads = True
-            threading.Thread(target=server.serve_forever, name="harness-watch", daemon=True).start()
+            threading.Thread(
+                target=server.serve_forever, name="openhood-watch", daemon=True
+            ).start()
             self._server = server
         return f"http://127.0.0.1:{self._server.server_address[1]}/"
 

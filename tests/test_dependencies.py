@@ -237,7 +237,7 @@ async def test_check_reports_updates_advisories_and_uses_cache(
     def handler(request: httpx.Request) -> httpx.Response:
         calls.append(request.url.path)
         if request.url.path.endswith("bulk_lookup"):
-            assert "harness-deps" in request.headers["user-agent"]
+            assert "openhood-deps" in request.headers["user-agent"]
             return httpx.Response(
                 200,
                 json=[

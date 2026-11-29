@@ -509,7 +509,7 @@ class KeyScreen(ModalScreen[str | None]):
 
 
 class HarnessApp(App[None]):
-    TITLE = "Harness"
+    TITLE = "Openhood"
     CSS_PATH = "tui.tcss"
     # Kimlikler (`id`) ~/.openhood/keybindings.json'daki adlardır: {"panel": "f2"} gibi.
     BINDINGS = [
@@ -887,7 +887,7 @@ class HarnessApp(App[None]):
     async def login(self) -> None:
         def show_url(url: str) -> None:
             text = f"Tarayıcı açılamadı; bu adresi tarayıcıya yapıştır:\n\n{url}"
-            message = ChatMessage("Harness", text, kind="command")
+            message = ChatMessage("Openhood", text, kind="command")
             try:  # giriş ayrı iş parçacığında bekler
                 self.call_from_thread(self.query_one("#conversation").mount, message)
             except RuntimeError:
@@ -905,12 +905,12 @@ class HarnessApp(App[None]):
             if reply.view == "chat":
                 self.query_one("#welcome").display = False
                 await self.query_one("#conversation", VerticalScroll).mount(
-                    ChatMessage("Harness", reply.text, kind="command")
+                    ChatMessage("Openhood", reply.text, kind="command")
                 )
             elif reply.view == "panel":
-                await self.push_screen(InfoScreen(reply.title or "Harness", reply.text))
+                await self.push_screen(InfoScreen(reply.title or "Openhood", reply.text))
             else:
-                self.notify(note_text(reply.text), title="Harness", timeout=8, markup=False)
+                self.notify(note_text(reply.text), title="Openhood", timeout=8, markup=False)
         self.query_one("#topbar", Static).update(self.topbar_text())
         self.set_status("Görev sürüyor…" if self.busy else "Hazır · Enter gönder")
 
@@ -1088,7 +1088,7 @@ class HarnessApp(App[None]):
                         case CodeBlocksSaved():
                             await self.add_flow(f"✓ {code_blocks_summary(event)}")
                         case HarnessIntervened():
-                            await self.add_flow(f"⚑ harness · {intervention_summary(event)}")
+                            await self.add_flow(f"⚑ openhood · {intervention_summary(event)}")
                         case TaskFinished(reason=reason):
                             finished = True
                             if reason in {"cancelled", "error"}:

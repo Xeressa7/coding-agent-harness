@@ -109,7 +109,7 @@ from openhood.tools.ask_user import pick_answer
 from openhood.tools.base import short
 
 app = typer.Typer(
-    help="Şeffaf kodlama ajanı harness'i: içi görünen, katmanları açılıp kapanan ajan.",
+    help="Openhood: kaputu açık kodlama ajanı — içi görünen, katmanları açılıp kapanan, ölçülen.",
     no_args_is_help=False,
 )
 console = Console(theme=rich_theme(palette_for(None)))
@@ -544,7 +544,7 @@ async def run_turn(
                         continue  # her turda olur; kayıtta ve panelde görünür
                     status.stop()
                     console.print(
-                        Text(f"harness · {intervention_summary(event)}", style="h.harness")
+                        Text(f"openhood · {intervention_summary(event)}", style="h.harness")
                     )
                 elif isinstance(event, ModelReplied):
                     if event.reasoning and not thought_seen:
@@ -887,7 +887,7 @@ def sessions() -> None:
         task = s.first_task.replace("\n", " ")
         table.add_row(str(i), f"{s.updated:%d.%m %H:%M}", str(s.turns), task[:70])
     console.print(table)
-    console.print(Text("Son oturuma devam: harness -c · ayrıntı: harness inspect <kayıt>"))
+    console.print(Text("Son oturuma devam: openhood -c · ayrıntı: openhood inspect <kayıt>"))
 
 
 # ---------------------------------------------------------------- giriş
@@ -1130,7 +1130,9 @@ def eval_command(
     if results:
         show_eval(results)
     console.print(
-        Text(f"Sonuçlar: {out_dir} · yeniden özet: harness eval --report <klasör>", style="h.muted")
+        Text(
+            f"Sonuçlar: {out_dir} · yeniden özet: openhood eval --report <klasör>", style="h.muted"
+        )
     )
 
 

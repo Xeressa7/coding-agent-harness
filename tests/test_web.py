@@ -36,7 +36,7 @@ def test_index_page_is_served(tmp_path: Path) -> None:
     response: httpx.Response = client.get("/")  # type: ignore[reportUnknownVariableType]
 
     assert response.status_code == 200  # type: ignore[reportUnknownMemberType]
-    assert "Harness" in response.text  # type: ignore[reportUnknownMemberType]
+    assert "Openhood" in response.text  # type: ignore[reportUnknownMemberType]
     assert "Birlikte ne yapalım?" in response.text  # type: ignore[reportUnknownMemberType]
 
 

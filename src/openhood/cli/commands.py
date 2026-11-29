@@ -8,7 +8,7 @@ argümansız yazılınca bir `Picker` döner: ön yüz listeyi gösterir (tam ek
 aranabilir pencere, sade akışta numaralı tablo) ve seçilen satırı `choose` ile
 geri verir. Bir seçim bir sonrakini açabilir: model seçilince effort sorulur,
 sağlayıcı bağlanınca o sağlayıcının modelleri gelir. Model, effort ve anatomi
-seçimleri kalıcıdır: bir sonraki `harness` aynı seçimlerle açılır.
+seçimleri kalıcıdır: bir sonraki `openhood` aynı seçimlerle açılır.
 """
 
 import asyncio
@@ -79,10 +79,12 @@ COMMANDS: tuple[Command, ...] = (
     Command("/effort", "Düşünme seviyesi; `/effort varsayılan` modelin seçimine döner", "Model"),
     Command("/connect", "Sağlayıcı bağlar: ChatGPT girişi ya da API anahtarı", "Model"),
     Command("/disconnect", "Kayıtlı anahtarı ya da ChatGPT girişini siler", "Model", "<ad>"),
-    Command("/anatomy", "Açık katmanlar: paketler (raw, files, bash, full) ve ekler", "Harness"),
-    Command("/memory", "Hafıza katmanını (agent-context) açar ya da kapatır", "Harness"),
-    Command("/tools", "Açık araçlar ve izin kuralları", "Harness"),
-    Command("/skills", "Skill'ler; `/<ad> [istek]` ile çağrılır, model de yükleyebilir", "Harness"),
+    Command("/anatomy", "Açık katmanlar: paketler (raw, files, bash, full) ve ekler", "Openhood"),
+    Command("/memory", "Hafıza katmanını (agent-context) açar ya da kapatır", "Openhood"),
+    Command("/tools", "Açık araçlar ve izin kuralları", "Openhood"),
+    Command(
+        "/skills", "Skill'ler; `/<ad> [istek]` ile çağrılır, model de yükleyebilir", "Openhood"
+    ),
     Command("/sessions", "Geçmiş oturumlar: devam et, panelde aç, dışa aktar", "Oturum"),
     Command(
         "/resume", "Bir oturuma kaldığı yerden devam eder; adla aranabilir", "Oturum", "[arama]"
@@ -529,7 +531,7 @@ class ChatSession:
         specs = self.tools.specs()
         if not specs:
             return f"`{self.anatomy.name}` anatomisinde araç yok: model yalnız yazar" + (
-                ", harness cevaptaki adlı kod bloklarını dosyaya kaydeder."
+                ", Openhood cevaptaki adlı kod bloklarını dosyaya kaydeder."
                 if self.anatomy.save_code_blocks
                 else "."
             )
@@ -772,7 +774,7 @@ class ChatSession:
             )
         if provider.api == "chatgpt":
             if self._login is None:
-                return CommandReply("Bu oturumda giriş yapılamaz; terminalde `harness login`.")
+                return CommandReply("Bu oturumda giriş yapılamaz; terminalde `openhood login`.")
             return CommandReply("Tarayıcıda ChatGPT girişi açılıyor…", login=True)
         return CommandReply(
             key=KeyRequest(
@@ -823,7 +825,7 @@ class ChatSession:
     async def login(self, on_url: Callable[[str], None]) -> CommandReply:
         """ChatGPT'ye tarayıcıyla giriş; başarılıysa ChatGPT modelleri seçime açılır."""
         if self._login is None:
-            return CommandReply("Bu oturumda giriş yapılamaz; terminalde `harness login`.")
+            return CommandReply("Bu oturumda giriş yapılamaz; terminalde `openhood login`.")
         try:
             email = await self._login(on_url)
         except Exception as exc:  # zaman aşımı, iptal, ağ: sohbet sürer
@@ -1312,7 +1314,7 @@ def transcript_markdown(events: list[Event]) -> str:
             what = f"{event.call.name} · {event.summary}" if event.summary else event.call.name
             lines.append(f"- {mark} `{what}`" + (f" → {event.outcome}" if event.outcome else ""))
         elif isinstance(event, HarnessIntervened):
-            lines.append(f"- ⚑ harness · {event.layer}: {event.summary}")
+            lines.append(f"- ⚑ openhood · {event.layer}: {event.summary}")
     return "\n".join(lines).strip() + "\n"
 
 
@@ -1370,7 +1372,7 @@ def usage_text(events: list[Event]) -> str:
         rows.extend(work_rows(work))
     if interventions:
         listed = ", ".join(f"{n} ×{c}" for n, c in interventions.most_common())
-        rows.append(("Harness müdahalesi", f"{interventions.total()} ({listed})"))
+        rows.append(("Openhood müdahalesi", f"{interventions.total()} ({listed})"))
     return "| | |\n|---|---|\n" + "\n".join(f"| {a} | {b} |" for a, b in rows)
 
 

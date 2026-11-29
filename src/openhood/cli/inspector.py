@@ -141,7 +141,7 @@ def summary_items(events: Sequence[Event]) -> list[tuple[str, str]]:
         ("Girdi tokenı", str(input_total) if input_total is not None else "—"),
         ("Çıktı tokenı", str(output_total) if output_total is not None else "—"),
         ("Önbellekten girdi", f"%{cache_share * 100:.0f}" if cache_share is not None else "—"),
-        ("Harness müdahalesi", str(interventions)),
+        ("Openhood müdahalesi", str(interventions)),
         ("Tekrar okunan satır", reread_text(reading)),
         *work_rows(work_stats(events)),
         (
@@ -243,10 +243,10 @@ def _event_html(event: Event, previous: ContextAssembled | None = None) -> str:
             detail = "<h4>Argümanlar</h4>" + _pre(call.arguments)
             detail += "<h4>Gerçek araç sonucu</h4>" + _pre(result.content)
         case CodeBlocksSaved(step=step):
-            title = f"Harness cevaptaki kod bloklarını yazdı · adım {step}"
+            title = f"Openhood cevaptaki kod bloklarını yazdı · adım {step}"
             detail = f"<p>{escape(code_blocks_summary(event))}</p>"
         case HarnessIntervened(step=step):
-            title = f"Harness araya girdi · adım {step} · {intervention_summary(event)}"
+            title = f"Openhood araya girdi · adım {step} · {intervention_summary(event)}"
         case TaskFinished():
             title = f"{_STATUS[event.reason]} · {event.steps} adım"
             detail = _pre(event.error) if event.error else ""
@@ -312,7 +312,7 @@ def render_report(events: Sequence[Event], source: str) -> str:
         '<meta http-equiv="Content-Security-Policy" '
         'content="default-src &#39;none&#39;; style-src &#39;unsafe-inline&#39;; '
         'base-uri &#39;none&#39;; form-action &#39;none&#39;">'
-        f"<title>Koşu incelemesi</title><style>{css}</style></head>"
+        f"<title>Koşu incelemesi · Openhood</title><style>{css}</style></head>"
         '<body><a class="skip" href="#main">Kayda geç</a><main id="main">'
         '<header><p class="eyebrow">HARNESS / KOŞU İNCELEMESİ</p>'
         "<h1>Koşu incelemesi</h1>"

@@ -42,7 +42,7 @@ from openhood.core.dependencies import (
 
 API = "https://packages.ecosyste.ms/api/v1"
 # ecosyste.ms varsayılan istemci adını reddeder; kim olduğumuzu söyleriz (kişisel bilgi yok).
-USER_AGENT = "harness-deps/0.1 (coding agent harness; dependency checker)"
+USER_AGENT = "openhood-deps/0.1 (Openhood coding agent; dependency checker)"
 CACHE_PATH = Path.home() / ".openhood" / "cache" / "packages.json"
 CACHE_MAX_AGE = 24 * 3600
 BATCH = 50
