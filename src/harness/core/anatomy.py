@@ -29,6 +29,7 @@ from harness.tools.jobs import JobOutput, JobStop
 from harness.tools.list_dir import ListDir
 from harness.tools.read_file import ReadFile
 from harness.tools.search import Search
+from harness.tools.skill import SkillTool, discover_skills
 from harness.tools.update_plan import UpdatePlan
 from harness.tools.write_file import WriteFile
 
@@ -108,6 +109,8 @@ class Anatomy(BaseModel):
     # talimata: kurulu ortamı yeniden kurma, görev dışı cila yapma (pilot madde 4). Ölçülmeden
     # varsayılana girmez: depo talimatıyla çatışabilir.
     scope_focus: bool = False
+    # skill'ler (tools/skill.py): talimata ad + açıklama listesi, gövde `skill` aracıyla.
+    skills: bool = False
 
     def tool_registry(self, root: Path) -> ToolRegistry:
         """Açık araçları, çalışma dizinine bağlı olarak kurar."""
@@ -115,6 +118,8 @@ class Anatomy(BaseModel):
         tools = [_TOOL_FACTORIES[name](root, self, environment) for name in self.tools]
         if self.ask_user:
             tools.append(AskUser())
+        if self.skills:
+            tools.append(SkillTool(discover_skills(root)))
         return ToolRegistry(tools)
 
 
@@ -132,9 +137,10 @@ PRESETS: dict[str, Anatomy] = {
         ask_user=True,
     ),
 }
-# Ürün varsayılanı: `bash` + araç arayüzü yönlendirmesi (G03, 2026-11-23). `bash` hazır ayarı
+# Ürün varsayılanı: `bash` + araç arayüzü yönlendirmesi (G03, 2026-11-23) + skill'ler (2026-11-29).
+# `bash` hazır ayarı
 # bilerek değiştirilmez: deneylerin tabanıdır (A0) ve eski kayıtlardaki "bash" aynı anlamı taşır.
-DEFAULT_PRESET = "bash+tool_guidance"
+DEFAULT_PRESET = "bash+tool_guidance+skills"
 
 # Preset'in üstüne `+ad` ile açılıp `-ad` ile kapatılan katmanlar: `bash+loop_guard`.
 # Varsayılanı açık olan katman (output_limit; bash/full'da persistent_cwd) `-ad` ile kapatılır.
@@ -154,6 +160,8 @@ LAYERS: dict[str, str] = {
     "timeout_hint": "bash zaman aşımında daha dar test ve arka plan işi önerir; tam takım "
     "yine koşulur",
     "scope_focus": "talimata ekler: kurulu ortamı yeniden kurma, isteğin dışında cila yapma",
+    "skills": "proje ve kullanıcı skill'lerinin ad + açıklama listesi talimata girer; gövdeyi "
+    "model `skill` aracıyla yükler",
 }
 
 

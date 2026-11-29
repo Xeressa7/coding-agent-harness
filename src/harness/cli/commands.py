@@ -52,6 +52,7 @@ from harness.llm.credentials import key_source, load_keys, remove_key, save_key
 from harness.llm.providers import PROVIDERS, Provider, readiness
 from harness.messages import Message
 from harness.tools.base import ToolRegistry, short
+from harness.tools.skill import SkillSet, SkillTool, invocation_text
 
 LLMFactory = Callable[[Provider, str, str | None], LLMClient]
 ModelLoader = Callable[[Provider], Awaitable[list[ModelInfo]]]
@@ -78,6 +79,7 @@ COMMANDS: tuple[Command, ...] = (
     Command("/anatomy", "Açık katmanlar: paketler (raw, files, bash, full) ve ekler", "Harness"),
     Command("/memory", "Hafıza katmanını (agent-context) açar ya da kapatır", "Harness"),
     Command("/tools", "Açık araçlar ve izin kuralları", "Harness"),
+    Command("/skills", "Skill'ler; `/<ad> [istek]` ile çağrılır, model de yükleyebilir", "Harness"),
     Command("/sessions", "Geçmiş oturumlar: devam et, panelde aç, dışa aktar", "Oturum"),
     Command(
         "/resume", "Bir oturuma kaldığı yerden devam eder; adla aranabilir", "Oturum", "[arama]"
@@ -251,6 +253,8 @@ class CommandReply:
     view: ReplyView = "note"
     title: str = ""  # pencere başlığı
     clipboard: str | None = None  # ön yüz bu metni panoya kopyalar
+    # Ön yüz bunu görev olarak ajana verir (ekranda kullanıcının yazdığı komut görünür): `/<skill>`.
+    task: str | None = None
 
 
 def is_command(text: str) -> bool:
@@ -426,6 +430,8 @@ class ChatSession:
                 return self._anatomy(argument)
             case "/tools":
                 return CommandReply(self._tools_table())
+            case "/skills":
+                return CommandReply(self._skills_table(), view="panel", title="Skill'ler")
             case "/usage":
                 return CommandReply(self._usage())
             case "/new":
@@ -442,7 +448,7 @@ class ChatSession:
             case "/compact":
                 return CommandReply(self._compact())
             case _:
-                return CommandReply(f"Bilinmeyen komut: `{name}`. Liste için `/help`.")
+                return self._skill_command(name, argument)
 
     async def choose(self, kind: PickerKind, value: str) -> CommandReply:
         """Listeden seçilen satır. Listeden seçilen model, effort sorusunu da açar."""
@@ -474,6 +480,37 @@ class ChatSession:
             ("Kayıt", f"`{self.log.path}`"),
         ]
         return "| | |\n|---|---|\n" + "\n".join(f"| {a} | {b} |" for a, b in rows)
+
+    def skills(self) -> SkillSet | None:
+        """Açık anatomide bulunan skill'ler; `skills` katmanı kapalıysa None."""
+        tool = self.tools.get(SkillTool.name)
+        return tool.skills if isinstance(tool, SkillTool) else None
+
+    def _skill_command(self, name: str, argument: str) -> CommandReply:
+        skills = self.skills()
+        skill = skills.get(name.removeprefix("/")) if skills is not None else None
+        if skill is None:
+            hint = " Skill'ler kapalı: `/anatomy +skills`." if skills is None else ""
+            return CommandReply(f"Bilinmeyen komut: `{name}`. Liste için `/help`.{hint}")
+        return CommandReply(task=invocation_text(skill, argument))
+
+    def _skills_table(self) -> str:
+        skills = self.skills()
+        if skills is None:
+            return f"`{self.anatomy.name}` anatomisinde skill katmanı kapalı: `/anatomy +skills`."
+        if not skills.skills and not skills.problems:
+            return (
+                "Skill bulunamadı. Arama yerleri: proje `.agents/skills`, `.claude/skills`; "
+                "kullanıcı `~/.agents/skills`, `~/.harness/skills` "
+                "(her skill kendi klasöründe bir `SKILL.md`)."
+            )
+        rows = [f"| `/{s.name}` | {s.source} | {short(s.description, 90)} |" for s in skills.skills]
+        text = "| Skill | Yer | Ne zaman |\n|---|---|---|\n" + "\n".join(rows)
+        if skills.problems:
+            text += "\n\n**Yüklenemeyenler:**\n" + "\n".join(
+                f"- `{p.path}`: {p.reason}" for p in skills.problems
+            )
+        return text + "\n\nModel listeyi görür ve uygun işte skill'i kendisi yükler."
 
     def _tool_names(self) -> list[str]:
         return [spec.name for spec in self.tools.specs()]

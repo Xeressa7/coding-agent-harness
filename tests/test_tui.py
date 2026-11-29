@@ -1086,3 +1086,22 @@ async def test_ctrl_v_attaches_a_clipboard_image_when_there_is_no_text(
         [(label, image)] = editor.attachments()
         assert label == "[Görsel 1]" and image.name == "pano-1"
         assert image.media_type == "image/png" and Path(image.path).parent == attachments_home
+
+
+async def test_slash_skill_shows_the_command_and_sends_the_skill_to_the_agent(
+    tmp_path: Path,
+) -> None:
+    skill = tmp_path / ".agents/skills/uml/SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("---\ndescription: Diyagram.\n---\n\nÖnce tara.\n", encoding="utf-8")
+    model = ScriptedLLM([AssistantMessage(text="tamam")])
+    app = make_app(model, tmp_path, anatomy="bash+skills")
+    async with app.run_test(size=(100, 30)) as pilot:
+        await app.submit("/uml core katmanı")
+        await app.wait_turn()
+        await pilot.pause()
+        user = app.agent.history[-2]
+        assert isinstance(user, UserMessage)
+        assert "Önce tara." in user.text and user.text.endswith("Kullanıcının isteği: core katmanı")
+        cards = [(c.role, c.source) for c in app.query(ChatMessage)]
+        assert cards == [("Sen", "/uml core katmanı"), ("Ajan", "tamam")]

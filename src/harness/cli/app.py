@@ -701,6 +701,11 @@ async def plain_loop(session: ChatSession) -> None:
             reply = await session.run(question)
             if reply.exit:
                 break
+            if reply.task is not None:  # `/<skill>`: komut görev olarak koşar
+                console.print()
+                await run_turn(session.agent, reply.task, session.log, with_report=False)
+                has_turns = True
+                continue
             if reply.inspect:
                 report = _inspect_now(session.log) if has_turns else None
                 if report:

@@ -36,10 +36,11 @@ def digest(name: str, root: Path) -> str:
     return hashlib.sha256((blob + load_system_prompt(anatomy)).encode()).hexdigest()[:16]
 
 
-def test_product_default_is_bash_with_tool_guidance_only() -> None:
+def test_product_default_is_bash_with_tool_guidance_and_skills() -> None:
     default = get_preset(DEFAULT_PRESET)
 
-    assert DEFAULT_PRESET == "bash+tool_guidance"
+    assert DEFAULT_PRESET == "bash+tool_guidance+skills"
+    assert default.skills and not get_preset("bash").skills
     assert default.tool_guidance and not default.timeout_hint and not default.scope_focus
     assert not get_preset("bash").tool_guidance  # A0 aynı kaldı
 

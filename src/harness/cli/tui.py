@@ -775,10 +775,14 @@ class HarnessApp(App[None]):
         question = text.strip()
         if not question:
             return
-        editor = self.query_one(ComposeInput)
         if is_command(question):
             await self.run_command(question)
             return
+        await self.start_turn(question)
+
+    async def start_turn(self, question: str, task: str | None = None) -> None:
+        """Görevi başlatır; ekranda `question`, ajana `task` (verilmezse aynısı) gider."""
+        editor = self.query_one(ComposeInput)
         if self.busy:
             self.set_status("Görev sürüyor; taslağın korunuyor.")
             return
@@ -811,7 +815,7 @@ class HarnessApp(App[None]):
 
         async def turn() -> None:
             await user_mounted
-            await self.consume(question, images)
+            await self.consume(task if task is not None else question, images)
 
         self._turn = self.run_worker(
             turn,
@@ -833,6 +837,10 @@ class HarnessApp(App[None]):
             return
         if reply.inspect:
             await self.action_inspect()
+            return
+        if reply.task is not None:  # `/<skill>`: ekranda yazılan komut, ajana skill'li görev
+            self.set_status("")
+            await self.start_turn(text, task=reply.task)
             return
         await self.handle_reply(reply)
 

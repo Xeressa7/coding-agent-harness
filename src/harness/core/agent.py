@@ -59,7 +59,8 @@ from harness.messages import (
     UserMessage,
 )
 from harness.tools.ask_user import answered, question_of
-from harness.tools.base import ToolOutcome, ToolRegistry
+from harness.tools.base import ToolOutcome, ToolRegistry, short
+from harness.tools.skill import SkillTool, skill_index
 
 # Hafızanın "dosyaya dokununca hatırlat" kancası hangi araçlarda çalışır (ctx'in araç adlarıyla).
 _RECALL_TOOLS = {"read_file": "Read", "edit_file": "Edit", "write_file": "Write"}
@@ -176,6 +177,27 @@ class Agent:
                         summary=f"not haritası · {grouped(len(index))} karakter",
                         timestamp=now(UTC),
                     )
+        tool = self._tools.get(SkillTool.name)
+        if isinstance(tool, SkillTool):
+            for problem in tool.skills.problems:
+                yield HarnessIntervened(
+                    step=0,
+                    layer="skills",
+                    action="skip",
+                    summary=f"{problem.path}: {problem.reason}",
+                    timestamp=now(UTC),
+                )
+            index = skill_index(tool.skills)
+            if index:
+                blocks.append(index)
+                names = ", ".join(s.name for s in tool.skills.skills)
+                yield HarnessIntervened(
+                    step=0,
+                    layer="skills",
+                    action="inject",
+                    summary=f"{len(tool.skills.skills)} skill listelendi: {short(names, 120)}",
+                    timestamp=now(UTC),
+                )
         if blocks and isinstance(self.history[0], SystemMessage):
             text = "\n\n".join([self.history[0].text, *blocks])
             self.history[0] = SystemMessage(text=text)

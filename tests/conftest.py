@@ -65,3 +65,13 @@ def theme_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     path = tmp_path / "theme.toml"
     monkeypatch.setattr(themes, "THEME_FILE", path)
     return path
+
+
+@pytest.fixture(autouse=True)
+def skills_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Kullanıcının gerçek ~/.agents/skills klasörü testlere sızmasın."""
+    from harness.tools import skill
+
+    home = tmp_path / "skills-home"
+    monkeypatch.setattr(skill, "HOME", home)
+    return home
