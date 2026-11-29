@@ -52,6 +52,14 @@ from openhood.cli.inspector import (
     write_report,
 )
 from openhood.cli.render import PermissionChoice, live_outcome, plan_lines
+from openhood.cli.statusline import (
+    Segment,
+    context_segment,
+    fit,
+    git_branch,
+    limit_segment,
+    segments,
+)
 from openhood.cli.summary import WorkSummary, elapsed
 from openhood.cli.themes import available, textual_theme
 from openhood.core.agent import Agent
@@ -73,6 +81,8 @@ from openhood.core.events import (
     ToolStarted,
 )
 from openhood.core.session_log import SessionLogger
+from openhood.llm.base import ModelInfo
+from openhood.llm.limits import LimitWindow
 from openhood.messages import ImageAttachment, ToolCall
 from openhood.tools.ask_user import pick_answer
 
@@ -545,6 +555,10 @@ class HarnessApp(App[None]):
         self.report: Path | None = None
         self._title_pushed = False
         self._replied_this_turn = False
+        self._model_info: ModelInfo | None = None
+        self._limit_windows: list[LimitWindow] = []
+        self._activity = ""  # tur sürerken durum satırının konusu ("Yanıt geliyor"…)
+        self._turn_started = 0.0
         self._turn: Worker[None] | None = None
         self._reply: ChatMessage | None = None
         self._thought: ThoughtBlock | None = None
@@ -627,20 +641,22 @@ class HarnessApp(App[None]):
         cwd = getattr(bash, "cwd", ".")
         return self.session.root if cwd in ("", ".") else self.session.root / cwd
 
-    def infobar_text(self) -> Text:
-        """Alt bilgi satırı: model ve sağlayıcı, sonda komutların çalıştığı klasör.
-
-        Klasör proje adıyla başlar (tam yol `/status`'ta); bash `cd` ettiyse alt yol eklenir.
-        """
+    def footer_segments(self) -> list[Segment]:
+        """Alt bilgi satırının bölümleri (cli/statusline.py): model, bağlam, limit, proje."""
         folder = self.session.root.name
         work = self.workdir
         if work != self.session.root:
             folder = f"{folder}/{work.relative_to(self.session.root).as_posix()}"
-        text = Text(no_wrap=True, overflow="ellipsis")
-        text.append(" open", style="dim")
-        text.append("hood", style="bold")
-        text.append(f"  ·  {self.model_label}  ·  {folder}")
-        return text
+        window = self._model_info.context_window if self._model_info else None
+        return segments(
+            model=self.session.model,
+            effort=self.session.effort,
+            provider=self.session.provider.name,
+            folder=folder,
+            branch=git_branch(self.session.root),
+            context=context_segment(self.summary.context_used, window),
+            limits=limit_segment(self._limit_windows, datetime.now().astimezone()),
+        )
 
     def keys_hint(self) -> str:
         """Alt satırdaki kısayol listesi; keybindings.json'daki değişiklikleri yansıtır."""
@@ -716,7 +732,7 @@ class HarnessApp(App[None]):
                 yield Button("Durdur", id="stop", disabled=True, compact=True)
                 yield Button("Gönder", id="send", variant="primary", compact=True)
         with Horizontal(id="footer"):
-            yield Static(self.infobar_text(), id="infobar")
+            yield Static("", id="infobar")
             yield Static(self.keys_hint(), id="keys")
 
     async def on_mount(self) -> None:
@@ -738,6 +754,7 @@ class HarnessApp(App[None]):
         if self.initial_task:
             await self.submit(self.initial_task)
         self.run_worker(self.show_deps_notice(), group="deps", exit_on_error=False)
+        self.run_worker(self.refresh_status_info(), group="status-info", exit_on_error=False)
 
     async def show_deps_notice(self) -> None:
         """Önbellekteki bağımlılık bilgisinde açık ya da büyük güncelleme varsa tek satır not."""
@@ -755,6 +772,16 @@ class HarnessApp(App[None]):
         self.refresh_infobar()
         self.call_after_refresh(self.refresh_summary)
 
+    def set_activity(self, text: str) -> None:
+        """Tur sürerken durum satırı: çalışıyor simgesi, konu, adım, süre (tick yeniler)."""
+        self._activity = text
+        self.render_activity()
+
+    def render_activity(self) -> None:
+        took = elapsed(time.monotonic() - self._turn_started) if self._turn_started else ""
+        parts = [f"{g.RUNNING} {self._activity}", f"adım {self.summary.step}"]
+        self.set_status(" · ".join([*parts, took] if took else parts))
+
     def set_status(self, text: str) -> None:
         self.query_one("#status", Static).update(Text(text))
 
@@ -769,13 +796,23 @@ class HarnessApp(App[None]):
         self.query_one("#latest", Button).display = chat.scroll_y < chat.max_scroll_y - 1
 
     def refresh_infobar(self) -> None:
-        self.query_one("#infobar", Static).update(self.infobar_text())
-        self.fit_footer()
+        """Bölümler genişliğe sığdırılır; kısayollar ancak her şey sığdıktan sonra yer kalırsa."""
+        keys = self.keys_hint()
+        markup, used = fit(self.footer_segments(), self.size.width)
+        self.query_one("#infobar", Static).update(markup)
+        self.query_one("#keys", Static).display = self.size.width - used - 2 >= len(keys)
 
     def fit_footer(self) -> None:
-        """Kısayollar yalnız bilgi satırıyla birlikte sığıyorsa görünür; öncelik model/klasör."""
-        room = self.size.width - len(self.infobar_text().plain) - 2
-        self.query_one("#keys", Static).display = room >= len(self.keys_hint())
+        self.refresh_infobar()
+
+    async def refresh_status_info(self) -> None:
+        """Modelin bağlam penceresi ve hesabın limitleri (ağ isteği olabilir; arka planda)."""
+        try:
+            self._model_info = await self.session.model_info()
+            self._limit_windows = await self.session.limits()
+        except Exception:  # bilgi gelmezse bölüm görünmez; sohbet etkilenmez
+            return
+        self.refresh_infobar()
 
     def new_reply(self) -> ChatMessage:
         """Turun ilk cevabı "Ajan" başlığıyla; araçlardan sonra gelen devamı başlıksız."""
@@ -1093,11 +1130,12 @@ class HarnessApp(App[None]):
                     match event:
                         case TaskStarted():
                             self._replied_this_turn = False
+                            self._turn_started = time.monotonic()
                             await self.add_flow(f"TUR {self._turn_number}")
                         case ModelStarted(step=step):
                             self._reply = None
                             self._thought = None
-                            self.set_status("Model bekleniyor…")
+                            self.set_activity("Model bekleniyor")
                             running = f"{g.RUNNING} Model · adım {step}"
                             self._model_entry = await self.add_flow(running)
                         case ModelTextDelta(text=text):
@@ -1106,7 +1144,7 @@ class HarnessApp(App[None]):
                                 await self.query_one("#conversation", VerticalScroll).mount(
                                     self._reply
                                 )
-                            self.set_status("Yanıt geliyor…")
+                            self.set_activity("Yanıt geliyor")
                             await self._reply.append_delta(text)
                         case ModelReasoningDelta(text=text):
                             if self._thought is None:
@@ -1114,7 +1152,7 @@ class HarnessApp(App[None]):
                                 await self.query_one("#conversation", VerticalScroll).mount(
                                     self._thought, before=self._reply
                                 )
-                            self.set_status("Düşünüyor…")
+                            self.set_activity("Düşünüyor")
                             self._thought.append(text)
                         case ModelReplied(
                             step=step, text=text, duration_seconds=duration, reasoning=reasoning
@@ -1141,7 +1179,7 @@ class HarnessApp(App[None]):
                             else:
                                 await self.add_flow(done)
                         case PermissionRequested(call=call, summary=summary):
-                            self.set_status("İzin bekleniyor…")
+                            self.set_status(f"{g.ASK} İzin bekleniyor")
                             await self.add_flow(f"? izin isteniyor · {call.name}")
                             # Karar argümana göre verilir; ayrıntı yalnız pencerede görünür.
                             choice = await self.push_screen_wait(PermissionDialog(call, summary))
@@ -1152,7 +1190,7 @@ class HarnessApp(App[None]):
                             await self.add_flow(f"? ajan soruyor · {question}")
                             send = await self.ask_inline(question, options)
                         case ToolStarted(call=call):
-                            self.set_status(f"{call.name} çalışıyor…")
+                            self.set_activity(f"{call.name} çalışıyor")
                             self._tool_entries[call.id] = (
                                 await self.add_flow(f"{g.RUNNING} {call.name}"),
                                 await self.add_tool_line(f"{g.RUNNING} {call.name} …"),
@@ -1192,6 +1230,10 @@ class HarnessApp(App[None]):
                             await self.add_flow(f"{g.INTERVENTION} openhood · {note}")
                         case TaskFinished(reason=reason):
                             finished = True
+                            self._activity = ""
+                            self.run_worker(
+                                self.refresh_status_info(), group="status-info", exit_on_error=False
+                            )
                             if reason in {"cancelled", "error"}:
                                 self.failed = True
                             entry = Static(
@@ -1203,10 +1245,11 @@ class HarnessApp(App[None]):
                             await self.query_one("#flow", VerticalScroll).mount(entry)
                             self.set_status(
                                 {
-                                    "done": "Tamamlandı · Enter ile yeni mesaj",
+                                    "done": f"{g.OK} Tamamlandı · {self.summary.step} adım · "
+                                    f"{elapsed(time.monotonic() - self._turn_started)}",
                                     "step_limit": STEP_LIMIT_HINT,
-                                    "cancelled": "Durduruldu · /new ya da /resume ile devam et",
-                                    "error": "Hata · ayrıntılar kayıtta",
+                                    "cancelled": f"{g.WARN} Durduruldu · /new ya da /resume",
+                                    "error": f"{g.FAIL} Hata · ayrıntılar kayıtta",
                                 }[reason]
                             )
                         case ContextAssembled():
@@ -1318,9 +1361,11 @@ class HarnessApp(App[None]):
         self.notify(f"Panel: {name}", timeout=2)
 
     def tick(self) -> None:
-        """Tur sürerken özet panelindeki sayaç saniyede bir ilerlesin."""
+        """Tur sürerken özet panelindeki sayaç ve durum satırındaki süre saniyede bir ilerlesin."""
         if self.busy:
             self.refresh_summary()
+            if self._activity:
+                self.render_activity()
 
     async def action_stop(self) -> None:
         if isinstance(self.screen, PermissionDialog):

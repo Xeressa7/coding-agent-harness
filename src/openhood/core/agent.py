@@ -129,6 +129,11 @@ class Agent:
         # Görev metnine girer: kayıtta görünür, oturuma devam edilince de geçmişte kalır.
         self.notes: list[str] = []
 
+    @property
+    def llm(self) -> LLMClient:
+        """Modelle konuşan adaptör (ör. ChatGPT planı son yanıtın limit başlıklarını tutar)."""
+        return self._llm
+
     async def _add_project_context(self) -> AsyncGenerator[HarnessIntervened]:
         """AGENTS.md ve hafıza haritasını sistem talimatının sonuna ekler (adım 0).
 

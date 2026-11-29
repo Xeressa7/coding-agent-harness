@@ -307,6 +307,7 @@ async def list_chat_models(
         architecture: dict[str, Any] = entry.get("architecture") or {}
         modalities: list[str] | None = architecture.get("input_modalities")
         levels: list[str] = declared.get("supported_levels") or list(efforts)
+        top: dict[str, Any] = entry.get("top_provider") or {}
         models.append(
             ModelInfo(
                 slug=str(entry["id"]),
@@ -315,9 +316,18 @@ async def list_chat_models(
                 default_effort=declared.get("default_level"),
                 efforts=[Effort(name=name) for name in levels],
                 images=None if modalities is None else "image" in modalities,
+                # OpenRouter `context_length`, DeepSeek `context_window` (ikisi de isteğe bağlı)
+                context_window=_tokens(entry.get("context_length") or entry.get("context_window")),
+                max_output=_tokens(
+                    top.get("max_completion_tokens") or entry.get("max_output_tokens")
+                ),
             )
         )
     return models
+
+
+def _tokens(value: Any) -> int | None:
+    return int(value) if isinstance(value, (int, float)) and value > 0 else None
 
 
 def _http_error(response: httpx.Response) -> ChatCompletionsError:

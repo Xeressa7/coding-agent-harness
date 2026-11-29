@@ -20,6 +20,7 @@ import httpx
 
 from openhood.llm.base import Effort, LLMError, ModelInfo, error_message, retry_after_seconds
 from openhood.llm.images import data_url, missing_note
+from openhood.llm.limits import LimitWindow, codex_limits
 from openhood.messages import (
     AssistantMessage,
     Message,
@@ -74,6 +75,7 @@ class ResponsesLLM:
         self._base_url = base_url.rstrip("/")
         self._extra_headers = dict(headers or {})
         self._namespace = namespace  # None: araçlar düz liste (ChatGPT planı dışı)
+        self.rate_limits: list[LimitWindow] = []  # son yanıtın limit başlıkları
 
     async def complete(
         self, history: Sequence[Message], tools: Sequence[ToolSpec] = ()
@@ -100,6 +102,8 @@ class ResponsesLLM:
             if response.status_code != 200:
                 await response.aread()
                 raise _http_error(response)
+            # ChatGPT planı limitleri her yanıtın başlığında (Codex'in "5h limit" göstergesi).
+            self.rate_limits = codex_limits(response.headers)
             # store: false iken response.completed'ın `output`'u boş gelir (2026-10-13
             # gözlemi); cevabın parçaları akış sırasında output_item.done ile gelir.
             items: list[dict[str, Any]] = []
@@ -307,6 +311,7 @@ def _model_info(entry: dict[str, Any]) -> ModelInfo:
         images=None if modalities is None else "image" in modalities,
         description=str(entry.get("description") or ""),
         default_effort=entry.get("default_reasoning_level"),
+        context_window=entry.get("context_window") or None,
         efforts=[
             Effort(name=level["effort"], description=level.get("description", ""))
             for level in levels

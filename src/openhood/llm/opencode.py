@@ -38,6 +38,8 @@ from openhood.messages import (
 ZEN_URL = "https://opencode.ai/inference"
 GO_URL = "https://opencode.ai/inference/go"
 CATALOG_URL = "https://models.dev/api.json"
+# 2: model girdilerinde bağlam/çıktı sınırları (`context`, `output`) var.
+CACHE_VERSION = 2
 CATALOG_PATH = Path.home() / ".openhood" / "cache" / "opencode-models.json"
 CATALOG_MAX_AGE = 24 * 3600  # saniye
 
@@ -71,6 +73,10 @@ class CatalogModel(BaseModel):
     efforts: tuple[str, ...] = ()
     free: bool = False
     images: bool | None = None  # models.dev `modalities.input`; eski önbellekte yok
+    # models.dev `limit`: girdi tavanı = min(limit.input, limit.context) (bazı kayıtlarda input
+    # pencereden büyük); eski önbellekte yok → None.
+    context: int | None = None
+    output: int | None = None
 
 
 Catalog = dict[str, CatalogModel]
@@ -112,14 +118,28 @@ def parse_catalog(payload: dict[str, Any], provider_id: str) -> Catalog:
         cost: dict[str, Any] = entry.get("cost") or {}
         modalities: dict[str, Any] = entry.get("modalities") or {}
         inputs: list[str] | None = modalities.get("input")
+        limit: dict[str, Any] = entry.get("limit") or {}
         catalog[model_id] = CatalogModel(
             name=str(entry.get("name") or model_id),
             route=_PACKAGE_ROUTES.get(package, "chat"),
             efforts=tuple(efforts),
             free=bool(cost) and not cost.get("input") and not cost.get("output"),
             images=None if inputs is None else "image" in inputs,
+            context=_input_window(limit),
+            output=_positive(limit.get("output")),
         )
     return catalog
+
+
+def _positive(value: Any) -> int | None:
+    return int(value) if isinstance(value, (int, float)) and value > 0 else None
+
+
+def _input_window(limit: dict[str, Any]) -> int | None:
+    context, limit_input = _positive(limit.get("context")), _positive(limit.get("input"))
+    if context and limit_input:
+        return min(context, limit_input)
+    return context or limit_input
 
 
 async def load_catalog(
@@ -149,7 +169,10 @@ async def load_catalog(
             name: {model_id: m.model_dump() for model_id, m in models.items()}
             for name, models in providers.items()
         }
-        path.write_text(json.dumps({"fetched": now, "providers": dumped}), encoding="utf-8")
+        path.write_text(
+            json.dumps({"fetched": now, "version": CACHE_VERSION, "providers": dumped}),
+            encoding="utf-8",
+        )
     except OSError:
         pass  # önbellek yazılamazsa bir sonraki çağrı yeniden indirir
     return providers.get(provider_id, {})
@@ -159,7 +182,9 @@ def _read_cache(path: Path) -> tuple[float, dict[str, Catalog]] | None:
     try:
         raw: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
         providers: dict[str, dict[str, Any]] = raw["providers"]
-        return float(raw["fetched"]), {
+        # Eski biçimli önbellek (bağlam sınırları yok): yaşı ne olursa olsun bayat sayılır.
+        fetched = float(raw["fetched"]) if raw.get("version") == CACHE_VERSION else 0.0
+        return fetched, {
             name: {
                 model_id: CatalogModel.model_validate(entry) for model_id, entry in models.items()
             }
@@ -317,6 +342,8 @@ async def list_opencode_models(
                 description=" · ".join(notes),
                 efforts=[Effort(name=name) for name in (known.efforts if known else ())],
                 images=known.images if known else None,
+                context_window=known.context if known else None,
+                max_output=known.output if known else None,
             )
         )
     return models

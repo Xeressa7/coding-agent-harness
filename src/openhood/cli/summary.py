@@ -88,6 +88,7 @@ class WorkSummary:
     output_tokens: int = 0
     usage_seen: bool = False
     last_context: int | None = None  # son model çağrısının girdi token'ı ≈ bağlam boyutu
+    last_output: int | None = None  # son çağrının çıktısı: bir sonraki isteğin girdisine eklenir
 
     def reset(self) -> None:
         vars(self).update(vars(WorkSummary()))
@@ -110,6 +111,7 @@ class WorkSummary:
                     self.output_tokens += usage.output_tokens or 0
                     if usage.input_tokens is not None:
                         self.last_context = usage.input_tokens
+                        self.last_output = usage.output_tokens
             case ToolStarted(call=call):
                 self.activity = f"{call.name} çalışıyor"
             case ToolFinished(call=call, result=result, details=details):
@@ -133,6 +135,14 @@ class WorkSummary:
                 self.activity = "Hazır"
             case _:
                 pass
+
+    @property
+    def context_used(self) -> int | None:
+        """Bağlamın dolu kısmı: son isteğin girdisi (önbellekten gelen dahil) + çıktısı; çıktı bir
+        sonraki isteğin girdisine eklenir (OpenCode ve Codex de böyle sayar)."""
+        if self.last_context is None:
+            return None
+        return self.last_context + (self.last_output or 0)
 
     def render(self, width: int = 30) -> Text:
         text = Text()

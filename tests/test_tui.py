@@ -656,7 +656,7 @@ async def test_model_window_filters_as_you_type_and_then_asks_the_effort(tmp_pat
         await pilot.pause()
         assert not isinstance(app.screen, PickerScreen)
         assert app.session.label == "sol · effort: high · chatgpt"
-        assert "sol · effort: high" in str(app.query_one("#infobar", Static).render())
+        assert "sol · high" in str(app.query_one("#infobar", Static).render())
 
 
 async def test_escape_closes_the_window_without_changing_anything(tmp_path: Path) -> None:

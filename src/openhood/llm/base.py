@@ -85,6 +85,10 @@ class ModelInfo(BaseModel):
     default_effort: str | None = None
     efforts: list[Effort] = []
     images: bool | None = None  # görsel girdi kabul eder mi; None: sağlayıcı bildirmiyor
+    # Bağlam penceresi (token): modele bir istekte gidebilecek en çok girdi; None: bilinmiyor.
+    # Kaynak sağlayıcıya göre değişir (models.dev `limit`, OpenRouter `context_length`, …).
+    context_window: int | None = None
+    max_output: int | None = None  # bir cevabın en çok çıktı token'ı; None: bilinmiyor
 
 
 class LLMClient(Protocol):

@@ -95,6 +95,7 @@ from openhood.core.session_log import SessionLogger, list_sessions, read_session
 from openhood.llm.base import LLMClient, LLMError, ModelInfo
 from openhood.llm.chatgpt_auth import DEFAULT_PATH as CHATGPT_CREDENTIALS
 from openhood.llm.chatgpt_auth import AuthError, login
+from openhood.llm.limits import fetch_limits
 from openhood.llm.providers import (
     PROVIDERS,
     Provider,
@@ -285,6 +286,7 @@ def chat_session(
         effort=config.effort,
         make_llm=lambda provider, model, effort: make_llm(provider, model, effort, http),
         load_models=lambda provider: list_models(provider, http),
+        load_limits=lambda provider: fetch_limits(provider, http),
         load_prompt=load_system_prompt,
         sessions_dir=sessions_dir(root),
         save_choice=remember,

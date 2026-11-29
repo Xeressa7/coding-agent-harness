@@ -15,6 +15,7 @@ import asyncio
 import os
 import secrets
 import subprocess
+import time
 from collections import Counter
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
@@ -53,6 +54,7 @@ from openhood.core.session_log import (
 from openhood.llm.base import LLMClient, LLMError, ModelInfo
 from openhood.llm.chatgpt_auth import DEFAULT_PATH as CHATGPT_CREDENTIALS
 from openhood.llm.credentials import key_source, load_keys, remove_key, save_key
+from openhood.llm.limits import LimitWindow
 from openhood.llm.providers import PROVIDERS, Provider, readiness
 from openhood.messages import Message
 from openhood.tools.base import ToolRegistry, short
@@ -60,6 +62,8 @@ from openhood.tools.skill import SkillSet, SkillTool, invocation_text
 
 LLMFactory = Callable[[Provider, str, str | None], LLMClient]
 ModelLoader = Callable[[Provider], Awaitable[list[ModelInfo]]]
+LimitLoader = Callable[[Provider], Awaitable[list[LimitWindow]]]
+LIMIT_REFRESH_SECONDS = 60.0  # limit uç noktası en çok dakikada bir sorulur
 PromptLoader = Callable[[Anatomy], str]
 # Tarayıcı girişi; adres yalnız tarayıcı açılamazsa geri çağrıyla verilir. Dönen: e-posta.
 LoginRunner = Callable[[Callable[[str], None]], Awaitable[str | None]]
@@ -295,6 +299,7 @@ class ChatSession:
         load_prompt: PromptLoader,
         sessions_dir: Path,
         save_choice: Callable[["ChatSession"], None] | None = None,
+        load_limits: LimitLoader | None = None,
         login: LoginRunner | None = None,
         open_url: Callable[[str], None] | None = None,
         theme: str | None = None,
@@ -316,6 +321,8 @@ class ChatSession:
         self._load_models = load_models
         self._load_prompt = load_prompt
         self._save_choice = save_choice
+        self._load_limits = load_limits
+        self._limits: tuple[str, float, list[LimitWindow]] | None = None  # sağlayıcı, zaman, veri
         self._login = login
         self._open_url = open_url
         self.theme: str = palette_for(theme).name
@@ -562,6 +569,33 @@ class ChatSession:
         if provider.name not in self._models:
             self._models[provider.name] = await self._load_models(provider)
         return self._models[provider.name]
+
+    async def limits(self) -> list[LimitWindow]:
+        """Kullanım limitleri: önce adaptörün son yanıttan okuduğu (ChatGPT planı), yoksa
+        sağlayıcının limit uç noktası (dakikada en çok bir istek). Bilinmiyorsa boş liste."""
+        snapshot: list[LimitWindow] = getattr(self.agent.llm, "rate_limits", None) or []
+        if snapshot:
+            return snapshot
+        if self._load_limits is None:
+            return []
+        now = time.monotonic()
+        cached = self._limits
+        if cached and cached[0] == self.provider.name and now - cached[1] < LIMIT_REFRESH_SECONDS:
+            return cached[2]
+        try:
+            found = await self._load_limits(self.provider)
+        except Exception:  # ağ ya da hesap: gösterge boş kalır, sohbet sürer
+            found = []
+        self._limits = (self.provider.name, now, found)
+        return found
+
+    async def model_info(self) -> ModelInfo | None:
+        """Şu anki modelin bilgisi (bağlam penceresi dahil); liste alınamazsa None."""
+        try:
+            models = await self._models_of(self.provider)
+        except Exception:  # ağ ya da giriş yok: gösterge bilinmiyor der, sohbet sürer
+            return None
+        return next((m for m in models if m.slug == self.model), None)
 
     async def image_support(self) -> bool | None:
         """Şu anki model görsel kabul ediyor mu; sağlayıcı bildirmiyorsa ya da liste

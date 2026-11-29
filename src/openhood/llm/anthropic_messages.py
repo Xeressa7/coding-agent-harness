@@ -277,6 +277,9 @@ async def list_anthropic_models(client: AsyncAnthropic) -> list[ModelInfo]:
                 display_name=model.display_name,
                 efforts=[Effort(name=name) for name in EFFORTS],
                 images=True,  # bütün Claude modelleri görsel okur
+                # Models API `max_input_tokens` / `max_tokens`; eski SDK'da ya da boşsa None.
+                context_window=getattr(model, "max_input_tokens", None) or None,
+                max_output=getattr(model, "max_tokens", None) or None,
             )
             async for model in client.models.list()
         ]
