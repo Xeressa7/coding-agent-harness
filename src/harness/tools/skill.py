@@ -16,7 +16,8 @@ Kullanıcı `/<skill-adı> [argüman]` yazarsa gövde modelin seçimine bırakı
 eklenir (`invocation_text`, cli/commands.py).
 
 Arama sırası (ilk bulunan kazanır): proje `.agents/skills`, `.claude/skills`, sonra kullanıcı
-`~/.agents/skills`, `~/.harness/skills`. Ön bilgisi bozuk skill atlanır, nedeni
+`~/.agents/skills`, `~/.harness/skills`, en son harness'la gelen yerleşikler (`harness/skills/`);
+aynı adlı proje ya da kullanıcı skill'i yerleşiği gölgeler. Ön bilgisi bozuk skill atlanır, nedeni
 `SkillProblem` olarak döner (ön yüz gösterir, kayda girer).
 """
 
@@ -33,6 +34,7 @@ from harness.tools.base import Tool, ToolError, ToolOutput, short
 SKILL_FILE = "SKILL.md"
 PROJECT_DIRS = (".agents/skills", ".claude/skills")
 USER_DIRS = (".agents/skills", ".harness/skills")
+BUILTIN_DIR = Path(__file__).resolve().parent.parent / "skills"
 # Standart: ad en çok 64, açıklama en çok 1024 karakter. Liste her görevde talimata girdiği
 # için açıklama listede kısaltılır; tamamı aracın sonucunda görünür.
 MAX_NAME = 64
@@ -52,7 +54,7 @@ class Skill:
     name: str
     description: str
     path: Path  # SKILL.md
-    source: str  # "proje" ya da "kullanıcı"
+    source: str  # "proje", "kullanıcı" ya da "yerleşik"
 
     @property
     def folder(self) -> Path:
@@ -124,7 +126,7 @@ def skill_dirs(root: Path | None, home: Path | None = None) -> list[tuple[Path, 
     """Aranacak klasörler, öncelik sırasıyla."""
     home = home if home is not None else HOME
     dirs = [(root / d, "proje") for d in PROJECT_DIRS] if root is not None else []
-    return dirs + [(home / d, "kullanıcı") for d in USER_DIRS]
+    return [*dirs, *((home / d, "kullanıcı") for d in USER_DIRS), (BUILTIN_DIR, "yerleşik")]
 
 
 def discover_skills(root: Path | None, home: Path | None = None) -> SkillSet:

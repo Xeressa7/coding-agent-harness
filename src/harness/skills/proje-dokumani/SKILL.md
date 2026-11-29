@@ -1,0 +1,68 @@
+---
+name: proje-dokumani
+description: Projenin mimari dokümanını (arc42 + C4/UML diyagramları) koddan çıkarır ya da günceller; bilineni yerleştirir, bilinmeyeni kullanıcıya sorar. "UML/mimari diyagram çıkar", "proje dokümanı yaz", "yeni gelen projeyi anlasın" isteklerinde kullan.
+---
+
+# Proje dokümanı (arc42 + C4)
+
+Amaç: projeye yeni gelen birinin okuyup projeyi anlayacağı, **kodla güncel** bir mimari doküman.
+Doküman varsayılan olarak `docs/mimari/README.md`'dir (kullanıcı başka yer söylerse orası).
+
+Üç tür bilgi vardır; her cümlenin sonunda kaynağı yazılır:
+- **(kod)** — betiğin koddan çıkardığı. `<!-- uret:… -->` blokları içindedir; ona elle dokunma.
+- **(çıkarım)** — sen kodu okuyarak yazdın; doğrulanmadı.
+- **(kullanıcı, YYYY-AA-GG)** — kullanıcıdan öğrenildi. Sonraki güncellemelerde **asla silme ya da
+  değiştirme**; çelişki görürsen kullanıcıya sor.
+
+Bilmediğin şeyi uydurma: `Açık soru: …` satırı yaz.
+
+Betik: bu skill'in klasöründe `scripts/mimari.py` (yalnız standart kütüphane). Aşağıda `M`
+onun mutlak yolu; Windows'ta `python3` yerine `python`.
+
+## Akış
+
+1. **Olguları al.** `python3 M ozet .` — bileşenler, bağımlılıklar, sınıflar, giriş noktaları,
+   dağıtım dosyaları, dış paketler, son commit'ler. Bunu okumadan yazmaya başlama.
+2. **Dokümanı kur ya da yenile.** `python3 M yaz docs/mimari/README.md .` — dosya yoksa arc42
+   şablonundan kurulur; varsa yalnız `uret` blokları yenilenir, geri kalan olduğu gibi kalır.
+3. **Dokümanı oku.** Her bölümün başındaki `<!-- kaynak: … -->` ipucu neyin nereden geleceğini
+   söyler. Bölümleri üçe ayır: koddan dolu, senin çıkarabileceğin, kullanıcıya sorulacak.
+4. **Çıkarımları yaz** (bölüm 3, 4, 5 açıklamaları, 6, 7, 8, 11). Önce ilgili dosyaları oku;
+   en çok bağımlılık alan bileşenlerden ve giriş noktasından başla. Her bileşene tek cümle
+   sorumluluk. Diyagram kuralları:
+   - Bölüm 3: C4 Seviye 1 (`flowchart`): sistem tek kutu, etrafında kullanıcılar ve dış
+     sistemler. Dış sistem adaylarını `dis-paketler` bloğu verir (ör. `httpx` → bir HTTP API).
+   - Bölüm 6: en önemli 1-3 akış için `sequenceDiagram`. Katılımcı adları **koddaki** sınıf ya
+     da modül adı olsun (`participant Agent`); dış aktör `actor Kullanici`. Her ok gerçek bir
+     çağrıya dayansın: emin değilsen kodu oku.
+   - Bölüm 7: C4 Seviye 2 (çalışan süreçler, veri depoları) gerekiyorsa `flowchart`.
+5. **Kullanıcıya sor.** Bölüm 1, 2 (organizasyon kısıtları), 9 (kararların nedeni), 10 ve 12'de
+   koddan çıkmayanları sor. Kurallar:
+   - En çok 7 soru, önem sırasıyla: sistemin amacı → paydaşlar → kalite hedefleri → kısıtlar →
+     2-3 önemli kararın nedeni → bilinmeyen terimler.
+   - `ask_user` aracı varsa her soruyu ayrı çağrıyla sor; koddan tahminin varsa seçenek olarak
+     ver ("Kod `httpx` ile OpenAI API'sine gidiyor; amaç X mi?"). Koddan cevaplanabileni sorma.
+   - Cevap gelirse kaynağıyla yaz: `(kullanıcı, 2026-11-29)`. "Bilmiyorum", "atla" ya da cevap
+     yoksa: `Açık soru: …`.
+   - Soru aracı yoksa soruları sonda tek listede ver, dokümana `Açık soru:` olarak yaz.
+6. **Doğrula.** `python3 M dogrula docs/mimari/README.md .` Çıktıdaki her `HATA`yı düzelt:
+   - "kodda import yok" → oku sil ya da gerçek çağrı yolunu çiz; okları kod uydurmaz.
+   - "boş bölüm" → doldur ya da `Açık soru:` yaz.
+   - "bayat" ya da "blok farklı" → 2. adımı yeniden çalıştır.
+   En çok iki tur; kalan hata varsa sonda söyle. `not:` satırları (koddan olmayan adlar) hata
+   değildir ama listede kod adı sandığın bir şey varsa adı düzelt.
+7. **Bitir.** Kısa rapor: doküman yolu, dolu bölümler, kaç `Açık soru` kaldı (en önemli 3'ü),
+   doğrulama sonucu. Dokümanı commit etme; kullanıcı karar verir.
+
+## Güncelleme (doküman zaten varsa)
+
+Kod değişti, doküman eskidi: 2. adımla blokları yenile, `dogrula` çalıştır. Değişen bloklara
+bakarak yalnız etkilenen çıkarımları güncelle; `(kullanıcı, …)` satırlarına dokunma. Yeni çıkan
+bilinmeyenler için yalnız onları sor; eski `Açık soru`ları kullanıcı isterse yeniden sor.
+
+## Yapma
+
+- `uret` bloklarının içini elle düzenleme (sonraki `yaz` siler; `dogrula` hata verir).
+- Kodda olmayan bileşen, sınıf ya da ok çizme; "olması gereken" mimariyi değil var olanı yaz.
+- Bütün dosyaları okumaya çalışma: olgular + giriş noktası + en çok bağımlılık alan modüller yeter.
+- Python dışı projede `ozet` boş döner: yapıyı okuyarak çıkar ve bölüm 5'i **(çıkarım)** diye işaretle.

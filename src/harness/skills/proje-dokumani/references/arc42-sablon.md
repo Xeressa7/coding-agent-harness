@@ -1,0 +1,96 @@
+# Mimari doküman
+
+<!-- uret:kunye -->
+<!-- /uret:kunye -->
+
+Bu doküman [arc42](https://arc42.org) şablonunu izler; diyagramlar [C4](https://c4model.com)
+seviyelerine göre çizilir. Her bilginin kaynağı yazılıdır: **(kod)** koddan çıkarıldı ve
+doğrulandı, **(çıkarım)** kod okunarak yazıldı ama doğrulanmadı, **(kullanıcı, tarih)** ekipten
+öğrenildi. Bilinmeyen şey uydurulmaz, `Açık soru:` olarak kalır.
+
+## 1. Giriş ve hedefler
+
+<!-- kaynak: kullanıcı. Sistem ne işe yarar (2-3 cümle), en önemli 3 gereksinim, en önemli 3
+kalite hedefi (ör. güvenilirlik, anlaşılırlık, hız) ve paydaşlar (kim, beklentisi). -->
+
+## 2. Kısıtlar
+
+<!-- kaynak: kod + kullanıcı. Teknik kısıtlar koddan (dil sürümü, bağımlılıklar); organizasyon
+kısıtları (süre, ekip, lisans, zorunlu platform) kullanıcıdan. -->
+
+<!-- uret:kisitlar -->
+<!-- /uret:kisitlar -->
+
+## 3. Bağlam ve kapsam
+
+<!-- kaynak: çıkarım + kullanıcı. C4 Seviye 1 (sistem bağlamı): sistem tek kutu; kullanıcılar ve
+dış sistemler (API'ler, veritabanları, dosya sistemi) etrafında. Dış paketler aşağıda: bunlar dış
+sistem adayıdır. Diyagram `flowchart` ile; sistemin kendi kutusunun adı kök paket olsun. -->
+
+<!-- uret:dis-paketler -->
+<!-- /uret:dis-paketler -->
+
+## 4. Çözüm stratejisi
+
+<!-- kaynak: çıkarım. Temel teknoloji seçimleri ve ana yapı kararı (katmanlı, olay güdümlü…) 3-6
+madde; her maddenin nedeni bilinmiyorsa `Açık soru:`. -->
+
+## 5. Yapı taşları
+
+<!-- kaynak: kod. C4 Seviye 3 (bileşen) diyagramı ve sınıf diyagramları koddan üretilir. Altına her
+bileşen için tek cümle sorumluluk yaz (çıkarım). -->
+
+### 5.1 Bileşenler (C4 Seviye 3)
+
+<!-- uret:bilesenler -->
+<!-- /uret:bilesenler -->
+
+### 5.2 Sınıflar (UML)
+
+<!-- uret:siniflar -->
+<!-- /uret:siniflar -->
+
+## 6. Çalışma zamanı
+
+<!-- kaynak: çıkarım. En önemli 1-3 akış için UML sıralama diyagramı (`sequenceDiagram`).
+Katılımcı adları koddaki modül ya da sınıf adı olsun (doğrulayıcı okları import grafiğiyle
+karşılaştırır); kullanıcı gibi dış aktörler `actor` ile. -->
+
+## 7. Dağıtım
+
+<!-- kaynak: kod + çıkarım. Giriş noktaları ve dağıtım dosyaları koddan; C4 Seviye 2 (konteyner:
+çalışan süreçler, veri depoları) ve nasıl kurulup çalıştırıldığı çıkarım. -->
+
+<!-- uret:dagitim -->
+<!-- /uret:dagitim -->
+
+## 8. Kesişen kavramlar
+
+<!-- kaynak: çıkarım. Hata yönetimi, kayıt (log), yapılandırma, güvenlik/izin, test yaklaşımı:
+her biri 1-3 cümle ve örnek dosya yolu. -->
+
+## 9. Mimari kararlar
+
+<!-- kaynak: git + kullanıcı. Önemli kararlar (ADR biçimi kısa): karar · neden · tarih/commit.
+"Neden" koddan çıkmaz; bilinmiyorsa kullanıcıya sor. -->
+
+<!-- uret:kararlar-git -->
+<!-- /uret:kararlar-git -->
+
+## 10. Kalite gereksinimleri
+
+<!-- kaynak: kullanıcı. 1. bölümdeki kalite hedefleri için 2-4 ölçülebilir senaryo
+("X olduğunda sistem Y sürede Z yapar"). -->
+
+## 11. Riskler ve teknik borç
+
+<!-- kaynak: çıkarım + kullanıcı. Koddan görülen riskler (testsiz bileşen, büyük modül, TODO
+yoğunluğu) ve ekibin bildiği borçlar. -->
+
+<!-- uret:borc -->
+<!-- /uret:borc -->
+
+## 12. Sözlük
+
+<!-- kaynak: kod + kullanıcı. Projede özel anlamı olan terimler (sınıf ve kavram adları); anlamı
+koddan açık değilse `Açık soru:`. -->

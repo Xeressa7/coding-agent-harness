@@ -74,4 +74,5 @@ def skills_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
     home = tmp_path / "skills-home"
     monkeypatch.setattr(skill, "HOME", home)
+    monkeypatch.setattr(skill, "BUILTIN_DIR", tmp_path / "builtin-skills")  # ayrı testte gerçeği
     return home
