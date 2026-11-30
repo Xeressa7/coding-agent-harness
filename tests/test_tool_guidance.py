@@ -171,7 +171,9 @@ def test_on_prompt_asks_for_independent_calls_together() -> None:
 # 2026-11-30: talimat ve araç açıklamaları İngilizceye çevrildi, sona cevap dili satırı eklendi
 # (bilinçli taban değişimi; eski özetler bash 201f0e2285492488, files d7e9a39820f798a6,
 # full 321ea9af5d4492b8).
-BASELINE = {"bash": "101911a9208f3472", "files": "58b347cad04063c8", "full": "f0e02727b3dcc825"}
+# Aynı gün yeni taban (bölümlü system.md) ve ask_user açıklaması geldi; ara özetler bash
+# 101911a9208f3472, files 58b347cad04063c8, full f0e02727b3dcc825. Eski taban `+minimal_prompt`.
+BASELINE = {"bash": "141ed50da1457435", "files": "3d338fbb6902471f", "full": "de1ab279c3dc9166"}
 
 
 @pytest.mark.parametrize("name", sorted(BASELINE))

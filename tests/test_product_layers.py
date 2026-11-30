@@ -27,8 +27,8 @@ pytestmark = pytest.mark.anyio
 # 26b3096'da (G03 ön kaydı) A1'in araç şemaları + talimat özeti; test_tool_guidance.py'deki
 # A0 özetleriyle aynı yöntem. Değişirse G03 ile 5. tur arasında A1 değişmiştir.
 # 2026-11-30: İngilizce talimat + cevap dili satırıyla bilinçli olarak yenilendi
-# (eski 2f8baa08dd59467a).
-A1_BASELINE = "22e0ff15696373b9"
+# ve yeni bölümlü tabanla (eski 2f8baa08dd59467a, ara 22e0ff15696373b9).
+A1_BASELINE = "af87330c519859e2"
 
 
 def digest(name: str, root: Path) -> str:

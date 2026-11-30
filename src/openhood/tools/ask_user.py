@@ -33,9 +33,10 @@ class AskUserParams(BaseModel):
 class AskUser(Tool[AskUserParams]):
     name = NAME
     description = (
-        "Asks the user a short question when the request is genuinely ambiguous and a wrong "
-        "guess would spoil the work; returns the answer. Do not ask what you can infer from "
-        "the code, the tests or the request."
+        "Asks the user a short question and returns the answer. Use it when the intent of the "
+        "request is unclear and a wrong guess would waste work, for example a terse message "
+        "the conversation does not explain. Do not ask what you can find out from the code, "
+        "the tests or the request."
     )
     params_model = AskUserParams
     category = "plan"  # izin sormaz: kullanıcıya soru zaten kullanıcının önüne gelir

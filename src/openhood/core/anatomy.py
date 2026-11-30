@@ -111,6 +111,8 @@ class Anatomy(BaseModel):
     scope_focus: bool = False
     # skill'ler (tools/skill.py): talimata ad + açıklama listesi, gövde `skill` aracıyla.
     skills: bool = False
+    # Eski dört cümlelik taban (prompts/minimal.md): yeni tabanın etkisini ölçen deney kolu.
+    minimal_prompt: bool = False
 
     def tool_registry(self, root: Path) -> ToolRegistry:
         """Açık araçları, çalışma dizinine bağlı olarak kurar."""
@@ -162,6 +164,8 @@ LAYERS: dict[str, str] = {
     "scope_focus": "talimata ekler: kurulu ortamı yeniden kurma, isteğin dışında cila yapma",
     "skills": "proje ve kullanıcı skill'lerinin ad + açıklama listesi talimata girer; gövdeyi "
     "model `skill` aracıyla yükler",
+    "minimal_prompt": "taban talimat yerine eski dört cümlelik metin (deney kolu: yeni tabanın "
+    "etkisini ölçer)",
 }
 
 

@@ -105,6 +105,8 @@ def language_line(language: str | None) -> str:
 def build_instructions(anatomy: Anatomy, language: str | None = None) -> Instructions:
     """Anatominin tabanı + açık katman ekleri + dil satırı (proje bölümleri ajan ekler)."""
     base = _BASE_FILES[anatomy.prompt]
+    if anatomy.prompt == "agent" and anatomy.minimal_prompt:
+        base = "minimal.md"
     sections = [Section(kind="base", name=base, source=f"prompts/{base}", text=prompt_text(base))]
     for layer, name in _LAYER_FILES:
         if getattr(anatomy, layer):

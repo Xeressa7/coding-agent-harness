@@ -102,3 +102,17 @@ async def test_fingerprint_ignores_the_project_file(tmp_path: Path) -> None:
 def test_old_records_without_sections_still_load() -> None:
     old = TaskStarted.model_validate({"task": "x", "timestamp": "2026-11-01T00:00:00Z"})
     assert old.instructions == ()
+
+
+def test_new_base_teaches_intent_and_effort_and_minimal_arm_keeps_the_old_text() -> None:
+    new = build_instructions(get_preset("bash"))
+    old = build_instructions(get_preset("bash+minimal_prompt"))
+
+    assert new.sections[0].name == "system.md" and old.sections[0].name == "minimal.md"
+    for heading in ("## Understand the request", "## Match the effort", "## Reply"):
+        assert heading in new.text() and heading not in old.text()
+    assert old.text().startswith("You are a coding agent working in a software project.")
+    # Katman yalnız tabanı değiştirir: araçlar ve dil satırı aynı.
+    assert old.sections[1:] == new.sections[1:]
+    assert get_preset("raw+minimal_prompt").prompt == "raw"
+    assert build_instructions(get_preset("raw+minimal_prompt")).sections[0].name == "raw.md"
