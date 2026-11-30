@@ -25,7 +25,7 @@ from typing import Literal
 
 from openhood.cli import glyphs as g
 from openhood.cli.deps_view import deps_notice, deps_table
-from openhood.cli.inspector import reread_text, work_rows
+from openhood.cli.inspector import instructions_line, reread_text, section_label, work_rows
 from openhood.cli.themes import THEME_FILE, available, palette_for
 from openhood.cli.watch import WatchServer
 from openhood.core.agent import Agent
@@ -497,6 +497,7 @@ class ChatSession:
             ("Model", f"`{self.model}`"),
             ("Effort", self.effort or "varsayılan"),
             ("Anatomi", f"{self.anatomy.name} ({len(self._tool_names())} araç)"),
+            ("Talimat", instructions_line(self.agent.instructions.summary())),
             ("Sormadan çalışan", ", ".join(f"`{n}`" for n in granted) or "—"),
             ("Proje", f"`{self.root}`"),
             ("Kayıt", f"`{self.log.path}`"),
@@ -926,8 +927,22 @@ class ChatSession:
                 )
                 for layer, description in LAYERS.items()
             )
+            sections = self.agent.instructions.summary()
+            pending = "" if self.agent.prepared else " · proje dosyaları ilk görevde eklenir"
+            instructions = tuple(
+                Choice(
+                    f"section:{n}",
+                    section_label(info),
+                    info.source,
+                    group=f"Talimat (bu sırayla modele gider{pending})",
+                    enabled=False,
+                )
+                for n, info in enumerate(sections)
+            )
             question = "Hangi katmanlar açık olsun?"
-            return CommandReply(picker=Picker("anatomy", question, presets + toggles))
+            return CommandReply(
+                picker=Picker("anatomy", question, presets + toggles + instructions)
+            )
         try:
             picked = get_preset(argument.casefold())
         except ValueError as exc:

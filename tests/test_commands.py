@@ -349,6 +349,23 @@ async def test_anatomy_picker_toggles_layers_and_keeps_them_across_presets(
     assert "katman yok" in (await session.run("/anatomy files+uydurma")).text
 
 
+async def test_anatomy_picker_shows_the_instruction_sections_read_only(tmp_path: Path) -> None:
+    session, _ = make_session(tmp_path)
+    (tmp_path / "AGENTS.md").write_text("Use tabs.", encoding="utf-8")
+    picker = (await session.run("/anatomy")).picker
+    assert picker is not None
+    [base] = [c for c in picker.choices if c.value.startswith("section:")]
+    assert not base.enabled and base.label.startswith("taban custom")
+    assert "ilk görevde eklenir" in base.group
+
+    await turn(session, "selam")
+    picker = (await session.run("/anatomy")).picker
+    assert picker is not None
+    rows = [c for c in picker.choices if c.value.startswith("section:")]
+    assert [r.label.split(" ")[0] for r in rows] == ["taban", "proje"]
+    assert "ilk görevde" not in rows[0].group
+
+
 async def test_tools_status_and_usage_describe_the_session(tmp_path: Path) -> None:
     session, _ = make_session(tmp_path)
     assert "henüz tur yok" in (await session.run("/usage")).text
@@ -358,6 +375,7 @@ async def test_tools_status_and_usage_describe_the_session(tmp_path: Path) -> No
     await turn(session, "selam")
     status = (await session.run("/status")).text
     assert "chatgpt" in status and "`luna`" in status and str(tmp_path) in status
+    assert "| Talimat | taban custom |" in status
     usage = (await session.run("/cost")).text  # takma ad
     assert "Tur / model çağrısı | 1 / 1" in usage
     assert "Girdi tokenı | —" in usage  # sahte model sayım vermez; 0 yazılmaz

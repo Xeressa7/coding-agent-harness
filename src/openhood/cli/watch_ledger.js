@@ -21,6 +21,8 @@
     running: "Sürüyor", done: "Tamamlandı", step_limit: "Adım sınırı doldu",
     error: "Hata", cancelled: "Durduruldu",
   };
+  const SECTION_KINDS = { base: "taban", layer: "katman", style: "üslup", user: "kullanıcı",
+                          project: "proje", memory: "hafıza", skills: "skill'ler", language: "dil" };
   const LAYERS = {
     loop_guard: "Takılma uyarısı", output_limit: "Çıktı sınırı",
     agents_md: "Proje talimatı", memory: "Hafıza", code_blocks: "Kod blokları",
@@ -156,6 +158,7 @@
         case "task_started":
           turn = { index: out.turns.length + 1, task: e.task, provider: e.provider, model: e.model,
                    effort: e.effort, anatomy: e.anatomy, root: e.root, start: t, end: null,
+                   instructions: e.instructions || [],
                    legacyCut: !(e.anatomy && "output_limit" in e.anatomy),
                    status: "running", steps: [], prep: [], finish: null };
           out.turns.push(turn);
@@ -374,6 +377,12 @@
       const elapsed = tr.finish?.duration ?? ((tr.end ?? model.end) - tr.start);
       what.append(el("div", "meta", [tr.provider, tr.model, tr.effort && "effort " + tr.effort, "anatomi " + anatomy,
                                       model.turns.length > 1 ? `${model.turns.length}. tur` : null].filter(Boolean).join(" · ")));
+      if (tr.instructions.length) {
+        const parts = tr.instructions.map((i) => `${SECTION_KINDS[i.kind] || i.kind} ${i.name}`);
+        const line = el("div", "meta", "talimat: " + parts.join(" · "));
+        line.title = tr.instructions.map((i) => `${i.source} · ${i.chars} karakter`).join("\n");
+        what.append(line);
+      }
       const facts = el("div", "lg-facts");
       const fact = (k, v, cls) => { const f = el("span", cls || ""); f.append(el("b", "", v), document.createTextNode(" " + k)); facts.append(f); };
       fact("adım", tr.finish ? tr.finish.steps : tr.steps.length);

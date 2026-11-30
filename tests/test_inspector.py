@@ -13,6 +13,7 @@ from openhood.core.events import (
     TaskStarted,
     ToolFinished,
 )
+from openhood.core.instructions import SectionInfo
 from openhood.core.session_log import SessionLogger
 from openhood.messages import SystemMessage, TokenUsage, ToolCall, ToolResult, ToolSpec, UserMessage
 
@@ -164,3 +165,16 @@ def test_report_prints_repeated_context_only_once() -> None:
     assert html.count("UZUN_TALIMAT") == 1
     assert "İlk 2 mesaj adım 1 bağlamındakiyle birebir aynı" in html
     assert "YENI_MESAJ" in html and "adım 2 · 3 mesaj" in html
+
+
+def test_turn_start_lists_the_instruction_sections_in_order() -> None:
+    sections = (
+        SectionInfo(kind="base", name="system.md", source="prompts/system.md", chars=1200),
+        SectionInfo(kind="project", name="AGENTS.md", source="AGENTS.md", chars=80),
+        SectionInfo(kind="language", name="Turkish", source="settings.language", chars=120),
+    )
+    html = render_report([TaskStarted(task="t", instructions=sections)], "c.jsonl")
+
+    assert "Talimat bölümleri" in html
+    assert html.index("taban") < html.index("proje") < html.index("settings.language")
+    assert "1.200" in html

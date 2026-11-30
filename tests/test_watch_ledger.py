@@ -280,3 +280,15 @@ def test_expand_context_matches_python_reader(tmp_path: Path) -> None:
     assert done.returncode == 0, done.stderr
     expected = [json.loads(e.model_dump_json()) for e in read_session(log.path)]
     assert json.loads(done.stdout) == expected
+
+
+def test_turn_carries_its_instruction_sections_and_old_records_have_none() -> None:
+    sections = [
+        {"kind": "base", "name": "system.md", "source": "prompts/system.md", "chars": 400},
+        {"kind": "language", "name": "Turkish", "source": "settings.language", "chars": 120},
+    ]
+    new = compile_events([ev("task_started", 0, task="t", instructions=sections)])
+    old = compile_events([ev("task_started", 0, task="t")])
+
+    assert new["turns"][0]["instructions"] == sections
+    assert old["turns"][0]["instructions"] == []

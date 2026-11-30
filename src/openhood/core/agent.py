@@ -137,6 +137,11 @@ class Agent:
         self.notes: list[str] = []
 
     @property
+    def prepared(self) -> bool:
+        """Proje bölümleri (AGENTS.md, hafıza, skill'ler) talimata eklendi mi (ilk görevde)."""
+        return self._prepared
+
+    @property
     def llm(self) -> LLMClient:
         """Modelle konuşan adaptör (ör. ChatGPT planı son yanıtın limit başlıklarını tutar)."""
         return self._llm

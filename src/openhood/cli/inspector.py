@@ -7,6 +7,7 @@ from pathlib import Path
 
 from openhood.cli.themes import report_css
 from openhood.cli.timeline import build_turns, render_turn
+from openhood.core.context import grouped
 from openhood.core.events import (
     CodeBlocksSaved,
     ContextAssembled,
@@ -23,6 +24,7 @@ from openhood.core.events import (
     ToolFinished,
     ToolStarted,
 )
+from openhood.core.instructions import SectionInfo
 from openhood.core.metrics import ReadStats, WorkStats, read_stats, work_stats
 from openhood.core.session_log import compact_context, read_session
 from openhood.messages import AssistantMessage, Message, ToolResult
@@ -68,6 +70,29 @@ _ACTIONS = {
     "prune": "eski araç sonuçları bağlamdan çıkarıldı",
     "save": "alındı (/undo ile geri dönülebilir)",
 }
+
+
+# Talimat bölümlerinin türleri (core/instructions.py); sıra talimattaki sıradır.
+SECTION_KINDS = {
+    "base": "taban",
+    "layer": "katman",
+    "style": "üslup",
+    "user": "kullanıcı",
+    "project": "proje",
+    "memory": "hafıza",
+    "skills": "skill'ler",
+    "language": "dil",
+}
+
+
+def section_label(info: SectionInfo) -> str:
+    """Bir talimat bölümü tek satırda: `taban system.md · 412 karakter`."""
+    return f"{SECTION_KINDS.get(info.kind, info.kind)} {info.name} · {grouped(info.chars)} karakter"
+
+
+def instructions_line(sections: Sequence[SectionInfo]) -> str:
+    """Turun talimatı tek satırda: `taban system.md · katman tool_guidance · dil Turkish`."""
+    return " · ".join(f"{SECTION_KINDS.get(s.kind, s.kind)} {s.name}" for s in sections)
 
 
 def intervention_summary(event: HarnessIntervened) -> str:
@@ -177,8 +202,20 @@ def _event_html(event: Event, previous: ContextAssembled | None = None) -> str:
     """`previous`: aynı turdaki bir önceki bağlam; onunla aynı baş kısım yeniden basılmaz."""
     detail = ""
     match event:
-        case TaskStarted():
+        case TaskStarted(instructions=sections):
             title = "Görev başladı"
+            if sections:
+                rows = "".join(
+                    f"<tr><td>{escape(SECTION_KINDS.get(i.kind, i.kind))}</td>"
+                    f"<td>{escape(i.name)}</td><td>{escape(i.source)}</td>"
+                    f"<td>{grouped(i.chars)}</td></tr>"
+                    for i in sections
+                )
+                detail += (
+                    "<h4>Talimat bölümleri (bu sırayla tek sistem mesajı)</h4>"
+                    "<table><tr><th>tür</th><th>ad</th><th>kaynak</th><th>karakter</th></tr>"
+                    f"{rows}</table>"
+                )
         case ContextAssembled(step=step, messages=messages, tools=tools):
             title = f"Modele giden bağlam · adım {step} · {len(messages)} mesaj · {len(tools)} araç"
             same = compact_context(event, previous)
