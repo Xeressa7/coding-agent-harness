@@ -12,7 +12,7 @@ Oturum sonunda capture kararı ver: kalıcı bulgu varsa nota yazıp `ctx close 
 yoksa `ctx close --yok "<gerekçe>"` — karar vermemek geçersizdir.
 
 <!-- ctx:index:basla -->
-### Hafıza haritası — coding_harness · kapsam: current · 27 not
+### Hafıza haritası — coding_harness · kapsam: current · 28 not
 
 Bu bir **harita**, notun kendisi değil: ilgili satırı görünce **o notu aç**. Hedefli arama `ctx search "<sorgu>"`; bütün korpusu topluca yükleme.
 Açık işler `.memory/tasks/OPEN.md` · oturum devamı `.memory/sessions/CURRENT.md`.
@@ -30,6 +30,7 @@ Açık işler `.memory/tasks/OPEN.md` · oturum devamı `.memory/sessions/CURREN
 - `saglayicilar-ve-cli.md` — Dokuz sağlayıcı (chatgpt, openai, anthropic, openrouter, deepseek, opencode, opencode-go,…
 - `skill-destegi.md` — `skills` katmanı — SKILL.md bulma sırası, talimattaki ad+açıklama listesi, `skill` aracı…
 - `sunum-materyalleri.md` — Hocaya/ekibe anlatım için hazırlanan "Coding Agent Harness Turu" tur sayfasının adresi;…
+- `talimat-sistemi.md` — Talimat core/instructions.py'de adlı bölümlerden kurulur (taban → katman → üslup → kullanıcı →…
 
 **decisions/**
 - `async-cekirdek.md` — Model, araç ve onay beklemeleri async/await ile yazılır; masaüstü "Dur" butonu ve onay…
