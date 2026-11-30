@@ -5,11 +5,11 @@ from pathlib import Path
 
 import pytest
 
-from openhood.cli.app import language_line, load_system_prompt
 from openhood.core.agent import Agent
 from openhood.core.anatomy import get_preset
 from openhood.core.events import Event, HarnessIntervened, ToolFinished
 from openhood.core.guards import TestGuard, assertion_lines, is_test_file
+from openhood.core.instructions import language_line, load_system_prompt
 from openhood.core.permissions import PermissionManager
 from openhood.llm.scripted import ScriptedLLM
 from openhood.messages import AssistantMessage, ToolCall

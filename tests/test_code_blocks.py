@@ -4,11 +4,11 @@ from pathlib import Path
 
 import pytest
 
-from openhood.cli.app import load_system_prompt
 from openhood.core.agent import Agent
 from openhood.core.anatomy import get_preset
 from openhood.core.code_blocks import CodeBlock, extract_code_blocks
 from openhood.core.events import CodeBlocksSaved, ModelReplied, TaskFinished
+from openhood.core.instructions import load_system_prompt
 from openhood.core.permissions import PermissionManager
 from openhood.llm.scripted import ScriptedLLM
 from openhood.messages import AssistantMessage

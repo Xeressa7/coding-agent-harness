@@ -34,6 +34,7 @@ from openhood.core.events import (
     TaskFinished,
     ToolFinished,
 )
+from openhood.core.instructions import Instructions
 from openhood.core.metrics import read_stats, work_stats
 from openhood.core.permissions import PermissionManager
 from openhood.core.session_log import SessionLogger
@@ -82,7 +83,7 @@ class Variant:
     label: str
     anatomy: Anatomy
     make_llm: Callable[[], LLMClient]
-    system_prompt: str
+    system_prompt: str | Instructions
     provider: str | None = None  # kayda (TaskStarted) girer
     model: str | None = None
     effort: str | None = None
@@ -92,7 +93,7 @@ async def run_task(
     task_dir: Path,
     llm: LLMClient,
     anatomy: Anatomy,
-    system_prompt: str,
+    system_prompt: str | Instructions,
     max_steps: int = 20,
     *,
     log: SessionLogger | None = None,
@@ -188,7 +189,7 @@ async def run_all(
     tasks_dir: Path,
     llm: LLMClient,
     anatomy: Anatomy,
-    system_prompt: str,
+    system_prompt: str | Instructions,
     max_steps: int = 20,
 ) -> list[TaskResult]:
     """`tasks_dir` altındaki her görev klasörünü sırayla çalıştırır."""

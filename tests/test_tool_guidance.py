@@ -14,8 +14,8 @@ from typing import Any
 
 import pytest
 
-from openhood.cli.app import language_line, load_system_prompt
 from openhood.core.anatomy import compose, get_preset
+from openhood.core.instructions import language_line, load_system_prompt
 from openhood.environments.local import LocalEnvironment
 from openhood.tools.bash import Bash
 from openhood.tools.edit_file import EditFile, EditFileParams

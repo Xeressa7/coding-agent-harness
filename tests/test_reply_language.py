@@ -1,8 +1,8 @@
 """Cevap dili: talimat İngilizce, kullanıcıya hangi dilde cevap verileceği sabit son satırdır."""
 
-from openhood.cli.app import language_line, load_system_prompt
 from openhood.core.anatomy import get_preset
 from openhood.core.config import Settings
+from openhood.core.instructions import language_line, load_system_prompt
 
 
 def test_chosen_language_is_the_last_line_of_every_prompt() -> None:

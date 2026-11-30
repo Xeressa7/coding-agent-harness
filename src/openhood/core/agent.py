@@ -45,6 +45,7 @@ from openhood.core.events import (
 from openhood.core.finish_check import FinishCheck
 from openhood.core.finish_check import note as finish_note
 from openhood.core.guards import RepeatGuard, TestGuard
+from openhood.core.instructions import Instructions, Section, project_section
 from openhood.core.permissions import Decision, PermissionManager
 from openhood.core.project_context import CtxMemory, MemoryUnavailable, load_instructions
 from openhood.core.pruning import ContextPruner
@@ -78,7 +79,7 @@ class Agent:
         self,
         llm: LLMClient,
         tools: ToolRegistry,
-        system_prompt: str,
+        system_prompt: str | Instructions,
         *,
         permissions: PermissionManager,
         max_steps: int = 20,
@@ -122,8 +123,14 @@ class Agent:
             if self._layers.memory and root is not None
             else None
         )
-        self.history: list[Message] = [SystemMessage(text=system_prompt), *history]
-        self.fingerprint = harness_fingerprint(system_prompt, tools)
+        self.instructions = (
+            system_prompt
+            if isinstance(system_prompt, Instructions)
+            else Instructions.plain(system_prompt)
+        )
+        self.history: list[Message] = [SystemMessage(text=self.instructions.text()), *history]
+        # Proje bölümleri eklenmeden önceki metin: parmak izi depodan bağımsız kalır.
+        self.fingerprint = harness_fingerprint(self.instructions.text(), tools)
         self._checkpoints = checkpoints
         # Bir sonraki görevin başına eklenecek harness notları (ör. "kullanıcı geri aldı").
         # Görev metnine girer: kayıtta görünür, oturuma devam edilince de geçmişte kalır.
@@ -140,14 +147,14 @@ class Agent:
         Eklenen metnin kendisi ilk `ContextAssembled`'da görünür; burada her ekleme
         (ya da çalışmayan katman) ayrı bir müdahale olarak kaydedilir.
         """
-        blocks: list[str] = []
+        blocks: list[Section] = []
         now = datetime.now
         if self._layers.agents_md and self._root is not None:
             found = load_instructions(self._root)
             # ctx'in hafıza bölümü memory katmanına ait; bu katman onu hiç taşımaz.
             split = f"hafıza bölümü ({grouped(found.memory_chars)}) ayrıldı" if found else ""
             if found is not None and found.text:
-                blocks.append(f"# Project instructions ({found.source})\n\n{found.text}")
+                blocks.append(project_section(found.source, found.text))
                 summary = f"{found.source} · {grouped(len(found.text))} karakter"
                 yield HarnessIntervened(
                     step=0,
@@ -174,7 +181,7 @@ class Agent:
                 )
             else:
                 if index:
-                    blocks.append(index)
+                    blocks.append(Section(kind="memory", name="ctx", source="ctx", text=index))
                     yield HarnessIntervened(
                         step=0,
                         layer="memory",
@@ -194,7 +201,7 @@ class Agent:
                 )
             index = skill_index(tool.skills)
             if index:
-                blocks.append(index)
+                blocks.append(Section(kind="skills", name="skills", source="skills", text=index))
                 names = ", ".join(s.name for s in tool.skills.skills)
                 yield HarnessIntervened(
                     step=0,
@@ -204,8 +211,8 @@ class Agent:
                     timestamp=now(UTC),
                 )
         if blocks and isinstance(self.history[0], SystemMessage):
-            text = "\n\n".join([self.history[0].text, *blocks])
-            self.history[0] = SystemMessage(text=text)
+            self.instructions = self.instructions.add(*blocks)
+            self.history[0] = SystemMessage(text=self.instructions.text())
 
     async def _recall(
         self, tool: str, details: dict[str, Any], is_error: bool
@@ -242,6 +249,16 @@ class Agent:
         )
         started = perf_counter()
         step = 0
+        # Proje bölümleri TaskStarted'dan önce kurulur ki tur kaydı modele giden talimatın
+        # tamamını söylesin; müdahale olayları ve olası hata yine turun içinde gelir.
+        prepared: list[HarnessIntervened] = []
+        prepare_error: Exception | None = None
+        if not self._prepared:  # yalnız ilk görevde: talimat bir kez kurulur
+            self._prepared = True
+            try:
+                prepared = [note async for note in self._add_project_context()]
+            except Exception as exc:
+                prepare_error = exc
         yield TaskStarted(
             task=task,
             images=tuple(images),
@@ -251,6 +268,7 @@ class Agent:
             anatomy=self._anatomy,
             root=str(self._root) if self._root else None,
             fingerprint=self.fingerprint,
+            instructions=self.instructions.summary(),
             timestamp=datetime.now(UTC),
         )
         if self._checkpoints is not None and self._checkpoints.broken is None:
@@ -268,10 +286,10 @@ class Agent:
                 timestamp=datetime.now(UTC),
             )
         try:
-            if not self._prepared:  # yalnız ilk görevde: talimat bir kez kurulur
-                self._prepared = True
-                async for note in self._add_project_context():
-                    yield note
+            if prepare_error is not None:
+                raise prepare_error
+            for note in prepared:
+                yield note
             for step in range(1, self._max_steps + 1):
                 if pruner is not None:
                     last = next(

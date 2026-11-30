@@ -40,6 +40,7 @@ from openhood.core.events import (
     TaskStarted,
     ToolFinished,
 )
+from openhood.core.instructions import Instructions
 from openhood.core.metrics import read_stats, work_stats
 from openhood.core.permissions import Decision, PermissionManager
 from openhood.core.project_context import ctx_command
@@ -64,7 +65,7 @@ LLMFactory = Callable[[Provider, str, str | None], LLMClient]
 ModelLoader = Callable[[Provider], Awaitable[list[ModelInfo]]]
 LimitLoader = Callable[[Provider], Awaitable[list[LimitWindow]]]
 LIMIT_REFRESH_SECONDS = 60.0  # limit uç noktası en çok dakikada bir sorulur
-PromptLoader = Callable[[Anatomy], str]
+PromptLoader = Callable[[Anatomy], Instructions | str]  # düz metin: tek bölüm
 # Tarayıcı girişi; adres yalnız tarayıcı açılamazsa geri çağrıyla verilir. Dönen: e-posta.
 LoginRunner = Callable[[Callable[[str], None]], Awaitable[str | None]]
 
@@ -350,14 +351,15 @@ class ChatSession:
         return f"{self.model} · effort: {self.effort or 'varsayılan'} · {self.provider.name}"
 
     @property
-    def system_prompt(self) -> str:
-        return self._load_prompt(self.anatomy)
+    def instructions(self) -> Instructions:
+        loaded = self._load_prompt(self.anatomy)
+        return loaded if isinstance(loaded, Instructions) else Instructions.plain(loaded)
 
     def _build_agent(self, history: list[Message]) -> Agent:
         return Agent(
             llm=self._make_llm(self.provider, self.model, self.effort),
             tools=self.tools,
-            system_prompt=self.system_prompt,
+            system_prompt=self.instructions,
             permissions=self.permissions,
             model_label=self.model,
             provider=self.provider.name,

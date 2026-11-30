@@ -11,10 +11,10 @@ from pathlib import Path
 
 import pytest
 
-from openhood.cli.app import language_line, load_system_prompt
 from openhood.core.agent import Agent, harness_fingerprint
 from openhood.core.anatomy import DEFAULT_PRESET, LAYERS, get_preset
 from openhood.core.events import TaskStarted
+from openhood.core.instructions import language_line, load_system_prompt
 from openhood.core.permissions import PermissionManager
 from openhood.environments.base import CommandResult
 from openhood.llm.scripted import ScriptedLLM

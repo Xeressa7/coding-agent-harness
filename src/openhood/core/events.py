@@ -6,6 +6,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from openhood.core.anatomy import Anatomy
+from openhood.core.instructions import SectionInfo
 from openhood.messages import ImageAttachment, Message, TokenUsage, ToolCall, ToolResult, ToolSpec
 
 
@@ -27,6 +28,8 @@ class TaskStarted(_Event):
     # şemaları, sha256'nın ilk 16 hanesi. Aynı parmak izi = aynı harness ayarı; adlar ve
     # sürümler değişse de kayıtlar arası aynılık buradan doğrulanır. Eski kayıtta None.
     fingerprint: str | None = None
+    # Talimatın bölümleri (taban, katmanlar, proje, dil…): ad, kaynak, boyut. Eski kayıtta boş.
+    instructions: tuple[SectionInfo, ...] = ()
 
 
 class ContextAssembled(_Event):

@@ -1,0 +1,104 @@
+"""Talimat birleştirici: adlı bölümler, sabit sıra, çerçeveli proje bölümü, turun kaydı."""
+
+from pathlib import Path
+
+import pytest
+
+from openhood.core.agent import Agent
+from openhood.core.anatomy import get_preset
+from openhood.core.events import ContextAssembled, Event, TaskStarted
+from openhood.core.instructions import (
+    Instructions,
+    Section,
+    build_instructions,
+    language_line,
+    project_section,
+)
+from openhood.core.permissions import PermissionManager
+from openhood.llm.scripted import ScriptedLLM
+from openhood.messages import AssistantMessage, SystemMessage
+
+pytestmark = pytest.mark.anyio
+
+
+def test_sections_are_named_and_ordered_base_layers_language() -> None:
+    built = build_instructions(get_preset("bash+tool_guidance+narrow_scope"), "Turkish")
+
+    assert [(s.kind, s.name) for s in built.sections] == [
+        ("base", "system.md"),
+        ("layer", "narrow_scope"),
+        ("layer", "tool_guidance"),
+        ("language", "Turkish"),
+    ]
+    assert built.text().endswith(language_line("Turkish"))
+
+
+def test_language_stays_last_when_project_sections_are_added() -> None:
+    built = build_instructions(get_preset("bash"), "Turkish").add(
+        project_section("AGENTS.md", "Use tabs."),
+        Section(kind="skills", name="skills", source="skills", text="# Skills"),
+    )
+
+    kinds = [s.kind for s in built.sections]
+    assert kinds == ["base", "project", "skills", "language"]
+    assert built.text().endswith(language_line("Turkish"))
+
+
+def test_project_file_is_framed_apart_from_the_base_behaviour() -> None:
+    section = project_section("AGENTS.md → CLAUDE.md", "Use tabs.")
+
+    assert section.text.startswith("# Project instructions (AGENTS.md → CLAUDE.md)")
+    assert "not from the user's message" in section.text
+    assert "does not replace what the user asked for" in section.text
+    assert section.text.endswith("Use tabs.") and section.name == "AGENTS.md"
+
+
+def test_summary_records_name_source_and_size_not_the_text() -> None:
+    [info] = Instructions.plain("talimat").summary()
+    assert (info.kind, info.name, info.source, info.chars) == ("base", "custom", "caller", 7)
+    assert "text" not in info.model_dump()
+
+
+async def run(root: Path, instructions: Instructions | str) -> tuple[Agent, list[Event]]:
+    anatomy = get_preset("files")
+    tools = anatomy.tool_registry(root)
+    agent = Agent(
+        ScriptedLLM([AssistantMessage(text="bitti")]),
+        tools,
+        instructions,
+        permissions=PermissionManager(root, tools),
+        anatomy=anatomy,
+        root=root,
+    )
+    return agent, [event async for event in agent.run("check")]
+
+
+async def test_turn_record_lists_every_section_sent_including_the_project_file(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "AGENTS.md").write_text("Use tabs.", encoding="utf-8")
+    built = build_instructions(get_preset("files"), "Turkish")
+
+    agent, events = await run(tmp_path, built)
+
+    [started] = [e for e in events if isinstance(e, TaskStarted)]
+    assert [s.kind for s in started.instructions] == ["base", "project", "language"]
+    assert events[0] is started  # proje bölümü kurulsa da tur TaskStarted ile başlar
+    first = next(e for e in events if isinstance(e, ContextAssembled))
+    assert isinstance(first.messages[0], SystemMessage)
+    assert first.messages[0].text == agent.instructions.text()
+    assert first.messages[0].text.endswith(language_line("Turkish"))
+
+
+async def test_fingerprint_ignores_the_project_file(tmp_path: Path) -> None:
+    built = build_instructions(get_preset("files"))
+    bare, _ = await run(tmp_path, built)
+    (tmp_path / "AGENTS.md").write_text("Use tabs.", encoding="utf-8")
+    with_project, _ = await run(tmp_path, built)
+
+    assert bare.fingerprint == with_project.fingerprint
+
+
+def test_old_records_without_sections_still_load() -> None:
+    old = TaskStarted.model_validate({"task": "x", "timestamp": "2026-11-01T00:00:00Z"})
+    assert old.instructions == ()

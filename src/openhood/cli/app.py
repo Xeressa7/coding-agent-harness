@@ -14,7 +14,6 @@ Sağlayıcı bağlama, model/effort/anatomi seçimi sohbetin içindedir (`/conne
 """
 
 import asyncio
-import re
 import secrets
 import sys
 import threading
@@ -91,6 +90,7 @@ from openhood.core.events import (
     ToolFinished,
     ToolStarted,
 )
+from openhood.core.instructions import build_instructions
 from openhood.core.session_log import SessionLogger, list_sessions, read_session
 from openhood.llm.base import LLMClient, LLMError, ModelInfo
 from openhood.llm.chatgpt_auth import DEFAULT_PATH as CHATGPT_CREDENTIALS
@@ -126,8 +126,6 @@ def use_theme(name: str | None) -> None:
         out.push_theme(rich_theme(palette_for(name)))
 
 
-_PROMPT_DIR = Path(__file__).parent.parent / "prompts"
-_PROMPT_FILES = {"agent": "system.md", "raw": "raw.md"}
 SESSIONS_HOME = DEFAULT_SESSIONS_HOME
 EVALS_HOME = OPENHOOD_HOME / "evals"
 # Ağ, giriş ya da sağlayıcı hatası: kullanıcıya gösterilir, yığın dökümü basılmaz.
@@ -250,34 +248,6 @@ def pick_anatomy(name: str) -> Anatomy:
         raise typer.BadParameter(str(exc), param_hint="--anatomy") from exc
 
 
-def load_system_prompt(anatomy: Anatomy, language: str | None = None) -> str:
-    """Anatominin talimat dosyası + açık talimat katmanları + cevap dili satırı.
-
-    Talimat İngilizcedir (modeller en çok onunla eğitilir); cevabın dili ayrı ve sabit bir
-    satırdır, yoksa model talimatın ya da AGENTS.md'nin diline kayar. Açıklama yorumları
-    modele gitmez."""
-    files = [
-        _PROMPT_FILES[anatomy.prompt],
-        *(["narrow_scope.md"] if anatomy.narrow_scope else []),
-        *(["tool_guidance.md"] if anatomy.tool_guidance else []),
-        *(["scope_focus.md"] if anatomy.scope_focus else []),
-    ]
-    texts = [(_PROMPT_DIR / name).read_text(encoding="utf-8") for name in files]
-    parts = [re.sub(r"<!--.*?-->", "", text, flags=re.DOTALL).strip() for text in texts]
-    return "\n\n".join([*parts, language_line(language)])
-
-
-def language_line(language: str | None) -> str:
-    """Talimatın son satırı: ajan kullanıcıya hangi dilde cevap verir."""
-    if language is None:
-        return "Reply to the user in the language of their latest message."
-    return (
-        f"Always reply to the user in {language}, whatever language the request, these "
-        "instructions or the project files are in. Keep code, identifiers, commands and "
-        "quoted output as they are."
-    )
-
-
 def start_session(label: str) -> Path:
     """Çalışma dizinini bulur; neyle ve nerede çalışıldığını yazar."""
     root = find_project_root(Path.cwd())
@@ -312,7 +282,7 @@ def chat_session(
         make_llm=lambda provider, model, effort: make_llm(provider, model, effort, http),
         load_models=lambda provider: list_models(provider, http),
         load_limits=lambda provider: fetch_limits(provider, http),
-        load_prompt=lambda anatomy: load_system_prompt(anatomy, language),
+        load_prompt=lambda anatomy: build_instructions(anatomy, language),
         sessions_dir=sessions_dir(root),
         save_choice=remember,
         login=chatgpt_login,
@@ -971,7 +941,7 @@ def demo(
         effort=None,
         make_llm=lambda provider, model, effort: ScriptedLLM(DEMO_SCRIPT),
         load_models=no_models,
-        load_prompt=load_system_prompt,
+        load_prompt=build_instructions,
         sessions_dir=sessions_dir(root),
     )
     if tui:
@@ -1136,7 +1106,7 @@ def eval_command(
                     label=f"{c.provider.name}/{c.model} · {c.anatomy.name}",
                     anatomy=c.anatomy,
                     make_llm=lambda c=c: make_llm(c.provider, c.model, c.effort, http),
-                    system_prompt=load_system_prompt(c.anatomy),
+                    system_prompt=build_instructions(c.anatomy),
                     provider=c.provider.name,
                     model=c.model,
                     effort=c.effort,
@@ -1238,7 +1208,7 @@ def serve(
             console.print(Text(f"{config.provider.name} hazır değil: {why}", style="h.error"))
             raise typer.Exit(1)
     root = start_session("web · sahte model" if demo else f"web · {config.label}")
-    prompt = load_system_prompt(config.anatomy, load_settings().language)
+    prompt = build_instructions(config.anatomy, load_settings().language)
 
     async def run() -> None:
         import uvicorn

@@ -23,6 +23,7 @@ from openhood.cli.themes import web_css
 from openhood.core.agent import Agent
 from openhood.core.anatomy import Anatomy
 from openhood.core.events import Event, PermissionRequested
+from openhood.core.instructions import Instructions
 from openhood.core.permissions import PermissionManager
 from openhood.core.session_log import SessionLogger
 from openhood.llm.base import LLMClient
@@ -34,7 +35,7 @@ _EVENT = TypeAdapter[Event](Event)
 def create_app(
     anatomy: Anatomy,
     root: Path,
-    system_prompt: str,
+    system_prompt: str | Instructions,
     llm_factory: Callable[[], LLMClient],
     max_steps: int = 20,
     *,

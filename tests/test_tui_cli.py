@@ -32,7 +32,7 @@ def test_interactive_chat_routes_to_tui(tmp_path: Path, monkeypatch: pytest.Monk
     ) -> Path:
         session = make_session(object())
         calls.append((session.model, session.anatomy.name, resume or pick))
-        assert session.root == tmp_path and session.system_prompt
+        assert session.root == tmp_path and session.instructions
         return session.log.path
 
     monkeypatch.setattr(tui, "run_tui", launch)
