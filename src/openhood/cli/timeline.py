@@ -27,6 +27,7 @@ from openhood.core.events import (
     ModelStarted,
     ModelTextDelta,
     PermissionRequested,
+    PromptRefined,
     QuestionAsked,
     TaskFinished,
     TaskStarted,
@@ -200,8 +201,8 @@ def build_turns(events: list[Event]) -> list[Turn]:
                 step.text = event.text
                 step.reasoning = event.reasoning
                 step.final = not event.tool_calls
-            case QuestionAsked():
-                pass  # bekleyiş aracın kendi süresindedir; cevap ToolFinished sonucunda
+            case QuestionAsked() | PromptRefined():
+                pass  # PromptRefined turdan önce gelir; seçim TaskStarted'ın metnindedir
             case PermissionRequested(call=call):
                 wait = Wait(name=call.name, start=at(event), end=None, allowed=None)
                 waiting[call.id] = wait

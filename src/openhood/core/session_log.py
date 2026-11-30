@@ -175,7 +175,7 @@ def list_sessions(folder: Path) -> list[SessionSummary]:
                 except json.JSONDecodeError:
                     continue
                 if record.get("kind") == "task_started":
-                    tasks.append(str(record.get("task", "")))
+                    tasks.append(str(record.get("request") or record.get("task", "")))
                     model = record.get("model") or model
                     shape: object = record.get("anatomy")
                     if isinstance(shape, dict):

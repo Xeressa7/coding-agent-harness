@@ -43,6 +43,8 @@ from openhood.cli.commands import (
     Picker,
     is_command,
     matching_commands,
+    refine_choice,
+    refine_picker,
 )
 from openhood.cli.inspector import (
     code_blocks_summary,
@@ -74,6 +76,7 @@ from openhood.core.events import (
     ModelStarted,
     ModelTextDelta,
     PermissionRequested,
+    PromptRefined,
     QuestionAsked,
     TaskFinished,
     TaskStarted,
@@ -1186,6 +1189,10 @@ class HarnessApp(App[None]):
                             if choice == "always":
                                 self.agent.permissions.grant(call.name)
                             send = choice != "deny"
+                        case PromptRefined():
+                            self.set_status(f"{g.ASK} Mesaj netleştirildi · seçim bekleniyor")
+                            picked = await self.push_screen_wait(PickerScreen(refine_picker(event)))
+                            send = refine_choice(event, picked.value if picked else None)
                         case QuestionAsked(question=question, options=options):
                             await self.add_flow(f"? ajan soruyor · {question}")
                             send = await self.ask_inline(question, options)

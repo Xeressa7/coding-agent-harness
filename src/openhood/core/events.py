@@ -28,6 +28,8 @@ class TaskStarted(_Event):
     # şemaları, sha256'nın ilk 16 hanesi. Aynı parmak izi = aynı harness ayarı; adlar ve
     # sürümler değişse de kayıtlar arası aynılık buradan doğrulanır. Eski kayıtta None.
     fingerprint: str | None = None
+    # Kullanıcının yazdığı metin, harness onu değiştirdiyse (prompt_refine); yoksa None.
+    request: str | None = None
     # Talimatın bölümleri (taban, katmanlar, proje, dil…): ad, kaynak, boyut. Eski kayıtta boş.
     instructions: tuple[SectionInfo, ...] = ()
 
@@ -108,6 +110,19 @@ class QuestionAsked(_Event):
     options: tuple[str, ...] = ()
 
 
+class PromptRefined(_Event):
+    """`prompt_refine` katmanı mesajı yeniden yazdı; hangisi gitsin, ön yüz `asend` ile söyler.
+
+    Turdan önce gelir (TaskStarted'dan önce): gönderilecek metin henüz belli değildir. Ön yüz
+    seçilen metni yollar; cevapsız geçilirse (-p, eval, web) İngilizce sürüm gider.
+    """
+
+    kind: Literal["prompt_refined"] = "prompt_refined"
+    original: str
+    refined: str  # kullanıcının dilinde
+    english: str
+
+
 class ToolStarted(_Event):
     """Araç çalışmaya başladı. `category` ve `summary` telemetri içindir, modele gitmez."""
 
@@ -185,6 +200,7 @@ Event = Annotated[
     | ModelReplied
     | PermissionRequested
     | QuestionAsked
+    | PromptRefined
     | ToolStarted
     | ToolFinished
     | CodeBlocksSaved

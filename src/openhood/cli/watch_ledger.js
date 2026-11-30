@@ -28,6 +28,7 @@
     agents_md: "Proje talimatı", memory: "Hafıza", code_blocks: "Kod blokları",
     test_guard: "Test koruyucusu", context_prune: "Bağlam budama",
     checkpoint: "Kontrol noktası", finish_check: "Bitiş kontrolü",
+    prompt_refine: "Netleştirme",
   };
   const LAYER_HELP = {
     loop_guard: "Aynı araç çağrısı art arda gelince Openhood modeli uyarır ya da çağrıyı durdurur.",

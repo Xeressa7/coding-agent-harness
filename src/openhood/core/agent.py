@@ -36,6 +36,7 @@ from openhood.core.events import (
     ModelStarted,
     ModelTextDelta,
     PermissionRequested,
+    PromptRefined,
     QuestionAsked,
     TaskFinished,
     TaskStarted,
@@ -48,6 +49,7 @@ from openhood.core.guards import RepeatGuard, TestGuard
 from openhood.core.instructions import Instructions, Section, project_section
 from openhood.core.permissions import Decision, PermissionManager
 from openhood.core.project_context import CtxMemory, MemoryUnavailable, load_instructions
+from openhood.core.prompt_refine import RefineFailed, refine, should_refine, unchanged
 from openhood.core.pruning import ContextPruner
 from openhood.llm.base import LLMClient, StreamingLLMClient
 from openhood.messages import (
@@ -56,6 +58,7 @@ from openhood.messages import (
     Message,
     ReasoningDelta,
     SystemMessage,
+    TokenUsage,
     ToolResult,
     UserMessage,
 )
@@ -240,6 +243,33 @@ class Agent:
     ) -> AsyncGenerator[Event, bool | str | None]:
         """Bir görevi çalıştırır; görseller (varsa) kullanıcı mesajına eklenir."""
         request = task
+        refined: tuple[str, str] | None = None  # prompt_refine kaydı: (eylem, özet)
+        if self._layers.prompt_refine and should_refine(task):
+            try:
+                refinement = await refine(self._llm, task, self.history[1:])
+            except RefineFailed as exc:
+                refined = ("skip", f"mesaj olduğu gibi gitti: {exc}")
+            else:
+                cost = _usage_note(refinement.usage)
+                if unchanged(task, refinement):
+                    refined = ("keep", f"model mesajı değiştirmedi{cost}")
+                else:
+                    choice = yield PromptRefined(
+                        original=task,
+                        refined=refinement.refined,
+                        english=refinement.english,
+                        timestamp=datetime.now(UTC),
+                    )
+                    sent = choice if isinstance(choice, str) and choice.strip() else None
+                    task = sent if sent is not None else refinement.english
+                    which = {
+                        refinement.english: "İngilizce sürüm",
+                        refinement.refined: "kendi dilindeki sürüm",
+                        request: "asıl mesaj",
+                    }.get(task, "düzenlenmiş metin")
+                    action = "keep" if task == request else "rewrite"
+                    refined = (action, f"{which} gönderildi{cost}")
+        chosen = task  # harness notları eklenmeden önce: kullanıcının (seçtiği) metni
         if self.notes:
             task = "\n\n".join([*self.notes, task])
             self.notes.clear()
@@ -273,6 +303,7 @@ class Agent:
             anatomy=self._anatomy,
             root=str(self._root) if self._root else None,
             fingerprint=self.fingerprint,
+            request=request if chosen != request else None,
             instructions=self.instructions.summary(),
             timestamp=datetime.now(UTC),
         )
@@ -288,6 +319,14 @@ class Agent:
                 layer="checkpoint",
                 action=action,
                 summary=summary,
+                timestamp=datetime.now(UTC),
+            )
+        if refined is not None:
+            yield HarnessIntervened(
+                step=0,
+                layer="prompt_refine",
+                action=refined[0],
+                summary=refined[1],
                 timestamp=datetime.now(UTC),
             )
         try:
@@ -557,6 +596,12 @@ class Agent:
             duration_seconds=perf_counter() - started,
             timestamp=datetime.now(UTC),
         )
+
+
+def _usage_note(usage: TokenUsage | None) -> str:
+    if usage is None or usage.input_tokens is None:
+        return ""
+    return f" · {usage.input_tokens} girdi / {usage.output_tokens or 0} çıktı token"
 
 
 def harness_fingerprint(system_prompt: str, tools: ToolRegistry) -> str:

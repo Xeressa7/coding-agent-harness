@@ -45,6 +45,8 @@ from openhood.cli.commands import (
     CommandReply,
     Picker,
     is_command,
+    refine_choice,
+    refine_picker,
 )
 from openhood.cli.eval_report import result_line, summary_table, task_table
 from openhood.cli.inspector import (
@@ -85,6 +87,7 @@ from openhood.core.events import (
     ModelStarted,
     ModelTextDelta,
     PermissionRequested,
+    PromptRefined,
     QuestionAsked,
     TaskFinished,
     TaskStarted,
@@ -532,6 +535,9 @@ async def run_turn(
                 elif isinstance(event, QuestionAsked):
                     status.stop()
                     send = None if quiet else _question(event)  # -p: cevap yok, varsayım
+                elif isinstance(event, PromptRefined):
+                    status.stop()
+                    send = None if quiet else _refine(event)  # -p: İngilizce sürüm
                 elif quiet:
                     if isinstance(event, ModelReplied) and not event.tool_calls and event.text:
                         console.print(event.text, markup=False, highlight=False, soft_wrap=True)
@@ -616,6 +622,21 @@ def _question(event: QuestionAsked) -> str | None:
     except (EOFError, KeyboardInterrupt):
         return None
     return pick_answer(typed, event.options)
+
+
+def _refine(event: PromptRefined) -> str:
+    """`prompt_refine` seçimi: numara ya da Enter (ilk satır); boş girdi kapanırsa yazılan metin."""
+    picker = refine_picker(event)
+    console.print(Text(picker.title, style="h.harness"))
+    for number, choice in enumerate(picker.choices, 1):
+        console.print(Text(f"  {number}. {choice.label}: ", style="h.muted"), Text(choice.detail))
+    try:
+        typed = console.input("[h.muted](numara; Enter: 1)[/] › ").strip() or "1"
+    except (EOFError, KeyboardInterrupt):
+        return event.original
+    index = int(typed) - 1 if typed.isdigit() else -1
+    value = picker.choices[index].value if 0 <= index < len(picker.choices) else None
+    return refine_choice(event, value)
 
 
 def _permission(agent: Agent, event: PermissionRequested, *, interactive: bool) -> bool:

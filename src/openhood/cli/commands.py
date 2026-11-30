@@ -37,6 +37,7 @@ from openhood.core.events import (
     Event,
     HarnessIntervened,
     ModelReplied,
+    PromptRefined,
     TaskStarted,
     ToolFinished,
 )
@@ -181,6 +182,7 @@ PickerKind = Literal[
     "panel",
     "thinking",
     "style",
+    "refine",
     "sessions",
     "session",
     "command",
@@ -245,6 +247,22 @@ class Picker:
     kind: PickerKind
     title: str
     choices: tuple[Choice, ...]
+
+
+def refine_picker(event: PromptRefined) -> Picker:
+    """`prompt_refine`: ajana hangi metin gitsin. İlk satır (İngilizce) varsayılandır."""
+    english = event.english == event.refined
+    choices = (
+        Choice("english", "İngilizce sürüm", event.english),
+        *(() if english else (Choice("refined", "Kendi dilinde", event.refined),)),
+        Choice("original", "Yazdığım gibi", event.original),
+    )
+    return Picker("refine", "Mesajın netleştirildi · hangisi gitsin? (Esc: yazdığım gibi)", choices)
+
+
+def refine_choice(event: PromptRefined, value: str | None) -> str:
+    """Seçilen satırın metni; vazgeçilirse (Esc) yazılan metin."""
+    return {"english": event.english, "refined": event.refined}.get(value or "", event.original)
 
 
 @dataclass(frozen=True)
@@ -1363,7 +1381,7 @@ class ChatSession:
         anatomies: set[str] = set()
         for event in events:
             if isinstance(event, TaskStarted):
-                transcript.append(("Sen", event.task))
+                transcript.append(("Sen", event.request or event.task))
                 if event.anatomy is not None:
                     anatomies.add(event.anatomy.name)
             elif isinstance(event, ModelReplied) and not event.tool_calls and event.text:

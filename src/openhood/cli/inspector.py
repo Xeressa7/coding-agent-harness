@@ -18,6 +18,7 @@ from openhood.core.events import (
     ModelStarted,
     ModelTextDelta,
     PermissionRequested,
+    PromptRefined,
     QuestionAsked,
     TaskFinished,
     TaskStarted,
@@ -59,6 +60,7 @@ LAYER_NAMES = {
     "context_prune": "Bağlam budama",
     "checkpoint": "Kontrol noktası",
     "finish_check": "Bitiş kontrolü",
+    "prompt_refine": "Netleştirme",
 }
 _ACTIONS = {
     "warn": "modele hatırlatıldı",
@@ -69,6 +71,8 @@ _ACTIONS = {
     "skip": "bir şey eklemedi",
     "prune": "eski araç sonuçları bağlamdan çıkarıldı",
     "save": "alındı (/undo ile geri dönülebilir)",
+    "rewrite": "mesaj yeniden yazıldı",
+    "keep": "mesaj aynen gitti",
 }
 
 
@@ -269,6 +273,11 @@ def _event_html(event: Event, previous: ContextAssembled | None = None) -> str:
         case PermissionRequested(call=call):
             title = f"İzin istendi · {call.name} · {call.id}"
             detail = _pre(call.arguments)
+        case PromptRefined(original=original, refined=refined, english=english):
+            title = "Mesaj netleştirildi (prompt_refine) · seçim kullanıcıda"
+            detail = _pre(
+                f"Yazılan:\n{original}\n\nKendi dilinde:\n{refined}\n\nİngilizce:\n{english}"
+            )
         case QuestionAsked(question=question, options=options):
             title = f"Ajan kullanıcıya sordu · adım {event.step}"
             detail = _pre("\n".join([question, *(f"{i}. {o}" for i, o in enumerate(options, 1))]))

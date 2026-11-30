@@ -113,6 +113,9 @@ class Anatomy(BaseModel):
     skills: bool = False
     # Eski dört cümlelik taban (prompts/minimal.md): yeni tabanın etkisini ölçen deney kolu.
     minimal_prompt: bool = False
+    # Mesaj ajana gitmeden ayrı çağrıda netleşir; ajana İngilizce sürümü gider
+    # (core/prompt_refine.py).
+    prompt_refine: bool = False
 
     def tool_registry(self, root: Path) -> ToolRegistry:
         """Açık araçları, çalışma dizinine bağlı olarak kurar."""
@@ -166,6 +169,8 @@ LAYERS: dict[str, str] = {
     "model `skill` aracıyla yükler",
     "minimal_prompt": "taban talimat yerine eski dört cümlelik metin (deney kolu: yeni tabanın "
     "etkisini ölçer)",
+    "prompt_refine": "mesaj ayrı bir çağrıda netleşir; seçim sorulur, cevapsızda İngilizcesi "
+    "ajana gider",
 }
 
 

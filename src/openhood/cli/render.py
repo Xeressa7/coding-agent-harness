@@ -21,6 +21,7 @@ from openhood.core.events import (
     ModelStarted,
     ModelTextDelta,
     PermissionRequested,
+    PromptRefined,
     QuestionAsked,
     TaskFinished,
     TaskStarted,
@@ -76,6 +77,8 @@ def render(console: Console, event: Event) -> None:
             console.print(Text.assemble(("  ⚠ izin isteniyor: ", "h.warn"), _describe(call)))
         case QuestionAsked(question=question):
             console.print(Text.assemble(("  ? ajan soruyor: ", "h.warn"), question))
+        case PromptRefined(english=english):
+            console.print(Text.assemble(("  ? netleştirildi: ", "h.harness"), english))
         case (
             ContextAssembled()
             | ModelStarted()
