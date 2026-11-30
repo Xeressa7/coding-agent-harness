@@ -160,6 +160,7 @@ def test_choices_made_in_chat_are_saved_for_the_next_run(
         theme="koyu",
         panel="ozet",
         thinking="katli",
+        style="default",
     )
     config = cli.resolve_config(None, None, None)
     assert (config.model, config.effort, config.anatomy.name) == ("gpt-6-astra", "high", "bash")

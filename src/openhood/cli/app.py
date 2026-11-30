@@ -265,14 +265,14 @@ def chat_session(
     http: httpx.AsyncClient,
     *,
     checkpoints: bool = True,
-    personal_language: bool = True,
+    personal: bool = True,
 ) -> ChatSession:
     """Gerçek modelle sohbet; model listesi ve istemci aynı HTTP bağlantısını paylaşır.
 
-    `personal_language=False` (-p): cevap dili kişisel ayardan okunmaz, kullanıcının
-    mesajını izler; deney koşusunun talimatı makineden makineye değişmesin."""
+    `personal=False` (-p): cevap dili ve üslup kişisel ayardan okunmaz (dil kullanıcının
+    mesajını izler); deney koşusunun talimatı makineden makineye değişmesin."""
     settings = load_settings()
-    language = settings.language if personal_language else None
+    language = settings.language if personal else None
     return ChatSession(
         root=root,
         anatomy=config.anatomy,
@@ -290,6 +290,7 @@ def chat_session(
         theme=settings.theme,
         panel=settings.panel,
         thinking=settings.thinking,
+        style=settings.style if personal else None,
         max_steps=config.max_steps,
         checkpoints=checkpoints,
     )
@@ -311,6 +312,7 @@ def remember(session: ChatSession) -> None:
                 "theme": session.theme,
                 "panel": session.panel,
                 "thinking": session.thinking,
+                "style": session.style,
             }
         )
     )
@@ -436,7 +438,7 @@ def run_once(
     async def run() -> TurnOutcome:
         async with httpx.AsyncClient(timeout=120) as http:
             # tek tur: /undo yok; cevap dili kişisel ayara bağlı değil (deney koşusu)
-            session = chat_session(root, config, http, checkpoints=False, personal_language=False)
+            session = chat_session(root, config, http, checkpoints=False, personal=False)
             if resume:
                 session.resume_latest()
             grant(session, allow)
@@ -1208,7 +1210,8 @@ def serve(
             console.print(Text(f"{config.provider.name} hazır değil: {why}", style="h.error"))
             raise typer.Exit(1)
     root = start_session("web · sahte model" if demo else f"web · {config.label}")
-    prompt = build_instructions(config.anatomy, load_settings().language)
+    settings = load_settings()
+    prompt = build_instructions(config.anatomy, settings.language, settings.style)
 
     async def run() -> None:
         import uvicorn

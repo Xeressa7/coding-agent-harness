@@ -27,6 +27,9 @@ _LAYER_FILES = (
     ("scope_focus", "scope_focus.md"),
 )
 
+# Üsluplar (prompts/styles/); `default` bölüm eklemez, tabanın "Reply" kuralı yeter.
+STYLES = ("default", "concise", "explanatory")
+
 SectionKind = Literal["base", "layer", "style", "user", "project", "memory", "skills", "language"]
 # Metindeki sıra: önce harness'ın genel davranışı, sonra dosyadan gelenler, en son dil.
 _ORDER: dict[SectionKind, int] = {
@@ -102,8 +105,18 @@ def language_line(language: str | None) -> str:
     )
 
 
-def build_instructions(anatomy: Anatomy, language: str | None = None) -> Instructions:
-    """Anatominin tabanı + açık katman ekleri + dil satırı (proje bölümleri ajan ekler)."""
+def style_section(style: str | None) -> Section | None:
+    """Seçilen üslubun bölümü; varsayılan ya da bilinmeyen üslupta None."""
+    if style not in STYLES or style == "default":
+        return None
+    name = f"styles/{style}.md"
+    return Section(kind="style", name=style, source=f"prompts/{name}", text=prompt_text(name))
+
+
+def build_instructions(
+    anatomy: Anatomy, language: str | None = None, style: str | None = None
+) -> Instructions:
+    """Anatominin tabanı + açık katman ekleri + üslup + dil (proje bölümleri ajan ekler)."""
     base = _BASE_FILES[anatomy.prompt]
     if anatomy.prompt == "agent" and anatomy.minimal_prompt:
         base = "minimal.md"
@@ -113,6 +126,9 @@ def build_instructions(anatomy: Anatomy, language: str | None = None) -> Instruc
             sections.append(
                 Section(kind="layer", name=layer, source=f"prompts/{name}", text=prompt_text(name))
             )
+    styled = style_section(style)
+    if styled is not None:
+        sections.append(styled)
     sections.append(
         Section(
             kind="language",

@@ -40,7 +40,7 @@ from openhood.core.events import (
     TaskStarted,
     ToolFinished,
 )
-from openhood.core.instructions import Instructions
+from openhood.core.instructions import Instructions, style_section
 from openhood.core.metrics import read_stats, work_stats
 from openhood.core.permissions import Decision, PermissionManager
 from openhood.core.project_context import ctx_command
@@ -86,6 +86,7 @@ COMMANDS: tuple[Command, ...] = (
     Command("/connect", "Sağlayıcı bağlar: ChatGPT girişi ya da API anahtarı", "Model"),
     Command("/disconnect", "Kayıtlı anahtarı ya da ChatGPT girişini siler", "Model", "<ad>"),
     Command("/anatomy", "Açık katmanlar: paketler (raw, files, bash, full) ve ekler", "Openhood"),
+    Command("/style", "Cevap üslubu: default, concise ya da explanatory", "Openhood"),
     Command("/memory", "Hafıza katmanını (agent-context) açar ya da kapatır", "Openhood"),
     Command("/tools", "Açık araçlar ve izin kuralları", "Openhood"),
     Command(
@@ -179,6 +180,7 @@ PickerKind = Literal[
     "theme",
     "panel",
     "thinking",
+    "style",
     "sessions",
     "session",
     "command",
@@ -197,6 +199,12 @@ THINKING_MODES = {
     "gizli": "Gösterilmez (kayıtta ve incelemede kalır)",
 }
 DEFAULT_THINKING = "katli"
+# Cevap üslubu (/style): talimata ayrı bölüm olarak girer (core/instructions.py).
+STYLE_MODES = {
+    "default": "Taban talimatın kısa cevap kuralı",
+    "concise": "Daha da kısa: önce sonuç, adım anlatımı yok",
+    "explanatory": "Anlatarak: ne yaptığını, neden ve parçaların nasıl birleştiğini açıklar",
+}
 _ASCII = str.maketrans("çğıöşüÇĞİÖŞÜ", "cgiosuCGIOSU")
 
 
@@ -306,6 +314,7 @@ class ChatSession:
         theme: str | None = None,
         panel: str | None = None,
         thinking: str | None = None,
+        style: str | None = None,
         max_steps: int = CHAT_STEP_LIMIT,
         checkpoints: bool = True,
     ) -> None:
@@ -329,6 +338,7 @@ class ChatSession:
         self.theme: str = palette_for(theme).name
         self.panel: str = view_name(panel, PANEL_MODES, DEFAULT_PANEL)
         self.thinking: str = view_name(thinking, THINKING_MODES, DEFAULT_THINKING)
+        self.style: str = style if style in STYLE_MODES else "default"
         self._watch: WatchServer | None = None
         self._models: dict[str, list[ModelInfo]] = {}
         self.sessions_dir = sessions_dir
@@ -353,7 +363,9 @@ class ChatSession:
     @property
     def instructions(self) -> Instructions:
         loaded = self._load_prompt(self.anatomy)
-        return loaded if isinstance(loaded, Instructions) else Instructions.plain(loaded)
+        built = loaded if isinstance(loaded, Instructions) else Instructions.plain(loaded)
+        styled = style_section(self.style)
+        return built if styled is None else built.add(styled)
 
     def _build_agent(self, history: list[Message]) -> Agent:
         return Agent(
@@ -438,6 +450,8 @@ class ChatSession:
                 return self._panel(argument)
             case "/thinking":
                 return self._thinking(argument)
+            case "/style":
+                return self._style(argument)
             case "/status":
                 return CommandReply(self._status())
             case "/model":
@@ -1010,6 +1024,22 @@ class ChatSession:
         self.thinking = name
         self._save()
         return CommandReply(f"Düşünce: **{name}**", display=True)
+
+    def _style(self, argument: str) -> CommandReply:
+        if not argument:
+            choices = tuple(
+                Choice(name, name, detail, current=name == self.style)
+                for name, detail in STYLE_MODES.items()
+            )
+            return CommandReply(picker=Picker("style", "Cevap üslubu", choices))
+        name = argument.strip().lower()
+        if name not in STYLE_MODES:
+            return CommandReply(f"`{argument}` adlı üslup yok: {', '.join(STYLE_MODES)}.")
+        if name != self.style:
+            self.style = name
+            self._rebuild()  # talimat değişti; geçmiş korunur
+        self._save()
+        return CommandReply(f"Üslup: **{name}** · sonraki cevaptan itibaren")
 
     def cycle_theme(self) -> str:
         """Sıradaki tema (tam ekranda kısayol); seçim kalıcıdır."""

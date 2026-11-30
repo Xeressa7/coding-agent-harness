@@ -47,6 +47,7 @@ class Settings(BaseModel):
     # Ajanın cevap dili (ör. "Turkish"); talimata sabit satır olarak girer. None: kullanıcının
     # son mesajının dili. Deney koşuları (-p, eval) bunu okumaz: kayıt kişisel ayara bağlı olmasın.
     language: str | None = None
+    style: str | None = None  # cevap üslubu (core/instructions.py STYLES); None: default
 
 
 def load_settings(path: Path = DEFAULT_SETTINGS_PATH) -> Settings:

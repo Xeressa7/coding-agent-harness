@@ -561,3 +561,25 @@ def test_panel_and_thinking_views_accept_turkish_spelling_and_cycle(tmp_path: Pa
     assert "yok" in asyncio.run(session.run("/panel yan")).text and session.panel == "akis"
     assert session.cycle_panel() == "kapali" and session.cycle_panel() == "ozet"
     assert asyncio.run(session.run("/thinking GİZLİ")).display and session.thinking == "gizli"
+
+
+async def test_style_adds_its_own_section_and_keeps_the_conversation(tmp_path: Path) -> None:
+    session, _ = make_session(tmp_path)
+    await turn(session, "selam")
+    picker = (await session.run("/style")).picker
+    assert picker is not None and [c.value for c in picker.choices] == [
+        "default",
+        "concise",
+        "explanatory",
+    ]
+
+    reply = await session.run("/style concise")
+    assert "concise" in reply.text and session.style == "concise"
+    kinds = [s.kind for s in session.agent.instructions.sections]
+    assert kinds == ["base", "style"]
+    assert "## Response style: concise" in session.agent.instructions.text()
+    assert len(session.agent.history) > 1  # geçmiş korundu
+
+    await session.run("/style default")
+    assert [s.kind for s in session.agent.instructions.sections] == ["base"]
+    assert "yok" in (await session.run("/style uzun")).text

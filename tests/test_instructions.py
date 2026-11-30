@@ -116,3 +116,14 @@ def test_new_base_teaches_intent_and_effort_and_minimal_arm_keeps_the_old_text()
     assert old.sections[1:] == new.sections[1:]
     assert get_preset("raw+minimal_prompt").prompt == "raw"
     assert build_instructions(get_preset("raw+minimal_prompt")).sections[0].name == "raw.md"
+
+
+def test_style_section_sits_between_layers_and_language() -> None:
+    built = build_instructions(get_preset("bash+tool_guidance"), "Turkish", "explanatory")
+    assert [s.kind for s in built.sections] == ["base", "layer", "style", "language"]
+    assert built.sections[2].source == "prompts/styles/explanatory.md"
+    assert "<!--" not in built.text()
+
+    for style in (None, "default", "uydurma"):
+        plain = build_instructions(get_preset("bash"), None, style)
+        assert "style" not in [s.kind for s in plain.sections]
