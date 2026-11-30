@@ -19,6 +19,7 @@ from pydantic import BaseModel, ConfigDict
 from openhood.core.anatomy import Anatomy
 
 PROMPT_DIR = Path(__file__).parent.parent / "prompts"
+MAX_FILE_CHARS = 20_000  # kullanıcının dosyası (proje AGENTS.md'siyle aynı sınır)
 _BASE_FILES = {"agent": "system.md", "raw": "raw.md"}
 # Anatomi katmanı → talimatın sonuna eklenen dosya; sıra sabittir (parmak izi bu sıraya bağlı).
 _LAYER_FILES = (
@@ -113,14 +114,35 @@ def style_section(style: str | None) -> Section | None:
     return Section(kind="style", name=style, source=f"prompts/{name}", text=prompt_text(name))
 
 
+def file_text(path: Path) -> str:
+    """Kullanıcının talimat dosyası; uzunsa ilk 20.000 karakter ve kesildiği söylenir."""
+    text = path.read_text(encoding="utf-8").strip()
+    if len(text) > MAX_FILE_CHARS:
+        text = text[:MAX_FILE_CHARS] + f"\n\n[{path.name} cut: first 20,000 characters]"
+    return text
+
+
 def build_instructions(
-    anatomy: Anatomy, language: str | None = None, style: str | None = None
+    anatomy: Anatomy,
+    language: str | None = None,
+    style: str | None = None,
+    base_file: Path | None = None,
 ) -> Instructions:
-    """Anatominin tabanı + açık katman ekleri + üslup + dil (proje bölümleri ajan ekler)."""
+    """Anatominin tabanı + açık katman ekleri + üslup + dil (proje bölümleri ajan ekler).
+
+    `base_file`: kullanıcının kendi taban talimatı (settings.system_prompt_file); paketteki
+    tabanın yerine geçer, katman ekleri ve dil yine eklenir. Seviye 0'ın (raw) tabanı değişmez.
+    """
     base = _BASE_FILES[anatomy.prompt]
     if anatomy.prompt == "agent" and anatomy.minimal_prompt:
         base = "minimal.md"
-    sections = [Section(kind="base", name=base, source=f"prompts/{base}", text=prompt_text(base))]
+    if base_file is not None and anatomy.prompt == "agent":
+        first = Section(
+            kind="base", name=base_file.name, source=str(base_file), text=file_text(base_file)
+        )
+    else:
+        first = Section(kind="base", name=base, source=f"prompts/{base}", text=prompt_text(base))
+    sections = [first]
     for layer, name in _LAYER_FILES:
         if getattr(anatomy, layer):
             sections.append(
@@ -143,6 +165,22 @@ def build_instructions(
 def load_system_prompt(anatomy: Anatomy, language: str | None = None) -> str:
     """Proje bölümleri eklenmeden önceki talimat metni (parmak izi bunun üstünden)."""
     return build_instructions(anatomy, language).text()
+
+
+def user_section(path: Path) -> Section | None:
+    """Kullanıcının bütün projelerdeki talimatı (~/.openhood/AGENTS.md); yoksa ya da boşsa None."""
+    if not path.is_file():
+        return None
+    text = file_text(path)
+    if not text:
+        return None
+    framed = (
+        f"# User instructions ({path})\n\n"
+        "The following comes from the user's personal instruction file and applies to all "
+        "of their projects. Follow it unless the user's message says otherwise.\n\n"
+        f"{text}"
+    )
+    return Section(kind="user", name=path.name, source=str(path), text=framed)
 
 
 def project_section(source: str, text: str) -> Section:

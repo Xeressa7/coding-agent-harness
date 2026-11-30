@@ -48,6 +48,8 @@ class Settings(BaseModel):
     # son mesajının dili. Deney koşuları (-p, eval) bunu okumaz: kayıt kişisel ayara bağlı olmasın.
     language: str | None = None
     style: str | None = None  # cevap üslubu (core/instructions.py STYLES); None: default
+    # Paketteki taban talimatın (prompts/system.md) yerine kullanıcının dosyası. None: paketinki.
+    system_prompt_file: str | None = None
 
 
 def load_settings(path: Path = DEFAULT_SETTINGS_PATH) -> Settings:

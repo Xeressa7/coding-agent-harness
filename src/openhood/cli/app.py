@@ -61,6 +61,7 @@ from openhood.core.anatomy import DEFAULT_PRESET, PRESETS, Anatomy, get_preset
 from openhood.core.config import (
     DEFAULT_SESSIONS_HOME,
     OPENHOOD_HOME,
+    Settings,
     find_project_root,
     load_settings,
     migrate_home,
@@ -90,7 +91,12 @@ from openhood.core.events import (
     ToolFinished,
     ToolStarted,
 )
-from openhood.core.instructions import build_instructions
+from openhood.core.instructions import (
+    Instructions,
+    build_instructions,
+    style_section,
+    user_section,
+)
 from openhood.core.session_log import SessionLogger, list_sessions, read_session
 from openhood.llm.base import LLMClient, LLMError, ModelInfo
 from openhood.llm.chatgpt_auth import DEFAULT_PATH as CHATGPT_CREDENTIALS
@@ -128,6 +134,8 @@ def use_theme(name: str | None) -> None:
 
 SESSIONS_HOME = DEFAULT_SESSIONS_HOME
 EVALS_HOME = OPENHOOD_HOME / "evals"
+# Kullanıcının bütün projelerdeki talimatı (Claude Code'un ~/.claude/CLAUDE.md'si gibi).
+USER_INSTRUCTIONS = OPENHOOD_HOME / "AGENTS.md"
 # Ağ, giriş ya da sağlayıcı hatası: kullanıcıya gösterilir, yığın dökümü basılmaz.
 FAILURES = (AuthError, LLMError, httpx.HTTPError)
 
@@ -272,7 +280,6 @@ def chat_session(
     `personal=False` (-p): cevap dili ve üslup kişisel ayardan okunmaz (dil kullanıcının
     mesajını izler); deney koşusunun talimatı makineden makineye değişmesin."""
     settings = load_settings()
-    language = settings.language if personal else None
     return ChatSession(
         root=root,
         anatomy=config.anatomy,
@@ -282,7 +289,7 @@ def chat_session(
         make_llm=lambda provider, model, effort: make_llm(provider, model, effort, http),
         load_models=lambda provider: list_models(provider, http),
         load_limits=lambda provider: fetch_limits(provider, http),
-        load_prompt=lambda anatomy: build_instructions(anatomy, language),
+        load_prompt=personal_instructions(settings) if personal else build_instructions,
         sessions_dir=sessions_dir(root),
         save_choice=remember,
         login=chatgpt_login,
@@ -294,6 +301,22 @@ def chat_session(
         max_steps=config.max_steps,
         checkpoints=checkpoints,
     )
+
+
+def personal_instructions(settings: Settings) -> Callable[[Anatomy], Instructions]:
+    """Kişisel ayarlı talimat: cevap dili, kendi taban dosyası, ~/.openhood/AGENTS.md.
+
+    Kullanıcı dosyası oturum başında bir kez okunur (proje AGENTS.md'si gibi)."""
+    base = Path(settings.system_prompt_file).expanduser() if settings.system_prompt_file else None
+    if base is not None and not base.is_file():
+        raise typer.BadParameter(f"system_prompt_file bulunamadı: {base}", param_hint="settings")
+    user = user_section(USER_INSTRUCTIONS)
+
+    def load(anatomy: Anatomy) -> Instructions:
+        built = build_instructions(anatomy, settings.language, base_file=base)
+        return built if user is None else built.add(user)
+
+    return load
 
 
 def open_in_browser(url: str) -> None:
@@ -1211,7 +1234,9 @@ def serve(
             raise typer.Exit(1)
     root = start_session("web · sahte model" if demo else f"web · {config.label}")
     settings = load_settings()
-    prompt = build_instructions(config.anatomy, settings.language, settings.style)
+    prompt = personal_instructions(settings)(config.anatomy)
+    styled = style_section(settings.style)
+    prompt = prompt if styled is None else prompt.add(styled)
 
     async def run() -> None:
         import uvicorn
