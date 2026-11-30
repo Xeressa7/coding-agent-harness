@@ -70,6 +70,7 @@ class TaskResult:
     variant: str = ""
     repeat: int = 1
     log: str | None = None  # bu koşunun oturum kaydı (.jsonl)
+    questions: int = 0  # ask_user çağrıları: ajan niyeti sordu mu (eval'de cevap gelmez)
 
     @property
     def completed(self) -> bool:
@@ -132,7 +133,7 @@ async def run_task(
         duration = 0.0
         input_tokens = output_tokens = cached_tokens = 0
         has_usage = has_cache = False
-        tool_calls = tool_errors = interventions = 0
+        tool_calls = tool_errors = interventions = questions = 0
         error = ""
         seen: list[Event] = []
         try:
@@ -150,6 +151,7 @@ async def run_task(
                 elif isinstance(event, ToolFinished):
                     tool_calls += 1
                     tool_errors += event.result.is_error
+                    questions += event.call.name == "ask_user"
                 elif isinstance(event, HarnessIntervened):
                     interventions += 1
                 elif isinstance(event, TaskFinished):
@@ -182,6 +184,7 @@ async def run_task(
             after_last_edit=work.after_last_edit,
             peak_context=work.peak_context,
             log=str(log.path) if log is not None else None,
+            questions=questions,
         )
 
 
@@ -280,6 +283,7 @@ class VariantSummary:
     tool_errors: int
     interventions: int
     reread_ratio: float | None  # okunan satırların tekrar okunan payı
+    asked: int = 0  # en az bir kez ask_user çağıran koşu sayısı
 
     @property
     def pass_rate(self) -> float:
@@ -334,6 +338,7 @@ def summarize(results: Sequence[TaskResult]) -> list[VariantSummary]:
                     if (read := sum(r.lines_read for r in runs))
                     else None
                 ),
+                asked=sum(r.questions > 0 for r in runs),
             )
         )
     return summaries

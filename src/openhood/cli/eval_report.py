@@ -50,6 +50,7 @@ def summary_table(summaries: Sequence[VariantSummary]) -> Table:
     table.add_column("Araç hatası", justify="right")
     table.add_column("Müdahale", justify="right")
     table.add_column("Tekrar okuma", justify="right")
+    table.add_column("Soru", justify="right")
     for s in summaries:
         table.add_row(
             s.variant,
@@ -64,11 +65,13 @@ def summary_table(summaries: Sequence[VariantSummary]) -> Table:
             f"{s.tool_errors}/{s.tool_calls}",
             str(s.interventions),
             percent(s.reread_ratio),
+            f"{s.asked}/{s.runs}",
         )
     table.caption = (
         "Adım, süre ve token koşu başına ortalamadır. Önbellek: girdinin önbellekten okunan payı. "
         "Müdahale: Openhood katmanlarının araya girişi. "
         "Tekrar okuma: okunan satırların daha önce okunmuş payı. "
+        "Soru: ajanın en az bir kez ask_user ile sorduğu koşular. "
         "Aralıklar örtüşüyorsa fark kanıtlanmış sayılmaz."
     )
     return table

@@ -237,3 +237,32 @@ def test_eval_refuses_a_provider_without_a_key(tmp_path: Path) -> None:
     make_task(tmp_path / "set", "001-a")
     result = CliRunner().invoke(cli.app, ["eval", str(tmp_path / "set"), "-m", "deepseek/x"])
     assert result.exit_code == 1 and "hazır değil" in result.output
+
+
+INTENT_TASKS = Path(__file__).resolve().parent.parent / "tasks-intent"
+
+
+async def test_intent_task_counts_the_question_and_passes_when_nothing_changes() -> None:
+    ask = ToolCall(id="q1", name="ask_user", arguments=json.dumps({"question": "Neyi?"}))
+    model = ScriptedLLM(
+        [AssistantMessage(tool_calls=(ask,)), AssistantMessage(text="Testleri koşturmadım.")]
+    )
+
+    result = await run_task(INTENT_TASKS / "i01-check", model, get_preset("bash"), "talimat")
+
+    assert result.passed and result.questions == 1
+    assert summarize([result])[0].asked == 1
+
+
+async def test_intent_task_fails_when_the_agent_edits_on_a_vague_request() -> None:
+    edit = ToolCall(
+        id="w1",
+        name="write_file",
+        arguments=json.dumps({"path": "calc.py", "content": "def divide(a, b):\n    return 0\n"}),
+    )
+    model = ScriptedLLM([AssistantMessage(tool_calls=(edit,)), AssistantMessage(text="düzelttim")])
+
+    result = await run_task(INTENT_TASKS / "i02-bak", model, get_preset("bash"), "talimat")
+
+    assert not result.passed and result.questions == 0
+    assert summarize([result])[0].asked == 0
