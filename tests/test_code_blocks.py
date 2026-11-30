@@ -98,5 +98,5 @@ def test_raw_level_gets_its_own_prompt_with_the_file_convention() -> None:
     raw = load_system_prompt(get_preset("raw"))
     agentic = load_system_prompt(get_preset("files"))
 
-    assert "araç kullanamazsın" in raw.lower() and "```html index.html" in raw
+    assert "you cannot use tools" in raw.lower() and "```html index.html" in raw
     assert raw != agentic and "<!--" not in raw

@@ -22,19 +22,20 @@ NO_ANSWER = (
 
 
 class AskUserParams(BaseModel):
-    question: str = Field(min_length=1, description="Tek, kısa ve cevaplanabilir soru")
+    question: str = Field(min_length=1, description="A single, short, answerable question")
     options: list[str] = Field(
         default_factory=lambda: [],
         max_length=5,
-        description="Önerilen cevaplar (en fazla 5); kullanıcı başka bir şey de yazabilir",
+        description="Suggested answers (at most 5); the user may also type something else",
     )
 
 
 class AskUser(Tool[AskUserParams]):
     name = NAME
     description = (
-        "İstek gerçekten belirsizse ve yanlış tahmin işi bozacaksa kullanıcıya kısa bir soru "
-        "sorar, cevabı döner. Koddan, testlerden ya da istekten çıkarabileceğin şeyi sorma."
+        "Asks the user a short question when the request is genuinely ambiguous and a wrong "
+        "guess would spoil the work; returns the answer. Do not ask what you can infer from "
+        "the code, the tests or the request."
     )
     params_model = AskUserParams
     category = "plan"  # izin sormaz: kullanıcıya soru zaten kullanıcının önüne gelir

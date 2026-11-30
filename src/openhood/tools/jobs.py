@@ -15,17 +15,17 @@ from openhood.tools.bash import job_text
 
 
 class JobOutputParams(BaseModel):
-    job_id: str = Field(default="", description="İş kimliği (ör. j1); boş: bütün işlerin listesi")
+    job_id: str = Field(default="", description="Job id (e.g. j1); empty: list all jobs")
     wait_seconds: int = Field(
-        default=0, ge=0, le=60, description="Yeni çıktı ya da bitiş için en fazla bekleme (sn)"
+        default=0, ge=0, le=60, description="Maximum wait for new output or exit (seconds)"
     )
 
 
 class JobOutput(Tool[JobOutputParams]):
     name = "job_output"
     description = (
-        "Arka plan işinin son okumadan bu yana yeni çıktısını ve durumunu döner; "
-        "job_id boşsa işleri listeler."
+        "Returns a background job's output since the last read and its status; "
+        "lists the jobs when job_id is empty."
     )
     params_model = JobOutputParams
     category = "read"
@@ -63,13 +63,13 @@ class JobOutput(Tool[JobOutputParams]):
 
 
 class JobStopParams(BaseModel):
-    job_id: str = Field(description="Durdurulacak işin kimliği (ör. j1)")
+    job_id: str = Field(description="Id of the job to stop (e.g. j1)")
 
 
 class JobStop(Tool[JobStopParams]):
     name = "job_stop"
     description = (
-        "Arka plan işini başlattığı bütün süreçlerle birlikte durdurur; son çıktıyı döner."
+        "Stops a background job together with every process it started; returns its last output."
     )
     params_model = JobStopParams
     category = "exec"

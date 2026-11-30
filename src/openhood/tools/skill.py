@@ -165,12 +165,12 @@ def skill_index(skills: SkillSet) -> str:
     shown = skills.skills[:MAX_INDEX_SKILLS]
     lines = [f"- {s.name}: {index_line(s.description)}" for s in shown]
     if len(skills.skills) > len(shown):
-        lines.append(f"- (+{len(skills.skills) - len(shown)} skill daha; adıyla yüklenebilir)")
+        lines.append(f"- (+{len(skills.skills) - len(shown)} more skills; load one by name)")
     return (
-        "# Skill'ler\n\n"
-        "Skill, belirli bir iş için hazır talimat paketidir. İstek aşağıdaki açıklamalardan "
-        "birine uyuyorsa işe başlamadan `skill` aracıyla o skill'i yükle ve talimatını izle. "
-        "Uymuyorsa yükleme.\n\n" + "\n".join(lines)
+        "# Skills\n\n"
+        "A skill is a ready-made instruction package for a specific job. If the request matches "
+        "one of the descriptions below, load that skill with the `skill` tool before starting "
+        "and follow its instructions. If none matches, do not load one.\n\n" + "\n".join(lines)
     )
 
 
@@ -210,21 +210,23 @@ def invocation_text(skill: Skill, argument: str, root: Path | None = None) -> st
 
 
 class SkillParams(BaseModel):
-    name: str = Field(min_length=1, description="Skill'in adı (listedeki gibi)")
+    name: str = Field(min_length=1, description="The skill's name (as in the list)")
     file: str | None = Field(
         default=None,
-        description="İsteğe bağlı: skill klasöründeki bir yan dosya (ör. references/x.md)",
+        description="Optional: a supporting file in the skill folder (e.g. references/x.md)",
     )
     offset: int = Field(
-        default=1, ge=1, description="Yan dosyada başlanacak satır (uzun dosya sayfa sayfa)"
+        default=1,
+        ge=1,
+        description="Line to start at in the supporting file (long files come in pages)",
     )
 
 
 class SkillTool(Tool[SkillParams]):
     name = "skill"
     description = (
-        "Bir skill'in talimatını yükler (sistem talimatındaki listeden). `file` verilirse o "
-        f"skill'in klasöründeki yan dosyayı {FILE_PAGE_LINES} satırlık sayfalarla okur."
+        "Loads a skill's instructions (from the list in the system instructions). With `file` "
+        f"it reads that supporting file of the skill's folder in pages of {FILE_PAGE_LINES} lines."
     )
     params_model = SkillParams
     category = "read"

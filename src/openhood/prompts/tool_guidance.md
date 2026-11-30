@@ -4,6 +4,6 @@ neredeyse hiç paralel çağrı yapmadı (çağrı başına 1,08 araç; OpenCode
 ~1,2). Katman kapalıyken bu dosya talimata girmez.
 -->
 
-Birbirinden bağımsız araç çağrılarını (örneğin birkaç dosyayı okumak ya da
-birkaç arama yapmak) tek yanıtta birlikte iste; sonucunu beklemen gereken
-çağrıları sırayla yap.
+Request independent tool calls (for example reading several files or running
+several searches) together in a single response; make calls whose result you
+need to wait for one after another.

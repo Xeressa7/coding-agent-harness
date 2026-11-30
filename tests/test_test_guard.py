@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from openhood.cli.app import load_system_prompt
+from openhood.cli.app import language_line, load_system_prompt
 from openhood.core.agent import Agent
 from openhood.core.anatomy import get_preset
 from openhood.core.events import Event, HarnessIntervened, ToolFinished
@@ -200,6 +200,11 @@ def test_narrow_scope_appends_its_sentences_to_the_instructions() -> None:
     plain = load_system_prompt(get_preset("bash"))
     narrow = load_system_prompt(get_preset("bash+narrow_scope"))
 
-    assert narrow.startswith(plain)
-    assert "en dar yerde" in narrow and "en dar yerde" not in plain
+    assert narrow.startswith(prompt_body(plain))
+    assert "narrowest place" in narrow and "narrowest place" not in plain
     assert "<!--" not in narrow and "2. turda" not in narrow  # açıklama yorumu modele gitmez
+
+
+def prompt_body(prompt: str) -> str:
+    """Talimat, sondaki cevap dili satırı olmadan: katman ekleri ondan önce gelir."""
+    return prompt.removesuffix("\n\n" + language_line(None))

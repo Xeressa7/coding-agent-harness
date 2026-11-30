@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from openhood.cli.app import load_system_prompt
+from openhood.cli.app import language_line, load_system_prompt
 from openhood.core.agent import Agent, harness_fingerprint
 from openhood.core.anatomy import DEFAULT_PRESET, LAYERS, get_preset
 from openhood.core.events import TaskStarted
@@ -26,7 +26,9 @@ pytestmark = pytest.mark.anyio
 
 # 26b3096'da (G03 ön kaydı) A1'in araç şemaları + talimat özeti; test_tool_guidance.py'deki
 # A0 özetleriyle aynı yöntem. Değişirse G03 ile 5. tur arasında A1 değişmiştir.
-A1_BASELINE = "2f8baa08dd59467a"
+# 2026-11-30: İngilizce talimat + cevap dili satırıyla bilinçli olarak yenilendi
+# (eski 2f8baa08dd59467a).
+A1_BASELINE = "22e0ff15696373b9"
 
 
 def digest(name: str, root: Path) -> str:
@@ -136,6 +138,12 @@ def test_scope_focus_appends_its_sentences_only_when_on() -> None:
     on = load_system_prompt(get_preset("bash+scope_focus"))
     off = load_system_prompt(get_preset("bash"))
 
-    assert on.startswith(off)
-    assert "Kurulu ortamla çalış" in on and "Kurulu ortamla çalış" not in off
+    assert on.startswith(prompt_body(off))
+    assert "Work with the installed environment" in on
+    assert "Work with the installed environment" not in off
     assert "<!--" not in on
+
+
+def prompt_body(prompt: str) -> str:
+    """Talimat, sondaki cevap dili satırı olmadan: katman ekleri ondan önce gelir."""
+    return prompt.removesuffix("\n\n" + language_line(None))

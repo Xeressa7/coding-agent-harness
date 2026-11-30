@@ -8,15 +8,15 @@ from openhood.tools.base import Tool, ToolError, ToolOutput, count_lines, resolv
 
 
 class WriteFileParams(BaseModel):
-    path: str = Field(description="Çalışma dizinine göre dosya yolu")
-    content: str = Field(description="Dosyanın yeni içeriğinin tamamı")
+    path: str = Field(description="File path relative to the working directory")
+    content: str = Field(description="The complete new content of the file")
 
 
 class WriteFile(Tool[WriteFileParams]):
     name = "write_file"
     description = (
-        "Dosyayı oluşturur ya da içeriğini baştan sona yeniden yazar; eksik klasörleri açar. "
-        "Var olan dosyada küçük değişiklik için edit_file kullan."
+        "Creates a file or rewrites its whole content; creates missing folders. "
+        "Use edit_file for small changes to an existing file."
     )
     params_model = WriteFileParams
     category = "write"

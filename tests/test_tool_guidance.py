@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 
-from openhood.cli.app import load_system_prompt
+from openhood.cli.app import language_line, load_system_prompt
 from openhood.core.anatomy import compose, get_preset
 from openhood.environments.local import LocalEnvironment
 from openhood.tools.bash import Bash
@@ -25,18 +25,18 @@ pytestmark = pytest.mark.anyio
 
 # Katman yokken (Ekim–Kasım 2026 koşuları) modele giden açıklamalar; değişirse taban değişmiştir.
 READ_DESCRIPTION = (
-    "Bir metin dosyasını satır numaralarıyla okur. Bir seferde en çok 2000 satır ve ~30.000 "
-    "karakter gelir; devamı varsa sonuç bir sonraki start_line'ı söyler."
+    "Reads a text file with line numbers. At most 2000 lines and ~30,000 characters come at a "
+    "time; if there is more, the result gives the next start_line."
 )
 EDIT_DESCRIPTION = (
-    "Dosyada tam bir kez geçen old_text'i new_text ile değiştirir; replace_all ile her "
-    "geçtiği yeri. Eşleşme yoksa (ya da replace_all olmadan birden fazlaysa) hiçbir şey "
-    "değişmez."
+    "Replaces old_text, which must occur exactly once in the file, with new_text; with "
+    "replace_all, every occurrence. If there is no match (or more than one without "
+    "replace_all) nothing changes."
 )
 BASH_DESCRIPTION = (
-    "Bash komutu çalıştırır; çıkış kodunu, stdout ve stderr'i döner. `cd` sonraki "
-    "komutlara taşınır (kök dışına çıkmaz); dosya araçlarının yolları yine köke "
-    "göredir. Komuta girdi verilmez; etkileşimli komutlar çalışmaz."
+    "Runs a bash command; returns the exit code, stdout and stderr. `cd` carries over "
+    "to later commands (it never leaves the root); file tool paths stay relative "
+    "to the root. The command gets no input; interactive commands do not work."
 )
 TOML = "[project]\nname = 'x'\n\n[extras]\n  gateway = [\n    \"otari>=0.1.0\",\n  ]\n"
 
@@ -77,7 +77,7 @@ def test_off_bash_preset_tools_and_prompt_are_unchanged(tmp_path: Path) -> None:
     assert tools["read_file"].description == READ_DESCRIPTION
     assert tools["edit_file"].description == EDIT_DESCRIPTION
     assert tools["bash"].description == BASH_DESCRIPTION
-    assert "tek yanıtta" not in load_system_prompt(get_preset("bash"))
+    assert "together in a single response" not in load_system_prompt(get_preset("bash"))
     assert not get_preset("bash").tool_guidance
 
 
@@ -104,7 +104,7 @@ async def test_on_read_file_separates_number_with_a_tab(tmp_path: Path) -> None:
 
     # Girinti (iki boşluk) önekten ayrı durur: pilotta model iki boşluklu öneki girintiye kattı.
     assert out.content == '5\t  gateway = [\n6\t    "otari>=0.1.0",'
-    assert "numara<TAB>içerik" in tool.description
+    assert "number<TAB>content" in tool.description
 
 
 async def test_on_edit_result_shows_the_edited_region(tmp_path: Path) -> None:
@@ -124,7 +124,7 @@ async def test_on_edit_result_shows_the_edited_region(tmp_path: Path) -> None:
         '6\t    "otari>=0.2.0",',
         "7\t  ]",
     ]
-    assert "satır öneki (numara + sekme) katılmaz" in tool.description
+    assert "Do not include read_file's line prefix (number + tab)" in tool.description
 
 
 async def test_on_edit_region_is_capped_for_long_new_text(tmp_path: Path) -> None:
@@ -152,23 +152,26 @@ def test_on_bash_points_reading_to_file_tools(tmp_path: Path) -> None:
     tool = tools_of("bash+tool_guidance", tmp_path)["bash"]
 
     assert tool.description.startswith(BASH_DESCRIPTION)
-    assert "cat/head/tail/sed yerine read_file" in tool.description
+    assert "read_file instead of cat/head/tail/sed" in tool.description
     # Kalıcı klasörsüz bash da aynı yönlendirmeyi alır.
     plain = Bash(LocalEnvironment(tmp_path), guidance=True)
-    assert "grep/find yerine search" in plain.description
+    assert "search instead of grep/find" in plain.description
 
 
 def test_on_prompt_asks_for_independent_calls_together() -> None:
     prompt = load_system_prompt(get_preset("bash+tool_guidance"))
 
-    assert prompt.startswith(load_system_prompt(get_preset("bash")))
-    assert "tek yanıtta birlikte iste" in prompt
+    assert prompt.startswith(prompt_body(load_system_prompt(get_preset("bash"))))
+    assert "together in a single response" in prompt
     assert "<!--" not in prompt
 
 
 # 2026-11-23, katman eklenmeden önceki kodla (7602fb3) aynı çıktığı doğrulanan özetler: araç
 # şemaları + talimat. Değişirse deney tabanı değişmiştir; bilinçliyse güncelle ve deney notuna yaz.
-BASELINE = {"bash": "201f0e2285492488", "files": "d7e9a39820f798a6", "full": "321ea9af5d4492b8"}
+# 2026-11-30: talimat ve araç açıklamaları İngilizceye çevrildi, sona cevap dili satırı eklendi
+# (bilinçli taban değişimi; eski özetler bash 201f0e2285492488, files d7e9a39820f798a6,
+# full 321ea9af5d4492b8).
+BASELINE = {"bash": "101911a9208f3472", "files": "58b347cad04063c8", "full": "f0e02727b3dcc825"}
 
 
 @pytest.mark.parametrize("name", sorted(BASELINE))
@@ -181,3 +184,8 @@ def test_off_presets_send_the_model_byte_identical_schemas_and_prompt(
     blob += load_system_prompt(anatomy)
 
     assert hashlib.sha256(blob.encode()).hexdigest()[:16] == BASELINE[name]
+
+
+def prompt_body(prompt: str) -> str:
+    """Talimat, sondaki cevap dili satırı olmadan: katman ekleri ondan önce gelir."""
+    return prompt.removesuffix("\n\n" + language_line(None))

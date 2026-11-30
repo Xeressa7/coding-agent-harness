@@ -33,20 +33,22 @@ _MAX_PATHS = 100
 
 class SearchParams(BaseModel):
     pattern: str | None = Field(
-        default=None, description="İçerikte aranacak regex; boşsa yalnız dosya adları listelenir"
+        default=None,
+        description="Regex to search for in file contents; empty: list file names only",
     )
     glob: str = Field(
         default="*",
-        description="Hangi dosyalar: '/' yoksa yalnız dosya adına (*.py), varsa yola (src/**/*.py)",
+        description="Which files: without '/' it matches the file name (*.py), "
+        "with '/' the path (src/**/*.py)",
     )
-    ignore_case: bool = Field(default=False, description="Büyük/küçük harf ayrımı yapma")
+    ignore_case: bool = Field(default=False, description="Ignore case")
 
 
 class Search(Tool[SearchParams]):
     name = "search"
     description = (
-        "Çalışma dizininde dosya arar. pattern verilirse eşleşen satırları "
-        "'yol:satır: metin' olarak, verilmezse yalnız dosya yollarını döner."
+        "Searches files in the working directory. With a pattern it returns matching lines "
+        "as 'path:line: text', without one only the file paths."
     )
     params_model = SearchParams
     category = "search"

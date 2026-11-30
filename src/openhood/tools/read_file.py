@@ -13,17 +13,17 @@ MAX_LINE_CHARS = 2000  # tek satırlık dev dosyalar (sıkıştırılmış JS) b
 
 
 class ReadFileParams(BaseModel):
-    path: str = Field(description="Çalışma dizinine göre dosya yolu")
-    start_line: int | None = Field(default=None, ge=1, description="İlk satır (1'den başlar)")
-    end_line: int | None = Field(default=None, ge=1, description="Son satır (dahil)")
+    path: str = Field(description="File path relative to the working directory")
+    start_line: int | None = Field(default=None, ge=1, description="First line (starts at 1)")
+    end_line: int | None = Field(default=None, ge=1, description="Last line (inclusive)")
 
 
 class ReadFile(Tool[ReadFileParams]):
     name = "read_file"
     description = (
-        "Bir metin dosyasını satır numaralarıyla okur. Bir seferde en çok "
-        f"{MAX_LINES} satır ve ~{MAX_CHARS // 1000}.000 karakter gelir; devamı varsa "
-        "sonuç bir sonraki start_line'ı söyler."
+        "Reads a text file with line numbers. At most "
+        f"{MAX_LINES} lines and ~{MAX_CHARS // 1000},000 characters come at a time; if there "
+        "is more, the result gives the next start_line."
     )
     params_model = ReadFileParams
     category = "read"
@@ -36,8 +36,8 @@ class ReadFile(Tool[ReadFileParams]):
         self._separator = "\t" if tab_prefix else "  "
         if tab_prefix:
             self.description = (
-                f'{ReadFile.description} Her satır "numara<TAB>içerik" biçimindedir: '
-                "numara ve sekme dosyanın parçası değildir, edit_file'a yazılmaz."
+                f'{ReadFile.description} Each line has the form "number<TAB>content": '
+                "the number and tab are not part of the file; do not write them to edit_file."
             )
 
     def describe(self, params: ReadFileParams) -> str:

@@ -13,12 +13,12 @@ from openhood.tools.hints import missing_path
 
 
 class DeleteFileParams(BaseModel):
-    path: str = Field(description="Çalışma dizinine göre silinecek dosyanın yolu")
+    path: str = Field(description="Path of the file to delete, relative to the working directory")
 
 
 class DeleteFile(Tool[DeleteFileParams]):
     name = "delete_file"
-    description = "Bir dosyayı siler (klasör silmez). Geri alınamaz."
+    description = "Deletes a file (not a folder). Cannot be undone."
     params_model = DeleteFileParams
     category = "write"
 

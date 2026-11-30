@@ -17,15 +17,15 @@ _MAX_ENTRIES = 300
 
 
 class ListDirParams(BaseModel):
-    path: str = Field(default=".", description="Çalışma dizinine göre klasör yolu")
-    depth: int = Field(default=2, ge=1, le=5, description="Kaç seviye aşağı inilsin")
+    path: str = Field(default=".", description="Folder path relative to the working directory")
+    depth: int = Field(default=2, ge=1, le=5, description="How many levels deep to go")
 
 
 class ListDir(Tool[ListDirParams]):
     name = "list_dir"
     description = (
-        "Klasördeki dosya ve alt klasörleri ağaç olarak listeler (boyutlarıyla). "
-        "Projeyi tanımak için read_file'dan önce kullan."
+        "Lists the files and subfolders of a folder as a tree (with sizes). "
+        "Use it before read_file to get to know the project."
     )
     params_model = ListDirParams
     category = "read"

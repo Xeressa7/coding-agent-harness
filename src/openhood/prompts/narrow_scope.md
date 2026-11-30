@@ -4,6 +4,7 @@ Talimat katmanı `narrow_scope` (anatomy.py): açıkken system.md'nin sonuna ekl
 koşuların hepsinde istenmeyen bir sözleşme değişikliği eski testi yeniden yazdırdı.
 -->
 
-Değişikliği isteğin gerektirdiği en dar yerde yap; mevcut testler ve kod içi belgeler, istek
-açıkça aksini söylemedikçe korunacak sözleşmedir. Var olan bir doğrulamayı değiştirmen
-gerekiyorsa özetinde hangi davranışı neden değiştirdiğini yaz.
+Make the change in the narrowest place the request requires; existing tests and
+in-code documentation are a contract to preserve unless the request explicitly says
+otherwise. If you have to change an existing check, state in your summary which
+behavior you changed and why.

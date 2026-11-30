@@ -17,13 +17,13 @@ _MARK = {"pending": "[ ]", "in_progress": "[>]", "completed": "[x]"}
 
 
 class PlanStep(BaseModel):
-    step: str = Field(min_length=1, description="Adımın kısa anlatımı")
-    status: StepStatus = Field(description="pending, in_progress ya da completed")
+    step: str = Field(min_length=1, description="Short description of the step")
+    status: StepStatus = Field(description="pending, in_progress or completed")
 
 
 class UpdatePlanParams(BaseModel):
-    steps: list[PlanStep] = Field(min_length=1, description="Planın tamamı, sırasıyla")
-    explanation: str | None = Field(default=None, description="Neden değişti (isteğe bağlı)")
+    steps: list[PlanStep] = Field(min_length=1, description="The whole plan, in order")
+    explanation: str | None = Field(default=None, description="Why it changed (optional)")
 
     @model_validator(mode="after")
     def one_step_at_a_time(self) -> "UpdatePlanParams":
@@ -35,9 +35,9 @@ class UpdatePlanParams(BaseModel):
 class UpdatePlan(Tool[UpdatePlanParams]):
     name = "update_plan"
     description = (
-        "Çok adımlı işlerde planını yazar ya da günceller: her adım pending, in_progress "
-        "ya da completed. Her seferinde planın tamamını gönder; aynı anda tek adım "
-        "in_progress olsun. Basit tek adımlı işlerde kullanma."
+        "Writes or updates your plan for multi-step work: each step is pending, in_progress "
+        "or completed. Send the whole plan every time; keep exactly one step in_progress "
+        "at a time. Do not use it for simple single-step work."
     )
     params_model = UpdatePlanParams
     category = "plan"

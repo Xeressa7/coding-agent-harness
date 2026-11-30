@@ -14,20 +14,22 @@ from openhood.tools.hints import closest_line, missing_path
 
 
 class EditFileParams(BaseModel):
-    path: str = Field(description="Çalışma dizinine göre dosya yolu")
-    old_text: str = Field(min_length=1, description="Değişecek metin; dosyada tam bir kez geçmeli")
-    new_text: str = Field(description="Yerine yazılacak metin (boş: sil)")
+    path: str = Field(description="File path relative to the working directory")
+    old_text: str = Field(
+        min_length=1, description="Text to replace; must occur exactly once in the file"
+    )
+    new_text: str = Field(description="Replacement text (empty: delete)")
     replace_all: bool = Field(
-        default=False, description="true: old_text'in geçtiği her yeri değiştirir (ad değişikliği)"
+        default=False, description="true: replace every occurrence of old_text (renames)"
     )
 
 
 class EditFile(Tool[EditFileParams]):
     name = "edit_file"
     description = (
-        "Dosyada tam bir kez geçen old_text'i new_text ile değiştirir; replace_all ile her "
-        "geçtiği yeri. Eşleşme yoksa (ya da replace_all olmadan birden fazlaysa) hiçbir şey "
-        "değişmez."
+        "Replaces old_text, which must occur exactly once in the file, with new_text; with "
+        "replace_all, every occurrence. If there is no match (or more than one without "
+        "replace_all) nothing changes."
     )
     params_model = EditFileParams
     category = "write"
@@ -40,9 +42,9 @@ class EditFile(Tool[EditFileParams]):
         self._show_region = show_region
         if show_region:
             self.description = (
-                f"{EditFile.description} old_text'e read_file'ın satır öneki (numara + sekme) "
-                "katılmaz; girinti dosyadaki gibi yazılır. Sonuç düzenlenen bölgeyi satır "
-                "numaralarıyla gösterir: doğrulamak için dosyayı yeniden okumaya gerek yok."
+                f"{EditFile.description} Do not include read_file's line prefix (number + tab) "
+                "in old_text; write the indentation as it is in the file. The result shows "
+                "the edited region with line numbers: no need to re-read the file to check."
             )
 
     def describe(self, params: EditFileParams) -> str:

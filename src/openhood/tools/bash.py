@@ -25,12 +25,13 @@ from openhood.tools.base import Tool, ToolError, ToolOutput, count_lines, short
 
 
 class BashParams(BaseModel):
-    command: str = Field(min_length=1, description="Çalıştırılacak bash komutu")
-    timeout_seconds: int = Field(default=60, ge=1, le=600, description="Zaman aşımı (saniye)")
+    command: str = Field(min_length=1, description="The bash command to run")
+    timeout_seconds: int = Field(default=60, ge=1, le=600, description="Timeout (seconds)")
     background: bool = Field(
         default=False,
-        description="Bitmeyen komut (dev sunucusu, izleyici) için true: arka planda başlar, "
-        "ilk saniyelerin çıktısı ve iş kimliği döner; job_output ile oku, job_stop ile durdur",
+        description="true for a command that does not exit (dev server, watcher): it starts in "
+        "the background and returns the first seconds of output and a job id; read it with "
+        "job_output, stop it with job_stop",
     )
 
 
@@ -45,8 +46,8 @@ TIMEOUT_HINT = (
 class Bash(Tool[BashParams]):
     name = "bash"
     description = (
-        "Çalışma dizininde bash komutu çalıştırır; çıkış kodunu, stdout ve stderr'i döner. "
-        "Komuta girdi verilmez; etkileşimli komutlar çalışmaz."
+        "Runs a bash command in the working directory; returns the exit code, stdout and "
+        "stderr. The command gets no input; interactive commands do not work."
     )
     params_model = BashParams
     category = "exec"
@@ -73,15 +74,14 @@ class Bash(Tool[BashParams]):
         self._marker = f"__harness_cwd_{secrets.token_hex(4)}__"
         if self._root is not None:
             self.description = (
-                "Bash komutu çalıştırır; çıkış kodunu, stdout ve stderr'i döner. `cd` sonraki "
-                "komutlara taşınır (kök dışına çıkmaz); dosya araçlarının yolları yine köke "
-                "göredir. Komuta girdi verilmez; etkileşimli komutlar çalışmaz."
+                "Runs a bash command; returns the exit code, stdout and stderr. `cd` carries over "
+                "to later commands (it never leaves the root); file tool paths stay relative "
+                "to the root. The command gets no input; interactive commands do not work."
             )
         if guidance:
             self.description += (
-                " Dosya okumak için cat/head/tail/sed yerine read_file, aramak için grep/find "
-                "yerine search kullan; bash derleme, test, git ve kurulu araçları çalıştırmak "
-                "içindir."
+                " Use read_file instead of cat/head/tail/sed to read files and search instead of "
+                "grep/find to search; bash is for builds, tests, git and installed tools."
             )
 
     @property

@@ -5,6 +5,7 @@ harcadı. Metin buyurucu biçimde: yasaklayıcı talimata uyum çok daha düşü
 (arXiv 2611.04367, Fable taraması 2026-11-23). Depo talimatıyla (AGENTS.md) çatışabileceği için ölçülmeden varsayılana girmez.
 -->
 
-Kurulu ortamla çalış: bağımlılıklar hazırdır, doğrudan testleri ve komutları
-çalıştır. Değişikliği isteğin kapsamında tut: projenin kontrollerini
-değiştirdiğin dosyalar için çalıştır ve yalnız onlarda çıkan sorunları düzelt.
+Work with the installed environment: dependencies are ready, run the tests and
+commands directly. Keep the change within the scope of the request: run the
+project's checks for the files you changed and fix only the problems they
+report there.

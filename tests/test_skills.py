@@ -92,7 +92,7 @@ def test_index_lists_names_and_first_sentence(tmp_path: Path) -> None:
     long = "Kısa ilk cümle. " + "uzun ayrıntı " * 40
     write_skill(tmp_path / ".agents/skills", "a", f"description: {long}")
     index = skill_index(discover_skills(tmp_path))
-    assert index.startswith("# Skill'ler")
+    assert index.startswith("# Skills")
     assert "- a: Kısa ilk cümle." in index and "uzun ayrıntı" not in index
     assert index_line("kısa") == "kısa"
     assert skill_index(discover_skills(tmp_path / "bos")) == ""
@@ -158,7 +158,7 @@ async def test_agent_injects_index_and_records_it(tmp_path: Path) -> None:
     agent, events = await run_agent(tmp_path, "bash-agents_md+skills")
 
     system = agent.history[0]
-    assert "# Skill'ler" in system.text and "- uml: Diyagram çıkarır." in system.text  # type: ignore[union-attr]
+    assert "# Skills" in system.text and "- uml: Diyagram çıkarır." in system.text  # type: ignore[union-attr]
     marks = [(e.action, e.summary) for e in events if isinstance(e, HarnessIntervened)]
     assert any(a == "inject" and "1 skill listelendi: uml" in s for a, s in marks)
     assert any(a == "skip" and "açıklama" in s for a, s in marks)

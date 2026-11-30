@@ -147,7 +147,7 @@ class Agent:
             # ctx'in hafıza bölümü memory katmanına ait; bu katman onu hiç taşımaz.
             split = f"hafıza bölümü ({grouped(found.memory_chars)}) ayrıldı" if found else ""
             if found is not None and found.text:
-                blocks.append(f"# Proje talimatı ({found.source})\n\n{found.text}")
+                blocks.append(f"# Project instructions ({found.source})\n\n{found.text}")
                 summary = f"{found.source} · {grouped(len(found.text))} karakter"
                 yield HarnessIntervened(
                     step=0,

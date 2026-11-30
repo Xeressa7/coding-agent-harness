@@ -21,17 +21,20 @@ _MAX_BYTES = 2_000_000  # indirme sınırı: HTML çok büyük olsa da metni bun
 
 
 class FetchUrlParams(BaseModel):
-    url: str = Field(description="http ya da https adresi")
+    url: str = Field(description="An http or https URL")
     max_chars: int = Field(
-        default=_DEFAULT_CHARS, ge=500, le=_MAX_CHARS, description="Döndürülecek en fazla karakter"
+        default=_DEFAULT_CHARS,
+        ge=500,
+        le=_MAX_CHARS,
+        description="Maximum number of characters to return",
     )
 
 
 class FetchUrl(Tool[FetchUrlParams]):
     name = "fetch_url"
     description = (
-        "Bir web sayfasını indirir, okunur metin olarak döner (HTML etiketleri atılır). "
-        "Belge, sürüm notu ya da hata mesajı aramak için kullan."
+        "Downloads a web page and returns it as readable text (HTML tags stripped). "
+        "Use it to look up documentation, release notes or error messages."
     )
     params_model = FetchUrlParams
     category = "network"

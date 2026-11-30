@@ -44,6 +44,9 @@ class Settings(BaseModel):
     theme: str | None = None  # None: varsayılan renk teması (cli/themes.py)
     panel: str | None = None  # None: varsayılan sağ panel görünümü (cli/commands.py)
     thinking: str | None = None  # None: varsayılan düşünce görünümü (cli/commands.py)
+    # Ajanın cevap dili (ör. "Turkish"); talimata sabit satır olarak girer. None: kullanıcının
+    # son mesajının dili. Deney koşuları (-p, eval) bunu okumaz: kayıt kişisel ayara bağlı olmasın.
+    language: str | None = None
 
 
 def load_settings(path: Path = DEFAULT_SETTINGS_PATH) -> Settings:
