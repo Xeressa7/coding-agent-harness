@@ -1,10 +1,13 @@
-"""`--auto`: görevi okuyup karmaşıklığına göre effort + anatomi seçer.
+"""`--auto`: görevi okuyup karmaşıklığına göre model + effort + anatomi seçer.
 
-Bu projede sağlayıcıların "ucuz model" / "güçlü model" diye ayrılmış bir
-kataloğu yok (her sağlayıcının tek `default_model`'i var) — bu yüzden model/
-sağlayıcı değişmez, yalnız effort (modelin ne kadar düşüneceği) ve anatomi
-(açık araç seti) karmaşıklığa göre seçilir. Karmaşıklık, aynı sağlayıcının aynı
-modeline en düşük effort'la gönderilen tek bir sınıflandırma isteğiyle ölçülür.
+Sağlayıcıların çoğunda "ucuz model" / "güçlü model" diye ayrılmış bir katalog
+yok (tek `default_model`'leri var) — bu yüzden varsayılan davranış model/
+sağlayıcıyı sabit bırakıp yalnız effort (modelin ne kadar düşüneceği) ve
+anatomiyi (açık araç seti) karmaşıklığa göre seçmektir. `MODEL_OVERRIDES`'ta
+elle tanımlı bir sağlayıcı için (ör. opencode: çok modelli bir katalog) basit
+ve karmaşık görevler gerçekten farklı modele gider. Karmaşıklığın kendisi, o
+anki (ya da basit kademedeki) ucuz modele gönderilen tek bir sınıflandırma
+isteğiyle ölçülür.
 """
 
 from typing import Literal, get_args
@@ -32,6 +35,17 @@ _SYSTEM_PROMPT = (
 )
 
 
+# Sağlayıcı adı -> karmaşıklık -> (model slug'ı, effort). Burada olmayan sağlayıcı/
+# seviye `effort_for`'un konumsal mantığıyla, modeli değiştirmeden çözülür. "Ücretsiz"
+# etiketli OpenCode modelleri yalnız OpenCode'un kendi uygulamasında çalışıyor (HTTP 429
+# döner) — bu yüzden basit kademe için de ücretli bir model seçilmeli.
+MODEL_OVERRIDES: dict[str, dict[Complexity, tuple[str, str | None]]] = {
+    "opencode": {
+        "karmaşık": ("claude-opus-5-5", "max"),
+    },
+}
+
+
 def effort_for(provider: Provider, complexity: Complexity) -> str | None:
     """Karmaşıklığı `provider.efforts`'un konumuna çevirir; liste boşsa hep None."""
     if not provider.efforts:
@@ -41,6 +55,16 @@ def effort_for(provider: Provider, complexity: Complexity) -> str | None:
     if complexity == "karmaşık":
         return provider.efforts[-1]
     return None
+
+
+def resolve_model_and_effort(
+    provider: Provider, model: str, complexity: Complexity
+) -> tuple[str, str | None]:
+    """`MODEL_OVERRIDES`'ta bu sağlayıcı+seviye varsa onu, yoksa mevcut modeli döner."""
+    override = MODEL_OVERRIDES.get(provider.name, {}).get(complexity)
+    if override is not None:
+        return override
+    return model, effort_for(provider, complexity)
 
 
 def _parse(text: str) -> Complexity:

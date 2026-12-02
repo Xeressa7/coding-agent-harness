@@ -46,7 +46,11 @@ from harness.cli.commands import (
     Picker,
     is_command,
 )
-from harness.cli.complexity import ANATOMY_BY_COMPLEXITY, classify_complexity, effort_for
+from harness.cli.complexity import (
+    ANATOMY_BY_COMPLEXITY,
+    classify_complexity,
+    resolve_model_and_effort,
+)
 from harness.cli.eval_report import result_line, summary_table, task_table
 from harness.cli.inspector import (
     code_blocks_summary,
@@ -454,21 +458,23 @@ def run_once(
         async with httpx.AsyncClient(timeout=120) as http:
             nonlocal config
             if auto:
-                classify_llm = make_llm(
-                    config.provider,
-                    config.model,
-                    effort_for(config.provider, "basit"),
-                    http,
+                classify_model, classify_effort = resolve_model_and_effort(
+                    config.provider, config.model, "basit"
                 )
+                classify_llm = make_llm(config.provider, classify_model, classify_effort, http)
                 complexity = await classify_complexity(question, classify_llm)
+                final_model, final_effort = resolve_model_and_effort(
+                    config.provider, config.model, complexity
+                )
                 config = replace(
                     config,
-                    effort=effort_for(config.provider, complexity),
+                    model=final_model,
+                    effort=final_effort,
                     anatomy=get_preset(ANATOMY_BY_COMPLEXITY[complexity]),
                 )
                 errors.print(
                     Text(
-                        f"otomatik: karmaşıklık={complexity} · "
+                        f"otomatik: karmaşıklık={complexity} · model={config.model} · "
                         f"effort={config.effort or 'varsayılan'} · anatomi={config.anatomy.name}",
                         style="h.muted",
                     )
