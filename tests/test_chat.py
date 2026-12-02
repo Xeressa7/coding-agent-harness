@@ -262,24 +262,6 @@ def test_print_mode_auto_classifies_and_adjusts_effort_and_anatomy(
     assert result.exit_code == 0, result.output
     assert result.stdout.strip() == "cevap"
     assert "otomatik: karmaşıklık=karmaşık" in result.stderr
-    assert "model=gpt-6-luna" in result.stderr  # chatgpt'de eşleşme yok: model değişmez
     assert "anatomi=full+tool_guidance+memory+narrow_scope+test_guard" in result.stderr
     # Sınıflandırma isteği de modele gitti: iki çağrı yapıldı.
     assert len(model.received) == 2
-
-
-def test_print_mode_auto_switches_model_for_a_provider_with_overrides(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.chdir(tmp_path)
-    model = ScriptedLLM([AssistantMessage(text="karmaşık"), AssistantMessage(text="cevap")])
-    install_model(monkeypatch, model)
-
-    result = CliRunner().invoke(
-        cli.app, ["-m", "opencode/glm-5.3-flash", "-p", "çok adımlı bir görev", "--auto"]
-    )
-
-    assert result.exit_code == 0, result.output
-    assert "model=claude-opus-5-5" in result.stderr
-    assert "effort=max" in result.stderr

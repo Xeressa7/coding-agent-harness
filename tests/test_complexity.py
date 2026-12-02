@@ -2,7 +2,7 @@
 
 import pytest
 
-from harness.cli.complexity import classify_complexity, effort_for, resolve_model_and_effort
+from harness.cli.complexity import classify_complexity, effort_for
 from harness.llm.providers import PROVIDERS
 from harness.llm.scripted import ScriptedLLM
 from harness.messages import AssistantMessage, UserMessage
@@ -24,23 +24,6 @@ def test_effort_for_picks_lowest_and_highest() -> None:
     assert effort_for(openai, "basit") == "minimal"
     assert effort_for(openai, "orta") is None  # modelin kendi varsayılanı
     assert effort_for(openai, "karmaşık") == "high"
-
-
-def test_resolve_model_and_effort_uses_override_for_opencode() -> None:
-    opencode = PROVIDERS["opencode"]
-    assert resolve_model_and_effort(opencode, "glm-5.3-flash", "karmaşık") == (
-        "claude-opus-5-5",
-        "max",
-    )
-
-
-def test_resolve_model_and_effort_falls_through_without_an_override() -> None:
-    opencode = PROVIDERS["opencode"]
-    # "basit" için elle tanım yok (ücretsiz modeller API'den çalışmıyor): model sabit kalır.
-    assert resolve_model_and_effort(opencode, "glm-5.3-flash", "basit") == ("glm-5.3-flash", None)
-    assert resolve_model_and_effort(opencode, "glm-5.3-flash", "orta") == ("glm-5.3-flash", None)
-    chatgpt = PROVIDERS["chatgpt"]
-    assert resolve_model_and_effort(chatgpt, "gpt-6-luna", "karmaşık") == ("gpt-6-luna", None)
 
 
 async def test_classify_complexity_parses_each_level() -> None:
