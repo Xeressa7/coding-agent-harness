@@ -20,6 +20,7 @@ Alışılmış kodlama ajanı CLI'larının biçimi:
 harness                          # sohbet: terminalde tam ekran, boruda sade akış
 harness -p "soru"                # tek görev; yalnız cevap stdout'a (betiklerde kullanılır)
 harness -p "düzelt" --allow write_file --allow bash   # -p'de izin önceden verilir
+harness -p "görev" --auto        # görevin karmaşıklığına göre effort+anatomi otomatik seçilir
 harness -c                       # bu projenin son oturumuna devam (-p ile de olur)
 harness -r                       # açılışta geçmiş oturumlardan birini seç
 harness -m opencode-go/glm-5.3 --effort high   # yalnız bu koşu için başka model

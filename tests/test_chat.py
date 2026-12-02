@@ -237,5 +237,31 @@ def test_print_mode_sends_images_given_with_image_option(
 
     bad = CliRunner().invoke(cli.app, ["-p", "bu ne?", "--image", "not.txt"])
     assert bad.exit_code != 0 and "desteklenen bir görsel değil" in bad.output
+
+
+def test_auto_flag_requires_print_mode(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.chdir(tmp_path)
+    result = CliRunner().invoke(cli.app, ["--plain", "--auto"], input="/exit\n")
+    assert result.exit_code != 0 and "yalnız -p ile" in result.output
+
+
+def test_print_mode_auto_classifies_and_adjusts_effort_and_anatomy(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    # make_llm hem sınıflandırma çağrısı hem de gerçek görev için aynı sahte modele gider;
+    # senaryonun ilk cevabı etiket, ikincisi görevin gerçek cevabıdır.
+    model = ScriptedLLM([AssistantMessage(text="karmaşık"), AssistantMessage(text="cevap")])
+    install_model(monkeypatch, model)
+
+    result = CliRunner().invoke(cli.app, ["-p", "çok adımlı bir görev", "--auto"])
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout.strip() == "cevap"
+    assert "otomatik: karmaşıklık=karmaşık" in result.stderr
+    assert "anatomi=full+tool_guidance+memory+narrow_scope+test_guard" in result.stderr
+    # Sınıflandırma isteği de modele gitti: iki çağrı yapıldı.
+    assert len(model.received) == 2
     chat = CliRunner().invoke(cli.app, ["--plain", "--image", "ekran.png"], input="/exit\n")
     assert chat.exit_code != 0 and "yalnız -p ile" in chat.output

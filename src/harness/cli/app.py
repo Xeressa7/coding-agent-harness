@@ -46,6 +46,7 @@ from harness.cli.commands import (
     Picker,
     is_command,
 )
+from harness.cli.complexity import ANATOMY_BY_COMPLEXITY, classify_complexity, effort_for
 from harness.cli.eval_report import result_line, summary_table, task_table
 from harness.cli.inspector import (
     code_blocks_summary,
@@ -373,6 +374,12 @@ def root_command(
     model: ModelOption = None,
     effort: EffortOption = None,
     anatomy_name: AnatomyOption = None,
+    auto: Annotated[
+        bool,
+        typer.Option(
+            "--auto", help="Görev karmaşıklığına göre effort+anatomiyi otomatik seç (yalnız -p)"
+        ),
+    ] = False,
     allow: AllowOption = None,
     plain: PlainOption = False,
     image: Annotated[
@@ -400,10 +407,18 @@ def root_command(
     use_theme(load_settings().theme)
     if ctx.invoked_subcommand is not None:
         return
+    if auto and prompt is None:
+        raise typer.BadParameter("--auto yalnız -p ile kullanılır", param_hint="--auto")
     config = replace(resolve_config(model, effort, anatomy_name), max_steps=max_steps)
     if prompt is not None:
         run_once(
-            prompt, config, quiet=True, resume=continue_, allow=allow, images=load_images(image)
+            prompt,
+            config,
+            quiet=True,
+            resume=continue_,
+            allow=allow,
+            images=load_images(image),
+            auto=auto,
         )
     else:
         if image:
@@ -427,6 +442,7 @@ def run_once(
     resume: bool = False,
     allow: list[str] | None = None,
     images: tuple[ImageAttachment, ...] = (),
+    auto: bool = False,
 ) -> None:
     """Tek görev. `quiet` (-p): cevap stdout'a, geri kalan her şey stderr'e."""
     root = find_project_root(Path.cwd()) if quiet else start_session(config.label)
@@ -436,6 +452,27 @@ def run_once(
 
     async def run() -> TurnOutcome:
         async with httpx.AsyncClient(timeout=120) as http:
+            nonlocal config
+            if auto:
+                classify_llm = make_llm(
+                    config.provider,
+                    config.model,
+                    effort_for(config.provider, "basit"),
+                    http,
+                )
+                complexity = await classify_complexity(question, classify_llm)
+                config = replace(
+                    config,
+                    effort=effort_for(config.provider, complexity),
+                    anatomy=get_preset(ANATOMY_BY_COMPLEXITY[complexity]),
+                )
+                errors.print(
+                    Text(
+                        f"otomatik: karmaşıklık={complexity} · "
+                        f"effort={config.effort or 'varsayılan'} · anatomi={config.anatomy.name}",
+                        style="h.muted",
+                    )
+                )
             session = chat_session(root, config, http, checkpoints=False)  # tek tur: /undo yok
             if resume:
                 session.resume_latest()
