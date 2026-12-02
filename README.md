@@ -29,7 +29,7 @@ harness eval -m opencode-go/glm-5.3 --anatomy files --anatomy bash -n 3   # dene
 harness eval --report <deney klasörü>  # biten deneyin özetini yeniden göster
 harness watch [--evals]          # canlı panel: kayıtlar tarayıcıda akar
 harness serve [-m ...]           # tarayıcıda sohbet (tek sayfa + WebSocket)
-harness desktop [-m ...]         # serve ile aynı, tarayıcı yerine masaüstü penceresinde
+harness desktop [-m ...]         # chat ile aynı, tarayıcı/sunucu yerine native pencerede
 harness inspect <kayıt>.jsonl --open   # koşu incelemesini (HTML) üret ve aç
 harness replay <kayıt>.jsonl     # ayrıntılı terminal gösterimiyle yeniden oynat
 harness demo [--tui]             # sahte modelle hazır görev (eğitim; sağlayıcı çağrısı yok)
@@ -313,3 +313,18 @@ uv run ruff check           # lint
 uv run ruff format --check  # biçim
 uv run pyright              # tip kontrolü (strict)
 ```
+
+### Masaüstü uygulamasını tek `.exe`'ye paketleme
+
+`harness desktop`'ı, Python/uv kurulu olmayan bir Windows makinesinde de
+çalışan tek dosyalık bir `.exe`'ye paketler (PyInstaller, `packaging/Harness.spec`):
+
+```sh
+uv sync --extra desktop --extra exe
+uv run pyinstaller packaging/Harness.spec --noconfirm
+```
+
+Çıktı: `dist/Harness.exe` — konsol penceresi açmadan, kendi ikonuyla doğrudan
+`harness desktop`'ı başlatır. `.spec` dosyasına yeni bir Python-dışı veri
+dosyası (`prompts/`, `native_assets/` gibi) eklenirse `datas` listesine de
+eklenmesi gerekir, yoksa paketlenmiş exe açılışta `FileNotFoundError` verir.
