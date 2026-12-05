@@ -308,6 +308,25 @@ def test_plain_chat_model_command_switches_model(
     assert used == ["luna", "sol"]
 
 
+def test_plain_chat_prints_the_deps_summary_after_the_progress_status(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "requirements.txt").write_text("httpx==0.28.1\n", encoding="utf-8")
+    monkeypatch.setattr(
+        cli,
+        "make_llm",
+        lambda provider, model, effort, http: ScriptedLLM([]),  # type: ignore[arg-type]
+    )
+
+    result = CliRunner().invoke(
+        cli.app, ["chat", "--model", "luna"], input="/deps offline\n/exit\n"
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "1 bağımlılık" in result.output and "/deps all" in result.output
+
+
 async def test_anatomy_switch_changes_tools_prompt_and_resets_grants(tmp_path: Path) -> None:
     session, _ = make_session(tmp_path)
     session.permissions.grant("write_file")

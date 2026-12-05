@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Literal
 
 from openhood.cli import glyphs as g
-from openhood.cli.deps_view import deps_notice, deps_table
+from openhood.cli.deps_view import deps_detail, deps_notice, deps_summary, deps_table
 from openhood.cli.inspector import instructions_line, reread_text, section_label, work_rows
 from openhood.cli.themes import THEME_FILE, available, palette_for
 from openhood.cli.watch import WatchServer
@@ -105,7 +105,12 @@ COMMANDS: tuple[Command, ...] = (
     Command("/status", "Model, effort, anatomi, proje ve kayıt", "Bilgi"),
     Command("/usage", "Bu oturumun token, süre ve araç toplamları (`/cost`)", "Bilgi"),
     Command("/diff", "Çalışma dizinindeki değişiklikler (git diff)", "Bilgi"),
-    Command("/deps", "Bağımlılıklar: ne işe yarar, güncel mi, açığı var mı", "Bilgi", "[refresh]"),
+    Command(
+        "/deps",
+        "Bağımlılıklar: özet; `all` tam liste, `<paket>` ayrıntı, `refresh` taze, `offline` ağsız",
+        "Bilgi",
+        "[all] [paket] [refresh]",
+    ),
     Command("/watch", "Canlı paneli tarayıcıda açar: sohbet burada, akış orada", "İzleme"),
     Command("/inspect", "Son HTML incelemesini açar", "İzleme"),
     Command("/theme", "Renk teması: koyu, açık, yüksek kontrast, renk körü, kişisel", "Görünüm"),
@@ -432,15 +437,20 @@ class ChatSession:
         if self._save_choice is not None:
             self._save_choice(self)
 
-    async def run(self, text: str) -> CommandReply:
+    async def run(
+        self, text: str, on_progress: Callable[[str], None] | None = None
+    ) -> CommandReply:
+        """on_progress: yavaş komutların adım metni (yalnız olay döngüsünden çağrılır)."""
         name, _, argument = text.strip().partition(" ")
         name = ALIASES.get(name.lower(), name.lower())
-        reply = await self._dispatch(name, argument.strip())
+        reply = await self._dispatch(name, argument.strip(), on_progress)
         if name in PANEL_COMMANDS and reply.view == "note" and reply.text and not reply.picker:
             reply = replace(reply, view="panel", title=reply.title or PANEL_COMMANDS[name])
         return reply
 
-    async def _dispatch(self, name: str, argument: str) -> CommandReply:
+    async def _dispatch(
+        self, name: str, argument: str, on_progress: Callable[[str], None] | None = None
+    ) -> CommandReply:
         match name:
             case "/":
                 return CommandReply(picker=self._command_palette())
@@ -451,7 +461,7 @@ class ChatSession:
             case "/diff":
                 return CommandReply(await self._diff())
             case "/deps":
-                return CommandReply(await self._deps(argument))
+                return CommandReply(await self._deps(argument, on_progress))
             case "/copy":
                 return self._copy()
             case "/export":
@@ -1223,8 +1233,12 @@ class ChatSession:
             f"{shown}\n\nAjan bunu bir sonraki mesajınla öğrenecek.{more}"
         )
 
-    async def _deps(self, argument: str) -> str:
-        words = {w.strip().lower() for w in argument.split()}
+    async def _deps(self, argument: str, on_progress: Callable[[str], None] | None = None) -> str:
+        words = argument.split()
+        flags = {w.lower() for w in words} & {"refresh", "offline", "all"}
+        names = [w for w in words if w.lower() not in {"refresh", "offline", "all"}]
+        if on_progress is not None:
+            on_progress("Bağımlılık dosyaları taranıyor")
         found = await asyncio.to_thread(scan_dependencies, self.root)
         if not found.dependencies:
             extra = (
@@ -1234,9 +1248,15 @@ class ChatSession:
             )
             return "Bağımlılık dosyası bulunamadı." + extra
         reports, error = await check_dependencies(
-            found, refresh="refresh" in words, offline="offline" in words
+            found,
+            refresh="refresh" in flags,
+            offline="offline" in flags,
+            on_progress=on_progress,
         )
-        return deps_table(reports, found.unparsed, found.errors, error)
+        if names:
+            return deps_detail(reports, names[0])
+        view = deps_table if "all" in flags else deps_summary
+        return view(reports, found.unparsed, found.errors, error)
 
     async def deps_notice(self) -> str | None:
         """Açılışta durum satırı: yalnız önbellekten (ağa çıkmaz); dikkat gerektiren yoksa None."""

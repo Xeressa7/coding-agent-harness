@@ -7,9 +7,18 @@ from typing import Any
 import httpx
 import pytest
 
-from openhood.cli.deps_view import deps_notice, deps_table
-from openhood.core.dependencies import compare, gap, in_range, is_prerelease, purl, scan
-from openhood.core.dependency_lookup import check, usage
+from openhood.cli.deps_view import SECTION_ROWS, deps_detail, deps_notice, deps_summary, deps_table
+from openhood.core import dependency_lookup
+from openhood.core.dependencies import (
+    Dependency,
+    compare,
+    gap,
+    in_range,
+    is_prerelease,
+    purl,
+    scan,
+)
+from openhood.core.dependency_lookup import Advisory, Report, check, usage
 
 pytestmark = pytest.mark.anyio
 
@@ -270,7 +279,7 @@ async def test_check_reports_updates_advisories_and_uses_cache(
     table = deps_table(reports, ["setup.py"], [], None)
     assert table.startswith("**4 bağımlılık** · 1 güvenlik açığı · 2 güncelleme (1 büyük)")
     assert table.index("`pyyaml`") < table.index("`python`") < table.index("`httpx`")
-    assert "**1 açık** (critical, 5.2 düzeltir)" in table and "setup.py" in table
+    assert "**1 açık** (kritik, 5.2 düzeltir)" in table and "setup.py" in table
     assert (
         deps_notice(reports)
         == "1 bağımlılıkta güvenlik açığı · 1 büyük güncelleme · ayrıntı: /deps"
@@ -311,8 +320,193 @@ async def test_chat_command_shows_the_table_offline(tmp_path: Path) -> None:
     )
     empty = await session.run("/deps offline")
     write(tmp_path, "requirements.txt", "httpx==0.28.1\n")
-    table = await session.run("/deps offline")
+    table = await session.run("/deps all offline")
+    summary = await session.run("/deps offline")
+    detail = await session.run("/deps httpx offline")
+    steps: list[str] = []
+    await session.run("/deps offline", on_progress=steps.append)
 
     assert empty.text.startswith("Bağımlılık dosyası bulunamadı")
     assert table.view == "panel" and "`httpx`" in table.text and "sorulamadı" in table.text
+    assert summary.view == "panel" and "**1 bağımlılık**" in summary.text
+    assert "### `httpx`" in detail.text and "0.28.1" in detail.text
+    assert steps == ["Bağımlılık dosyaları taranıyor", "Kullanım sayılıyor"]
     assert await session.deps_notice() is None
+
+
+def synthetic_reports() -> list[Report]:
+    """123 reports: 8 risky, 70 major, 30 minor, 8 patch, 11 current, 3 unlocked, 1 not found."""
+    shape = (
+        ["major"] * 70 + ["minor"] * 30 + ["patch"] * 8 + ["current"] * 11 + ["unlocked"] * 3
+    ) + ["not-found"]
+    groups = ["runtime", "dev", "tooling"]
+    reports: list[Report] = []
+    for n, status in enumerate(shape):
+        dep = Dependency(f"pkg-{n:03d}", "npm", "^1", "1.0.0", "package.json", groups[n % 3])
+        report = Report(dep, f"paket {n} açıklaması", "2.0.0", status, used_in=1)
+        if status == "unlocked":
+            report.dependency = Dependency(dep.name, "npm", "^1", None, "package.json", "runtime")
+        if status == "not-found":
+            report.latest, report.found = None, False
+        reports.append(report)
+    for n in range(8):  # every advisory belongs to a package; the 3rd has 3 of them
+        count = 3 if n == 2 else 1
+        reports[n].advisories = [
+            Advisory(
+                f"Açık {n}.{i}", "HIGH" if i else "CRITICAL", (f"CVE-{n}-{i}",), f"1.{i}.9", "u"
+            )
+            for i in range(count)
+        ]
+    for report in reports[100:104]:  # runtime packages that nothing imports
+        report.used_in = 0
+        report.dependency = Dependency(report.dependency.name, "npm", "^1", "1.0.0", "p.json")
+    return reports
+
+
+def test_summary_is_sectioned_capped_and_grouped_per_package() -> None:
+    reports = synthetic_reports()
+    text = deps_summary(reports, ["x.cabal"], ["bozuk.json: ValueError"], None)
+
+    assert text.startswith(
+        "**123 bağımlılık** · 8 pakette güvenlik açığı · 108 güncelleme (70 büyük)"
+    )
+    assert "### Güvenlik açığı (8)" in text and "### Büyük güncelleme (70)" in text
+    assert "— çalışma zamanı" in text and "### Kullanılmıyor olabilir (4)" in text
+    assert (
+        text.index("Güvenlik açığı (8)")
+        < text.index("Büyük güncelleme")
+        < text.index("Kullanılmıyor")
+    )
+    risky = text.split("### Büyük güncelleme")[0]
+    rows = [line for line in risky.splitlines() if line.startswith("| `")]
+    assert len(rows) == SECTION_ROWS and f"… +{8 - SECTION_ROWS} daha" in risky
+    assert "`pkg-002`" in risky and "3 açık" in risky  # one row per package, never per advisory
+    assert "kritik" in risky
+    major = text.split("### Büyük güncelleme")[1].split("###")[0]
+    assert f"… +{70 - SECTION_ROWS} daha" in major
+    runtime_first = [line for line in major.splitlines() if line.startswith("| `")]
+    assert all(
+        "_" not in row.split("|")[1] for row in runtime_first
+    )  # no dev/tooling before runtime
+    assert "Küçük/yama 38 · güncel 11 · kurulu sürüm bilinmiyor 3" in text
+    assert "Katalogda yok (1)" in text and "`x.cabal`" in text and "`bozuk.json`" in text
+    assert "`/deps all`" in text and "`/deps <ad>`" in text
+    assert "Ne işe yarar" not in text and "açıklaması" not in text
+    assert len(text.splitlines()) < 70  # was 130+ rows plus a line per advisory
+
+
+def test_summary_collapses_duplicates_and_stays_short_when_clean() -> None:
+    one = Report(Dependency("httpx", "pypi", "", "1.0", "a.txt", "dev"), status="current")
+    two = Report(Dependency("httpx", "pypi", "", "1.0", "b.txt", "runtime"), status="current")
+    text = deps_summary([one, two], [], [], "ağ yok")
+
+    assert text.startswith("**1 bağımlılık** · güvenlik açığı yok · 0 güncelleme (0 büyük)")
+    assert "###" not in text and "Güncel 1" in text and "⚠ ağ yok" in text
+
+
+def test_full_table_lists_every_package_and_one_advisory_line_per_package() -> None:
+    reports = synthetic_reports()
+    table = deps_table(reports, [], [], None)
+
+    assert all(f"`{r.dependency.name}`" in table for r in reports)
+    lines = [line for line in table.splitlines() if line.startswith("- `")]
+    assert len(lines) == 8  # 12 advisories, one line per package
+    triple = next(line for line in lines if "`pkg-002`" in line)
+    assert "+2 açık daha" in triple and "`/deps pkg-002`" in triple and "kritik" not in triple
+
+
+def test_detail_shows_one_package_with_every_advisory_or_close_names() -> None:
+    reports = synthetic_reports()
+    detail = deps_detail(reports, "PKG-002")
+
+    assert detail.startswith("### `pkg-002` · npm") and "paket 2 açıklaması" in detail
+    assert "**Son sürüm:** 2.0.0" in detail and "kurulu 1.0.0" in detail
+    assert detail.count("- **") == 3 and "CVE-2-0" in detail and "CVE-2-2" in detail
+    assert "Güvenlik açıkları (3)" in detail
+    missing = deps_detail(reports, "pkg-0022")
+    assert "adlı bağımlılık yok" in missing and "`pkg-002`" in missing
+    assert "Yakın adlar" not in deps_detail(reports, "zzzz")
+
+
+def lookup_handler(calls: list[int]) -> Any:
+    def handler(request: httpx.Request) -> httpx.Response:
+        purls = json.loads(request.content)["purls"]
+        calls.append(len(purls))
+        return httpx.Response(200, json=[package(p, "2.0.0") for p in purls])
+
+    return handler
+
+
+async def test_check_reports_each_step_and_batch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write(tmp_path, "requirements.txt", "\n".join(f"pkg{n}==1.0" for n in range(5)))
+    monkeypatch.setattr(dependency_lookup, "BATCH", 2)
+    steps: list[str] = []
+    calls: list[int] = []
+
+    await check(
+        scan(tmp_path),
+        transport=httpx.MockTransport(lookup_handler(calls)),
+        on_progress=steps.append,
+    )
+    assert sorted(calls) == [1, 2, 2]
+    assert steps == [
+        "ecosyste.ms soruluyor · 0/3 parti",
+        "ecosyste.ms soruluyor · 1/3 parti",
+        "ecosyste.ms soruluyor · 2/3 parti",
+        "ecosyste.ms soruluyor · 3/3 parti",
+        "Kullanım sayılıyor",
+    ]
+
+    quiet: list[str] = []  # cached and offline runs never mention the network
+    await check(scan(tmp_path), on_progress=quiet.append)
+    assert quiet == ["Kullanım sayılıyor"]
+
+
+async def test_concurrent_batches_match_sequential_results_and_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write(tmp_path, "requirements.txt", "\n".join(f"pkg{n}==1.0" for n in range(7)))
+    monkeypatch.setattr(dependency_lookup, "BATCH", 2)
+    found = scan(tmp_path)
+    outcomes: list[tuple[list[tuple[str, str, str | None]], set[str]]] = []
+    for limit in (1, 4):
+        monkeypatch.setattr(dependency_lookup, "CONCURRENCY", limit)
+        cache = tmp_path / f"cache-{limit}.json"
+        reports, error = await check(
+            found, cache_path=cache, transport=httpx.MockTransport(lookup_handler([]))
+        )
+        assert error is None
+        outcomes.append(
+            (
+                sorted((r.dependency.name, r.status, r.latest) for r in reports),
+                set(json.loads(cache.read_text(encoding="utf-8"))),
+            )
+        )
+    assert outcomes[0] == outcomes[1] and len(outcomes[1][1]) == 7
+
+
+async def test_a_failed_batch_keeps_the_others_cached_and_reports_the_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write(tmp_path, "requirements.txt", "\n".join(f"pkg{n}==1.0" for n in range(4)))
+    monkeypatch.setattr(dependency_lookup, "BATCH", 2)
+    monkeypatch.setattr(dependency_lookup, "CONCURRENCY", 1)
+    seen = 0
+
+    def flaky(request: httpx.Request) -> httpx.Response:
+        nonlocal seen
+        seen += 1
+        if seen == 2:
+            raise httpx.ConnectError("yok", request=request)
+        return lookup_handler([])(request)
+
+    cache = tmp_path / "cache.json"
+    reports, error = await check(
+        scan(tmp_path), cache_path=cache, transport=httpx.MockTransport(flaky)
+    )
+
+    assert error is not None and "ulaşılamadı" in error
+    assert sorted(r.status for r in reports) == ["major", "major", "unknown", "unknown"]
+    assert len(json.loads(cache.read_text(encoding="utf-8"))) == 2

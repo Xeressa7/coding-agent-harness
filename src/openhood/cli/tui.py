@@ -127,6 +127,8 @@ READ_ONLY_COMMANDS = {
     "/panel",  # görünüm değişir, koşu etkilenmez
     "/thinking",
 }
+# Ağa çıkan ya da dosya tarayan komutlar: worker'da koşar, arayüz donmaz.
+SLOW_COMMANDS = {"/deps"}
 
 
 class ComposeInput(TextArea):
@@ -580,6 +582,9 @@ class HarnessApp(App[None]):
         self._limit_windows: list[LimitWindow] = []
         self._activity = ""  # tur sürerken durum satırının konusu ("Yanıt geliyor"…)
         self._turn_started = 0.0
+        self.job: Worker[None] | None = None  # running slow command (/deps)
+        self._job_step = ""
+        self._job_started = 0.0
         self._turn: Worker[None] | None = None
         self._reply: ChatMessage | None = None
         self._thought: ThoughtBlock | None = None
@@ -824,6 +829,17 @@ class HarnessApp(App[None]):
         parts = [f"{g.RUNNING} {self._activity}", f"adım {self.summary.step}"]
         self.set_status(" · ".join([*parts, took] if took else parts))
 
+    def set_job(self, step: str) -> None:
+        """Slow command progress in the status line: step text and elapsed time."""
+        self._job_step = step
+        self.render_job()
+
+    def render_job(self) -> None:
+        if not self._job_started or self.busy or self._suggesting:
+            return  # an agent turn or the command suggestions own the status line
+        took = elapsed(time.monotonic() - self._job_started)
+        self.set_status(f"{g.RUNNING} {self._job_step} · {took}")
+
     def set_status(self, text: str) -> None:
         self.query_one("#status", Static).update(Text(text))
 
@@ -1036,9 +1052,32 @@ class HarnessApp(App[None]):
         if self.busy and name not in READ_ONLY_COMMANDS:
             self.set_status("Görev sürüyor; komut için bitmesini bekle ya da Esc.")
             return
+        if name in SLOW_COMMANDS:
+            if self.job is not None and self.job.is_running:
+                self.notify("Bir komut zaten çalışıyor · Esc: durdur", timeout=3)
+                return
+            self.query_one(ComposeInput).clear()
+            self._job_started = time.monotonic()
+            self.set_job("Komut çalışıyor")
+            self.job = self.run_worker(
+                self.run_slow_command(text), name="command", group="command", exit_on_error=False
+            )
+            return
         self.query_one(ComposeInput).clear()
         self.set_status("Komut çalışıyor…")
-        reply = await self.session.run(text)
+        await self.finish_command(text, await self.session.run(text))
+
+    async def run_slow_command(self, text: str) -> None:
+        try:
+            reply = await self.session.run(text, on_progress=self.set_job)
+        except Exception as exc:
+            self.set_status(f"{g.FAIL} Komut hatası: {type(exc).__name__}")
+            return
+        finally:
+            self._job_started = 0.0
+        await self.finish_command(text, reply)
+
+    async def finish_command(self, text: str, reply: CommandReply) -> None:
         if reply.exit:
             await self.action_quit()
             return
@@ -1524,6 +1563,8 @@ class HarnessApp(App[None]):
             self.refresh_summary()
             if self._activity:
                 self.render_activity()
+        elif self._job_started:
+            self.render_job()
 
     async def action_stop(self) -> None:
         if isinstance(self.screen, PermissionDialog):
@@ -1531,6 +1572,11 @@ class HarnessApp(App[None]):
             return
         if isinstance(self.screen, (PickerScreen, KeyScreen, InfoScreen)):
             self.screen.dismiss(None)
+            return
+        if not self.busy and self.job is not None and self.job.is_running:
+            self.job.cancel()
+            self._job_started = 0.0
+            self.set_status("Komut durduruldu")
             return
         if self.busy and self._turn is not None:
             self._turn.cancel()

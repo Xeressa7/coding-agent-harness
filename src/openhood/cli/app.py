@@ -950,7 +950,10 @@ async def plain_loop(session: ChatSession, live_folder: Path | None = None) -> N
             if not question:
                 continue
             if is_command(question):
-                reply = await session.run(question)
+                with console.status("Komut çalışıyor…") as busy:
+                    reply = await session.run(
+                        question, on_progress=lambda step: busy.update(f"{step}…")
+                    )
                 if reply.exit:
                     break
                 if reply.task is not None:  # `/<skill>`: komut görev olarak koşar

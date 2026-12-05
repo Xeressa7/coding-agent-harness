@@ -23,7 +23,7 @@ import json
 import re
 import time
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -46,6 +46,7 @@ USER_AGENT = "openhood-deps/0.1 (Openhood coding agent; dependency checker)"
 CACHE_PATH = Path.home() / ".openhood" / "cache" / "packages.json"
 CACHE_MAX_AGE = 24 * 3600
 BATCH = 50
+CONCURRENCY = 4  # parallel bulk_lookup requests
 TIMEOUT = 30.0
 _KEEP = (
     "name",
@@ -167,8 +168,12 @@ async def fetch(
     cache_path: Path | None = None,
     refresh: bool = False,
     offline: bool = False,
+    on_progress: Callable[[str], None] | None = None,
 ) -> tuple[dict[str, dict[str, Any] | None], str | None]:
-    """purl → paket bilgisi (None: katalogda yok). İkinci değer: ağ hatası (varsa)."""
+    """purl → paket bilgisi (None: katalogda yok). İkinci değer: ağ hatası (varsa).
+
+    on_progress: adım metni; yalnız ağa çıkılırken, olay döngüsü içinden çağrılır.
+    """
     cache_path = cache_path or CACHE_PATH
     wanted = sorted(set(purls))
     cache = _read_cache(cache_path)
@@ -185,31 +190,47 @@ async def fetch(
     if offline or not missing:
         return result, None
     error: str | None = None
-    for start in range(0, len(missing), BATCH):
-        batch = missing[start : start + BATCH]
-        try:
-            response = await http.post(f"{API}/packages/bulk_lookup", json={"purls": batch})
-            response.raise_for_status()
-            packages = response.json()
-        except (httpx.HTTPError, ValueError) as exc:
-            error = f"ecosyste.ms'e ulaşılamadı: {type(exc).__name__}"
-            break
-        by_purl = {_norm(p.get("purl", "")): p for p in packages if isinstance(p, dict)}
-        for purl in batch:
-            package = by_purl.get(_norm(purl))
-            data = _slim(package) if package else None
-            if (
-                data
-                and data.get("latest_release_number")
-                and is_prerelease(str(data["latest_release_number"]))
-                and data.get("version_numbers_url")
-            ):
-                data["latest_release_number"] = (
-                    await _stable_latest(http, str(data["version_numbers_url"]))
-                    or data["latest_release_number"]
-                )
-            result[purl] = data
-            cache[purl] = {"at": now, "data": data}
+    batches = [missing[start : start + BATCH] for start in range(0, len(missing), BATCH)]
+    gate = asyncio.Semaphore(CONCURRENCY)
+    done = 0
+
+    def report_progress() -> None:
+        if on_progress is not None:
+            on_progress(f"ecosyste.ms soruluyor · {done}/{len(batches)} parti")
+
+    async def lookup(batch: list[str]) -> None:
+        nonlocal error, done
+        async with gate:
+            if error:
+                return  # an earlier batch failed; the network is down, stop asking
+            try:
+                response = await http.post(f"{API}/packages/bulk_lookup", json={"purls": batch})
+                response.raise_for_status()
+                packages = response.json()
+            except (httpx.HTTPError, ValueError) as exc:
+                error = error or f"ecosyste.ms'e ulaşılamadı: {type(exc).__name__}"
+                return
+            by_purl = {_norm(p.get("purl", "")): p for p in packages if isinstance(p, dict)}
+            for purl in batch:
+                package = by_purl.get(_norm(purl))
+                data = _slim(package) if package else None
+                if (
+                    data
+                    and data.get("latest_release_number")
+                    and is_prerelease(str(data["latest_release_number"]))
+                    and data.get("version_numbers_url")
+                ):
+                    data["latest_release_number"] = (
+                        await _stable_latest(http, str(data["version_numbers_url"]))
+                        or data["latest_release_number"]
+                    )
+                result[purl] = data
+                cache[purl] = {"at": now, "data": data}
+            done += 1
+            report_progress()
+
+    report_progress()
+    await asyncio.gather(*(lookup(batch) for batch in batches))
     _write_cache(cache_path, cache)
     return result, error
 
@@ -360,6 +381,7 @@ async def check(
     offline: bool = False,
     cache_path: Path | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
+    on_progress: Callable[[str], None] | None = None,
 ) -> tuple[list[Report], str | None]:
     """Taranan bağımlılıklar için rapor; ikinci değer ağ hatası (rapor yine döner)."""
     async with httpx.AsyncClient(
@@ -374,6 +396,9 @@ async def check(
             cache_path=cache_path,
             refresh=refresh,
             offline=offline,
+            on_progress=on_progress,
         )
+    if on_progress is not None:
+        on_progress("Kullanım sayılıyor")
     used = await asyncio.to_thread(usage, scan)
     return build_reports(scan, packages, used), error

@@ -354,6 +354,75 @@ async def test_escape_cancels_without_allowing_broken_history_to_continue(tmp_pa
         assert await app.build_report() is not None
 
 
+def slow_deps(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[asyncio.Event, asyncio.Event]:
+    """`/deps` whose network step reports progress and then waits for the test."""
+    from openhood.core import dependency_lookup
+
+    (tmp_path / "requirements.txt").write_text("httpx==0.28.1\n", encoding="utf-8")
+    reached, release = asyncio.Event(), asyncio.Event()
+    real_check = dependency_lookup.check
+
+    async def slow_check(
+        found: object, *, refresh: bool, offline: bool, on_progress: Callable[[str], None]
+    ) -> object:
+        on_progress("ecosyste.ms soruluyor · 1/3 parti")
+        reached.set()
+        await release.wait()
+        return await real_check(found, offline=True)  # type: ignore[arg-type]
+
+    monkeypatch.setattr("openhood.cli.commands.check_dependencies", slow_check)
+    return reached, release
+
+
+async def test_deps_runs_in_a_worker_with_live_progress_and_one_at_a_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reached, release = slow_deps(tmp_path, monkeypatch)
+    app = make_app(ScriptedLLM([]), tmp_path)
+    async with app.run_test() as pilot:
+        await app.submit("/deps")  # returns at once: the command runs in a worker
+        await asyncio.wait_for(reached.wait(), timeout=2)
+        status = str(app.query_one("#status", Static).render())
+        assert status.startswith("●") and "ecosyste.ms soruluyor · 1/3 parti" in status
+        assert " sn" in status  # elapsed time
+        assert not app.busy  # no agent turn: input stays usable
+
+        await app.submit("/status")  # the UI is not blocked meanwhile
+        await pilot.pause()
+        assert isinstance(app.screen, InfoScreen) and app.screen.title_text == "Durum"
+        await pilot.press("escape")
+        await pilot.pause()
+
+        await app.submit("/deps")  # a second one is refused, the first goes on
+        await pilot.pause()
+        assert any("zaten çalışıyor" in n.message for n in app._notifications)  # type: ignore[attr-defined]
+
+        release.set()
+        assert app.job is not None
+        await app.job.wait()
+        await pilot.pause()
+        assert isinstance(app.screen, InfoScreen) and app.screen.title_text == "Bağımlılıklar"
+        assert "**1 bağımlılık**" in app.screen.text
+        assert "ecosyste.ms" not in str(app.query_one("#status", Static).render())
+
+
+async def test_escape_stops_a_running_deps_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reached, _ = slow_deps(tmp_path, monkeypatch)
+    app = make_app(ScriptedLLM([]), tmp_path)
+    async with app.run_test() as pilot:
+        await app.submit("/deps")
+        await asyncio.wait_for(reached.wait(), timeout=2)
+        await pilot.press("escape")
+        await pilot.pause()
+        assert "durduruldu" in str(app.query_one("#status", Static).render())
+        assert app.job is not None and not app.job.is_running
+        assert not isinstance(app.screen, InfoScreen)
+
+
 async def test_new_command_recovers_a_cancelled_session(tmp_path: Path) -> None:
     model = ControlledModel()
     app = make_app(model, tmp_path)
