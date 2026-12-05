@@ -43,7 +43,7 @@ from openhood.core.events import (
 )
 from openhood.core.instructions import Instructions, style_section
 from openhood.core.metrics import read_stats, work_stats
-from openhood.core.permissions import Decision, PermissionManager
+from openhood.core.permissions import Decision, PermissionManager, PermissionMode
 from openhood.core.project_context import ctx_command
 from openhood.core.pruning import PRUNE_KEEP_STEPS, estimate_tokens, prune
 from openhood.core.session_log import (
@@ -90,6 +90,11 @@ COMMANDS: tuple[Command, ...] = (
     Command("/style", "Cevap üslubu: default, concise ya da explanatory", "Openhood"),
     Command("/memory", "Hafıza katmanını (agent-context) açar ya da kapatır", "Openhood"),
     Command("/tools", "Açık araçlar ve izin kuralları", "Openhood"),
+    Command(
+        "/permissions",
+        "İzin kipi: default ya da bypassPermissions (hiçbir şey sorulmaz)",
+        "Openhood",
+    ),
     Command(
         "/skills", "Skill'ler; `/<ad> [istek]` ile çağrılır, model de yükleyebilir", "Openhood"
     ),
@@ -170,6 +175,10 @@ SESSION_LIMIT = 100
 # 2026-11-18: 2. ve 3. turun gerçek görevleri 40–100+ çağrı sürdü (T4 bir koşuda 103);
 # 50 sınırı işi yarıda kesiyordu. Döngüye giren model için `+loop_guard` katmanı var.
 CHAT_STEP_LIMIT = 150
+BYPASS_WARNING = (
+    "Dikkat: izin kipi bypassPermissions · hiçbir şey sorulmaz; araçlar çalışma dizini dışına "
+    "da erişir. Kapatmak için: /permissions default"
+)
 STEP_LIMIT_HINT = "Adım sınırı doldu; geçmiş korundu: kaldığı yerden sürmesi için “devam” yaz."
 
 PickerKind = Literal[
@@ -182,6 +191,7 @@ PickerKind = Literal[
     "panel",
     "thinking",
     "style",
+    "permissions",
     "refine",
     "sessions",
     "session",
@@ -333,6 +343,7 @@ class ChatSession:
         panel: str | None = None,
         thinking: str | None = None,
         style: str | None = None,
+        permission_mode: PermissionMode = PermissionMode.DEFAULT,
         max_steps: int = CHAT_STEP_LIMIT,
         checkpoints: bool = True,
         subagent_args: Mapping[str, Sequence[str]] | None = None,
@@ -358,6 +369,7 @@ class ChatSession:
         self.panel: str = view_name(panel, PANEL_MODES, DEFAULT_PANEL)
         self.thinking: str = view_name(thinking, THINKING_MODES, DEFAULT_THINKING)
         self.style: str = style if style in STYLE_MODES else "default"
+        self.permission_mode: PermissionMode = permission_mode
         self._watch: WatchServer | None = None
         self._models: dict[str, list[ModelInfo]] = {}
         self.sessions_dir = sessions_dir
@@ -417,7 +429,7 @@ class ChatSession:
         self._apply_allowed(self.permissions)
 
     def _new_permissions(self) -> PermissionManager:
-        permissions = PermissionManager(self.root, self.tools)
+        permissions = PermissionManager(self.root, self.tools, self.permission_mode)
         self._apply_allowed(permissions)
         return permissions
 
@@ -486,6 +498,8 @@ class ChatSession:
                 return self._anatomy(argument)
             case "/tools":
                 return CommandReply(self._tools_table())
+            case "/permissions":
+                return self._permissions(argument)
             case "/skills":
                 return CommandReply(self._skills_table(), view="panel", title="Skill'ler")
             case "/usage":
@@ -532,6 +546,7 @@ class ChatSession:
             ("Effort", self.effort or "varsayılan"),
             ("Anatomi", f"{self.anatomy.name} ({len(self._tool_names())} araç)"),
             ("Talimat", instructions_line(self.agent.instructions.summary())),
+            ("İzin kipi", f"`{self.permission_mode}`"),
             ("Sormadan çalışan", ", ".join(f"`{n}`" for n in granted) or "—"),
             ("Proje", f"`{self.root}`"),
             ("Kayıt", f"`{self.log.path}`"),
@@ -991,6 +1006,29 @@ class ChatSession:
         return CommandReply(
             f"Anatomi: **{self.anatomy.name}** · {len(self._tool_names())} araç · geçmiş korundu."
         )
+
+    def _permissions(self, argument: str) -> CommandReply:
+        """Session-only: bypass is never persisted by a command."""
+        details = {
+            PermissionMode.DEFAULT: "Yazma, komut ve ağ araçları sorar; çalışma dizini dışı kapalı",
+            PermissionMode.BYPASS: "Hiçbir şey sorulmaz: bütün araçlar, çalışma dizini dışı "
+            "yollar, ajanın soruları ve dışarıdan gelen mesajlar dahil",
+        }
+        if not argument:
+            choices = tuple(
+                Choice(mode.value, mode.value, detail, current=mode is self.permission_mode)
+                for mode, detail in details.items()
+            )
+            return CommandReply(picker=Picker("permissions", "İzin kipi (bu oturum için)", choices))
+        wanted = next(
+            (m for m in PermissionMode if m.value.casefold() == argument.casefold()), None
+        )
+        if wanted is None:
+            names = ", ".join(m.value for m in PermissionMode)
+            return CommandReply(f"`{argument}` adlı izin kipi yok: {names}.")
+        self.permission_mode = wanted
+        self.permissions.mode = wanted  # the agent holds this same manager
+        return CommandReply(f"İzin kipi: **{wanted.value}** · {details[wanted]} · bu oturum için")
 
     def _theme(self, argument: str) -> CommandReply:
         themes = available()

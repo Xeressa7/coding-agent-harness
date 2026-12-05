@@ -63,7 +63,7 @@ from openhood.messages import (
     UserMessage,
 )
 from openhood.tools.ask_user import answered, question_of
-from openhood.tools.base import ToolOutcome, ToolRegistry, short
+from openhood.tools.base import OUTSIDE_ROOT_ALLOWED, ToolOutcome, ToolRegistry, short
 from openhood.tools.skill import SkillTool, skill_index
 
 # Hafızanın "dosyaya dokununca hatırlat" kancası hangi araçlarda çalışır (ctx'in araç adlarıyla).
@@ -495,7 +495,11 @@ class Agent:
                             details=given.details,
                         )
                     else:
-                        outcome = await self._tools.execute(call)
+                        reset = OUTSIDE_ROOT_ALLOWED.set(self.permissions.bypass)
+                        try:
+                            outcome = await self._tools.execute(call)
+                        finally:
+                            OUTSIDE_ROOT_ALLOWED.reset(reset)
                     tool_duration = perf_counter() - tool_started
                     result = outcome.result
                     # Önce aracın kendi çıktısı kesilir; harness notları sonra eklenir. Böylece

@@ -12,6 +12,7 @@ olaylara yazılır, zaman çizelgesi ve ekranlar onları gösterir.
 """
 
 from abc import ABC, abstractmethod
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
@@ -46,13 +47,17 @@ class ToolOutcome:
     details: dict[str, Any] = field(default_factory=lambda: {})
 
 
+# Set by the agent while a tool runs in bypassPermissions mode: paths may leave the root.
+OUTSIDE_ROOT_ALLOWED: ContextVar[bool] = ContextVar("outside_root_allowed", default=False)
+
+
 def resolve_inside(root: Path, raw: str) -> Path:
     """Modelin verdiği yolu çalışma dizinine göre çözer; dışarı çıkıyorsa reddeder.
 
     Asıl izin katmanı core/permissions.py'dedir; bu, araçların kendi emniyet kemeri.
     """
     path = (root / raw).resolve()
-    if not path.is_relative_to(root):
+    if not OUTSIDE_ROOT_ALLOWED.get() and not path.is_relative_to(root):
         raise ToolError(f"{raw}: çalışma dizini dışında.")
     return path
 

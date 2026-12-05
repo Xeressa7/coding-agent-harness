@@ -24,7 +24,7 @@ from openhood.core.agent import Agent
 from openhood.core.anatomy import Anatomy
 from openhood.core.events import Event, PermissionRequested
 from openhood.core.instructions import Instructions
-from openhood.core.permissions import PermissionManager
+from openhood.core.permissions import PermissionManager, PermissionMode
 from openhood.core.session_log import SessionLogger
 from openhood.llm.base import LLMClient
 
@@ -43,6 +43,7 @@ def create_app(
     provider: str | None = None,
     model: str | None = None,
     effort: str | None = None,
+    permission_mode: PermissionMode = PermissionMode.DEFAULT,
 ) -> FastAPI:
     """`llm_factory` her WebSocket bağlantısında bir kez çağrılır (ScriptedLLM'in
     tükenebilir olması gibi durumlar için taze bir istemci üretir)."""
@@ -57,7 +58,7 @@ def create_app(
     async def ws(websocket: WebSocket) -> None:
         await websocket.accept()
         tools = anatomy.tool_registry(root)
-        permissions = PermissionManager(root, tools)
+        permissions = PermissionManager(root, tools, permission_mode)
         agent = Agent(
             llm_factory(),
             tools,

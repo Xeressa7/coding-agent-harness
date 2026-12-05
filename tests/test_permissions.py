@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from openhood.core.permissions import Decision, PermissionManager
+from openhood.core.permissions import Decision, PermissionManager, PermissionMode
 from openhood.environments.local import LocalEnvironment
 from openhood.messages import ToolCall
 from openhood.tools.base import ToolRegistry
@@ -106,3 +106,24 @@ def test_grant_does_not_override_a_path_escaping_root(tmp_path: Path) -> None:
         id="1", name="write_file", arguments='{"path": "../dışarı.txt", "content": "x"}'
     )
     assert manager.decide(call) is Decision.DENY
+
+
+def test_bypass_allows_everything_including_paths_outside_the_root(tmp_path: Path) -> None:
+    root = tmp_path / "proje"
+    root.mkdir()
+    default = make_manager(root)
+    bypass = make_manager(root)
+    bypass.mode = PermissionMode.BYPASS
+    for name in ("read_file", "write_file", "edit_file", "search", "bash"):
+        assert bypass.policy(name) is Decision.ALLOW, name
+    outside = ToolCall(
+        id="w", name="write_file", arguments='{"path": "../dışarı.txt", "content": "x"}'
+    )
+    shell = ToolCall(id="b", name="bash", arguments='{"command": "ls"}')
+    assert bypass.decide(outside) is Decision.ALLOW
+    assert bypass.decide(shell) is Decision.ALLOW
+
+    assert default.mode is PermissionMode.DEFAULT
+    assert default.decide(outside) is Decision.DENY
+    assert default.decide(shell) is Decision.ASK
+    assert default.policy("write_file") is Decision.ASK

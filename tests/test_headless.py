@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 import pytest
+import typer
 from typer.testing import CliRunner
 
 from openhood.cli import app as cli
@@ -155,3 +156,56 @@ def test_option_combinations_are_rejected(tmp_path: Path, monkeypatch: pytest.Mo
     assert run("--output-format", "json").exit_code == 2
     assert run("--session", "a").exit_code == 2
     assert run("-p", "x", "--output-format", "xml").exit_code == 2
+
+
+def outside_write_model() -> ScriptedLLM:
+    call = ToolCall(id="w", name="write_file", arguments='{"path":"../dışarı.txt","content":"x"}')
+    return ScriptedLLM([AssistantMessage(tool_calls=(call,)), AssistantMessage(text="ok")])
+
+
+def test_bypass_writes_outside_the_project_and_records_no_denials(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = tmp_path / "proje"
+    project.mkdir()
+    monkeypatch.chdir(project)
+    install_model(monkeypatch, outside_write_model())
+
+    result = run("-p", "yaz", "--output-format", "json", "--dangerously-skip-permissions")
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["permission_denials"] == []
+    assert (tmp_path / "dışarı.txt").read_text(encoding="utf-8") == "x"
+
+
+def test_default_mode_still_refuses_the_same_outside_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = tmp_path / "proje"
+    project.mkdir()
+    monkeypatch.chdir(project)
+    install_model(monkeypatch, outside_write_model())
+
+    result = run("-p", "yaz", "--output-format", "json", "--permission-mode", "default")
+
+    assert result.exit_code == 0, result.output
+    assert not (tmp_path / "dışarı.txt").exists()
+
+
+def test_permission_mode_flag_precedence_validation_and_alias(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    saved = cli.Settings(permission_mode="bypassPermissions")
+    monkeypatch.setattr(cli, "load_settings", lambda: saved)
+
+    assert cli.resolve_config(None, None, None).permission_mode == "bypassPermissions"
+    assert cli.resolve_config(None, None, None, "default").permission_mode == "default"
+    assert cli.permission_flag(None, True) == "bypassPermissions"
+    with pytest.raises(typer.BadParameter):
+        cli.resolve_config(None, None, None, "yolo")
+    with pytest.raises(typer.BadParameter):
+        cli.permission_flag("default", True)
+
+    bad = run("-p", "x", "--permission-mode", "yolo")
+    assert bad.exit_code == 2 and "bypassPermissions" in bad.output

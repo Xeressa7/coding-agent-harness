@@ -13,6 +13,7 @@ from typer.testing import CliRunner
 from openhood.cli import app as cli
 from openhood.cli.commands import (
     CHAT_STEP_LIMIT,
+    COMMANDS,
     ChatSession,
     is_command,
     matching_commands,
@@ -27,7 +28,7 @@ from openhood.core.events import (
     TaskStarted,
     ToolFinished,
 )
-from openhood.core.permissions import Decision
+from openhood.core.permissions import Decision, PermissionMode
 from openhood.core.session_log import (
     SessionLogger,
     history_from_events,
@@ -583,3 +584,32 @@ async def test_style_adds_its_own_section_and_keeps_the_conversation(tmp_path: P
     await session.run("/style default")
     assert [s.kind for s in session.agent.instructions.sections] == ["base"]
     assert "yok" in (await session.run("/style uzun")).text
+
+
+async def test_permission_mode_survives_rebuilds_and_switches_with_the_command(
+    tmp_path: Path,
+) -> None:
+    session, _ = make_session(tmp_path)
+    write = ToolCall(id="w", name="write_file", arguments='{"path": "a.txt", "content": "x"}')
+    outside = ToolCall(id="o", name="write_file", arguments='{"path": "../a.txt", "content": "x"}')
+    assert session.permission_mode is PermissionMode.DEFAULT
+    assert session.permissions.decide(outside) is Decision.DENY
+
+    reply = await session.run("/permissions")  # no argument: picker, current mode marked
+    assert reply.picker is not None and reply.picker.kind == "permissions"
+    assert [c.value for c in reply.picker.choices if c.current] == ["default"]
+
+    assert "bypassPermissions" in (await session.run("/permissions bypassPermissions")).text
+    assert session.permissions.decide(write) is Decision.ALLOW
+    assert session.permissions.decide(outside) is Decision.ALLOW
+    assert session.agent.permissions is session.permissions
+    for rebuild in ("/anatomy bash", "/new", "/model sol", "/effort low"):
+        await session.run(rebuild)
+        assert session.permissions.bypass, rebuild
+        assert session.agent.permissions.decide(outside) is Decision.ALLOW, rebuild
+    assert "bypassPermissions" in (await session.run("/status")).text
+
+    await session.run("/permissions default")
+    assert session.permissions.decide(write) is Decision.ASK
+    assert "adlı izin kipi yok" in (await session.run("/permissions bilinmeyen")).text
+    assert any(c.name == "/permissions" for c in COMMANDS)

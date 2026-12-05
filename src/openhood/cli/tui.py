@@ -695,6 +695,7 @@ class HarnessApp(App[None]):
             branch=git_branch(self.session.root),
             context=context_segment(self.summary.context_used, window),
             limits=limit_segment(self._limit_windows, datetime.now().astimezone()),
+            bypass=self.session.permissions.bypass,
         )
 
     def keys_hint(self) -> str:
@@ -737,6 +738,11 @@ class HarnessApp(App[None]):
             "[$text-muted]open[/][b $primary]hood[/]\n"
             "[$text-muted]kaputu açık kodlama ajanı[/]\n\n"
             f"{self.session.root.name}  ·  {self.session.model}\n"
+            + (
+                "[b $warning]izin kipi: bypassPermissions · hiçbir şey sorulmaz[/]\n"
+                if self.session.permissions.bypass
+                else ""
+            )
             + (f"[$text-muted]canlı kanal: {self.live.live_id}[/]\n" if self.live else "")
             + "\n"
             "[$text-muted]Mesajını aşağıya yaz; yanıtlar burada, işin durumu sağda akar.\n"
@@ -1248,10 +1254,14 @@ class HarnessApp(App[None]):
                             if choice == "always":
                                 self.agent.permissions.grant(call.name)
                             send = choice != "deny"
+                        case PromptRefined() if self.session.permissions.bypass:
+                            send = None  # no picker: the English version, the first choice
                         case PromptRefined():
                             self.set_status(f"{g.ASK} Mesaj netleştirildi · seçim bekleniyor")
                             picked = await self.push_screen_wait(PickerScreen(refine_picker(event)))
                             send = refine_choice(event, picked.value if picked else None)
+                        case QuestionAsked() if self.session.permissions.bypass:
+                            send = None  # no answer: the model states its own assumption
                         case QuestionAsked(question=question, options=options):
                             await self.add_flow(f"? ajan soruyor · {question}")
                             send = await self.ask_inline(question, options)
@@ -1431,7 +1441,7 @@ class HarnessApp(App[None]):
                     incoming.decide(False, LIVE_BROKEN)
                     continue
                 assert self.live is not None
-                if not self.live.trusted:
+                if not self.live.trusted and not self.session.permissions.bypass:
                     choice = await self.push_screen_wait(
                         PermissionDialog(
                             ToolCall(id="live", name="mesaj", arguments=""),

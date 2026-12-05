@@ -40,6 +40,7 @@ from openhood.cli import glyphs as g
 from openhood.cli.attachments import AttachmentError, from_file
 from openhood.cli.clipboard import copy_text
 from openhood.cli.commands import (
+    BYPASS_WARNING,
     CHAT_STEP_LIMIT,
     DEFAULT_EFFORT_WORDS,
     STEP_LIMIT_HINT,
@@ -106,6 +107,7 @@ from openhood.core.instructions import (
     style_section,
     user_section,
 )
+from openhood.core.permissions import PermissionMode
 from openhood.core.session_log import SessionLogger, list_sessions, read_session
 from openhood.environments.live_client import (
     LiveError,
@@ -213,6 +215,19 @@ AllowOption = Annotated[
     list[str] | None,
     typer.Option("--allow", help="Sormadan çalışacak araç (tekrarlanabilir); 'all' hepsini açar"),
 ]
+PermissionModeOption = Annotated[
+    str | None,
+    typer.Option(
+        "--permission-mode",
+        help=f"İzin kipi: {', '.join(PermissionMode)}; bypassPermissions hiçbir şey sormaz",
+    ),
+]
+SkipPermissionsOption = Annotated[
+    bool,
+    typer.Option(
+        "--dangerously-skip-permissions", help="--permission-mode bypassPermissions ile aynı"
+    ),
+]
 
 
 @dataclass(frozen=True)
@@ -224,6 +239,7 @@ class RunConfig:
     effort: str | None
     anatomy: Anatomy
     max_steps: int = CHAT_STEP_LIMIT
+    permission_mode: PermissionMode = PermissionMode.DEFAULT
 
     @property
     def label(self) -> str:
@@ -234,6 +250,7 @@ def resolve_config(
     model: str | None,
     effort: str | None,
     anatomy: str | None,
+    permission_mode: str | None = None,
 ) -> RunConfig:
     """Bayrak verilmeyen her seçim kayıttan gelir; bayraklar yalnız bu koşu içindir.
 
@@ -263,7 +280,30 @@ def resolve_config(
         model=model_name,
         effort=picked_effort,
         anatomy=pick_anatomy(anatomy or settings.anatomy or DEFAULT_PRESET),
+        permission_mode=pick_permission_mode(permission_mode or settings.permission_mode),
     )
+
+
+def pick_permission_mode(name: str | None) -> PermissionMode:
+    try:
+        return PermissionMode(name or PermissionMode.DEFAULT)
+    except ValueError as exc:
+        raise typer.BadParameter(
+            f"'{name}' geçersiz; {', '.join(PermissionMode)} değerlerinden biri olmalı",
+            param_hint="--permission-mode",
+        ) from exc
+
+
+def permission_flag(permission_mode: str | None, skip_permissions: bool) -> str | None:
+    """`--dangerously-skip-permissions` is `--permission-mode bypassPermissions`."""
+    if not skip_permissions:
+        return permission_mode
+    if permission_mode not in (None, PermissionMode.BYPASS):
+        raise typer.BadParameter(
+            "--dangerously-skip-permissions ile birlikte verilemez",
+            param_hint="--permission-mode",
+        )
+    return PermissionMode.BYPASS
 
 
 def pick_anatomy(name: str) -> Anatomy:
@@ -315,6 +355,7 @@ def chat_session(
         panel=settings.panel,
         thinking=settings.thinking,
         style=settings.style if personal else None,
+        permission_mode=config.permission_mode,
         max_steps=config.max_steps,
         checkpoints=checkpoints,
         subagent_args=settings.subagent_args,
@@ -416,6 +457,8 @@ def root_command(
     effort: EffortOption = None,
     anatomy_name: AnatomyOption = None,
     allow: AllowOption = None,
+    permission_mode: PermissionModeOption = None,
+    skip_permissions: SkipPermissionsOption = False,
     plain: PlainOption = False,
     output_format: Annotated[
         str,
@@ -464,7 +507,12 @@ def root_command(
         raise typer.BadParameter("yalnız -p ile verilir", param_hint=hint)
     if session_id is not None and continue_:
         raise typer.BadParameter("--continue ile birlikte verilemez", param_hint="--session")
-    config = replace(resolve_config(model, effort, anatomy_name), max_steps=max_steps)
+    config = replace(
+        resolve_config(
+            model, effort, anatomy_name, permission_flag(permission_mode, skip_permissions)
+        ),
+        max_steps=max_steps,
+    )
     if prompt is not None:
         run_once(
             prompt,
@@ -505,6 +553,8 @@ def run_once(
 
     `output_format` json/stream-json: stdout'a yalnız JSON (bkz. headless.py)."""
     root = find_project_root(Path.cwd()) if quiet else start_session(config.label)
+    if not quiet and config.permission_mode is PermissionMode.BYPASS:
+        console.print(Text(BYPASS_WARNING, style="h.warn.strong"))
     if not quiet:
         console.rule("[h.user]Sen", align="left")
         console.print(Text(question))
@@ -631,10 +681,12 @@ async def run_turn(
                     send = _permission(agent, event, interactive=not quiet)
                 elif isinstance(event, QuestionAsked):
                     status.stop()
-                    send = None if quiet else _question(event)  # -p: cevap yok, varsayım
+                    # -p ve bypass: cevap yok, model varsayım yapar
+                    send = None if quiet or agent.permissions.bypass else _question(event)
                 elif isinstance(event, PromptRefined):
                     status.stop()
-                    send = None if quiet else _refine(event)  # -p: İngilizce sürüm
+                    # -p ve bypass: İngilizce sürüm (listedeki ilk satır)
+                    send = None if quiet or agent.permissions.bypass else _refine(event)
                 elif quiet:
                     if (
                         sink is None
@@ -813,6 +865,8 @@ def run_chat(
             console.print(Text(f"Oturum kaydı: {log_path}"))
         return
     root = start_session(config.label)
+    if config.permission_mode is PermissionMode.BYPASS:
+        console.print(Text(BYPASS_WARNING, style="h.warn.strong"))
     console.print("/model: model seç · /connect: sağlayıcı bağla · /help: komutlar · /exit: çıkış")
     console.print("Kayıt ve rapor, istemler ve dosya içerikleri gibi hassas veri içerebilir.")
 
@@ -918,7 +972,7 @@ async def plain_loop(session: ChatSession, live_folder: Path | None = None) -> N
                 continue
             console.rule(f"[h.user]Dışarıdan ({incoming.sender})", align="left")
             console.print(Text(incoming.text))
-            if not live.trusted:
+            if not live.trusted and not session.permissions.bypass:
                 try:
                     choice = ask_message(console, incoming.sender)
                 except EOFError:
@@ -1057,11 +1111,15 @@ def chat(
     effort: EffortOption = None,
     anatomy_name: AnatomyOption = None,
     allow: AllowOption = None,
+    permission_mode: PermissionModeOption = None,
+    skip_permissions: SkipPermissionsOption = False,
     plain: PlainOption = False,
     continue_: ContinueOption = False,
 ) -> None:
     """Eski ad: `harness` ile aynı (etkileşimli sohbet)."""
-    config = resolve_config(model, effort, anatomy_name)
+    config = resolve_config(
+        model, effort, anatomy_name, permission_flag(permission_mode, skip_permissions)
+    )
     run_chat(config, plain=plain, resume=continue_, allow=allow)
 
 
@@ -1072,9 +1130,13 @@ def ask(
     effort: EffortOption = None,
     anatomy_name: AnatomyOption = None,
     allow: AllowOption = None,
+    permission_mode: PermissionModeOption = None,
+    skip_permissions: SkipPermissionsOption = False,
 ) -> None:
     """Eski ad: tek görev, konuşma biçiminde (-p'nin süslü hâli)."""
-    config = resolve_config(model, effort, anatomy_name)
+    config = resolve_config(
+        model, effort, anatomy_name, permission_flag(permission_mode, skip_permissions)
+    )
     run_once(question, config, quiet=False, allow=allow)
 
 
@@ -1515,6 +1577,8 @@ def serve(
     model: ModelOption = None,
     effort: EffortOption = None,
     anatomy_name: AnatomyOption = None,
+    permission_mode: PermissionModeOption = None,
+    skip_permissions: SkipPermissionsOption = False,
     ollama: Annotated[
         bool, typer.Option("--ollama", hidden=True, help="Eski ad: -m ollama/<model> ile aynı")
     ] = False,
@@ -1527,7 +1591,9 @@ def serve(
     """
     if ollama and not (model or "").startswith("ollama/"):
         model = f"ollama/{model or 'llama3.2'}"
-    config = resolve_config(model, effort, anatomy_name)
+    config = resolve_config(
+        model, effort, anatomy_name, permission_flag(permission_mode, skip_permissions)
+    )
     if not demo:
         ready, why = readiness(config.provider)
         if not ready:
@@ -1560,6 +1626,7 @@ def serve(
                 provider=DEMO_PROVIDER.name if demo else config.provider.name,
                 model=None if demo else config.model,
                 effort=None if demo else config.effort,
+                permission_mode=config.permission_mode,
             )
             console.print(Text.assemble(("Tarayıcıda aç: ", "h.ok"), f"http://{host}:{port}"))
             uvicorn_config = uvicorn.Config(web_app, host=host, port=port, log_level="warning")

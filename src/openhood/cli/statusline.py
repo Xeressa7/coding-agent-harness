@@ -116,11 +116,14 @@ def segments(
     branch: str | None,
     context: Segment | None,
     limits: Segment | None,
+    bypass: bool = False,
 ) -> list[Segment]:
     brand = Segment(100, "[$text-muted]open[/][b $primary]hood[/]", 8)
     model_text = model + (f" · {effort}" if effort else "")
-    found = [
-        brand,
+    found = [brand]
+    if bypass:  # outranks everything but the brand: it must stay visible
+        found.append(Segment(95, "[b $warning]izinsiz[/]", 7))
+    found += [
         Segment(90, escape(model_text), len(model_text)),
         Segment(20, f"[$text-muted]{escape(provider)}[/]", len(provider)),
     ]
