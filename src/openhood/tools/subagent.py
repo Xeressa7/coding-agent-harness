@@ -1,0 +1,279 @@
+"""agent, agent_output, agent_stop: delegate work to another harness as a sub-agent process.
+
+Children get `OPENHOOD_AGENT_DEPTH`; an openhood at depth >= 1 does not offer these tools."""
+
+import asyncio
+import os
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+from pydantic import BaseModel, Field
+
+from openhood.environments.subagents import SubagentProcess, SubagentTable
+from openhood.tools.base import Tool, ToolError, ToolOutput, short
+from openhood.tools.subagent_harnesses import HARNESSES, SubagentResult, build_result
+
+AGENT_DEPTH_ENV = "OPENHOOD_AGENT_DEPTH"
+POLL_SECONDS = 0.1
+
+
+def agent_depth() -> int:
+    """Sub-agent depth of this process; a user session is 0."""
+    try:
+        return max(0, int(os.environ.get(AGENT_DEPTH_ENV, "0")))
+    except ValueError:
+        return 0
+
+
+ExtraArgs = Callable[[str], list[str]]
+
+
+def _no_args(harness: str) -> list[str]:
+    return []
+
+
+async def _wait(process: SubagentProcess, seconds: float | None) -> None:
+    """Wait until the process ends or the time runs out; kill its tree on cancellation."""
+    loop = asyncio.get_running_loop()
+    deadline = None if seconds is None else loop.time() + seconds
+    try:
+        while not process.finished and (deadline is None or loop.time() < deadline):
+            await asyncio.sleep(POLL_SECONDS)
+    except asyncio.CancelledError:
+        process.stop()
+        raise
+
+
+def _result_of(process: SubagentProcess) -> SubagentResult:
+    return build_result(
+        process.harness,
+        process.stdout,
+        process.stderr,
+        process.exit_code,
+        stopped=process.stopped,
+    )
+
+
+def _header(result: SubagentResult, elapsed: float) -> str:
+    parts = [f"{result.harness} · {result.subtype}"]
+    if result.num_turns is not None:
+        parts.append(f"{result.num_turns} turns")
+    parts.append(f"{elapsed:.1f} s")
+    if result.total_cost_usd is not None:
+        parts.append(f"${result.total_cost_usd:.4f}")
+    lines = [" · ".join(parts)]
+    if result.session_id:
+        lines.append(f"session_id: {result.session_id} (pass it as session_id to send a follow-up)")
+    if result.log_path:
+        lines.append(f"log_path: {result.log_path}")
+    if result.permission_denials:
+        lines.append(
+            "permission_denials: "
+            + ", ".join(result.permission_denials)
+            + " (denied: the sub-agent has no permission for these)"
+        )
+    return "\n".join(lines)
+
+
+def _output(result: SubagentResult, elapsed: float, *, agent_id: str | None = None) -> ToolOutput:
+    text = _header(result, elapsed)
+    if result.error:
+        text += f"\nerror: {result.error}"
+    if result.result:
+        text += f"\n--- result ---\n{result.result.rstrip()}"
+    elif not result.error:
+        text += "\n(no result text)"
+    cost = f" · ${result.total_cost_usd:.4f}" if result.total_cost_usd is not None else ""
+    turns = f" · {result.num_turns} tur" if result.num_turns is not None else ""
+    details = result.details()
+    if agent_id is not None:
+        details["agent_id"] = agent_id
+    return ToolOutput(
+        text,
+        summary=f"{result.harness} · {result.subtype}{turns}{cost}",
+        details=details,
+    )
+
+
+class AgentParams(BaseModel):
+    harness: str = Field(
+        description="Harness to run as the sub-agent",
+        json_schema_extra={"enum": list(HARNESSES)},
+    )
+    prompt: str = Field(
+        min_length=1,
+        description="The task or follow-up message; the sub-agent does not see this conversation, "
+        "so make it self-contained",
+    )
+    session_id: str | None = Field(
+        default=None,
+        description="session_id from an earlier result of the same harness: continue that "
+        "sub-agent's conversation with prompt as the follow-up",
+    )
+    background: bool = Field(
+        default=False,
+        description="true: start it and return an agent id immediately; read it with "
+        "agent_output, stop it with agent_stop",
+    )
+
+
+class AgentTool(Tool[AgentParams]):
+    name = "agent"
+    description = (
+        "Delegates a task to another coding-agent harness (a sub-agent) running as a separate "
+        f"process in the working directory; returns its final answer. Harnesses: "
+        f"{', '.join(HARNESSES)}. The sub-agent runs non-interactively: tools that need "
+        "permission it was not pre-granted are denied and reported as permission_denials. "
+        "Foreground calls wait until it finishes. The result carries a session_id; pass it back "
+        "to send a follow-up to the same sub-agent."
+    )
+    params_model = AgentParams
+    category = "exec"
+
+    def __init__(
+        self, table: SubagentTable, root: Path, extra_args: ExtraArgs | None = None
+    ) -> None:
+        self._table = table
+        self._root = root
+        self._extra_args: ExtraArgs = extra_args or _no_args
+
+    def describe(self, params: AgentParams) -> str:
+        follow = " (devam)" if params.session_id else ""
+        return f"{params.harness}{follow} {'& ' if params.background else '$ '}" + short(
+            params.prompt, 70
+        )
+
+    async def run(self, params: AgentParams) -> ToolOutput:
+        if agent_depth() >= 1:
+            raise ToolError("Alt ajan başka alt ajan başlatamaz.")
+        harness = HARNESSES.get(params.harness)
+        if harness is None:
+            raise ToolError(
+                f"'{params.harness}' adında harness yok. Var olanlar: {', '.join(HARNESSES)}"
+            )
+        argv = harness.argv(params.prompt, params.session_id, list(self._extra_args(harness.name)))
+        env = {
+            **os.environ,
+            AGENT_DEPTH_ENV: str(agent_depth() + 1),
+            "PYTHONUTF8": "1",
+            "PYTHONIOENCODING": "utf-8",
+        }
+        try:
+            process = self._table.start(
+                harness.name,
+                params.prompt,
+                argv,
+                self._root,
+                env,
+                background=params.background,
+            )
+        except (RuntimeError, OSError) as e:
+            raise ToolError(str(e)) from e
+        if params.background:
+            return ToolOutput(
+                f"Sub-agent {process.agent_id} ({harness.name}) started in the background. "
+                f"Read it with agent_output (agent_id {process.agent_id}), "
+                "stop it with agent_stop.",
+                summary=f"{process.agent_id} · {harness.name} · çalışıyor",
+                details={
+                    "agent_id": process.agent_id,
+                    "harness": harness.name,
+                    "running": True,
+                },
+            )
+        await _wait(process, None)
+        return _output(_result_of(process), process.elapsed)
+
+
+class AgentOutputParams(BaseModel):
+    agent_id: str = Field(default="", description="Sub-agent id (e.g. a1); empty: list all")
+    wait_seconds: int = Field(
+        default=0, ge=0, le=60, description="Maximum wait for the sub-agent to finish (seconds)"
+    )
+
+
+class AgentOutput(Tool[AgentOutputParams]):
+    name = "agent_output"
+    description = (
+        "Returns a background sub-agent's status and, once it has finished, its result "
+        "(including session_id for follow-ups); lists the sub-agents when agent_id is empty."
+    )
+    params_model = AgentOutputParams
+    category = "read"
+
+    def __init__(self, table: SubagentTable) -> None:
+        self._table = table
+
+    def describe(self, params: AgentOutputParams) -> str:
+        return params.agent_id or "alt ajanlar"
+
+    async def run(self, params: AgentOutputParams) -> ToolOutput:
+        if not params.agent_id:
+            agents = self._table.background()
+            if not agents:
+                return ToolOutput(
+                    "No background sub-agents.", summary="alt ajan yok", details={"agents": 0}
+                )
+            lines = [
+                f"{a.agent_id} · {a.harness} · "
+                + ("running" if not a.finished else "finished")
+                + f" · {a.elapsed:.0f} s · {short(a.prompt, 80)}"
+                for a in agents
+            ]
+            return ToolOutput(
+                "\n".join(lines),
+                summary=f"{len(agents)} alt ajan",
+                details={"agents": len(agents)},
+            )
+        process = self._table.get(params.agent_id)
+        if process is None:
+            raise ToolError(
+                f"{params.agent_id}: böyle bir alt ajan yok; liste için agent_id'yi boş bırak."
+            )
+        await _wait(process, params.wait_seconds)
+        if not process.finished:
+            return ToolOutput(
+                f"{process.agent_id} · {process.harness} · running · {process.elapsed:.0f} s",
+                summary=f"{process.agent_id} · çalışıyor",
+                details={"agent_id": process.agent_id, "harness": process.harness, "running": True},
+            )
+        return _output(_result_of(process), process.elapsed, agent_id=process.agent_id)
+
+
+class AgentStopParams(BaseModel):
+    agent_id: str = Field(description="Id of the sub-agent to stop (e.g. a1)")
+
+
+class AgentStop(Tool[AgentStopParams]):
+    name = "agent_stop"
+    description = "Stops a running sub-agent together with every process it started."
+    params_model = AgentStopParams
+    category = "exec"
+
+    def __init__(self, table: SubagentTable) -> None:
+        self._table = table
+
+    def describe(self, params: AgentStopParams) -> str:
+        return params.agent_id
+
+    async def run(self, params: AgentStopParams) -> ToolOutput:
+        process = self._table.get(params.agent_id)
+        if process is None:
+            raise ToolError(f"{params.agent_id}: böyle bir alt ajan yok.")
+        if process.finished:
+            head = f"{process.agent_id} had already finished."
+        else:
+            await asyncio.to_thread(process.stop)
+            head = f"{process.agent_id} stopped."
+        return ToolOutput(
+            head,
+            summary=f"{process.agent_id} · durdu",
+            details={"agent_id": process.agent_id, "harness": process.harness},
+        )
+
+
+def agent_tools(
+    table: SubagentTable, root: Path, extra_args: ExtraArgs | None = None
+) -> list[Tool[Any]]:
+    return [AgentTool(table, root, extra_args), AgentOutput(table), AgentStop(table)]

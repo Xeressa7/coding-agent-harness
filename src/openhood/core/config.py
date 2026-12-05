@@ -50,6 +50,9 @@ class Settings(BaseModel):
     style: str | None = None  # cevap üslubu (core/instructions.py STYLES); None: default
     # Paketteki taban talimatın (prompts/system.md) yerine kullanıcının dosyası. None: paketinki.
     system_prompt_file: str | None = None
+    # Extra CLI flags per harness for sub-agents (they run non-interactively), e.g.
+    # {"claude": ["--permission-mode", "acceptEdits"]}. Empty: read-only sub-agents.
+    subagent_args: dict[str, list[str]] = {}
 
 
 def load_settings(path: Path = DEFAULT_SETTINGS_PATH) -> Settings:

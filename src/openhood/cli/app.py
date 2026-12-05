@@ -307,6 +307,7 @@ def chat_session(
         style=settings.style if personal else None,
         max_steps=config.max_steps,
         checkpoints=checkpoints,
+        subagent_args=settings.subagent_args,
     )
 
 

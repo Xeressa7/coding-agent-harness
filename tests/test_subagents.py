@@ -1,0 +1,384 @@
+"""Sub-agent tools against fake harness executables (no real model calls)."""
+
+import asyncio
+import json
+import os
+import stat
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from openhood.core.anatomy import DEFAULT_PRESET, LAYERS, Anatomy, get_preset
+from openhood.core.config import Settings
+from openhood.core.permissions import Decision, PermissionManager
+from openhood.environments.subagents import MAX_SUBAGENTS
+from openhood.messages import ToolCall
+from openhood.tools import subagent_harnesses
+from openhood.tools.base import ToolRegistry
+from openhood.tools.subagent import AGENT_DEPTH_ENV, AgentTool
+
+pytestmark = pytest.mark.anyio
+
+# Fake harness: logs argv and env, behaves by keyword in the prompt.
+FAKE = """\
+#!{python}
+import json, os, subprocess, sys, time
+
+argv = sys.argv[1:]
+log = os.environ["FAKE_LOG"]
+with open(log, "a", encoding="utf-8") as f:
+    f.write(json.dumps({{"argv": argv, "depth": os.environ.get("{depth}"),
+                         "cwd": os.getcwd()}}) + "\\n")
+prompt = next((a[8:] for a in argv if a.startswith("--print=")), argv[-1])
+resume = next((argv[i + 1] for i, a in enumerate(argv) if a in ("--session", "--resume")), None)
+if "hang" in prompt:
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    with open(os.environ["FAKE_PID"], "w") as f:
+        f.write(str(child.pid))
+    time.sleep(60)
+if "slow" in prompt:
+    time.sleep(0.6)
+if "garbage" in prompt:
+    print("not json at all")
+    sys.exit(0)
+if "fail" in prompt:
+    print("boom: model unreachable", file=sys.stderr)
+    sys.exit(3)
+result = {{
+    "type": "result", "subtype": "success", "is_error": False,
+    "result": "answer to: " + prompt, "session_id": resume or "sess-1",
+    "num_turns": 4, "duration_ms": 1200, "total_cost_usd": 0.0123,
+    "usage": {{"input_tokens": 10, "output_tokens": 5}},
+}}
+if "{flavor}" == "openhood":
+    result.update(error=None, log_path="/logs/sess-1.jsonl", permission_denials=["edit_file"])
+else:
+    denied = {{"tool_name": "Bash", "tool_use_id": "t1", "tool_input": {{}}}}
+    result["permission_denials"] = [denied]
+print(json.dumps(result))
+"""
+
+
+def write_fake(path: Path, flavor: str) -> Path:
+    body = FAKE.format(python=sys.executable, depth=AGENT_DEPTH_ENV, flavor=flavor)
+    path.write_text(body, encoding="utf-8")
+    path.chmod(path.stat().st_mode | stat.S_IEXEC)
+    return path
+
+
+@pytest.fixture
+def fakes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Fake `claude` on PATH and a fake openhood command; returns the call log path."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    write_fake(bin_dir / "claude", "claude")
+    openhood = write_fake(tmp_path / "openhood_fake.py", "openhood")
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setattr(subagent_harnesses, "OPENHOOD_COMMAND", [sys.executable, str(openhood)])
+    log = tmp_path / "calls.jsonl"
+    monkeypatch.setenv("FAKE_LOG", str(log))
+    monkeypatch.setenv("FAKE_PID", str(tmp_path / "child.pid"))
+    monkeypatch.delenv(AGENT_DEPTH_ENV, raising=False)
+    return log
+
+
+def calls(log: Path) -> list[dict[str, Any]]:
+    return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+
+
+def call(name: str, **arguments: object) -> ToolCall:
+    return ToolCall(id=f"c-{name}", name=name, arguments=json.dumps(arguments))
+
+
+def registry(root: Path, **settings: Any) -> ToolRegistry:
+    anatomy = get_preset("bash+subagents")
+    return anatomy.tool_registry(root, subagent_args=settings.get("subagent_args"))
+
+
+@pytest.fixture
+def project(tmp_path: Path) -> Path:
+    root = tmp_path / "proje"
+    root.mkdir()
+    return root
+
+
+# ---------------------------------------------------------------- layer
+
+
+def test_subagents_layer_is_off_by_default_and_opt_in() -> None:
+    assert not Anatomy(name="x").subagents
+    assert "subagents" in LAYERS and "subagents" not in DEFAULT_PRESET
+    assert not get_preset(DEFAULT_PRESET).subagents
+    assert get_preset("bash+tool_guidance+skills+subagents").subagents
+
+
+def test_tools_exist_only_when_the_layer_is_on(project: Path) -> None:
+    off = {s.name for s in get_preset(DEFAULT_PRESET).tool_registry(project).specs()}
+    on = {s.name for s in registry(project).specs()}
+    assert not off & {"agent", "agent_output", "agent_stop"}
+    assert {"agent", "agent_output", "agent_stop"} <= on
+
+
+def test_agent_schema_lists_the_harnesses(project: Path) -> None:
+    spec = next(s for s in registry(project).specs() if s.name == "agent")
+    props = spec.parameters["properties"]
+    assert props["harness"]["enum"] == ["openhood", "claude"]
+    assert set(props) == {"harness", "prompt", "session_id", "background"}
+    assert spec.parameters["required"] == ["harness", "prompt"]
+
+
+def test_permission_asks_for_agent_but_not_for_reading_output(project: Path) -> None:
+    tools = registry(project)
+    permissions = PermissionManager(project, tools)
+    assert permissions.policy("agent") is Decision.ASK
+    assert permissions.policy("agent_stop") is Decision.ASK
+    assert permissions.policy("agent_output") is Decision.ALLOW
+    assert permissions.decide(call("agent", harness="claude", prompt="x")) is Decision.ASK
+    permissions.grant("agent")
+    assert permissions.decide(call("agent", harness="claude", prompt="x")) is Decision.ALLOW
+
+
+def test_settings_carry_subagent_args() -> None:
+    assert Settings().subagent_args == {}
+    raw = '{"subagent_args": {"claude": ["--permission-mode", "acceptEdits"]}}'
+    assert Settings.model_validate_json(raw).subagent_args["claude"][0] == "--permission-mode"
+
+
+# ---------------------------------------------------------------- foreground
+
+
+async def test_foreground_openhood_returns_result_and_session(fakes: Path, project: Path) -> None:
+    outcome = await registry(project).execute(call("agent", harness="openhood", prompt="özetle"))
+
+    assert not outcome.result.is_error
+    lines = outcome.result.content.splitlines()
+    assert lines[0].startswith("openhood · success · 4 turns")
+    assert "$0.0123" in lines[0]
+    assert "session_id: sess-1" in outcome.result.content
+    assert "log_path: /logs/sess-1.jsonl" in outcome.result.content
+    assert "permission_denials: edit_file" in outcome.result.content
+    assert outcome.result.content.endswith("--- result ---\nanswer to: özetle")
+    (record,) = calls(fakes)
+    assert record["argv"] == ["--print=özetle", "--output-format", "json"]
+    assert Path(record["cwd"]).resolve() == project.resolve()
+
+
+async def test_foreground_claude_parses_object_denials(fakes: Path, project: Path) -> None:
+    outcome = await registry(project).execute(call("agent", harness="claude", prompt="-x görev"))
+
+    assert not outcome.result.is_error
+    assert "permission_denials: Bash" in outcome.result.content
+    assert "answer to: -x görev" in outcome.result.content
+    (record,) = calls(fakes)
+    assert record["argv"] == ["-p", "--output-format", "json", "--", "-x görev"]
+
+
+async def test_follow_up_resumes_the_session(fakes: Path, project: Path) -> None:
+    tools = registry(project)
+
+    await tools.call(call("agent", harness="openhood", prompt="b", session_id="sess-9"))
+    await tools.call(call("agent", harness="claude", prompt="c", session_id="sess-8"))
+
+    first, second = calls(fakes)
+    assert first["argv"] == ["--print=b", "--output-format", "json", "--session", "sess-9"]
+    assert second["argv"] == ["-p", "--output-format", "json", "--resume", "sess-8", "--", "c"]
+
+
+async def test_extra_args_come_from_settings(fakes: Path, project: Path) -> None:
+    tools = registry(
+        project,
+        subagent_args={
+            "openhood": ["--allow", "edit_file"],
+            "claude": ["--permission-mode", "acceptEdits"],
+        },
+    )
+
+    await tools.call(call("agent", harness="openhood", prompt="a"))
+    await tools.call(call("agent", harness="claude", prompt="b"))
+
+    first, second = calls(fakes)
+    assert first["argv"][-2:] == ["--allow", "edit_file"]
+    assert second["argv"] == [
+        "-p", "--output-format", "json", "--permission-mode", "acceptEdits", "--", "b"
+    ]  # fmt: skip
+
+
+async def test_nonzero_exit_gives_error_result_with_stderr_tail(fakes: Path, project: Path) -> None:
+    outcome = await registry(project).execute(call("agent", harness="claude", prompt="fail"))
+
+    assert "claude · error" in outcome.result.content
+    assert "3 koduyla bitti" in outcome.result.content
+    assert "boom: model unreachable" in outcome.result.content
+    assert outcome.details["subtype"] == "error" and outcome.details["exit_code"] == 3
+
+
+async def test_unparsable_output_gives_error_result(fakes: Path, project: Path) -> None:
+    outcome = await registry(project).execute(call("agent", harness="openhood", prompt="garbage"))
+
+    assert "openhood · error" in outcome.result.content
+    assert "çıktı ayrıştırılamadı" in outcome.result.content
+
+
+async def test_missing_executable_is_a_tool_error(
+    project: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("PATH", str(tmp_path))
+
+    result = await registry(project).call(call("agent", harness="claude", prompt="x"))
+
+    assert result.is_error and "`claude` komutu bulunamadı" in result.content
+
+
+async def test_unknown_harness_lists_the_known_ones(fakes: Path, project: Path) -> None:
+    result = await registry(project).call(call("agent", harness="codex", prompt="x"))
+
+    assert result.is_error and "openhood, claude" in result.content
+
+
+async def test_telemetry_details_show_what_the_sub_agent_did(fakes: Path, project: Path) -> None:
+    outcome = await registry(project).execute(call("agent", harness="openhood", prompt="x"))
+
+    assert outcome.summary == "openhood · success · 4 tur · $0.0123"
+    assert outcome.details["session_id"] == "sess-1"
+    assert outcome.details["log_path"] == "/logs/sess-1.jsonl"
+    assert outcome.details["num_turns"] == 4
+    assert outcome.details["usage"] == {"input_tokens": 10, "output_tokens": 5}
+    assert outcome.details["total_cost_usd"] == 0.0123
+    assert outcome.details["subtype"] == "success"
+    tool = registry(project).get("agent")
+    assert tool is not None
+    assert tool.describe(AgentTool.params_model(harness="claude", prompt="  iş\n  yap")) == (
+        "claude $ iş yap"
+    )
+
+
+# ---------------------------------------------------------------- background
+
+
+async def test_background_start_poll_and_finish(fakes: Path, project: Path) -> None:
+    tools = registry(project)
+
+    started = await tools.execute(call("agent", harness="claude", prompt="slow", background=True))
+    assert started.result.content.startswith("Sub-agent a1 (claude) started in the background")
+    assert started.details["agent_id"] == "a1"
+
+    running = await tools.call(call("agent_output", agent_id="a1"))
+    assert "a1 · claude · running" in running.content
+    listing = await tools.call(call("agent_output"))
+    assert listing.content.startswith("a1 · claude · running")
+
+    finished = await tools.execute(call("agent_output", agent_id="a1", wait_seconds=10))
+    assert "claude · success" in finished.result.content
+    assert "answer to: slow" in finished.result.content
+    assert finished.details["session_id"] == "sess-1" and finished.details["agent_id"] == "a1"
+    again = await tools.call(call("agent_output", agent_id="a1"))
+    assert again.content == finished.result.content
+    assert (await tools.call(call("agent_output"))).content.startswith("a1 · claude · finished")
+
+
+async def test_agent_output_without_background_agents(project: Path) -> None:
+    assert (await registry(project).call(call("agent_output"))).content == (
+        "No background sub-agents."
+    )
+    unknown = await registry(project).call(call("agent_output", agent_id="a9"))
+    assert unknown.is_error
+
+
+def alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+async def wait_for(path: Path) -> None:
+    deadline = time.monotonic() + 10
+    while not path.exists() or not path.read_text():
+        assert time.monotonic() < deadline, f"{path} oluşmadı"
+        await asyncio.sleep(0.05)
+
+
+async def test_agent_stop_kills_the_whole_process_tree(
+    fakes: Path, project: Path, tmp_path: Path
+) -> None:
+    tools = registry(project)
+    await tools.call(call("agent", harness="openhood", prompt="hang", background=True))
+    pid_file = tmp_path / "child.pid"
+    await wait_for(pid_file)
+    grandchild = int(pid_file.read_text())
+    assert alive(grandchild)
+
+    stopped = await tools.call(call("agent_stop", agent_id="a1"))
+
+    assert stopped.content == "a1 stopped."
+    deadline = time.monotonic() + 5
+    while alive(grandchild) and time.monotonic() < deadline:
+        await asyncio.sleep(0.05)
+    assert not alive(grandchild)
+    output = await tools.call(call("agent_output", agent_id="a1"))
+    assert "openhood · stopped" in output.content
+    assert "had already finished" in (await tools.call(call("agent_stop", agent_id="a1"))).content
+
+
+async def test_concurrent_sub_agents_are_capped(fakes: Path, project: Path) -> None:
+    tools = registry(project)
+    for _ in range(MAX_SUBAGENTS):
+        started = await tools.call(call("agent", harness="claude", prompt="hang", background=True))
+        assert not started.is_error
+
+    over = await tools.call(call("agent", harness="claude", prompt="x", background=True))
+
+    assert over.is_error and f"En fazla {MAX_SUBAGENTS} alt ajan" in over.content
+    for n in range(1, MAX_SUBAGENTS + 1):
+        await tools.call(call("agent_stop", agent_id=f"a{n}"))
+    after = await tools.call(call("agent", harness="claude", prompt="x"))
+    assert not after.is_error
+
+
+async def test_cancelling_a_foreground_call_kills_the_child(
+    fakes: Path, project: Path, tmp_path: Path
+) -> None:
+    tools = registry(project)
+    task = asyncio.create_task(tools.call(call("agent", harness="claude", prompt="hang")))
+    pid_file = tmp_path / "child.pid"
+    await wait_for(pid_file)
+    grandchild = int(pid_file.read_text())
+
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    deadline = time.monotonic() + 5
+    while alive(grandchild) and time.monotonic() < deadline:
+        await asyncio.sleep(0.05)
+    assert not alive(grandchild)
+
+
+# ---------------------------------------------------------------- recursion
+
+
+async def test_children_get_the_depth_env_and_depth_one_hides_the_tools(
+    fakes: Path, project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await registry(project).call(call("agent", harness="claude", prompt="x"))
+    assert calls(fakes)[0]["depth"] == "1"
+
+    monkeypatch.setenv(AGENT_DEPTH_ENV, "1")
+    names = {s.name for s in registry(project).specs()}
+    assert not names & {"agent", "agent_output", "agent_stop"}
+
+
+async def test_the_tool_itself_refuses_at_depth_one(
+    fakes: Path, project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tools = registry(project)  # built at depth 0
+    monkeypatch.setenv(AGENT_DEPTH_ENV, "1")
+
+    result = await tools.call(call("agent", harness="claude", prompt="x"))
+
+    assert result.is_error and "başka alt ajan başlatamaz" in result.content
+    assert not fakes.exists()

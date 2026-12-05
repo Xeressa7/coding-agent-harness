@@ -17,7 +17,7 @@ import secrets
 import subprocess
 import time
 from collections import Counter
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
@@ -335,6 +335,7 @@ class ChatSession:
         style: str | None = None,
         max_steps: int = CHAT_STEP_LIMIT,
         checkpoints: bool = True,
+        subagent_args: Mapping[str, Sequence[str]] | None = None,
     ) -> None:
         """checkpoints: her turdan önce görüntü alınır (`/undo`). Tek görevlik koşuda (-p)
         geri alacak tur olmadığı için kapalıdır; deney süresine de görüntü maliyeti eklenmez."""
@@ -361,7 +362,8 @@ class ChatSession:
         self._models: dict[str, list[ModelInfo]] = {}
         self.sessions_dir = sessions_dir
         self.log = new_session_log(sessions_dir)
-        self.tools: ToolRegistry = anatomy.tool_registry(root)
+        self._subagent_args = subagent_args
+        self.tools: ToolRegistry = anatomy.tool_registry(root, subagent_args=subagent_args)
         # `--allow` ile açılışta verilen izinler ("all" dahil): her yeni izin yöneticisine
         # (yeni oturum, devam, anatomi değişimi) yeniden uygulanır. Sohbet içinde verilen
         # "hep izin ver" ise yalnız o izin yöneticisi yaşadıkça geçerlidir.
@@ -981,7 +983,7 @@ class ChatSession:
             return CommandReply(f"{exc} Liste için `/anatomy`.")
         if picked.name != self.anatomy.name:
             self.anatomy = picked
-            self.tools = picked.tool_registry(self.root)
+            self.tools = picked.tool_registry(self.root, subagent_args=self._subagent_args)
             # Araç listesi değişti: sohbet içi izinler taşınmaz, `--allow` yeniden uygulanır.
             self.permissions = self._new_permissions()
             self._rebuild()

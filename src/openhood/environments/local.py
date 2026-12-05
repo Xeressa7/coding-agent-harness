@@ -21,6 +21,7 @@ from typing import Any
 from openhood.environments.base import CommandResult
 from openhood.environments.jobs import BackgroundJob, JobTable
 from openhood.environments.processes import ProcessTree, spawn_options
+from openhood.environments.subagents import SubagentTable
 
 ORPHAN_GRACE_SECONDS = 1.0  # komut bittikten sonra çıktı borularının kapanması için süre
 
@@ -48,6 +49,7 @@ class LocalEnvironment:
         self._root = root.resolve()
         self._bash = bash or find_bash()
         self.jobs = JobTable()
+        self.subagents = SubagentTable()
         # `&` ile çıktısı yönlendirilmiş, boruyu bırakmış süreçler harness yaşadıkça yaşar.
         self._kept: list[ProcessTree] = []
 

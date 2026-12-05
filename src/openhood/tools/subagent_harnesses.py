@@ -1,0 +1,165 @@
+"""Sub-agent adapters: the harness-specific part of driving a CLI harness.
+
+A new harness is a `Harness` subclass added to `HARNESSES`; result parsing is shared."""
+
+import json
+import shutil
+import sys
+from dataclasses import dataclass, field
+from typing import Any, cast
+
+from openhood.tools.base import ToolError
+
+STDERR_TAIL = 1500  # stderr characters kept in error results
+
+# Same interpreter as the parent; `openhood` may not be on PATH in a venv.
+OPENHOOD_COMMAND = [sys.executable, "-c", "from openhood.cli.app import main; main()"]
+
+
+@dataclass(frozen=True)
+class SubagentResult:
+    harness: str
+    subtype: str  # success | step_limit | error | cancelled | stopped | harness-specific
+    is_error: bool
+    result: str
+    error: str | None = None
+    session_id: str | None = None
+    num_turns: int | None = None
+    duration_ms: int | None = None
+    total_cost_usd: float | None = None
+    usage: dict[str, Any] = field(default_factory=lambda: {})
+    log_path: str | None = None
+    permission_denials: tuple[str, ...] = ()
+    exit_code: int | None = None
+
+    def details(self) -> dict[str, Any]:
+        """Measurements for the session log."""
+        return {
+            "harness": self.harness,
+            "subtype": self.subtype,
+            "session_id": self.session_id,
+            "log_path": self.log_path,
+            "num_turns": self.num_turns,
+            "usage": self.usage,
+            "total_cost_usd": self.total_cost_usd,
+            "duration_ms": self.duration_ms,
+            "permission_denials": list(self.permission_denials),
+            "exit_code": self.exit_code,
+        }
+
+
+class Harness:
+    name: str
+
+    def command(self) -> list[str]:
+        """Command prefix that starts the harness; ToolError when missing."""
+        raise NotImplementedError
+
+    def argv(self, prompt: str, session_id: str | None, extra: list[str]) -> list[str]:
+        raise NotImplementedError
+
+
+class OpenhoodHarness(Harness):
+    name = "openhood"
+
+    def command(self) -> list[str]:
+        return list(OPENHOOD_COMMAND)
+
+    def argv(self, prompt: str, session_id: str | None, extra: list[str]) -> list[str]:
+        resume = ["--session", session_id] if session_id else []
+        # `--print=` so a prompt starting with "-" is not read as an option.
+        return [*self.command(), f"--print={prompt}", "--output-format", "json", *resume, *extra]
+
+
+class ClaudeHarness(Harness):
+    name = "claude"
+
+    def command(self) -> list[str]:
+        found = shutil.which("claude")
+        if found is None:
+            raise ToolError("`claude` komutu bulunamadı; Claude Code kurulu ve PATH'te olmalı.")
+        return [found]
+
+    def argv(self, prompt: str, session_id: str | None, extra: list[str]) -> list[str]:
+        resume = ["--resume", session_id] if session_id else []
+        return [*self.command(), "-p", "--output-format", "json", *resume, *extra, "--", prompt]
+
+
+HARNESSES: dict[str, Harness] = {h.name: h for h in (OpenhoodHarness(), ClaudeHarness())}
+
+
+def parse_payload(stdout: str) -> dict[str, Any] | None:
+    """Result object from a single object, a list, or the last JSON line; else None."""
+    text = stdout.strip()
+    candidates: list[Any] = []
+    try:
+        candidates.append(json.loads(text))
+    except ValueError:
+        for line in reversed(text.splitlines()):
+            try:
+                candidates.append(json.loads(line))
+                break
+            except ValueError:
+                continue
+    for data in candidates:
+        items = cast(list[Any], data) if isinstance(data, list) else [data]
+        for item in reversed(items):
+            if isinstance(item, dict) and cast(dict[str, Any], item).get("type") == "result":
+                return cast(dict[str, Any], item)
+    return None
+
+
+def _denials(raw: Any) -> tuple[str, ...]:
+    names: list[str] = []
+    for item in cast(list[Any], raw) if isinstance(raw, list) else []:
+        if isinstance(item, dict):
+            fields = cast(dict[str, Any], item)
+            name = fields.get("tool_name") or fields.get("name")
+            names.append(str(name) if name else json.dumps(fields, ensure_ascii=False))
+        else:
+            names.append(str(item))
+    return tuple(names)
+
+
+def _int(raw: Any) -> int | None:
+    return raw if isinstance(raw, int) and not isinstance(raw, bool) else None
+
+
+def _float(raw: Any) -> float | None:
+    return float(raw) if isinstance(raw, int | float) and not isinstance(raw, bool) else None
+
+
+def build_result(
+    harness: str, stdout: str, stderr: str, exit_code: int | None, *, stopped: bool = False
+) -> SubagentResult:
+    """Common result from process output; unparsable output is an error."""
+    data = parse_payload(stdout)
+    tail = stderr.strip()[-STDERR_TAIL:]
+    if data is None:
+        if stopped:
+            return SubagentResult(harness, "stopped", False, "", exit_code=exit_code)
+        reason = "çıktı ayrıştırılamadı" if exit_code == 0 else f"süreç {exit_code} koduyla bitti"
+        error = reason + (f"; stderr sonu:\n{tail}" if tail else "")
+        return SubagentResult(harness, "error", True, "", error, exit_code=exit_code)
+    is_error = bool(data.get("is_error"))
+    error = data.get("error")
+    if is_error and not error and tail:
+        error = f"stderr sonu:\n{tail}"
+    usage = data.get("usage")
+    log_path = data.get("log_path")
+    session_id = data.get("session_id")
+    return SubagentResult(
+        harness=harness,
+        subtype="stopped" if stopped else str(data.get("subtype") or "success"),
+        is_error=is_error,
+        result=str(data.get("result") or ""),
+        error=str(error) if error else None,
+        session_id=str(session_id) if session_id else None,
+        num_turns=_int(data.get("num_turns")),
+        duration_ms=_int(data.get("duration_ms")),
+        total_cost_usd=_float(data.get("total_cost_usd")),
+        usage=cast(dict[str, Any], usage) if isinstance(usage, dict) else {},
+        log_path=str(log_path) if log_path else None,
+        permission_denials=_denials(data.get("permission_denials")),
+        exit_code=exit_code,
+    )

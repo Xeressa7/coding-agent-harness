@@ -12,7 +12,7 @@ Varsayılan paket `bash`tır: komut çalıştırabilir, izin katmanı her yazma 
 """
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Literal
 
@@ -30,6 +30,7 @@ from openhood.tools.list_dir import ListDir
 from openhood.tools.read_file import ReadFile
 from openhood.tools.search import Search
 from openhood.tools.skill import SkillTool, discover_skills
+from openhood.tools.subagent import agent_depth, agent_tools
 from openhood.tools.update_plan import UpdatePlan
 from openhood.tools.write_file import WriteFile
 
@@ -116,15 +117,26 @@ class Anatomy(BaseModel):
     # Mesaj ajana gitmeden ayrı çağrıda netleşir; ajana İngilizce sürümü gider
     # (core/prompt_refine.py).
     prompt_refine: bool = False
+    # Delegation tools (tools/subagent.py); not offered inside a sub-agent.
+    subagents: bool = False
 
-    def tool_registry(self, root: Path) -> ToolRegistry:
-        """Açık araçları, çalışma dizinine bağlı olarak kurar."""
+    def tool_registry(
+        self, root: Path, *, subagent_args: Mapping[str, Sequence[str]] | None = None
+    ) -> ToolRegistry:
+        """Açık araçları, çalışma dizinine bağlı olarak kurar.
+
+        subagent_args: extra CLI flags per harness name."""
         environment = LocalEnvironment(root)
         tools = [_TOOL_FACTORIES[name](root, self, environment) for name in self.tools]
         if self.ask_user:
             tools.append(AskUser())
         if self.skills:
             tools.append(SkillTool(discover_skills(root), root))
+        if self.subagents and agent_depth() < 1:
+            extra = subagent_args or {}
+            tools += agent_tools(
+                environment.subagents, root, lambda harness: list(extra.get(harness, ()))
+            )
         return ToolRegistry(tools)
 
 
@@ -169,6 +181,8 @@ LAYERS: dict[str, str] = {
     "model `skill` aracıyla yükler",
     "minimal_prompt": "taban talimat yerine eski dört cümlelik metin (deney kolu: yeni tabanın "
     "etkisini ölçer)",
+    "subagents": "başka harness'lara (openhood, claude) alt ajan olarak iş verme: agent, "
+    "agent_output, agent_stop; alt ajan izinleri `subagent_args` ayarındadır",
     "prompt_refine": "mesaj ayrı bir çağrıda netleşir; seçim sorulur, cevapsızda İngilizcesi "
     "ajana gider",
 }
