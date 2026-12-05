@@ -1,0 +1,157 @@
+"""`-p --output-format json|stream-json` and `--session`: machine-readable single turns."""
+
+import json
+from pathlib import Path
+
+import pytest
+from typer.testing import CliRunner
+
+from openhood.cli import app as cli
+from openhood.llm.responses import ResponsesError
+from openhood.llm.scripted import ScriptedLLM
+from openhood.messages import AssistantMessage, ToolCall, UserMessage
+
+
+def install_model(monkeypatch: pytest.MonkeyPatch, model: object) -> None:
+    def factory(*args: object) -> object:
+        return model
+
+    monkeypatch.setattr(cli, "make_llm", factory)
+
+
+class FailingModel:
+    async def complete(self, history: object, tools: object = ()) -> AssistantMessage:
+        raise ResponsesError("MODEL_FAILED")
+
+
+def run(*args: str):
+    return CliRunner().invoke(cli.app, list(args))
+
+
+def test_json_prints_exactly_one_result_object(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "a.txt").write_text("x", encoding="utf-8")
+    call = ToolCall(id="c1", name="read_file", arguments='{"path":"a.txt"}')
+    install_model(
+        monkeypatch,
+        ScriptedLLM(
+            [AssistantMessage(text="ara", tool_calls=(call,)), AssistantMessage(text="42")]
+        ),
+    )
+
+    result = run("-p", "kaç?", "--output-format", "json")
+
+    assert result.exit_code == 0, result.output
+    data = json.loads(result.stdout)  # whole stdout is one object
+    assert data["type"] == "result" and data["subtype"] == "success"
+    assert data["is_error"] is False and data["result"] == "42"
+    assert data["num_turns"] == 2 and data["total_cost_usd"] is None
+    assert data["permission_denials"] == []
+    assert set(data["usage"]) == {
+        "input_tokens",
+        "output_tokens",
+        "cached_tokens",
+        "reasoning_tokens",
+    }
+    assert Path(data["log_path"]).stem == data["session_id"]
+    assert data["duration_ms"] >= 0
+
+
+def test_stream_json_lines_end_with_the_result_without_context(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    install_model(monkeypatch, ScriptedLLM([AssistantMessage(text="merhaba")]))
+
+    result = run("-p", "selam", "--output-format", "stream-json")
+
+    assert result.exit_code == 0, result.output
+    lines = [json.loads(line) for line in result.stdout.splitlines()]
+    assert lines[-1]["type"] == "result" and lines[-1]["result"] == "merhaba"
+    kinds = [line["kind"] for line in lines[:-1]]
+    assert "context_assembled" not in kinds
+    assert kinds[0] == "task_started" and kinds[-1] == "task_finished"
+
+
+def test_json_step_limit_subtype(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "a.txt").write_text("x", encoding="utf-8")
+    call = ToolCall(id="c1", name="read_file", arguments='{"path":"a.txt"}')
+    install_model(monkeypatch, ScriptedLLM([AssistantMessage(tool_calls=(call,))] * 3))
+
+    result = run("-p", "oku", "--output-format", "json", "--max-steps", "1")
+
+    assert result.exit_code == 0, result.output
+    data = json.loads(result.stdout)
+    assert data["subtype"] == "step_limit" and data["is_error"] is False
+
+
+def test_json_records_permission_denials(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    call = ToolCall(id="w", name="write_file", arguments='{"path":"b.txt","content":"x"}')
+    install_model(
+        monkeypatch,
+        ScriptedLLM([AssistantMessage(tool_calls=(call,)), AssistantMessage(text="ok")]),
+    )
+
+    result = run("-p", "yaz", "--output-format", "json")
+
+    data = json.loads(result.stdout)
+    assert data["permission_denials"] == ["write_file"]
+    assert not (tmp_path / "b.txt").exists()
+
+
+def test_json_error_still_prints_result_and_exits_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    install_model(monkeypatch, FailingModel())
+
+    result = run("-p", "soru", "--output-format", "json")
+
+    assert result.exit_code == 1
+    data = json.loads(result.stdout)
+    assert data["subtype"] == "error" and data["is_error"] is True
+    assert "MODEL_FAILED" in data["error"]
+
+
+def test_session_continues_the_given_session(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    install_model(monkeypatch, ScriptedLLM([AssistantMessage(text="Adın Ada.")]))
+    first = json.loads(run("-p", "Benim adım Ada.", "--output-format", "json").stdout)
+    install_model(monkeypatch, ScriptedLLM([AssistantMessage(text="başka")]))
+    run("-p", "araya giren oturum", "--output-format", "json")  # newer session exists
+
+    model = ScriptedLLM([AssistantMessage(text="Ada")])
+    install_model(monkeypatch, model)
+    second = json.loads(
+        run("-p", "Adım ne?", "--session", first["session_id"], "--output-format", "json").stdout
+    )
+
+    users = [m.text for m in model.received[0] if isinstance(m, UserMessage)]
+    assert users == ["Benim adım Ada.", "Adım ne?"]
+    assert second["session_id"] == first["session_id"]
+
+
+def test_unknown_session_is_an_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    install_model(monkeypatch, ScriptedLLM([AssistantMessage(text="x")]))
+
+    result = run("-p", "x", "--session", "yok-boyle-bir-sey")
+
+    assert result.exit_code == 1
+    assert "yok-boyle-bir-sey" in result.stderr
+
+
+def test_option_combinations_are_rejected(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    install_model(monkeypatch, ScriptedLLM([AssistantMessage(text="x")]))
+
+    assert run("-p", "x", "--session", "a", "--continue").exit_code == 2
+    assert run("--output-format", "json").exit_code == 2
+    assert run("--session", "a").exit_code == 2
+    assert run("-p", "x", "--output-format", "xml").exit_code == 2

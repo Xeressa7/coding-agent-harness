@@ -1346,6 +1346,13 @@ class ChatSession:
             return CommandReply("Bu projede devam edilecek oturum yok; yeni oturum açıldı.")
         return self._resume("1")
 
+    def resume_session(self, session_id: str) -> CommandReply | None:
+        """`-p --session`: oturum kimliği kayıt dosyasının adıdır (uzantısız); yoksa None."""
+        path = self.sessions_dir / f"{session_id}.jsonl"
+        if Path(session_id).name != session_id or not path.is_file():
+            return None
+        return self._resume_path(path)
+
     def _resume(self, argument: str) -> CommandReply:
         sessions = self._recent_sessions()
         if not argument or not argument.isdigit():
@@ -1367,7 +1374,9 @@ class ChatSession:
             return CommandReply(picker=picker)
         if not 1 <= int(argument) <= len(sessions):
             return CommandReply(f"`{argument}` numaralı oturum yok. Liste için `/resume`.")
-        path = sessions[int(argument) - 1].path
+        return self._resume_path(sessions[int(argument) - 1].path)
+
+    def _resume_path(self, path: Path) -> CommandReply:
         try:
             events = read_session(path)
         except (OSError, ValueError) as exc:

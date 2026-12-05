@@ -1,0 +1,70 @@
+"""`-p --output-format json|stream-json`: the machine-readable result of one turn.
+
+Field names mirror Claude Code's `-p --output-format json`; extras are `log_path`,
+`permission_denials` and `error`. Pure functions over core events, no printing.
+"""
+
+from collections.abc import Sequence
+from typing import Any
+
+from openhood.core.events import Event, ModelReplied, PermissionRequested, TaskFinished
+
+OUTPUT_FORMATS = ("text", "json", "stream-json")
+SUBTYPES = {
+    "done": "success",
+    "step_limit": "step_limit",
+    "error": "error",
+    "cancelled": "cancelled",
+}
+
+
+def _total(values: list[int | None]) -> int | None:
+    known = [v for v in values if v is not None]
+    return sum(known) if known else None
+
+
+def usage_totals(events: Sequence[Event]) -> dict[str, int | None]:
+    """Sum of provider-reported counts over this run's model replies; None when never reported."""
+    usages = [e.usage for e in events if isinstance(e, ModelReplied) and e.usage is not None]
+    return {
+        "input_tokens": _total([u.input_tokens for u in usages]),
+        "output_tokens": _total([u.output_tokens for u in usages]),
+        "cached_tokens": _total([u.cached_tokens for u in usages]),
+        "reasoning_tokens": _total([u.reasoning_tokens for u in usages]),
+    }
+
+
+def result_object(
+    events: Sequence[Event],
+    *,
+    session_id: str | None,
+    log_path: str | None,
+    duration_ms: int,
+    failure: str | None = None,
+) -> dict[str, Any]:
+    """The single result object. `failure`: error that stopped the run before any finish event."""
+    finish = next((e for e in reversed(events) if isinstance(e, TaskFinished)), None)
+    reason = finish.reason if finish is not None else "error"
+    answer = ""
+    for event in reversed(events):
+        if isinstance(event, ModelReplied) and not event.tool_calls:
+            answer = event.text
+            break
+    denied = [e.call.name for e in events if isinstance(e, PermissionRequested)]
+    error = failure or (finish.error if finish is not None else None)
+    if finish is None and error is None:
+        error = "Tur bitiş olayı yazılmadan kesildi"
+    return {
+        "type": "result",
+        "subtype": SUBTYPES[reason],
+        "is_error": reason in {"error", "cancelled"},
+        "result": answer,
+        "error": error,
+        "session_id": session_id,
+        "num_turns": finish.steps if finish is not None else 0,
+        "duration_ms": duration_ms,
+        "total_cost_usd": None,  # no price table; unknown
+        "usage": usage_totals(events),
+        "log_path": log_path,
+        "permission_denials": denied,
+    }

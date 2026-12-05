@@ -14,9 +14,11 @@ Sağlayıcı bağlama, model/effort/anatomi seçimi sohbetin içindedir (`/conne
 """
 
 import asyncio
+import json
 import secrets
 import sys
 import threading
+import time
 from collections.abc import Callable, Coroutine
 from contextlib import suppress
 from dataclasses import dataclass, replace
@@ -49,6 +51,7 @@ from openhood.cli.commands import (
     refine_picker,
 )
 from openhood.cli.eval_report import result_line, summary_table, task_table
+from openhood.cli.headless import OUTPUT_FORMATS, result_object
 from openhood.cli.inspector import (
     code_blocks_summary,
     intervention_summary,
@@ -80,6 +83,7 @@ from openhood.core.evaluation import (
 )
 from openhood.core.events import (
     CodeBlocksSaved,
+    ContextAssembled,
     Event,
     HarnessIntervened,
     ModelReasoningDelta,
@@ -402,6 +406,19 @@ def root_command(
     anatomy_name: AnatomyOption = None,
     allow: AllowOption = None,
     plain: PlainOption = False,
+    output_format: Annotated[
+        str,
+        typer.Option(
+            "--output-format",
+            help="-p çıktı biçimi: text, json (tek nesne) ya da stream-json (olay satırları)",
+        ),
+    ] = "text",
+    session_id: Annotated[
+        str | None,
+        typer.Option(
+            "--session", help="-p ile bu kimlikli oturuma devam et (json çıktısındaki session_id)"
+        ),
+    ] = None,
     image: Annotated[
         list[Path] | None,
         typer.Option(
@@ -427,10 +444,26 @@ def root_command(
     use_theme(load_settings().theme)
     if ctx.invoked_subcommand is not None:
         return
+    if output_format not in OUTPUT_FORMATS:
+        raise typer.BadParameter(
+            f"{', '.join(OUTPUT_FORMATS)} değerlerinden biri olmalı", param_hint="--output-format"
+        )
+    if prompt is None and (output_format != "text" or session_id is not None):
+        hint = "--output-format" if output_format != "text" else "--session"
+        raise typer.BadParameter("yalnız -p ile verilir", param_hint=hint)
+    if session_id is not None and continue_:
+        raise typer.BadParameter("--continue ile birlikte verilemez", param_hint="--session")
     config = replace(resolve_config(model, effort, anatomy_name), max_steps=max_steps)
     if prompt is not None:
         run_once(
-            prompt, config, quiet=True, resume=continue_, allow=allow, images=load_images(image)
+            prompt,
+            config,
+            quiet=True,
+            resume=continue_,
+            allow=allow,
+            images=load_images(image),
+            output_format=output_format,
+            session_id=session_id,
         )
     else:
         if image:
@@ -454,24 +487,73 @@ def run_once(
     resume: bool = False,
     allow: list[str] | None = None,
     images: tuple[ImageAttachment, ...] = (),
+    output_format: str = "text",
+    session_id: str | None = None,
 ) -> None:
-    """Tek görev. `quiet` (-p): cevap stdout'a, geri kalan her şey stderr'e."""
+    """Tek görev. `quiet` (-p): cevap stdout'a, geri kalan her şey stderr'e.
+
+    `output_format` json/stream-json: stdout'a yalnız JSON (bkz. headless.py)."""
     root = find_project_root(Path.cwd()) if quiet else start_session(config.label)
     if not quiet:
         console.rule("[h.user]Sen", align="left")
         console.print(Text(question))
 
-    async def run() -> TurnOutcome:
+    machine = output_format != "text"
+    events: list[Event] = []
+    log_path: Path | None = None
+    failure: str | None = None
+
+    def sink(event: Event) -> None:
+        events.append(event)
+        if output_format == "stream-json" and not isinstance(event, ContextAssembled):
+            print(event.model_dump_json(), flush=True)
+
+    async def run() -> TurnOutcome | None:
+        nonlocal log_path, failure
         async with httpx.AsyncClient(timeout=120) as http:
             # tek tur: /undo yok; cevap dili kişisel ayara bağlı değil (deney koşusu)
             session = chat_session(root, config, http, checkpoints=False, personal=False)
+            reply = session.resume_session(session_id) if session_id is not None else None
+            if session_id is not None and (reply is None or not reply.reset):
+                failure = reply.text if reply else f"'{session_id}' kimlikli oturum yok"
+                errors.print(Text(f"Hata: {failure}", style="h.error"))
+                return None
             if resume:
                 session.resume_latest()
+            log_path = session.log.path
             grant(session, allow)
-            return await run_turn(session.agent, question, session.log, quiet=quiet, images=images)
+            try:
+                return await run_turn(
+                    session.agent,
+                    question,
+                    session.log,
+                    quiet=quiet,
+                    images=images,
+                    sink=sink if machine else None,
+                )
+            except FAILURES as exc:
+                if not machine:
+                    raise
+                failure = str(exc)
+                errors.print(Text(f"Hata: {exc}", style="h.error"))
+                return None
 
-    finish = run_async(run).finish
-    if finish is not None and finish.reason in {"error", "cancelled"}:
+    started = time.perf_counter()
+    outcome = run_async(run)
+    if machine:
+        result = result_object(
+            events,
+            session_id=log_path.stem if log_path else session_id,
+            log_path=str(log_path) if log_path else None,
+            duration_ms=round((time.perf_counter() - started) * 1000),
+            failure=failure,
+        )
+        print(json.dumps(result, ensure_ascii=False), flush=True)
+        if result["is_error"]:
+            raise typer.Exit(1)
+        return
+    finish = outcome.finish if outcome else None
+    if failure is not None or (finish is not None and finish.reason in {"error", "cancelled"}):
         raise typer.Exit(1)
 
 
@@ -492,10 +574,12 @@ async def run_turn(
     quiet: bool = False,
     with_report: bool = True,
     images: tuple[ImageAttachment, ...] = (),
+    sink: Callable[[Event], None] | None = None,
 ) -> TurnOutcome:
     """Bir turu çalıştırır, olayları kaydeder. Sade akışta konuşma, -p'de yalnız cevap yazar.
 
     `with_report=False`: HTML inceleme tur sonunda üretilmez (sohbette `/inspect` üretir).
+    `sink`: her olay buraya da verilir; verilirse -p cevabı yazılmaz (çıktıyı sink'in sahibi yazar).
     """
     events: list[Event] = []
     report: Path | None = None
@@ -525,6 +609,8 @@ async def run_turn(
                 send = None
                 log.write(event)
                 events.append(event)
+                if sink is not None:
+                    sink(event)
                 if isinstance(event, TaskFinished):
                     finish = event
                 if not quiet and not isinstance(event, ModelReasoningDelta):
@@ -539,7 +625,12 @@ async def run_turn(
                     status.stop()
                     send = None if quiet else _refine(event)  # -p: İngilizce sürüm
                 elif quiet:
-                    if isinstance(event, ModelReplied) and not event.tool_calls and event.text:
+                    if (
+                        sink is None
+                        and isinstance(event, ModelReplied)
+                        and not event.tool_calls
+                        and event.text
+                    ):
                         console.print(event.text, markup=False, highlight=False, soft_wrap=True)
                 elif isinstance(event, ModelStarted):
                     streamed_text = ""
