@@ -12,12 +12,13 @@ Oturum sonunda capture kararı ver: kalıcı bulgu varsa nota yazıp `ctx close 
 yoksa `ctx close --yok "<gerekçe>"` — karar vermemek geçersizdir.
 
 <!-- ctx:index:basla -->
-### Hafıza haritası — coding_harness · kapsam: current · 28 not
+### Hafıza haritası — coding_harness · kapsam: current · 29 not
 
 Bu bir **harita**, notun kendisi değil: ilgili satırı görünce **o notu aç**. Hedefli arama `ctx search "<sorgu>"`; bütün korpusu topluca yükleme.
 Açık işler `.memory/tasks/OPEN.md` · oturum devamı `.memory/sessions/CURRENT.md`.
 
 **facts/**
+- `alt-ajanlar.md` — `-p --output-format json|stream-json` + `--session` (openhood başkasına alt ajan olur);…
 - `araclar-ve-ortam.md` — Dokuz aracın davranışı ve telemetri sözleşmesi (kategori, describe, ToolOutput), çıktı sınırı…
 - `arayuz-tasarim-sistemi.md` — Renkler yalnız cli/themes.py, durum simgeleri yalnız cli/glyphs.py (bekçi testi); web…
 - `bagimlilik-takibi.md` — `/deps` her ekosistemde bağımlılık dosyalarını modelsiz tanır, kilitlerden kurulu sürümü,…
