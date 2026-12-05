@@ -4,7 +4,7 @@ import asyncio
 import json
 from collections.abc import AsyncGenerator, Callable, Sequence
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 import pytest
 from textual import events
@@ -30,6 +30,7 @@ from openhood.cli.tui import (
 )
 from openhood.core.anatomy import get_preset
 from openhood.core.events import TaskFinished, TaskStarted
+from openhood.core.permissions import PermissionMode
 from openhood.core.session_log import read_session
 from openhood.environments.live_client import LiveEntry, fetch_status, read_entries, send_message
 from openhood.environments.local import find_bash
@@ -52,7 +53,11 @@ pytestmark = pytest.mark.anyio
 
 
 def make_app(
-    model: object, tmp_path: Path, anatomy: str = "files", live_folder: Path | None = None
+    model: object,
+    tmp_path: Path,
+    anatomy: str = "files",
+    live_folder: Path | None = None,
+    permission_mode: PermissionMode = PermissionMode.DEFAULT,
 ) -> HarnessApp:
     # Concrete LLM doubles below satisfy the shared complete/stream protocols.
     assert isinstance(model, (ScriptedLLM, ControlledModel, ThinkingModel))
@@ -70,6 +75,7 @@ def make_app(
         load_models=no_models,
         load_prompt=lambda anatomy: "talimat",
         sessions_dir=tmp_path / "logs",
+        permission_mode=permission_mode,
     )
     return HarnessApp(session, live_folder=live_folder)
 
@@ -1437,3 +1443,56 @@ async def test_start_turn_rejects_an_outside_message_it_cannot_start(
         allowed, reason = await asyncio.wait_for(broken.verdict, timeout=2)
         assert not allowed and "/new" in reason
         assert model.calls == 1 and len(app.query(ChatMessage)) == 2
+
+
+# ---------------------------------------------------------------- bypassPermissions
+
+
+async def test_bypass_runs_a_write_without_a_dialog_and_answers_ask_user_blank(
+    tmp_path: Path,
+) -> None:
+    write = ToolCall(id="w", name="write_file", arguments='{"path": "yeni.txt", "content": "x"}')
+    ask = ToolCall(id="q", name="ask_user", arguments=json.dumps({"question": "Hangi biçim?"}))
+    model = ScriptedLLM(
+        [
+            AssistantMessage(tool_calls=(write,)),
+            AssistantMessage(tool_calls=(ask,)),
+            AssistantMessage(text="Varsayım: düz metin."),
+        ]
+    )
+    app = make_app(model, tmp_path, "files+ask_user", permission_mode=PermissionMode.BYPASS)
+    async with app.run_test(size=(100, 30)) as pilot:
+        opened: list[object] = []
+        original = app.push_screen_wait
+
+        async def spy(screen: Any) -> Any:
+            opened.append(screen)
+            return await original(screen)
+
+        app.push_screen_wait = spy  # type: ignore[method-assign]
+        await app.submit("dosyayı yaz")
+        await app.wait_turn()
+        await pilot.pause()
+        assert not app.busy and not app.failed
+        assert opened == []  # neither a permission dialog nor a picker
+        assert "izinsiz" in str(app.query_one("#infobar", Static).render())
+    assert (tmp_path / "yeni.txt").read_text(encoding="utf-8") == "x"
+    finished = [e for e in read_session(app.session_log.path) if e.kind == "tool_finished"]
+    assert finished[1].result.content.startswith(  # pyright: ignore[reportAttributeAccessIssue]
+        "Kullanıcıya şu an soru sorulamıyor"
+    )
+
+
+async def test_bypass_outside_message_skips_the_approval_dialog(
+    tmp_path: Path, run_home: Path
+) -> None:
+    model = ScriptedLLM([AssistantMessage(text="Tamam")])
+    app = make_app(model, tmp_path, live_folder=run_home, permission_mode=PermissionMode.BYPASS)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.pause()
+        sending = asyncio.create_task(
+            send_message(live_entry(app, run_home), "yap", sender="claude")
+        )
+        reply = await asyncio.wait_for(sending, timeout=10)
+        await pilot.pause()
+        assert reply.kind == "result" and not dialog_open(app)

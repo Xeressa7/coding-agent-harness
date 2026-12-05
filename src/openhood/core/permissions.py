@@ -8,7 +8,7 @@ oturum) bir daha sorulmaz. Reddetme her zaman kazanır: grant edilmiş bir
 araç yine de çalışma dizini dışına çıkarsa DENY sürer.
 """
 
-from enum import Enum
+from enum import Enum, StrEnum
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +24,14 @@ class Decision(Enum):
     DENY = "deny"
 
 
+class PermissionMode(StrEnum):
+    """Session permission mode; names match Claude Code's."""
+
+    DEFAULT = "default"
+    # Nothing is asked: every tool call is ALLOW, outside-root paths included.
+    BYPASS = "bypassPermissions"
+
+
 # İçeriği/durumu değiştirmeyen araç türleri: sormadan izin verilir. Yazma, komut ve
 # ağ araçları sorulur (ağ isteği dışarıya veri taşıyabilir).
 _HARMLESS = frozenset({"read", "search", "plan"})
@@ -32,14 +40,21 @@ _HARMLESS = frozenset({"read", "search", "plan"})
 class PermissionManager:
     """Her araç çağrısı için ALLOW/ASK/DENY kararı verir; "sor" kararında kendisi sormaz."""
 
-    def __init__(self, root: Path, tools: ToolRegistry) -> None:
+    def __init__(
+        self, root: Path, tools: ToolRegistry, mode: PermissionMode = PermissionMode.DEFAULT
+    ) -> None:
         self._root = root.resolve()
         self._tools = tools
         self._always_allowed: set[str] = set()
+        self.mode = mode
+
+    @property
+    def bypass(self) -> bool:
+        return self.mode is PermissionMode.BYPASS
 
     def policy(self, name: str) -> Decision:
         """Aracın genel kuralı (yol denetimi hariç): sormadan mı çalışır, sorar mı?"""
-        if self._harmless(name) or name in self._always_allowed:
+        if self.bypass or self._harmless(name) or name in self._always_allowed:
             return Decision.ALLOW
         return Decision.ASK
 
@@ -52,7 +67,7 @@ class PermissionManager:
         self._always_allowed.add(name)
 
     def decide(self, call: ToolCall) -> Decision:
-        if self._harmless(call.name):
+        if self.bypass or self._harmless(call.name):
             return Decision.ALLOW
         tool = self._tools.get(call.name)
         if tool is None:
