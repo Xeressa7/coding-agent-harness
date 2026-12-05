@@ -1,6 +1,7 @@
 """agent, agent_output, agent_stop: delegate work to another harness as a sub-agent process.
 
-Children get `OPENHOOD_AGENT_DEPTH`; an openhood at depth >= 1 does not offer these tools."""
+Children get `OPENHOOD_AGENT_DEPTH`; an openhood at depth >= 1 does not offer these tools.
+With `live_id` the message goes to an interactive openhood chat the user already has open."""
 
 import asyncio
 import os
@@ -10,11 +11,14 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-from openhood.environments.subagents import SubagentProcess, SubagentTable
+from openhood.environments.live_client import LiveError, find_live
+from openhood.environments.subagents import Subagent, SubagentTable
 from openhood.tools.base import Tool, ToolError, ToolOutput, short
 from openhood.tools.subagent_harnesses import HARNESSES, SubagentResult, build_result
 
 AGENT_DEPTH_ENV = "OPENHOOD_AGENT_DEPTH"
+LIVE_PREFIX = "openhood-live:"
+LIVE_SENDER = "openhood"  # how a live session names this agent in its approval question
 POLL_SECONDS = 0.1
 
 
@@ -26,6 +30,10 @@ def agent_depth() -> int:
         return 0
 
 
+def own_pid() -> int:
+    return os.getpid()
+
+
 ExtraArgs = Callable[[str], list[str]]
 
 
@@ -33,7 +41,7 @@ def _no_args(harness: str) -> list[str]:
     return []
 
 
-async def _wait(process: SubagentProcess, seconds: float | None) -> None:
+async def _wait(process: Subagent, seconds: float | None) -> None:
     """Wait until the process ends or the time runs out; kill its tree on cancellation."""
     loop = asyncio.get_running_loop()
     deadline = None if seconds is None else loop.time() + seconds
@@ -45,7 +53,7 @@ async def _wait(process: SubagentProcess, seconds: float | None) -> None:
         raise
 
 
-def _result_of(process: SubagentProcess) -> SubagentResult:
+def _result_of(process: Subagent) -> SubagentResult:
     return build_result(
         process.harness,
         process.stdout,
@@ -56,6 +64,7 @@ def _result_of(process: SubagentProcess) -> SubagentResult:
 
 
 def _header(result: SubagentResult, elapsed: float) -> str:
+    live = result.harness.startswith(LIVE_PREFIX)
     parts = [f"{result.harness} · {result.subtype}"]
     if result.num_turns is not None:
         parts.append(f"{result.num_turns} turns")
@@ -64,7 +73,8 @@ def _header(result: SubagentResult, elapsed: float) -> str:
         parts.append(f"${result.total_cost_usd:.4f}")
     lines = [" · ".join(parts)]
     if result.session_id:
-        lines.append(f"session_id: {result.session_id} (pass it as session_id to send a follow-up)")
+        hint = "" if live else " (pass it as session_id to send a follow-up)"
+        lines.append(f"session_id: {result.session_id}{hint}")
     if result.log_path:
         lines.append(f"log_path: {result.log_path}")
     if result.permission_denials:
@@ -116,6 +126,12 @@ class AgentParams(BaseModel):
         description="true: start it and return an agent id immediately; read it with "
         "agent_output, stop it with agent_stop",
     )
+    live_id: str | None = Field(
+        default=None,
+        description="id (or unique prefix) of an interactive openhood chat the user has open "
+        "(`openhood sessions --live`): send prompt into that chat instead of starting a "
+        "process; harness must be openhood; the user is asked to approve it",
+    )
 
 
 class AgentTool(Tool[AgentParams]):
@@ -126,7 +142,8 @@ class AgentTool(Tool[AgentParams]):
         f"{', '.join(HARNESSES)}. The sub-agent runs non-interactively: tools that need "
         "permission it was not pre-granted are denied and reported as permission_denials. "
         "Foreground calls wait until it finishes. The result carries a session_id; pass it back "
-        "to send a follow-up to the same sub-agent."
+        "to send a follow-up to the same sub-agent. With live_id the prompt is instead sent into "
+        "a chat the user already has open; their approval is needed and it runs there."
     )
     params_model = AgentParams
     category = "exec"
@@ -139,7 +156,9 @@ class AgentTool(Tool[AgentParams]):
         self._extra_args: ExtraArgs = extra_args or _no_args
 
     def describe(self, params: AgentParams) -> str:
-        follow = " (devam)" if params.session_id else ""
+        follow = (
+            " (devam)" if params.session_id else f" @{params.live_id}" if params.live_id else ""
+        )
         return f"{params.harness}{follow} {'& ' if params.background else '$ '}" + short(
             params.prompt, 70
         )
@@ -152,6 +171,8 @@ class AgentTool(Tool[AgentParams]):
             raise ToolError(
                 f"'{params.harness}' adında harness yok. Var olanlar: {', '.join(HARNESSES)}"
             )
+        if params.live_id:
+            return await self._run_live(params)
         argv = harness.argv(params.prompt, params.session_id, list(self._extra_args(harness.name)))
         env = {
             **os.environ,
@@ -184,6 +205,31 @@ class AgentTool(Tool[AgentParams]):
             )
         await _wait(process, None)
         return _output(_result_of(process), process.elapsed)
+
+    async def _run_live(self, params: AgentParams) -> ToolOutput:
+        if params.harness != "openhood":
+            raise ToolError("live_id yalnız openhood harness'ı ile kullanılır.")
+        if params.session_id:
+            raise ToolError("live_id ile session_id birlikte verilemez.")
+        try:
+            entry = await find_live(params.live_id or "")
+            if entry.pid == own_pid():
+                raise ToolError("Kendi oturumuna mesaj gönderemezsin (tur biter bitmez beklerdi).")
+            call = self._table.start_live(
+                entry, params.prompt, LIVE_SENDER, background=params.background
+            )
+        except (LiveError, RuntimeError) as e:
+            raise ToolError(str(e)) from e
+        if params.background:
+            return ToolOutput(
+                f"Message sent to live session {entry.live_id} in the background as "
+                f"{call.agent_id}. Read it with agent_output (agent_id {call.agent_id}), "
+                "stop it with agent_stop.",
+                summary=f"{call.agent_id} · {entry.live_id} · çalışıyor",
+                details={"agent_id": call.agent_id, "harness": call.harness, "running": True},
+            )
+        await _wait(call, None)
+        return _output(_result_of(call), call.elapsed)
 
 
 class AgentOutputParams(BaseModel):

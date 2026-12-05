@@ -15,6 +15,7 @@ Sağlayıcı bağlama, model/effort/anatomi seçimi sohbetin içindedir (`/conne
 
 import asyncio
 import json
+import queue
 import secrets
 import sys
 import threading
@@ -58,7 +59,8 @@ from openhood.cli.inspector import (
     summary_items,
     write_report,
 )
-from openhood.cli.render import ask_permission, live_outcome, render
+from openhood.cli.live import Incoming, LiveServer, agent_task, turn_result
+from openhood.cli.render import ask_message, ask_permission, live_outcome, render
 from openhood.cli.themes import palette_for, rich_theme
 from openhood.cli.watch import WatchServer
 from openhood.core.agent import Agent
@@ -105,6 +107,14 @@ from openhood.core.instructions import (
     user_section,
 )
 from openhood.core.session_log import SessionLogger, list_sessions, read_session
+from openhood.environments.live_client import (
+    LiveError,
+    LiveReply,
+    find_live,
+    live_sessions,
+    run_dir,
+    send_message,
+)
 from openhood.llm.base import LLMClient, LLMError, ModelInfo
 from openhood.llm.chatgpt_auth import DEFAULT_PATH as CHATGPT_CREDENTIALS
 from openhood.llm.chatgpt_auth import AuthError, login
@@ -818,54 +828,155 @@ def run_chat(
                     show_reply(step)
                     step = await next_step(session, step)
             try:
-                await plain_loop(session)
+                await plain_loop(session, run_dir())
             finally:
                 session.close()
 
     run_async(run)
 
 
-async def plain_loop(session: ChatSession) -> None:
+async def plain_loop(session: ChatSession, live_folder: Path | None = None) -> None:
+    """Plain chat loop. live_folder: registry folder of the live channel; None: no channel.
+
+    Outside messages that arrive at the prompt are only announced; they are asked about
+    once the user presses Enter."""
     has_turns = False  # rapor ancak bir tur kaydedildiyse üretilebilir
-    try:
-        notice = await session.deps_notice()
-    except Exception:  # not gösterilemezse sohbet etkilenmesin
-        notice = None
-    if notice:
-        console.print(Text(notice, style="h.warn"))
-    while True:
+    running = False  # reported as "busy" on the live channel
+    inbox: queue.SimpleQueue[Incoming] = queue.SimpleQueue()
+
+    def on_message(incoming: Incoming) -> None:  # runs in the server thread
+        inbox.put(incoming)
+        console.print(
+            Text(
+                f"Dışarıdan mesaj bekliyor ({incoming.sender}) · sormak için Enter'a bas",
+                style="h.warn",
+            )
+        )
+
+    live: LiveServer | None = None
+    if live_folder is not None:
+        live = LiveServer(
+            root=session.root,
+            label=lambda: session.label,
+            session_id=lambda: session.log.path.stem,
+            state=lambda: (running, inbox.qsize()),
+            on_message=on_message,
+            folder=live_folder,
+        )
         try:
-            console.rule("[h.user]Sen", align="left")
-            question = console.input("[h.user]> [/]").strip()
-        except EOFError:
-            break
-        if not question:
-            continue
-        if is_command(question):
-            reply = await session.run(question)
-            if reply.exit:
-                break
-            if reply.task is not None:  # `/<skill>`: komut görev olarak koşar
-                console.print()
-                await run_turn(session.agent, reply.task, session.log, with_report=False)
-                has_turns = True
-                continue
-            if reply.inspect:
-                report = _inspect_now(session.log) if has_turns else None
-                if report:
-                    typer.launch(report.resolve().as_uri())
-                else:
-                    console.print("Henüz rapor yok.")
-            step: CommandReply | None = reply
-            while step is not None:  # liste seçimi bir sonrakini açabilir (model → effort)
-                if step.reset:
-                    has_turns = False
-                show_reply(step)
-                step = await next_step(session, step)
-            continue
-        console.print()
-        await run_turn(session.agent, question, session.log, with_report=False)
+            live.start()
+            console.print(Text(f"Canlı kanal: {live.live_id}", style="h.muted"))
+        except OSError:
+            live = None
+
+    async def user_turn(task: str) -> None:
+        nonlocal running, has_turns
+        running = True
+        try:
+            await run_turn(session.agent, task, session.log, with_report=False)
+        finally:
+            running = False
         has_turns = True  # rapor /inspect deyince üretilir
+
+    async def external_turn(incoming: Incoming) -> None:
+        nonlocal running, has_turns
+        events: list[Event] = []
+        started = time.monotonic()
+        failure: str | None = None
+        cancelled = False
+        running = True
+        try:
+            await run_turn(
+                session.agent,
+                agent_task(incoming),
+                session.log,
+                with_report=False,
+                sink=events.append,
+            )
+        except FAILURES as exc:
+            failure = str(exc)
+            raise
+        except (asyncio.CancelledError, KeyboardInterrupt):
+            cancelled = True
+            raise
+        finally:
+            running = False
+            result = turn_result(
+                events, session.log.path, started, failure=failure, cancelled=cancelled
+            )
+            incoming.finish(result)
+        has_turns = True
+
+    async def serve_inbox() -> None:
+        """Pending outside messages in order: ask, then run the accepted ones as turns."""
+        while live is not None:
+            try:
+                incoming = inbox.get_nowait()
+            except queue.Empty:
+                return
+            if incoming.withdrawn:
+                continue
+            console.rule(f"[h.user]Dışarıdan ({incoming.sender})", align="left")
+            console.print(Text(incoming.text))
+            if not live.trusted:
+                try:
+                    choice = ask_message(console, incoming.sender)
+                except EOFError:
+                    choice = "deny"
+                if choice == "deny":
+                    incoming.decide(False, "Kullanıcı reddetti")
+                    continue
+                if choice == "always":
+                    live.trusted = True
+            incoming.decide(True)
+            console.print()
+            await external_turn(incoming)
+
+    try:
+        try:
+            notice = await session.deps_notice()
+        except Exception:  # not gösterilemezse sohbet etkilenmesin
+            notice = None
+        if notice:
+            console.print(Text(notice, style="h.warn"))
+        while True:
+            await serve_inbox()
+            try:
+                console.rule("[h.user]Sen", align="left")
+                question = console.input("[h.user]> [/]").strip()
+            except EOFError:
+                break
+            await serve_inbox()
+            if not question:
+                continue
+            if is_command(question):
+                reply = await session.run(question)
+                if reply.exit:
+                    break
+                if reply.task is not None:  # `/<skill>`: komut görev olarak koşar
+                    console.print()
+                    await user_turn(reply.task)
+                    continue
+                if reply.inspect:
+                    report = _inspect_now(session.log) if has_turns else None
+                    if report:
+                        typer.launch(report.resolve().as_uri())
+                    else:
+                        console.print("Henüz rapor yok.")
+                step: CommandReply | None = reply
+                while step is not None:  # liste seçimi bir sonrakini açabilir (model → effort)
+                    if step.reset:
+                        has_turns = False
+                    show_reply(step)
+                    step = await next_step(session, step)
+                continue
+            console.print()
+            await user_turn(question)
+    finally:
+        if live is not None:
+            while not inbox.empty():
+                inbox.get_nowait().decide(False, "Oturum kapandı")
+            live.close()
 
 
 def _inspect_now(log: SessionLogger) -> Path | None:
@@ -1007,9 +1118,40 @@ def models(
     console.print(table)
 
 
+def show_live_sessions() -> None:
+    found = asyncio.run(live_sessions())
+    if not found:
+        console.print("Açık (canlı) oturum yok.")
+        return
+    table = Table(title="Canlı oturumlar", title_justify="left")
+    for column in ("Kimlik", "Durum", "Proje", "Model", "Oturum"):
+        table.add_column(column)
+    for entry, status in found:
+        waiting = int(status.get("queued") or 0)
+        state = ("meşgul" if status.get("busy") else "boşta") + (
+            f" · {waiting} sırada" if waiting else ""
+        )
+        table.add_row(
+            entry.live_id,
+            state,
+            entry.root,
+            str(status.get("label") or ""),
+            str(status.get("session_id") or ""),
+        )
+    console.print(table)
+    console.print(Text('Mesaj göndermek için: openhood send <kimlik> "mesaj"'))
+
+
 @app.command()
-def sessions() -> None:
+def sessions(
+    live: Annotated[
+        bool, typer.Option("--live", help="Açık sohbetleri (mesaj alabilenleri) listele")
+    ] = False,
+) -> None:
     """Bu projenin oturumları; son oturuma devam: harness -c."""
+    if live:
+        show_live_sessions()
+        return
     root = find_project_root(Path.cwd())
     folder = sessions_dir(root)
     found = list_sessions(folder) if folder.is_dir() else []
@@ -1026,6 +1168,52 @@ def sessions() -> None:
         table.add_row(str(i), f"{s.updated:%d.%m %H:%M}", str(s.turns), task[:70])
     console.print(table)
     console.print(Text("Son oturuma devam: openhood -c · ayrıntı: openhood inspect <kayıt>"))
+
+
+@app.command()
+def send(
+    live_id: Annotated[
+        str, typer.Argument(help="Canlı oturum kimliği ya da benzersiz öneki (sessions --live)")
+    ],
+    message: Annotated[str, typer.Argument(help="Açık sohbete gönderilecek mesaj")],
+    no_wait: Annotated[
+        bool, typer.Option("--no-wait", help="Cevabı bekleme; sıraya alınınca ya da kabulde dön")
+    ] = False,
+    output_format: Annotated[
+        str, typer.Option("--output-format", help="text (yalnız cevap) ya da json (sonuç nesnesi)")
+    ] = "text",
+    sender: Annotated[
+        str, typer.Option("--from", help="Mesajı alan kullanıcıya görünen gönderen adı")
+    ] = "cli",
+) -> None:
+    """Açık bir openhood sohbetine mesaj yollar; kullanıcı onaylarsa tur olarak koşar."""
+    if output_format not in ("text", "json"):
+        raise typer.BadParameter("text ya da json olmalı", param_hint="--output-format")
+
+    async def go() -> LiveReply:
+        entry = await find_live(live_id)
+        return await send_message(entry, message, sender=sender, wait=not no_wait)
+
+    try:
+        reply = asyncio.run(go())
+    except LiveError as exc:
+        errors.print(Text(f"Hata: {exc}", style="h.error"))
+        raise typer.Exit(1) from exc
+    failed = reply.kind in {"rejected", "error"} or bool(reply.result and reply.result["is_error"])
+    if output_format == "json":
+        payload = reply.result or {"type": reply.kind, "reason": reply.reason}
+        print(json.dumps(payload, ensure_ascii=False), flush=True)
+    elif reply.result is not None:
+        print(reply.result.get("result") or "", flush=True)
+        if failed:
+            errors.print(Text(f"Hata: {reply.result.get('error') or '—'}", style="h.error"))
+    elif failed:
+        label = "Reddedildi" if reply.kind == "rejected" else "Hata"
+        errors.print(Text(f"{label}: {reply.reason or '—'}", style="h.error"))
+    else:
+        console.print("Sıraya alındı." if reply.kind == "queued" else "Kabul edildi.")
+    if failed:
+        raise typer.Exit(1)
 
 
 # ---------------------------------------------------------------- giriş

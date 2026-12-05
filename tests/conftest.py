@@ -86,3 +86,13 @@ def packages_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     path = tmp_path / "packages.json"
     monkeypatch.setattr(dependency_lookup, "CACHE_PATH", path)
     return path
+
+
+@pytest.fixture(autouse=True)
+def run_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Live-session registry in a temp folder; the real ~/.openhood/run is never written."""
+    from openhood.environments import live_client
+
+    path = tmp_path / "run"
+    monkeypatch.setattr(live_client, "RUN_DIR", path)
+    return path

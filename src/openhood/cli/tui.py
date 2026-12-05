@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import time
+from collections import deque
 from collections.abc import Callable
 from contextlib import aclosing, suppress
 from datetime import UTC, datetime
@@ -53,6 +54,7 @@ from openhood.cli.inspector import (
     summary_items,
     write_report,
 )
+from openhood.cli.live import Incoming, LiveServer, agent_task, turn_result
 from openhood.cli.render import PermissionChoice, live_outcome, plan_lines
 from openhood.cli.statusline import (
     Segment,
@@ -84,11 +86,13 @@ from openhood.core.events import (
     ToolStarted,
 )
 from openhood.core.session_log import SessionLogger
+from openhood.environments.live_client import run_dir
 from openhood.llm.base import ModelInfo
 from openhood.llm.limits import LimitWindow
 from openhood.messages import ImageAttachment, ToolCall
 from openhood.tools.ask_user import pick_answer
 
+LIVE_BROKEN = "Oturum kesildi; kullanıcı /new ya da /resume yapmalı"
 NARROW_WIDTH = 100  # bundan dar terminalde sağ panel gizlenir (sohbet okunur kalsın)
 KEYMAP_FILE = OPENHOOD_HOME / "keybindings.json"
 
@@ -330,15 +334,26 @@ class PermissionDialog(ModalScreen[PermissionChoice]):
         Binding("r", "choose('deny')", "Reddet"),
     ]
 
-    def __init__(self, call: ToolCall, summary: str = "") -> None:
+    def __init__(
+        self,
+        call: ToolCall,
+        summary: str = "",
+        *,
+        title: str | None = None,
+        body: str | None = None,
+    ) -> None:
+        """title/body: shown instead of the ones derived from the call (outside messages)."""
         super().__init__()
         self._call = call
         self._summary = summary
+        self._title = title
+        self._body = body
 
     def compose(self) -> ComposeResult:
-        title = f"İzin isteniyor: {self._call.name}" + (
+        title = self._title or f"İzin isteniyor: {self._call.name}" + (
             f" · {self._summary}" if self._summary else ""
         )
+        body = self._body if self._body is not None else permission_text(self._call.arguments)
         with Vertical(id="permission-dialog"):
             yield Static(Text(title), id="permission-title")
             with Horizontal(id="permission-actions"):
@@ -350,7 +365,7 @@ class PermissionDialog(ModalScreen[PermissionChoice]):
                 id="permission-keys",
             )
             with VerticalScroll(id="permission-scroll"):
-                yield Static(Text(permission_text(self._call.arguments)), id="permission-args")
+                yield Static(Text(body), id="permission-args")
 
     def on_mount(self) -> None:
         self.query_one("#allow", Button).focus()
@@ -547,8 +562,11 @@ class HarnessApp(App[None]):
         initial_task: str | None = None,
         initial_reply: CommandReply | None = None,
         keymap: dict[str, str] | None = None,
+        live_folder: Path | None = None,
     ) -> None:
-        """keymap: kısayol kimliği -> tuş (`load_keymap`; testlerde boş, varsayılan tuşlar)."""
+        """keymap: kısayol kimliği -> tuş (`load_keymap`; testlerde boş, varsayılan tuşlar).
+
+        live_folder: registry folder of the live channel (cli/live.py); None: no channel."""
         super().__init__()
         self.session = session
         self.initial_task = initial_task
@@ -576,6 +594,24 @@ class HarnessApp(App[None]):
         self._model_entry: Static | None = None
         self._last_interrupt = 0.0
         self._keymap = dict(keymap or {})
+        self._live_queue: deque[Incoming] = deque()  # outside messages waiting for approval
+        self._live_current: Incoming | None = None  # message being approved, not started yet
+        self._live_draining = False
+        self._external: Incoming | None = None  # outside message that owns the running turn
+        self._external_started = 0.0
+        self._ui_loop: asyncio.AbstractEventLoop | None = None
+        self.live: LiveServer | None = (
+            LiveServer(
+                root=session.root,
+                label=lambda: session.label,
+                session_id=lambda: session.log.path.stem,
+                state=self.live_state,
+                on_message=self.on_live_message,
+                folder=live_folder,
+            )
+            if live_folder is not None
+            else None
+        )
         for palette in available().values():
             self.register_theme(textual_theme(palette))
         self.theme = f"harness-{session.theme}"
@@ -700,7 +736,9 @@ class HarnessApp(App[None]):
         return (
             "[$text-muted]open[/][b $primary]hood[/]\n"
             "[$text-muted]kaputu açık kodlama ajanı[/]\n\n"
-            f"{self.session.root.name}  ·  {self.session.model}\n\n"
+            f"{self.session.root.name}  ·  {self.session.model}\n"
+            + (f"[$text-muted]canlı kanal: {self.live.live_id}[/]\n" if self.live else "")
+            + "\n"
             "[$text-muted]Mesajını aşağıya yaz; yanıtlar burada, işin durumu sağda akar.\n"
             "[b]/[/] komutlar  ·  [b]/model[/] model  ·  [b]/sessions[/] geçmiş  ·  "
             "[b]/help[/] yardım[/]"
@@ -758,6 +796,7 @@ class HarnessApp(App[None]):
             await self.submit(self.initial_task)
         self.run_worker(self.show_deps_notice(), group="deps", exit_on_error=False)
         self.run_worker(self.refresh_status_info(), group="status-info", exit_on_error=False)
+        self.open_live()
 
     async def show_deps_notice(self) -> None:
         """Önbellekteki bağımlılık bilgisinde açık ya da büyük güncelleme varsa tek satır not."""
@@ -928,16 +967,29 @@ class HarnessApp(App[None]):
             return
         await self.start_turn(question)
 
-    async def start_turn(self, question: str, task: str | None = None) -> None:
-        """Görevi başlatır; ekranda `question`, ajana `task` (verilmezse aynısı) gider."""
+    async def start_turn(
+        self,
+        question: str,
+        task: str | None = None,
+        *,
+        incoming: Incoming | None = None,
+    ) -> None:
+        """Görevi başlatır; ekranda `question`, ajana `task` (verilmezse aynısı) gider.
+
+        incoming: turn of an outside message; the draft is left alone and the sender gets the
+        result when the turn ends. It is approved here once the turn can start, else rejected."""
         editor = self.query_one(ComposeInput)
         if self.busy:
+            if incoming is not None:
+                incoming.decide(False, "Oturum meşgul")
             self.set_status("Görev sürüyor; taslağın korunuyor.")
             return
         if self.failed:
+            if incoming is not None:
+                incoming.decide(False, LIVE_BROKEN)
             self.set_status("Bu oturum kesildi · /new ya da /resume ile devam et")
             return
-        attached = editor.attachments()
+        attached = [] if incoming is not None else editor.attachments()
         images = tuple(image for _, image in attached)
         if images and await self.session.image_support() is False:
             self.set_status(
@@ -945,20 +997,27 @@ class HarnessApp(App[None]):
                 "/model ile görsel destekli bir model seç ya da etiketi sil"
             )
             return
+        if incoming is not None:
+            incoming.decide(True)
         self.busy = True
         self._active_question = question
         self._active_events = []
         self._turn_number += 1
         self.query_one("#send", Button).disabled = True
         self.query_one("#stop", Button).disabled = False
-        editor.clear()
-        editor.clear_attachments()
-        editor.focus()
+        if incoming is None:
+            editor.clear()
+            editor.clear_attachments()
+            editor.focus()
+        else:
+            self._external = incoming
+            self._external_started = time.monotonic()
         self.query_one("#welcome").display = False
         self.query_one("#flow-empty").display = False
         # Çizimi beklemeden worker'ı kaydet; durdurma önceki turu hedeflemesin.
+        role = "Sen" if incoming is None else f"Dışarıdan ({incoming.sender})"
         user_mounted = self.query_one("#conversation", VerticalScroll).mount(
-            ChatMessage("Sen", question + attachment_note(attached), kind="user")
+            ChatMessage(role, question + attachment_note(attached), kind="user")
         )
 
         async def turn() -> None:
@@ -1285,9 +1344,11 @@ class HarnessApp(App[None]):
             self.busy = False
             self.query_one("#send", Button).disabled = self.failed
             self.query_one("#stop", Button).disabled = True
+            self.finish_external()
             if self._active_question == question:
                 self._active_question = None
                 self._active_events = []
+            self.pump_live()
 
     def _record_cancelled_turn(self, question: str, events_seen: list[Event]) -> None:
         if not any(isinstance(event, TaskStarted) for event in events_seen):
@@ -1311,6 +1372,96 @@ class HarnessApp(App[None]):
         )
         self.session_log.write(finished)
         events_seen.append(finished)
+
+    # ---- live channel (cli/live.py): the server runs in its own thread; each message is moved
+    # into the UI loop, then approval and the turn go the normal way.
+
+    def open_live(self) -> None:
+        if self.live is None:
+            return
+        self._ui_loop = asyncio.get_running_loop()
+        try:
+            self.live.start()
+        except OSError:
+            self.live = None
+            return
+        self.notify(
+            f'Canlı kanal açık: {self.live.live_id} · `openhood send {self.live.live_id} "…"`',
+            timeout=4,
+        )
+
+    def close_live(self) -> None:
+        if self.live is None:
+            return
+        for incoming in [*self._live_queue, *([self._live_current] if self._live_current else [])]:
+            incoming.decide(False, "Oturum kapandı")
+        self.live.close()
+
+    def live_state(self) -> tuple[bool, int]:
+        """Read from the server thread: (turn running, messages waiting)."""
+        return self._busy, len(self._live_queue) + (self._live_current is not None)
+
+    def on_live_message(self, incoming: Incoming) -> None:
+        """Called in the server thread; hands the message to the UI loop."""
+        if self._ui_loop is not None:
+            with suppress(RuntimeError):  # app is closing
+                self._ui_loop.call_soon_threadsafe(self.enqueue_live, incoming)
+
+    def enqueue_live(self, incoming: Incoming) -> None:
+        self._live_queue.append(incoming)
+        if self.busy:
+            self.set_status(f"{g.ASK} Dışarıdan mesaj sırada · {incoming.sender}")
+        self.pump_live()
+
+    def pump_live(self) -> None:
+        """Asks about the next outside message when no turn runs; called again when a turn ends."""
+        if self._live_draining or self.busy or not self._live_queue:
+            return
+        self._live_draining = True
+        self.run_worker(self.drain_live(), name="live-queue", group="live", exit_on_error=False)
+
+    async def drain_live(self) -> None:
+        """Approves the next message (no question once trusted) and starts its turn."""
+        try:
+            while self._live_queue and not self.busy:
+                incoming = self._live_current = self._live_queue.popleft()
+                if incoming.withdrawn:
+                    continue
+                if self.failed:
+                    incoming.decide(False, LIVE_BROKEN)
+                    continue
+                assert self.live is not None
+                if not self.live.trusted:
+                    choice = await self.push_screen_wait(
+                        PermissionDialog(
+                            ToolCall(id="live", name="mesaj", arguments=""),
+                            title=f"Dışarıdan mesaj: {incoming.sender}",
+                            body=incoming.text,
+                        )
+                    )
+                    if choice == "deny":
+                        incoming.decide(False, "Kullanıcı reddetti")
+                        continue
+                    if choice == "always":
+                        self.live.trusted = True
+                await self.start_turn(incoming.text, agent_task(incoming), incoming=incoming)
+                return
+        finally:
+            self._live_current = None
+            self._live_draining = False
+
+    def finish_external(self) -> None:
+        """The outside message's turn ended or was stopped: hand its result to the sender."""
+        incoming, self._external = self._external, None
+        if incoming is None:
+            return
+        incoming.finish(
+            turn_result(
+                self._active_events,
+                self.session_log.path,
+                self._external_started,
+            )
+        )
 
     async def wait_turn(self) -> None:
         if self._turn is not None:
@@ -1396,9 +1547,12 @@ class HarnessApp(App[None]):
                 self.set_status("Durduruldu · /new ya da /resume ile devam et")
                 self.query_one("#send", Button).disabled = True
                 self.query_one("#stop", Button).disabled = True
+                self.finish_external()
+                self.pump_live()
 
     def on_unmount(self) -> None:
         self.pop_window_title()
+        self.close_live()
 
     async def action_quit(self) -> None:
         await self.action_stop()
@@ -1465,7 +1619,10 @@ def run_tui(
                 if pick
                 else None
             )
-            await HarnessApp(session, initial_reply=reply, keymap=load_keymap()).run_async()
+            app = HarnessApp(
+                session, initial_reply=reply, keymap=load_keymap(), live_folder=run_dir()
+            )
+            await app.run_async()
             return session.log.path
 
     return asyncio.run(run())

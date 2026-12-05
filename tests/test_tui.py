@@ -4,6 +4,7 @@ import asyncio
 import json
 from collections.abc import AsyncGenerator, Callable, Sequence
 from pathlib import Path
+from typing import cast
 
 import pytest
 from textual import events
@@ -14,6 +15,7 @@ from textual.widgets import Button, Input, OptionList, Static
 
 from openhood.cli.commands import ChatSession
 from openhood.cli.inspector import write_report
+from openhood.cli.live import Incoming
 from openhood.cli.render import PermissionChoice
 from openhood.cli.tui import (
     ChatMessage,
@@ -29,6 +31,7 @@ from openhood.cli.tui import (
 from openhood.core.anatomy import get_preset
 from openhood.core.events import TaskFinished, TaskStarted
 from openhood.core.session_log import read_session
+from openhood.environments.live_client import LiveEntry, fetch_status, read_entries, send_message
 from openhood.environments.local import find_bash
 from openhood.llm.base import Effort, ModelInfo
 from openhood.llm.credentials import load_keys
@@ -48,7 +51,9 @@ from openhood.messages import (
 pytestmark = pytest.mark.anyio
 
 
-def make_app(model: object, tmp_path: Path, anatomy: str = "files") -> HarnessApp:
+def make_app(
+    model: object, tmp_path: Path, anatomy: str = "files", live_folder: Path | None = None
+) -> HarnessApp:
     # Concrete LLM doubles below satisfy the shared complete/stream protocols.
     assert isinstance(model, (ScriptedLLM, ControlledModel, ThinkingModel))
 
@@ -66,7 +71,7 @@ def make_app(model: object, tmp_path: Path, anatomy: str = "files") -> HarnessAp
         load_prompt=lambda anatomy: "talimat",
         sessions_dir=tmp_path / "logs",
     )
-    return HarnessApp(session)
+    return HarnessApp(session, live_folder=live_folder)
 
 
 class ControlledModel:
@@ -1145,3 +1150,221 @@ async def test_window_title_names_the_project_and_marks_a_running_turn(
         f"\x1b]2;Openhood · {name}\x07",
         "\x1b[23;0t",
     ]
+
+
+# ---------------------------------------------------------------- live channel (outside messages)
+
+
+async def open_dialog(app: HarnessApp, pilot: Pilot[None]) -> PermissionDialog:
+    for _ in range(100):
+        await pilot.pause()
+        if dialog_open(app):
+            break
+    assert dialog_open(app)
+    return cast(PermissionDialog, app.screen)
+
+
+def live_entry(app: HarnessApp, folder: Path) -> LiveEntry:
+    assert app.live is not None
+    return next(e for e in read_entries(folder) if e.live_id == app.live.live_id)
+
+
+async def test_outside_message_asks_then_runs_as_a_marked_turn(
+    tmp_path: Path, run_home: Path
+) -> None:
+    model = ScriptedLLM([AssistantMessage(text="Dışarıya cevap")])
+    app = make_app(model, tmp_path, live_folder=run_home)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.pause()
+        editor = app.query_one(ComposeInput)
+        editor.load_text("yarım kalan taslak")
+        sending = asyncio.create_task(
+            send_message(live_entry(app, run_home), "durum nedir?", sender="claude")
+        )
+        dialog = await open_dialog(app, pilot)
+        title = str(dialog.query_one("#permission-title", Static).render())
+        body = str(dialog.query_one("#permission-args", Static).render())
+        assert "Dışarıdan mesaj: claude" in title and body == "durum nedir?"
+        dialog.query_one("#allow", Button).press()
+        reply = await asyncio.wait_for(sending, timeout=10)
+        await pilot.pause()
+
+        assert reply.kind == "result" and reply.result is not None
+        assert reply.result["result"] == "Dışarıya cevap"
+        assert reply.result["subtype"] == "success" and reply.result["num_turns"] == 1
+        assert Path(reply.result["log_path"]) == app.session_log.path
+        assert [c.role for c in app.query(ChatMessage)] == ["Dışarıdan (claude)", "Ajan"]
+        assert editor.text == "yarım kalan taslak"  # the draft is not touched
+        assert not app.busy and not app.failed
+    sent = [m for m in model.received[0] if m.role == "user"][-1].text
+    assert sent == "[Message from another harness: claude]\ndurum nedir?"
+    kinds = [e.kind for e in read_session(app.session_log.path)]
+    assert kinds.count("task_started") == 1 and kinds.count("task_finished") == 1
+    assert read_entries(run_home) == []  # registry removed on exit
+
+
+async def test_denied_outside_message_never_reaches_the_model(
+    tmp_path: Path, run_home: Path
+) -> None:
+    model = ScriptedLLM([])
+    app = make_app(model, tmp_path, live_folder=run_home)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.pause()
+        sending = asyncio.create_task(send_message(live_entry(app, run_home), "yap", sender="x"))
+        await open_dialog(app, pilot)
+        await pilot.press("escape")  # Esc is "reddet"
+        reply = await asyncio.wait_for(sending, timeout=10)
+        await pilot.pause()
+
+        assert (reply.kind, reply.reason) == ("rejected", "Kullanıcı reddetti")
+        assert not dialog_open(app) and not app.busy
+        assert model.received == [] and len(app.query(ChatMessage)) == 0
+
+
+async def test_session_grant_skips_the_question_for_later_messages(
+    tmp_path: Path, run_home: Path
+) -> None:
+    model = ScriptedLLM([AssistantMessage(text="bir"), AssistantMessage(text="iki")])
+    app = make_app(model, tmp_path, live_folder=run_home)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.pause()
+        entry = live_entry(app, run_home)
+        first = asyncio.create_task(send_message(entry, "a", sender="claude"))
+        dialog = await open_dialog(app, pilot)
+        dialog.query_one("#always", Button).press()
+        assert (await asyncio.wait_for(first, timeout=10)).kind == "result"
+        await pilot.pause()
+
+        second = await asyncio.wait_for(send_message(entry, "b", sender="claude"), timeout=10)
+
+        assert second.kind == "result" and second.result is not None
+        assert second.result["result"] == "iki" and not dialog_open(app)
+
+
+async def test_message_during_a_turn_is_queued_and_asked_afterwards(
+    tmp_path: Path, run_home: Path
+) -> None:
+    model = ControlledModel()
+    app = make_app(model, tmp_path, live_folder=run_home)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await app.submit("kendi işim")
+        await asyncio.wait_for(model.entered.wait(), timeout=2)
+        entry = live_entry(app, run_home)
+        status = await fetch_status(entry)
+        assert status is not None and status["busy"] is True and status["queued"] == 0
+
+        queued = await asyncio.wait_for(
+            send_message(entry, "sıradaki", sender="claude", wait=False), timeout=10
+        )
+        assert queued.kind == "queued"
+        assert not dialog_open(app)  # not asked while the user's own turn runs
+        status = await fetch_status(entry)
+        assert status is not None and status["queued"] == 1
+
+        waiting = asyncio.create_task(send_message(entry, "ikinci", sender="codex"))
+        model.pieces.put_nowait(None)  # the user's turn ends
+        dialog = await open_dialog(app, pilot)
+        assert "claude" in str(dialog.query_one("#permission-title", Static).render())
+        dialog.query_one("#allow", Button).press()  # no-wait sender: its turn runs
+        model.pieces.put_nowait(None)
+        for _ in range(100):
+            await pilot.pause()
+            if dialog_open(app) and app.screen is not dialog:
+                break
+        dialog2 = await open_dialog(app, pilot)
+        assert "codex" in str(dialog2.query_one("#permission-title", Static).render())
+        dialog2.query_one("#allow", Button).press()
+        model.pieces.put_nowait(None)
+        reply = await asyncio.wait_for(waiting, timeout=10)
+        await pilot.pause()
+
+        assert reply.kind == "result" and reply.result is not None
+        roles = [c.role for c in app.query(ChatMessage)]
+        assert roles == ["Sen", "Ajan", "Dışarıdan (claude)", "Ajan", "Dışarıdan (codex)", "Ajan"]
+
+
+async def test_stopping_an_outside_turn_sends_the_cancelled_result(
+    tmp_path: Path, run_home: Path
+) -> None:
+    model = ControlledModel()
+    app = make_app(model, tmp_path, live_folder=run_home)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.pause()
+        sending = asyncio.create_task(
+            send_message(live_entry(app, run_home), "uzun iş", sender="claude")
+        )
+        dialog = await open_dialog(app, pilot)
+        dialog.query_one("#allow", Button).press()
+        await asyncio.wait_for(model.entered.wait(), timeout=5)
+        await pilot.pause()
+        await app.action_stop()
+        reply = await asyncio.wait_for(sending, timeout=10)
+
+        assert reply.kind == "result" and reply.result is not None
+        assert (reply.result["subtype"], reply.result["is_error"]) == ("cancelled", True)
+        assert app.failed
+
+
+async def test_messages_are_rejected_once_the_session_is_broken(
+    tmp_path: Path, run_home: Path
+) -> None:
+    model = ControlledModel()
+    app = make_app(model, tmp_path, live_folder=run_home)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await app.submit("başla")
+        await asyncio.wait_for(model.entered.wait(), timeout=2)
+        entry = live_entry(app, run_home)
+        waiting = asyncio.create_task(send_message(entry, "sırada", sender="claude"))
+        for _ in range(100):  # wait until it is queued behind the running turn
+            await pilot.pause()
+            status = await fetch_status(entry)
+            if status is not None and status["queued"] == 1:
+                break
+        await app.action_stop()  # the user's turn is cancelled: the session is broken
+        reply = await asyncio.wait_for(waiting, timeout=10)
+
+        assert reply.kind == "rejected" and "/new" in reply.reason
+
+
+async def test_status_reports_the_live_session_id(tmp_path: Path, run_home: Path) -> None:
+    app = make_app(ScriptedLLM([]), tmp_path, live_folder=run_home)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.pause()
+        status = await fetch_status(live_entry(app, run_home))
+
+        assert status is not None and status["session_id"] == app.session_log.path.stem
+        assert status["busy"] is False and status["root"] == str(tmp_path)
+        assert app.live is not None and app.live.live_id in str(
+            app.query_one("#welcome", Static).render()
+        )
+
+
+async def test_no_live_channel_without_a_folder(tmp_path: Path, run_home: Path) -> None:
+    app = make_app(ScriptedLLM([]), tmp_path)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.pause()
+        assert app.live is None and not run_home.exists()
+
+
+async def test_start_turn_rejects_an_outside_message_it_cannot_start(
+    tmp_path: Path, run_home: Path
+) -> None:
+    model = ControlledModel()
+    app = make_app(model, tmp_path, live_folder=run_home)
+    async with app.run_test(size=(100, 30)) as pilot:
+        loop = asyncio.get_running_loop()
+        await app.submit("kendi işim")
+        await asyncio.wait_for(model.entered.wait(), timeout=2)
+        busy = Incoming("x", "claude", True, loop)
+        await app.start_turn("x", incoming=busy)
+        assert await asyncio.wait_for(busy.verdict, timeout=2) == (False, "Oturum meşgul")
+
+        model.pieces.put_nowait(None)
+        await app.wait_turn()
+        await pilot.pause()
+        app.failed = True
+        broken = Incoming("y", "claude", True, loop)
+        await app.start_turn("y", incoming=broken)
+        allowed, reason = await asyncio.wait_for(broken.verdict, timeout=2)
+        assert not allowed and "/new" in reason
+        assert model.calls == 1 and len(app.query(ChatMessage)) == 2

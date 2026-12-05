@@ -103,6 +103,15 @@ def ask_permission(console: Console, call: ToolCall) -> PermissionChoice:
     return _CHOICES[choice]
 
 
+def ask_message(console: Console, sender: str) -> PermissionChoice:
+    """Asks whether to accept an outside message (cli/live.py); same choices as `ask_permission`."""
+    prompt = Text.assemble(
+        ("Dışarıdan mesaj", "h.warn"),
+        f" ({sender}) kabul edilsin mi?  (e)vet / (h)ayır / (o)turum boyu",
+    )
+    return _CHOICES[Prompt.ask(prompt, choices=list(_CHOICES), default="h", console=console)]
+
+
 def _describe(call: ToolCall) -> str:
     try:
         args = json.loads(call.arguments)

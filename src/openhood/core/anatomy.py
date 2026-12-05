@@ -182,7 +182,8 @@ LAYERS: dict[str, str] = {
     "minimal_prompt": "taban talimat yerine eski dört cümlelik metin (deney kolu: yeni tabanın "
     "etkisini ölçer)",
     "subagents": "başka harness'lara (openhood, claude) alt ajan olarak iş verme: agent, "
-    "agent_output, agent_stop; alt ajan izinleri `subagent_args` ayarındadır",
+    "agent_output, agent_stop; alt ajan izinleri `subagent_args` ayarındadır; `live_id` ile "
+    "kullanıcının açık sohbetine (onayıyla) mesaj gider",
     "prompt_refine": "mesaj ayrı bir çağrıda netleşir; seçim sorulur, cevapsızda İngilizcesi "
     "ajana gider",
 }

@@ -126,7 +126,7 @@ def test_agent_schema_lists_the_harnesses(project: Path) -> None:
     spec = next(s for s in registry(project).specs() if s.name == "agent")
     props = spec.parameters["properties"]
     assert props["harness"]["enum"] == ["openhood", "claude"]
-    assert set(props) == {"harness", "prompt", "session_id", "background"}
+    assert set(props) == {"harness", "prompt", "session_id", "background", "live_id"}
     assert spec.parameters["required"] == ["harness", "prompt"]
 
 

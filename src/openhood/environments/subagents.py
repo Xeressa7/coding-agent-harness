@@ -1,13 +1,19 @@
-"""Sub-agent processes: another harness run as a child, each in its own process tree."""
+"""Sub-agent processes: another harness run as a child, each in its own process tree.
 
+A `LiveCall` is the same kind of sub-agent, but its work happens in a chat the user has
+already open (environments/live_client.py) instead of a new process."""
+
+import asyncio
 import atexit
 import contextlib
+import json
 import subprocess
 import threading
 import time
 from pathlib import Path
 from typing import cast
 
+from openhood.environments.live_client import LiveEntry, deliver
 from openhood.environments.processes import ProcessTree, spawn_options
 
 MAX_SUBAGENTS = 3  # concurrent sub-agents
@@ -86,13 +92,95 @@ class SubagentProcess:
             self._process.wait(timeout=1)
 
 
+class LiveCall:
+    """A message sent to a live session; mirrors SubagentProcess so the tools treat both alike.
+
+    `stdout` is the result object as JSON (the same shape a child `-p` prints)."""
+
+    def __init__(
+        self, agent_id: str, entry: LiveEntry, prompt: str, sender: str, *, background: bool
+    ) -> None:
+        self.agent_id = agent_id
+        self.harness = f"openhood-live:{entry.live_id}"
+        self.prompt = prompt
+        self.background = background
+        self.stopped = False
+        self._entry = entry
+        self._sender = sender
+        self._started = time.monotonic()
+        self._ended: float | None = None
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._task: asyncio.Task[None] | None = None
+        self._done = threading.Event()
+        self._result: dict[str, object] | None = None
+        threading.Thread(target=self._run, name=f"live-{agent_id}", daemon=True).start()
+
+    def _run(self) -> None:
+        try:
+            asyncio.run(self._send())
+        except asyncio.CancelledError:
+            pass
+        finally:
+            self._ended = time.monotonic()
+            self._done.set()
+
+    async def _send(self) -> None:
+        self._loop = asyncio.get_running_loop()
+        self._task = asyncio.current_task()
+        self._result = await deliver(self._entry, self.prompt, sender=self._sender)
+
+    @property
+    def finished(self) -> bool:
+        return self._done.is_set()
+
+    @property
+    def exit_code(self) -> int | None:
+        if not self.finished:
+            return None
+        return 1 if self._result is None or self._result.get("is_error") else 0
+
+    @property
+    def elapsed(self) -> float:
+        return (self._ended or time.monotonic()) - self._started
+
+    @property
+    def stdout(self) -> str:
+        return "" if self._result is None else json.dumps(self._result, ensure_ascii=False)
+
+    @property
+    def stderr(self) -> str:
+        return ""
+
+    def stop(self) -> None:
+        """Abandons the call; a still-waiting message is withdrawn from the live session."""
+        if self.finished:
+            return
+        self.stopped = True
+        if self._loop is not None and self._task is not None:
+            with contextlib.suppress(RuntimeError):
+                self._loop.call_soon_threadsafe(self._task.cancel)
+        self._done.wait(timeout=5)
+
+
+Subagent = SubagentProcess | LiveCall
+
+
 class SubagentTable:
     """Sub-agents of one environment; ids are `a1`, `a2`, ..."""
 
     def __init__(self) -> None:
-        self._agents: dict[str, SubagentProcess] = {}
+        self._agents: dict[str, Subagent] = {}
         self._next = 1
         self._registered = False  # atexit hook is registered on first start
+
+    def _check_room(self) -> None:
+        running = [agent for agent in self._agents.values() if not agent.finished]
+        if len(running) >= MAX_SUBAGENTS:
+            names = ", ".join(agent.agent_id for agent in running)
+            raise RuntimeError(
+                f"En fazla {MAX_SUBAGENTS} alt ajan aynı anda çalışabilir ({names}); "
+                "önce birini bekle ya da durdur."
+            )
 
     def start(
         self,
@@ -104,13 +192,7 @@ class SubagentTable:
         *,
         background: bool,
     ) -> SubagentProcess:
-        running = [agent for agent in self._agents.values() if not agent.finished]
-        if len(running) >= MAX_SUBAGENTS:
-            names = ", ".join(agent.agent_id for agent in running)
-            raise RuntimeError(
-                f"En fazla {MAX_SUBAGENTS} alt ajan aynı anda çalışabilir ({names}); "
-                "önce birini bekle ya da durdur."
-            )
+        self._check_room()
         if not self._registered:
             atexit.register(self.stop_all)
             self._registered = True
@@ -121,10 +203,19 @@ class SubagentTable:
         self._agents[agent.agent_id] = agent
         return agent
 
-    def get(self, agent_id: str) -> SubagentProcess | None:
+    def start_live(
+        self, entry: LiveEntry, prompt: str, sender: str, *, background: bool
+    ) -> LiveCall:
+        self._check_room()
+        call = LiveCall(f"a{self._next}", entry, prompt, sender, background=background)
+        self._next += 1
+        self._agents[call.agent_id] = call
+        return call
+
+    def get(self, agent_id: str) -> Subagent | None:
         return self._agents.get(agent_id.strip())
 
-    def background(self) -> list[SubagentProcess]:
+    def background(self) -> list[Subagent]:
         return [agent for agent in self._agents.values() if agent.background]
 
     def stop_all(self) -> None:
