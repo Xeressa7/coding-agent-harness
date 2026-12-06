@@ -65,6 +65,11 @@ Screen {
 .user-message { background: $surface; border-left: solid $primary; }
 .command-message { border-left: solid $text-muted; }
 .command-message .message-role { color: $text-muted; }
+.error-message { border-left: solid $error; }
+.error-message .message-role { color: $error; }
+.error-body { color: $foreground; }
+.error-hint, .turn-note { color: $text-muted; }
+.turn-note { height: auto; padding: 0 1; margin: 0 0 1 0; }
 .foldable { pointer: pointer; }
 .message-more { height: 1; color: $text-muted; }
 .message-role { height: 1; text-style: bold; color: $primary; }

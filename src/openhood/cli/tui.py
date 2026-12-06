@@ -20,6 +20,7 @@ from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.markup import escape
 from textual.message import Message
+from textual.notifications import SeverityLevel
 from textual.screen import ModalScreen
 from textual.widget import Widget
 from textual.widgets import Button, Collapsible, Input, Markdown, OptionList, Static, TextArea
@@ -70,6 +71,7 @@ from openhood.cli.statusline import (
 from openhood.cli.summary import WorkSummary, elapsed
 from openhood.cli.themes import available, textual_theme
 from openhood.cli.tool_rows import (
+    error_summary,
     exploration_kind,
     group_title,
     row_glyph,
@@ -103,7 +105,7 @@ from openhood.llm.limits import LimitWindow
 from openhood.messages import ImageAttachment, ToolCall
 from openhood.tools.ask_user import pick_answer
 
-LIVE_BROKEN = "Oturum kesildi; kullanıcı /new ya da /resume yapmalı"
+STOPPED_NOTE = f"{g.WARN} Durduruldu · yeni mesajla devam edebilirsin"
 NARROW_WIDTH = 100  # bundan dar terminalde sağ panel gizlenir (sohbet okunur kalsın)
 KEYMAP_FILE = OPENHOOD_HOME / "keybindings.json"
 
@@ -331,6 +333,19 @@ class ChatMessage(Vertical):
 
     async def on_unmount(self) -> None:
         await self.close_stream()
+
+
+class ErrorCard(Vertical):
+    """A turn ended with an error: the (short) message as plain text and the way to retry."""
+
+    def __init__(self, body: str) -> None:
+        super().__init__(classes="message error-message")
+        self.body = body
+
+    def compose(self) -> ComposeResult:
+        yield Static(Text("Hata"), classes="message-role")
+        yield Static(Text(self.body), classes="error-body")
+        yield Static(Text("Tekrar denemek için Enter · ya da yeni mesaj yaz"), classes="error-hint")
 
 
 class ThoughtBlock(Collapsible):
@@ -702,7 +717,12 @@ class HarnessApp(App[None]):
         self.initial_task = initial_task
         self.initial_reply = initial_reply
         self._busy = False
-        self.failed = False
+        self.turn_failed = False  # the last turn was stopped or errored; nothing is blocked by it
+        self._last_result = ""  # outcome of the last turn, the status line baseline until the next
+        self._retry: tuple[str, str | None, tuple[ImageAttachment, ...]] | None = None
+        self._turn_input: tuple[str, str | None, tuple[ImageAttachment, ...]] | None = None
+        self._turn_error: str | None = None  # error text of the running turn, shown as a card
+        self._hold_pending = False  # queued inputs wait after a stop until the user sends again
         self.report: Path | None = None
         self._title_pushed = False
         self._replied_this_turn = False
@@ -950,7 +970,7 @@ class HarnessApp(App[None]):
         except Exception:  # not gösterilemezse sohbet etkilenmesin
             return
         if notice and not self.busy:
-            self.set_status(notice)
+            self.notice(notice, timeout=8)
 
     def on_resize(self, event: events.Resize) -> None:
         self.set_class(event.size.height < 25, "compact")
@@ -981,7 +1001,20 @@ class HarnessApp(App[None]):
         self.set_status(f"{g.RUNNING} {self._job_step} · {took}")
 
     def set_status(self, text: str) -> None:
+        """Persistent state only (running, waiting, last result); passing remarks use `notice`."""
         self.query_one("#status", Static).update(Text(text))
+
+    def notice(
+        self, text: str, *, severity: SeverityLevel = "information", timeout: float = 4
+    ) -> None:
+        """Transient remark as a toast: it never overwrites the status line."""
+        self.notify(text, severity=severity, timeout=timeout, markup=False)
+
+    def idle_status(self) -> str:
+        """The status line when nothing transient owns it."""
+        if self.busy:
+            return "Görev sürüyor…"
+        return self._last_result or "Hazır · Enter gönder"
 
     async def add_flow(self, text: str) -> Static:
         entry = Static(Text(text), classes="flow-entry")
@@ -1185,7 +1218,9 @@ class HarnessApp(App[None]):
             return
         question = text.strip()
         if not question:
+            await self.retry_last()
             return
+        self.release_pending()
         if is_command(question):
             await self.run_command(question)
             return
@@ -1193,6 +1228,17 @@ class HarnessApp(App[None]):
             await self.steer(question)
             return
         await self.start_turn(question)
+
+    async def retry_last(self) -> None:
+        """Empty Enter after an error card sends the failed message again (card stays)."""
+        if self._retry is None or self.busy:
+            return
+        question, task, images = self._retry
+        await self.start_turn(question, task, images=images, show=False)
+
+    def release_pending(self) -> None:
+        """The user sent something after a stop: held inputs may run again after it."""
+        self._hold_pending = False
 
     async def steer(self, text: str) -> None:
         """Tur sürerken araya giren mesaj: sohbete hemen düşer, ajan bir sonraki adımda görür.
@@ -1204,9 +1250,10 @@ class HarnessApp(App[None]):
         attached = editor.attachments()
         images = tuple(image for _, image in attached)
         if images and await self.session.image_support() is False:
-            self.set_status(
+            self.notice(
                 f"{self.session.model} görsel kabul etmiyor · mesaj taslakta kaldı · "
-                "/model ile görsel destekli bir model seç"
+                "/model ile görsel destekli bir model seç",
+                severity="warning",
             )
             return
         if not self.busy:  # görsel desteği sorulurken tur bitti: normal tur olsun
@@ -1221,7 +1268,7 @@ class HarnessApp(App[None]):
         self._pending.append(PendingInput(text, images, message))
         self.agent.steer(text, images)
         await self.query_one("#conversation", VerticalScroll).mount(message)
-        self.set_status(f"{g.STEER} Araya alındı · model bir sonraki adımda görecek")
+        self.notice(f"{g.STEER} Araya alındı · model bir sonraki adımda görecek", timeout=3)
 
     def acknowledge_steer(self, text: str) -> None:
         """Ajan araya giren mesajı aldı: sıradaki bekleme kaydını düşür (kayıp sanılmasın)."""
@@ -1250,25 +1297,26 @@ class HarnessApp(App[None]):
         if self.busy:
             if incoming is not None:
                 incoming.decide(False, "Oturum meşgul")
-            self.set_status("Görev sürüyor.")
-            return False
-        if self.failed:
-            if incoming is not None:
-                incoming.decide(False, LIVE_BROKEN)
-            self.set_status("Bu oturum kesildi · /new ya da /resume ile devam et")
+            self.notice("Görev sürüyor.", timeout=2)
             return False
         attached = editor.attachments() if incoming is None and show else []
         if images is None:
             images = tuple(image for _, image in attached)
         if images and await self.session.image_support() is False:
-            self.set_status(
+            self.notice(
                 f"{self.session.model} görsel kabul etmiyor · taslak korundu · "
-                "/model ile görsel destekli bir model seç ya da etiketi sil"
+                "/model ile görsel destekli bir model seç ya da etiketi sil",
+                severity="warning",
             )
             return False
         if incoming is not None:
             incoming.decide(True)
         self.busy = True
+        self.turn_failed = False
+        self._last_result = ""
+        self._retry = None
+        self._turn_input = (question, task, images)
+        self._turn_error = None
         self._active_question = question
         self._active_events = []
         self._turn_number += 1
@@ -1313,7 +1361,7 @@ class HarnessApp(App[None]):
             self._pending.append(PendingInput(text))
             if clear_editor:
                 self.query_one(ComposeInput).clear()
-            self.set_status(f"{g.PENDING} Komut sıraya alındı · tur bitince çalışacak")
+            self.notice(f"{g.PENDING} Komut sıraya alındı · tur bitince çalışacak", timeout=3)
             return
         if name in SLOW_COMMANDS:
             if self.job is not None and self.job.is_running:
@@ -1338,7 +1386,7 @@ class HarnessApp(App[None]):
         try:
             reply = await self.session.run(text, on_progress=self.set_job)
         except Exception as exc:
-            self.set_status(f"{g.FAIL} Komut hatası: {type(exc).__name__}")
+            self.notice(f"Komut hatası: {type(exc).__name__}", severity="error")
             return
         finally:
             self._job_started = 0.0
@@ -1378,13 +1426,13 @@ class HarnessApp(App[None]):
 
             async def entered(key: str | None) -> None:
                 if key is None:
-                    self.set_status("Vazgeçildi · anahtar kaydedilmedi")
+                    self.notice("Vazgeçildi · anahtar kaydedilmedi", timeout=3)
                 else:
                     await self.handle_reply(await self.session.save_key(request.provider, key))
 
             await self.push_screen(KeyScreen(request), entered)
         elif reply.login:
-            self.set_status("Tarayıcıda ChatGPT girişi bekleniyor…")
+            self.notice("Tarayıcıda ChatGPT girişi bekleniyor…", timeout=8)
             self.run_worker(self.login(), group="login", exclusive=True, exit_on_error=False)
 
     async def login(self) -> None:
@@ -1415,8 +1463,8 @@ class HarnessApp(App[None]):
             else:
                 self.notify(note_text(reply.text), title="Openhood", timeout=8, markup=False)
         self.refresh_infobar()
-        self.set_status("Görev sürüyor…" if self.busy else "Hazır · Enter gönder")
-        self.pump_idle()  # /new ya da /resume kesik oturumu açtıysa sıradakiler devam eder
+        self.set_status(self.idle_status())
+        self.pump_idle()
 
     @on(ComposeInput.AttachmentsChanged)
     @on(TextArea.Changed, "#message-input")
@@ -1438,7 +1486,7 @@ class HarnessApp(App[None]):
         if not text.startswith("/") or " " in text or "\n" in text:
             if self._suggesting:
                 self._suggesting = False
-                self.set_status("Görev sürüyor…" if self.busy else "Hazır · Enter gönder")
+                self.set_status(self.idle_status())
             return
         found = matching_commands(text)
         self._suggesting = True
@@ -1476,7 +1524,9 @@ class HarnessApp(App[None]):
         self.query_one("#welcome").display = not transcript
         self.query_one("#flow-empty").display = True
         self._turn_number = sum(role == "Sen" for role, _ in transcript)
-        self.failed = False
+        self.turn_failed = False
+        self._last_result = ""
+        self._retry = None
         self.report = None
         self.query_one("#inspect", Button).disabled = True
         self.query_one("#send", Button).disabled = False
@@ -1627,7 +1677,6 @@ class HarnessApp(App[None]):
                             self.close_group()
                             self.acknowledge_steer(text)
                             await self.add_flow(f"{g.STEER} araya girildi · adım {step}")
-                            self.set_status(f"{g.STEER} Araya girildi · adım {step}")
                         case CodeBlocksSaved():
                             await self.add_flow(f"{g.OK} {code_blocks_summary(event)}")
                         case HarnessIntervened():
@@ -1640,7 +1689,9 @@ class HarnessApp(App[None]):
                                 self.refresh_status_info(), group="status-info", exit_on_error=False
                             )
                             if reason in {"cancelled", "error"}:
-                                self.failed = True
+                                self.turn_failed = True
+                            if reason == "error":
+                                self._turn_error = event.error or ""
                             entry = Static(
                                 self.pairs_text(
                                     [(str(k), str(v)) for k, v in summary_items(events_seen)]
@@ -1648,54 +1699,75 @@ class HarnessApp(App[None]):
                                 classes="flow-entry",
                             )
                             await self.query_one("#flow", VerticalScroll).mount(entry)
-                            self.set_status(
-                                {
-                                    "done": f"{g.OK} Tamamlandı · {self.summary.step} adım · "
-                                    f"{elapsed(time.monotonic() - self._turn_started)}",
-                                    "step_limit": STEP_LIMIT_HINT,
-                                    "cancelled": f"{g.WARN} Durduruldu · /new ya da /resume",
-                                    "error": f"{g.FAIL} Hata · ayrıntılar kayıtta",
-                                }[reason]
-                            )
+                            self._last_result = {
+                                "done": f"{g.OK} Tamamlandı · {self.summary.step} adım · "
+                                f"{elapsed(time.monotonic() - self._turn_started)}",
+                                "step_limit": STEP_LIMIT_HINT,
+                                "cancelled": STOPPED_NOTE,
+                                "error": f"{g.FAIL} Hata · Enter: tekrar dene",
+                            }[reason]
+                            self.set_status(self._last_result)
                         case ContextAssembled():
                             pass  # Bağlam terminale sığmaz; kayıtta ve HTML incelemede durur.
         except asyncio.CancelledError:
             if not finished:
                 self._record_cancelled_turn(question, events_seen)
-                self.failed = True
-                self.set_status("Durduruldu · /new ya da /resume ile devam et")
+                self.turn_failed = True
+                self._last_result = STOPPED_NOTE
+                self.set_status(self._last_result)
             raise
-        except Exception:
-            self.failed = True
-            self.set_status("Hata · ayrıntılar kayıtta")
+        except Exception as exc:
+            self.turn_failed = True
             if not finished:
-                await self.add_flow("! Görev tamamlanamadı; kayıt korundu.")
+                self._turn_error = str(exc) or type(exc).__name__
+                self._last_result = f"{g.FAIL} Hata · Enter: tekrar dene"
+                self.set_status(self._last_result)
         finally:
-            if self._reply is not None:
-                await self._reply.close_stream()
-                if self.failed:
-                    self._reply.query_one(".message-role", Static).update(
-                        Text("Ajan · yanıt tamamlanmadı")
-                    )
-            if events_seen:
-                # Rapor burada üretilmez: büyük kayıtta saniyeler sürer; "İncele" deyince yazılır.
-                self.query_one("#inspect", Button).disabled = False
-            self.busy = False
-            self.query_one("#send", Button).disabled = self.failed
-            self.query_one("#stop", Button).disabled = True
-            self.finish_external()
-            if self._active_question == question:
-                self._active_question = None
-                self._active_events = []
-            if self.failed:
-                self.reject_live()
-                if self._pending:
-                    # Sıradakiler kaybolmaz: /new ya da /resume sonrası kendiliğinden çalışır.
-                    self.set_status(
-                        f"{g.WARN} Durduruldu · {len(self._pending)} giriş sırada · "
-                        "/new ya da /resume ile devam et"
-                    )
-            self.pump_idle()
+            await self.end_turn(question)
+
+    async def end_turn(self, question: str) -> None:
+        """Turn is over (done, stopped or errored): the session stays usable either way."""
+        if self._reply is not None:
+            await self._reply.close_stream()
+            if self.turn_failed:
+                self._reply.query_one(".message-role", Static).update(
+                    Text("Ajan · yanıt tamamlanmadı")
+                )
+        if self._active_events:
+            # Rapor burada üretilmez: büyük kayıtta saniyeler sürer; "İncele" deyince yazılır.
+            self.query_one("#inspect", Button).disabled = False
+        if self._turn_error is not None:
+            self._retry = self._turn_input
+            await self.show_turn_error(self._turn_error)
+        elif self.turn_failed:
+            await self.show_turn_note(STOPPED_NOTE)
+        self.busy = False
+        self.query_one("#send", Button).disabled = False
+        self.query_one("#stop", Button).disabled = True
+        self.finish_external()
+        if self._active_question == question:
+            self._active_question = None
+            self._active_events = []
+        if self.turn_failed and self._pending:
+            self._hold_pending = True
+            self.notice(
+                f"{len(self._pending)} giriş sırada · yeni bir mesaj gönderince devam eder",
+                severity="warning",
+            )
+        self.pump_idle()
+
+    async def show_turn_error(self, error: str) -> None:
+        """Error card in the chat: the message (short, paths relative) and how to go on."""
+        self.close_group()
+        await self.query_one("#conversation", VerticalScroll).mount(
+            ErrorCard(error_summary(error, self.session.root))
+        )
+
+    async def show_turn_note(self, text: str) -> None:
+        self.close_group()
+        await self.query_one("#conversation", VerticalScroll).mount(
+            Static(Text(text), classes="turn-note")
+        )
 
     def _record_cancelled_turn(self, question: str, events_seen: list[Event]) -> None:
         if not any(isinstance(event, TaskStarted) for event in events_seen):
@@ -1755,27 +1827,19 @@ class HarnessApp(App[None]):
                 self._ui_loop.call_soon_threadsafe(self.enqueue_live, incoming)
 
     def enqueue_live(self, incoming: Incoming) -> None:
-        if self.failed:
-            incoming.decide(False, LIVE_BROKEN)
-            return
         self._live_queue.append(incoming)
         if self.busy:
-            self.set_status(f"{g.ASK} Dışarıdan mesaj sırada · {incoming.sender}")
+            self.notice(f"{g.ASK} Dışarıdan mesaj sırada · {incoming.sender}", timeout=3)
         self.pump_idle()
-
-    def reject_live(self) -> None:
-        """Kesik oturumda bekleyen dış mesajlar boşuna beklemesin: gerekçesiyle reddedilir."""
-        while self._live_queue:
-            self._live_queue.popleft().decide(False, LIVE_BROKEN)
 
     # ---- boşta bekleme kuyruğu: tur bitince önce yerel sıra (araya giren mesaj, komut),
     # sonra dışarıdan gelen mesajlar. Tek worker, tek sıra.
 
     def pump_idle(self) -> None:
         """Boştayken bekleyen ilk girişi başlatır; her tur/komut bitince yeniden çağrılır."""
-        if self._idle_pumping or self.busy or self.failed:
+        if self._idle_pumping or self.busy:
             return
-        first = self._pending[0] if self._pending else None
+        first = self._pending[0] if self._pending and not self._hold_pending else None
         if (
             first is not None
             and is_command(first.text)
@@ -1791,7 +1855,7 @@ class HarnessApp(App[None]):
     async def drain_idle(self) -> None:
         """Sıradaki tek girişi başlatır: araya giren mesaj tur, komut komut, dışarıdan onay."""
         try:
-            if self._pending:
+            if self._pending and not self._hold_pending:
                 item = self._pending.popleft()
                 if is_command(item.text):
                     await self.run_command(item.text, clear_editor=False)
@@ -1799,13 +1863,14 @@ class HarnessApp(App[None]):
                     started = await self.start_turn(
                         item.text, images=item.images, show=item.shown is None
                     )
-                    if not started and (self.busy or self.failed):
+                    if not started and self.busy:
                         self._pending.appendleft(item)  # yer kapılmış: kaybetme, sonra dene
                 return
             await self.drain_live()
         finally:
             self._idle_pumping = False
-            if not self.busy and not self.failed and (self._pending or self._live_queue):
+            held = self._hold_pending or not self._pending
+            if not self.busy and not (held and not self._live_queue):
                 self.call_later(self.pump_idle)
 
     async def drain_live(self) -> None:
@@ -1814,9 +1879,6 @@ class HarnessApp(App[None]):
             while self._live_queue and not self.busy:
                 incoming = self._live_current = self._live_queue.popleft()
                 if incoming.withdrawn:
-                    continue
-                if self.failed:
-                    incoming.decide(False, LIVE_BROKEN)
                     continue
                 assert self.live is not None
                 if not self.live.trusted and not self.session.permissions.bypass:
@@ -1891,14 +1953,14 @@ class HarnessApp(App[None]):
         editor = self.query_one(ComposeInput)
         if editor.text:
             editor.clear()
-            self.set_status("Taslak silindi · çıkmak için Ctrl+C'ye iki kez bas")
+            self.notice("Taslak silindi · çıkmak için Ctrl+C'ye iki kez bas", timeout=3)
             return
         now = time.monotonic()
         if now - self._last_interrupt < self.QUIT_WINDOW_SECONDS:
             await self.action_quit()
             return
         self._last_interrupt = now
-        self.set_status("Çıkmak için Ctrl+C'ye tekrar bas")
+        self.notice("Çıkmak için Ctrl+C'ye tekrar bas", timeout=2)
 
     def action_cycle_panel(self) -> None:
         name = self.session.cycle_panel()
@@ -1924,27 +1986,20 @@ class HarnessApp(App[None]):
         if not self.busy and self.job is not None and self.job.is_running:
             self.job.cancel()
             self._job_started = 0.0
-            self.set_status("Komut durduruldu")
+            self.notice("Komut durduruldu", timeout=3)
             return
         if self.busy and self._turn is not None:
             self._turn.cancel()
             await self.wait_turn()
             # Başlamadan iptal edilen coroutine consume() finally bloğuna giremez.
             if self.busy:
+                question = self._active_question or ""
                 if self._active_question is not None:
                     self._record_cancelled_turn(self._active_question, self._active_events)
-                    self.query_one("#inspect", Button).disabled = False
-                    self._active_question = None
-                    self._active_events = []
-                self.busy = False
-                self.failed = True
-                note = f" · {len(self._pending)} giriş sırada" if self._pending else ""
-                self.set_status(f"{g.WARN} Durduruldu{note} · /new ya da /resume ile devam et")
-                self.query_one("#send", Button).disabled = True
-                self.query_one("#stop", Button).disabled = True
-                self.finish_external()
-                self.reject_live()
-                self.pump_idle()
+                self.turn_failed = True
+                self._last_result = STOPPED_NOTE
+                self.set_status(self._last_result)
+                await self.end_turn(question)
 
     def on_unmount(self) -> None:
         self.pop_window_title()
@@ -1980,15 +2035,15 @@ class HarnessApp(App[None]):
         """Kayıttan HTML incelemeyi o an üretir (arayüzü dondurmamak için ayrı iş parçacığında)."""
         path = self.session_log.path
         if not path.is_file() or path.stat().st_size == 0:
-            self.set_status("Henüz inceleme raporu yok.")
+            self.notice("Henüz inceleme raporu yok.", timeout=3)
             return None
-        self.set_status("İnceleme hazırlanıyor…")
+        self.notice("İnceleme hazırlanıyor…", timeout=3)
         try:
             self.report = await asyncio.to_thread(write_report, path)
         except (OSError, ValueError):
             await self.add_flow("! Rapor oluşturulamadı; JSONL kaydına bak.")
             return None
-        self.set_status(f"İnceleme: {self.report}")
+        self.notice(f"İnceleme: {self.report}", timeout=8)
         return self.report
 
     async def action_inspect(self) -> None:

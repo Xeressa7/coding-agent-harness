@@ -20,6 +20,7 @@ from openhood.cli.render import PermissionChoice
 from openhood.cli.tui import (
     ChatMessage,
     ComposeInput,
+    ErrorCard,
     HarnessApp,
     InfoScreen,
     KeyScreen,
@@ -31,7 +32,7 @@ from openhood.cli.tui import (
     load_keymap,
 )
 from openhood.core.anatomy import get_preset
-from openhood.core.events import TaskFinished, TaskStarted
+from openhood.core.events import Event, TaskFinished, TaskStarted
 from openhood.core.permissions import PermissionMode
 from openhood.core.session_log import read_session
 from openhood.environments.live_client import LiveEntry, fetch_status, read_entries, send_message
@@ -167,9 +168,13 @@ async def test_initial_demo_task_runs_after_screen_mount(tmp_path: Path) -> None
     async with app.run_test() as pilot:
         await app.wait_turn()
         await pilot.pause()
-        assert not app.busy and not app.failed
+        assert not app.busy and not app.turn_failed
         assert [c.role for c in app.query(ChatMessage)] == ["Sen", "Ajan"]
         assert len(model.received) == 1 and await app.build_report() is not None
+
+
+def toasts(app: HarnessApp) -> list[str]:
+    return [n.message for n in app._notifications]  # type: ignore[attr-defined]
 
 
 def dialog_open(app: HarnessApp) -> bool:
@@ -204,7 +209,7 @@ async def test_permission_dialog_session_grant_skips_the_second_question(tmp_pat
             if second or (not app.busy and not dialog_open(app)):
                 break
         assert not dialog_open(app)
-        assert not app.busy and not app.failed
+        assert not app.busy and not app.turn_failed
     assert (tmp_path / "not.txt").read_text(encoding="utf-8") == "iki"
     kinds = [e.kind for e in read_session(app.session_log.path)]
     assert kinds.count("permission_requested") == 1
@@ -308,7 +313,7 @@ async def test_second_turn_is_registered_before_slow_message_mount(
             await asyncio.wait_for(entered.wait(), timeout=2)
             assert submission.done(), "Mesaj çizimi yeni worker kaydını geciktirmemeli"
             await app.action_stop()
-            assert not app.busy and app.failed
+            assert not app.busy and app.turn_failed
             assert len(model.received) == 1
         finally:
             release.set()
@@ -338,7 +343,7 @@ async def test_message_typed_during_a_turn_steers_and_becomes_the_next_turn(
         assert editor.text == "" and model.calls == 1
         assert [c.role for c in app.query(ChatMessage)] == ["Sen", "Ajan", "Sen"]
         assert list(app.query(ChatMessage))[-1].source == "şuna da bak"
-        assert "Araya alındı" in str(app.query_one("#status", Static).render())
+        assert any("Araya alındı" in m for m in toasts(app))
         # Tur mesajı almadan bitti: aynı metin sıradaki tur olur, yeniden yazılmaz.
         model.pieces.put_nowait(" tamamlandı")
         model.pieces.put_nowait(None)
@@ -349,7 +354,7 @@ async def test_message_typed_during_a_turn_steers_and_becomes_the_next_turn(
             if not app.busy and not app._pending and model.calls == 2:  # type: ignore[attr-defined]
                 break
         await pilot.pause()
-        assert not app.busy and not app.failed
+        assert not app.busy and not app.turn_failed
         assert [c.role for c in app.query(ChatMessage)] == ["Sen", "Ajan", "Sen", "Ajan"]
         assert [c.source for c in app.query(ChatMessage)].count("şuna da bak") == 1
         second_task = model.received[1][-1]
@@ -385,11 +390,11 @@ async def test_steered_message_reaches_the_model_at_the_next_step(
         editor.load_text("bir de b.txt'ye bak")
         await pilot.press("enter")
         await pilot.pause()
-        assert app.busy and "Araya alındı" in str(app.query_one("#status", Static).render())
+        assert app.busy and any("Araya alındı" in m for m in toasts(app))
         release.set()
         await app.wait_turn()
         await pilot.pause()
-        assert not app.busy and not app.failed
+        assert not app.busy and not app.turn_failed
         events = read_session(app.session_log.path)
         steered = [e for e in events if e.kind == "steered"]
         assert [e.step for e in steered] == [2]  # type: ignore[attr-defined]
@@ -412,17 +417,17 @@ async def test_command_typed_during_a_turn_runs_when_it_ends(tmp_path: Path) -> 
         await pilot.press("enter")
         await pilot.pause()
         assert editor.text == "" and app.session.style == "default"
-        assert "sıraya alındı" in str(app.query_one("#status", Static).render()).lower()
+        assert any("sıraya alındı" in m.lower() for m in toasts(app))
         model.pieces.put_nowait(None)
         for _ in range(100):
             await pilot.pause(0.02)
             if cast(str, app.session.style) == "concise":
                 break
         assert cast(str, app.session.style) == "concise"
-        assert not app.busy and not app.failed
+        assert not app.busy and not app.turn_failed
 
 
-async def test_escape_cancels_without_allowing_broken_history_to_continue(tmp_path: Path) -> None:
+async def test_escape_stops_the_turn_and_the_session_continues(tmp_path: Path) -> None:
     model = ControlledModel()
     app = make_app(model, tmp_path)
     async with app.run_test() as pilot:
@@ -432,14 +437,20 @@ async def test_escape_cancels_without_allowing_broken_history_to_continue(tmp_pa
         await pilot.press("escape")
         await app.wait_turn()
         await pilot.pause()
-        assert model.closed and app.failed and not app.busy
-        assert app.query_one("#send", Button).disabled
+        assert model.closed and app.turn_failed and not app.busy
+        assert not app.query_one("#send", Button).disabled
         assert list(app.query(ChatMessage))[-1].source == "İlk parça"
-        await app.submit("devam etme")
-        assert model.calls == 1
+        assert "Durduruldu" in str(app.query_one("#status", Static).render())
+        assert any("Durduruldu" in str(n.render()) for n in app.query(".turn-note"))
         events = read_session(app.session_log.path)
         assert isinstance(events[-1], TaskFinished) and events[-1].reason == "cancelled"
         assert await app.build_report() is not None
+        # The next message continues the same session; the editor was never locked.
+        model.pieces.put_nowait(None)
+        await app.submit("devam et")
+        await app.wait_turn()
+        assert model.calls == 2 and not app.turn_failed
+        assert any(getattr(m, "text", "") == "devam et" for m in model.received[1])
 
 
 def slow_deps(
@@ -506,12 +517,12 @@ async def test_escape_stops_a_running_deps_command(
         await asyncio.wait_for(reached.wait(), timeout=2)
         await pilot.press("escape")
         await pilot.pause()
-        assert "durduruldu" in str(app.query_one("#status", Static).render())
+        assert any("durduruldu" in m for m in toasts(app))
         assert app.job is not None and not app.job.is_running
         assert not isinstance(app.screen, InfoScreen)
 
 
-async def test_new_command_recovers_a_cancelled_session(tmp_path: Path) -> None:
+async def test_new_command_clears_the_stopped_state(tmp_path: Path) -> None:
     model = ControlledModel()
     app = make_app(model, tmp_path)
     async with app.run_test() as pilot:
@@ -520,7 +531,7 @@ async def test_new_command_recovers_a_cancelled_session(tmp_path: Path) -> None:
         await pilot.press("escape")
         await app.wait_turn()
         old_log = app.session_log.path
-        assert app.failed
+        assert app.turn_failed
 
         await app.submit("/help")
         await pilot.pause()
@@ -529,11 +540,11 @@ async def test_new_command_recovers_a_cancelled_session(tmp_path: Path) -> None:
         await pilot.press("escape")
         await pilot.pause()
         assert not isinstance(app.screen, InfoScreen)  # Esc pencereyi kapattı
-        assert app.failed  # yardım oturumu kurtarmaz
+        assert app.turn_failed  # help is only information; the flag is not a lock
 
         await app.submit("/new")
         await pilot.pause()
-        assert not app.failed and not app.query_one("#send", Button).disabled
+        assert not app.turn_failed and not app.query_one("#send", Button).disabled
         assert list(app.query(ChatMessage)) == []  # "Yeni oturum" bildirimi sohbete düşmez
         assert app.session_log.path != old_log
         assert len(app.agent.history) == 1
@@ -690,8 +701,8 @@ async def test_stop_before_worker_starts_does_not_leave_interface_busy(tmp_path:
         await app.submit("hemen dur")
         await app.action_stop()
         await pilot.pause()
-        assert not app.busy and app.failed
-        assert app.query_one("#send", Button).disabled
+        assert not app.busy and app.turn_failed
+        assert not app.query_one("#send", Button).disabled
         assert not app.query_one(ComposeInput).disabled
     assert app.session_log.path.exists()
     events = read_session(app.session_log.path)
@@ -736,19 +747,63 @@ async def test_quit_waits_for_cancellation_and_preserves_log(tmp_path: Path) -> 
     assert isinstance(events[-1], TaskFinished) and events[-1].reason == "cancelled"
 
 
-async def test_model_failure_is_visible_and_does_not_leave_send_enabled(tmp_path: Path) -> None:
+async def test_model_failure_shows_an_error_card_and_enter_retries(tmp_path: Path) -> None:
     app = make_app(ScriptedLLM([]), tmp_path)
     async with app.run_test() as pilot:
         await app.submit("hata")
         await app.wait_turn()
         await pilot.pause()
-        assert app.failed and not app.busy
-        assert app.query_one("#send", Button).disabled
+        assert app.turn_failed and not app.busy
+        assert not app.query_one("#send", Button).disabled
         assert await app.build_report() is not None
         events = read_session(app.session_log.path)
         assert isinstance(events[-1], TaskFinished) and events[-1].reason == "error"
-        await app.submit("tekrar")
-        assert len([e for e in read_session(app.session_log.path) if e.kind == "task_started"]) == 1
+        assert events[-1].error
+        card = app.query_one(ErrorCard)
+        assert events[-1].error.splitlines()[0] in card.body
+        assert "Enter" in str(app.query_one(".error-hint", Static).render())
+        assert "Hata" in str(app.query_one("#status", Static).render())
+        # A later status refresh (e.g. a command reply) must not hide the failure.
+        await app.submit("/help")
+        await pilot.pause()
+        await pilot.press("escape")
+        assert "Hata" in str(app.query_one("#status", Static).render())
+        # Empty Enter sends the failed message again; no second "Sen" card.
+        await pilot.press("enter")
+        await app.wait_turn()
+        starts = [e for e in read_session(app.session_log.path) if e.kind == "task_started"]
+        assert len(starts) == 2
+        assert [c.role for c in app.query(ChatMessage)].count("Sen") == 1
+        assert len(app.query(ErrorCard)) == 2
+
+
+async def test_exception_in_the_turn_loop_is_a_per_turn_error_card(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = make_app(
+        ScriptedLLM([AssistantMessage(text="ikinci"), AssistantMessage(text="üç")]), tmp_path
+    )
+    real = app.summary.update
+    raised: list[bool] = []
+
+    def flaky(event: Event) -> None:
+        if not raised:
+            raised.append(True)
+            raise RuntimeError(f"bozuk {tmp_path}/src/x.py")
+        real(event)
+
+    monkeypatch.setattr(app.summary, "update", flaky)
+    async with app.run_test() as pilot:
+        await app.submit("bir")
+        await app.wait_turn()
+        await pilot.pause()
+        card = app.query_one(ErrorCard)
+        assert "bozuk src/x.py" in card.body and str(tmp_path) not in card.body
+        assert app.turn_failed and not app.busy
+        assert not app.query_one("#send", Button).disabled
+        await app.submit("iki")
+        await app.wait_turn()
+        assert not app.turn_failed and list(app.query(ChatMessage))[-1].source == "ikinci"
 
 
 async def test_resize_and_theme_preserve_draft_and_messages(tmp_path: Path) -> None:
@@ -863,7 +918,7 @@ async def test_connect_asks_for_a_hidden_key_and_saves_it(tmp_path: Path) -> Non
         await pilot.press("escape")
         await pilot.pause()
         assert "OPENAI_API_KEY" not in load_keys()
-        assert "Vazgeçildi" in str(app.query_one("#status", Static).render())
+        assert any("Vazgeçildi" in m for m in toasts(app))
 
 
 async def test_slash_opens_palette_suggests_and_tab_completes(tmp_path: Path) -> None:
@@ -925,7 +980,7 @@ async def test_ask_user_question_joins_the_chat_and_is_answered_from_the_editor(
             await pilot.pause()
             if not app.busy:
                 break
-        assert not app.busy and not app.failed
+        assert not app.busy and not app.turn_failed
         assert "**Cevap:** evet" in question.source  # cevap sorunun altına işlendi
     finished = [e for e in read_session(app.session_log.path) if e.kind == "tool_finished"]
     assert finished[0].result.content == "Kullanıcının cevabı: evet"  # pyright: ignore[reportAttributeAccessIssue]
@@ -953,7 +1008,7 @@ async def test_blank_enter_answers_the_ask_user_question_with_no_answer(tmp_path
             await pilot.pause()
             if not app.busy:
                 break
-        assert not app.busy and not app.failed
+        assert not app.busy and not app.turn_failed
         [question] = [m for m in app.query(ChatMessage) if "Hangi biçim?" in m.source]
         assert "Cevap yok" in question.source
     finished = [e for e in read_session(app.session_log.path) if e.kind == "tool_finished"]
@@ -1093,7 +1148,7 @@ async def test_ctrl_c_stops_a_running_turn(tmp_path: Path) -> None:
         await asyncio.wait_for(model.entered.wait(), timeout=2)
         await pilot.press("ctrl+c")
         await pilot.pause()
-        assert not app.busy and app.failed and app.is_running
+        assert not app.busy and app.turn_failed and app.is_running
 
 
 async def test_copy_also_uses_the_system_clipboard_tool(
@@ -1229,7 +1284,7 @@ async def test_model_without_image_input_keeps_the_draft(
         await pilot.pause()
         assert not app.busy and model.received == []
         assert editor.text == "bak [Görsel 1] " and editor.attachments()
-        assert "görsel kabul etmiyor" in str(app.query_one("#status", Static).render())
+        assert any("görsel kabul etmiyor" in m for m in toasts(app))
 
 
 async def test_ctrl_v_attaches_a_clipboard_image_when_there_is_no_text(
@@ -1355,7 +1410,7 @@ async def test_outside_message_asks_then_runs_as_a_marked_turn(
         assert Path(reply.result["log_path"]) == app.session_log.path
         assert [c.role for c in app.query(ChatMessage)] == ["Dışarıdan (claude)", "Ajan"]
         assert editor.text == "yarım kalan taslak"  # the draft is not touched
-        assert not app.busy and not app.failed
+        assert not app.busy and not app.turn_failed
     sent = [m for m in model.received[0] if m.role == "user"][-1].text
     assert sent == "[Message from another harness: claude]\ndurum nedir?"
     kinds = [e.kind for e in read_session(app.session_log.path)]
@@ -1462,10 +1517,10 @@ async def test_stopping_an_outside_turn_sends_the_cancelled_result(
 
         assert reply.kind == "result" and reply.result is not None
         assert (reply.result["subtype"], reply.result["is_error"]) == ("cancelled", True)
-        assert app.failed
+        assert app.turn_failed
 
 
-async def test_messages_are_rejected_once_the_session_is_broken(
+async def test_outside_message_is_still_handled_after_the_user_stops_a_turn(
     tmp_path: Path, run_home: Path
 ) -> None:
     model = ControlledModel()
@@ -1480,10 +1535,16 @@ async def test_messages_are_rejected_once_the_session_is_broken(
             status = await fetch_status(entry)
             if status is not None and status["queued"] == 1:
                 break
-        await app.action_stop()  # the user's turn is cancelled: the session is broken
+        await app.action_stop()  # the user's turn is cancelled; the session stays usable
+        for _ in range(100):
+            await pilot.pause()
+            if isinstance(app.screen, PermissionDialog):
+                break
+        assert isinstance(app.screen, PermissionDialog)  # the queued message asks for approval
+        app.screen.dismiss("deny")
         reply = await asyncio.wait_for(waiting, timeout=10)
 
-        assert reply.kind == "rejected" and "/new" in reply.reason
+        assert reply.kind == "rejected" and "reddetti" in reply.reason
 
 
 async def test_status_reports_the_live_session_id(tmp_path: Path, run_home: Path) -> None:
@@ -1522,11 +1583,6 @@ async def test_start_turn_rejects_an_outside_message_it_cannot_start(
         model.pieces.put_nowait(None)
         await app.wait_turn()
         await pilot.pause()
-        app.failed = True
-        broken = Incoming("y", "claude", True, loop)
-        await app.start_turn("y", incoming=broken)
-        allowed, reason = await asyncio.wait_for(broken.verdict, timeout=2)
-        assert not allowed and "/new" in reason
         assert model.calls == 1 and len(app.query(ChatMessage)) == 2
 
 
@@ -1558,7 +1614,7 @@ async def test_bypass_runs_a_write_without_a_dialog_and_answers_ask_user_blank(
         await app.submit("dosyayı yaz")
         await app.wait_turn()
         await pilot.pause()
-        assert not app.busy and not app.failed
+        assert not app.busy and not app.turn_failed
         assert opened == []  # neither a permission dialog nor a picker
         assert "izinsiz" in str(app.query_one("#infobar", Static).render())
     assert (tmp_path / "yeni.txt").read_text(encoding="utf-8") == "x"
@@ -1595,7 +1651,7 @@ async def test_step_limit_shows_the_final_report_in_the_conversation(tmp_path: P
         await app.submit("oku")
         await app.wait_turn()
         await pilot.pause()
-        assert not app.busy and not app.failed
+        assert not app.busy and not app.turn_failed
         assert [c.role for c in app.query(ChatMessage)] == ["Sen", "Ajan"]
         assert list(app.query(ChatMessage))[-1].source == "Kapanış: dosya yok."
         status = str(app.query_one("#status", Static).render())

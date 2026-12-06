@@ -74,6 +74,22 @@ def shorten(text: str, width: int) -> str:
     return text if len(text) <= width else text[: width - 1].rstrip() + "…"
 
 
+ERROR_LINES = 6
+ERROR_CHARS = 500
+
+
+def error_summary(error: str | None, root: Path | None) -> str:
+    """Error text for the chat card: paths relative, at most a few short lines."""
+    text = relativize((error or "").strip(), root)
+    if not text:
+        return "Bilinmeyen hata · ayrıntılar kayıtta"
+    lines = [line.rstrip() for line in text.splitlines() if line.strip()]
+    shown = "\n".join(lines[:ERROR_LINES])
+    if len(shown) > ERROR_CHARS or len(lines) > ERROR_LINES:
+        shown = shown[:ERROR_CHARS].rstrip() + "…"
+    return shown
+
+
 def action_text(call: ToolCall, summary: str, root: Path | None) -> str:
     """What the call does: the command for bash (no `cd … &&`), else the describe() text.
 

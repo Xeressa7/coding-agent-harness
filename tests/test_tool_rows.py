@@ -164,3 +164,14 @@ def test_plain_stream_line_uses_the_same_glyph_and_reason_rules() -> None:
     assert live_outcome(ok) == "✓ bash · 3 satır çıktı"
     failed = finished(call, content="/work/proj/a.py: yok", is_error=True)
     assert live_outcome(failed, ROOT) == "✗ bash · a.py: yok"
+
+
+def test_error_summary_relativizes_paths_and_limits_size() -> None:
+    from openhood.cli.tool_rows import error_summary
+
+    assert error_summary("yok: /work/proj/src/a.py", ROOT) == "yok: src/a.py"
+    assert "bilinmeyen" in error_summary(None, ROOT).lower()
+    long = "\n".join(f"satır {i}" for i in range(20))
+    shown = error_summary(long, ROOT)
+    assert shown.count("\n") < 6 and shown.endswith("…")
+    assert len(error_summary("x" * 2000, ROOT)) <= 501
