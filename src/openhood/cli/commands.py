@@ -29,7 +29,14 @@ from openhood.cli.inspector import instructions_line, reread_text, section_label
 from openhood.cli.themes import THEME_FILE, available, palette_for
 from openhood.cli.watch import WatchServer
 from openhood.core.agent import Agent
-from openhood.core.anatomy import LAYERS, PRESETS, Anatomy, compose, get_preset
+from openhood.core.anatomy import (
+    DEFAULT_PRESET,
+    LAYERS,
+    PRESETS,
+    Anatomy,
+    compose,
+    get_preset,
+)
 from openhood.core.checkpoints import Checkpoints, CheckpointUnavailable
 from openhood.core.dependencies import scan as scan_dependencies
 from openhood.core.dependency_lookup import check as check_dependencies
@@ -242,6 +249,44 @@ def new_session_log(folder: Path) -> SessionLogger:
     # Windows'ta saat kaba ilerler; arka arkaya iki oturum aynı ana düşebilir. Rastgele ek,
     # /new'in eski oturumun dosyasına yazmasını önler.
     return SessionLogger(folder / f"{datetime.now():%Y%m%d-%H%M%S}-{secrets.token_hex(4)}.jsonl")
+
+
+LAYER_TITLES = {
+    "loop_guard": "Döngü koruması",
+    "output_limit": "Çıktı sınırı",
+    "agents_md": "AGENTS.md",
+    "memory": "Hafıza",
+    "test_guard": "Test koruması",
+    "narrow_scope": "Dar kapsam",
+    "context_prune": "Bağlam budama",
+    "persistent_cwd": "Kalıcı dizin",
+    "ask_user": "Kullanıcıya sorma",
+    "finish_check": "Bitiş kontrolü",
+    "tool_guidance": "Araç yönlendirme",
+    "timeout_hint": "Zaman aşımı ipucu",
+    "scope_focus": "Odak",
+    "skills": "Skill'ler",
+    "minimal_prompt": "Asgari talimat",
+    "subagents": "Alt ajanlar",
+    "prompt_refine": "İstek netleştirme",
+}
+# Layers shown under "Günlük katmanlar"; the rest are experiment layers.
+DAILY_LAYERS = (
+    "tool_guidance",
+    "skills",
+    "timeout_hint",
+    "context_prune",
+    "output_limit",
+    "agents_md",
+    "persistent_cwd",
+    "ask_user",
+)
+PRESET_NOTES = {
+    "raw": "deney tabanı: araç yok, model yalnız yazar",
+    "files": "deney tabanı: yalnız dosya araçları",
+    "bash": "deney tabanı: dosya araçları + komut",
+    "full": "deney tabanı: komut + ağ + soru sorma",
+}
 
 
 @dataclass(frozen=True)
@@ -556,8 +601,12 @@ class ChatSession:
             ("Sağlayıcı", f"{self.provider.name} — {self.provider.label}"),
             ("Model", f"`{self.model}`"),
             ("Effort", self.effort or "varsayılan"),
-            ("Anatomi", f"{self.anatomy.name} ({len(self._tool_names())} araç)"),
-            ("Talimat", instructions_line(self.agent.instructions.summary())),
+            ("Anatomi", f"{self._anatomy_label()} ({len(self._tool_names())} araç)"),
+            (
+                "Talimat",
+                instructions_line(self.agent.instructions.summary())
+                + ("" if self.agent.prepared else " · proje dosyaları ilk görevde eklenir"),
+            ),
             ("İzin kipi", f"`{self.permission_mode}`"),
             ("Sormadan çalışan", ", ".join(f"`{n}`" for n in granted) or "—"),
             ("Proje", f"`{self.root}`"),
@@ -954,6 +1003,15 @@ class ChatSession:
 
     # ---------------------------------------------------------------- anatomi
 
+    def _is_default_anatomy(self, anatomy: Anatomy) -> bool:
+        """Same layers and tools as the product default, whatever the name spelling."""
+        return anatomy.model_dump(exclude={"name"}) == get_preset(DEFAULT_PRESET).model_dump(
+            exclude={"name"}
+        )
+
+    def _anatomy_label(self) -> str:
+        return "ürün varsayılanı" if self._is_default_anatomy(self.anatomy) else self.anatomy.name
+
     def _anatomy(self, argument: str) -> CommandReply:
         base = self.anatomy.name.split("+")[0].split("-")[0]
         layers_on = [layer for layer in LAYERS if getattr(self.anatomy, layer)]
@@ -968,41 +1026,66 @@ class ChatSession:
             return {layer for layer in LAYERS if getattr(preset, layer) != (layer in changed)}
 
         if not argument:
+            is_default = self._is_default_anatomy(self.anatomy)
+            default = get_preset(DEFAULT_PRESET)
+            daily_on = [
+                LAYER_TITLES[layer]
+                for layer in DAILY_LAYERS
+                if getattr(default, layer) and layer not in ("output_limit", "persistent_cwd")
+            ]
+            recommended = Choice(
+                DEFAULT_PRESET,
+                "Ürün varsayılanı (önerilen)",
+                "bash + " + ", ".join(daily_on),
+                group="Önerilen",
+                current=is_default,
+            )
+
+            def toggle(layer: str, group: str) -> Choice:
+                on = layer in layers_on
+                return Choice(
+                    compose(base, set(layers_on) ^ {layer}),
+                    LAYER_TITLES[layer],
+                    f"{layer}  {LAYERS[layer]}",
+                    group=group,
+                    current=on,
+                )
+
+            open_layers = tuple(
+                toggle(layer, "Açık katmanlar") for layer in LAYERS if layer in layers_on
+            )
+            daily = tuple(
+                toggle(layer, "Günlük katmanlar")
+                for layer in DAILY_LAYERS
+                if layer not in layers_on
+            )
             presets = tuple(
                 Choice(
                     compose(a.name, carried(a)),
                     a.name,
-                    ", ".join(a.tools) or "araç yok: model yalnız yazar",
-                    group="Hazır paketler",
-                    current=a.name == base,
+                    PRESET_NOTES.get(a.name, "deney tabanı"),
+                    group="Deney",
+                    current=a.name == base and not is_default,
                 )
                 for a in PRESETS.values()
             )
-            toggles = tuple(
-                Choice(
-                    compose(base, set(layers_on) ^ {layer}),
-                    f"{layer} · {'açık' if layer in layers_on else 'kapalı'}",
-                    description,
-                    group="Ek katmanlar (seçince açılır/kapanır)",
-                    current=layer in layers_on,
-                )
-                for layer, description in LAYERS.items()
-            )
-            sections = self.agent.instructions.summary()
-            pending = "" if self.agent.prepared else " · proje dosyaları ilk görevde eklenir"
-            instructions = tuple(
-                Choice(
-                    f"section:{n}",
-                    section_label(info),
-                    info.source,
-                    group=f"Talimat (bu sırayla modele gider{pending})",
-                    enabled=False,
-                )
-                for n, info in enumerate(sections)
+            experiment = tuple(
+                toggle(layer, "Deney")
+                for layer in LAYERS
+                if layer not in DAILY_LAYERS and layer not in layers_on
             )
             question = "Hangi katmanlar açık olsun?"
+            if self.anatomy.name in PRESETS and not is_default:
+                question += (
+                    " Deney tabanı açık: ek katmanlar kapalı."
+                    " Günlük kullanım için 'Ürün varsayılanı'nı seç."
+                )
             return CommandReply(
-                picker=Picker("anatomy", question, presets + toggles + instructions)
+                picker=Picker(
+                    "anatomy",
+                    question,
+                    (recommended, *open_layers, *daily, *presets, *experiment),
+                )
             )
         try:
             picked = get_preset(argument.casefold())
@@ -1016,7 +1099,7 @@ class ChatSession:
             self._rebuild()
         self._save()
         return CommandReply(
-            f"Anatomi: **{self.anatomy.name}** · {len(self._tool_names())} araç · geçmiş korundu."
+            f"Anatomi: **{self._anatomy_label()}** · {len(self._tool_names())} araç · geçmiş korundu."
         )
 
     def _permissions(self, argument: str) -> CommandReply:

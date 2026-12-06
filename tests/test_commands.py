@@ -19,7 +19,7 @@ from openhood.cli.commands import (
     matching_commands,
     usage_text,
 )
-from openhood.core.anatomy import get_preset
+from openhood.core.anatomy import DEFAULT_PRESET, get_preset
 from openhood.core.config import project_sessions_dir
 from openhood.core.events import (
     HarnessIntervened,
@@ -354,8 +354,8 @@ async def test_anatomy_picker_toggles_layers_and_keeps_them_across_presets(
     session, _ = make_session(tmp_path)
     picker = (await session.run("/anatomy")).picker
     assert picker is not None
-    toggle = next(c for c in picker.choices if c.label.startswith("loop_guard"))
-    assert toggle.label.endswith("kapalı") and toggle.value == "files+loop_guard"
+    toggle = next(c for c in picker.choices if c.detail.startswith("loop_guard"))
+    assert not toggle.current and toggle.value == "files+loop_guard"
 
     await session.choose("anatomy", toggle.value)
     assert session.anatomy.loop_guard and session.anatomy.name == "files+loop_guard"
@@ -363,27 +363,55 @@ async def test_anatomy_picker_toggles_layers_and_keeps_them_across_presets(
     assert picker is not None
     bash = next(c for c in picker.choices if c.label == "bash")
     assert bash.value == "bash+loop_guard"  # paket değişince açık katman korunur
-    off = next(c for c in picker.choices if c.label.startswith("loop_guard"))
+    off = next(c for c in picker.choices if c.detail.startswith("loop_guard"))
     assert off.current and off.value == "files"
 
     assert "katman yok" in (await session.run("/anatomy files+uydurma")).text
 
 
-async def test_anatomy_picker_shows_the_instruction_sections_read_only(tmp_path: Path) -> None:
+async def test_anatomy_picker_offers_the_product_default_first(tmp_path: Path) -> None:
+    session, _ = make_session(tmp_path)
+    reply = await session.run("/anatomy")
+    picker = reply.picker
+    assert picker is not None
+    first = picker.choices[0]
+    assert first.group == "Önerilen" and first.value == DEFAULT_PRESET and not first.current
+    assert "Deney tabanı açık" in picker.title
+    bases = [c for c in picker.choices if c.value in ("raw", "files", "bash", "full")]
+    assert [c.label for c in bases] == ["raw", "files", "bash", "full"]
+    assert next(c for c in bases if c.label == "files").current
+
+    reply = await session.choose("anatomy", DEFAULT_PRESET)
+    assert "ürün varsayılanı" in reply.text and DEFAULT_PRESET not in reply.text
+    assert "ürün varsayılanı" in (await session.run("/status")).text
+    picker = (await session.run("/anatomy")).picker
+    assert picker is not None
+    assert picker.choices[0].current
+    assert not any(c.current for c in picker.choices if c.group == "Deney")
+    assert "Deney tabanı açık" not in picker.title
+    groups = list(dict.fromkeys(c.group for c in picker.choices))
+    assert groups == ["Önerilen", "Açık katmanlar", "Deney"]  # every daily layer is on
+    assert all(c.current for c in picker.choices if c.group == "Açık katmanlar")
+    await session.choose("anatomy", "bash")
+    picker = (await session.run("/anatomy")).picker
+    assert picker is not None
+    daily = [c for c in picker.choices if c.group == "Günlük katmanlar"]
+    assert daily and all(not c.current for c in daily)
+
+
+async def test_anatomy_picker_has_no_instruction_rows_but_status_has_them(
+    tmp_path: Path,
+) -> None:
     session, _ = make_session(tmp_path)
     (tmp_path / "AGENTS.md").write_text("Use tabs.", encoding="utf-8")
     picker = (await session.run("/anatomy")).picker
     assert picker is not None
-    [base] = [c for c in picker.choices if c.value.startswith("section:")]
-    assert not base.enabled and base.label.startswith("taban custom")
-    assert "ilk görevde eklenir" in base.group
+    assert not [c for c in picker.choices if c.value.startswith("section:")]
+    assert "ilk görevde eklenir" in (await session.run("/status")).text
 
     await turn(session, "selam")
-    picker = (await session.run("/anatomy")).picker
-    assert picker is not None
-    rows = [c for c in picker.choices if c.value.startswith("section:")]
-    assert [r.label.split(" ")[0] for r in rows] == ["taban", "proje"]
-    assert "ilk görevde" not in rows[0].group
+    status = (await session.run("/status")).text
+    assert "taban" in status and "proje" in status and "ilk görevde" not in status
 
 
 async def test_tools_status_and_usage_describe_the_session(tmp_path: Path) -> None:

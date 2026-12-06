@@ -831,10 +831,10 @@ async def test_escape_closes_the_window_without_changing_anything(tmp_path: Path
         await pilot.pause()
         screen = app.screen
         assert isinstance(screen, PickerScreen)
-        # İmleç ilk satırda değil, şu anki anatomide (raw, files, ...) başlar.
+        # İmleç ilk satırda değil, şu anki anatomide (açık katman satırı) başlar.
         highlighted = screen.query_one(OptionList).highlighted
         assert highlighted is not None
-        assert screen.shown[highlighted].value == "files"  # type: ignore[union-attr]
+        assert screen.shown[highlighted].value == "files-output_limit"  # type: ignore[union-attr]
         await pilot.press("down", "escape")
         await pilot.pause()
         assert not isinstance(app.screen, PickerScreen)

@@ -312,5 +312,8 @@ async def test_effort_and_anatomy_and_resume_open_their_lists(tmp_path: Path) ->
     effort = (await session.run("/effort")).picker
     assert effort is not None and [c.value for c in effort.choices] == ["varsayılan", "medium"]
     anatomy = (await session.run("/anatomy")).picker
-    assert anatomy is not None and next(c for c in anatomy.choices if c.current).value == "files"
+    assert (
+        anatomy is not None
+        and next(c for c in anatomy.choices if c.current).value == "files-output_limit"
+    )
     assert "kayıtlı oturum yok" in (await session.run("/resume")).text

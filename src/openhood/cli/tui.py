@@ -552,6 +552,8 @@ class PickerScreen(ModalScreen[Choice | None]):
         self.shown = []
         group = ""
         current: int | None = None
+        label_width = max((len(c.label) for c in self.picker.choices), default=0)
+        width = max(self.query_one(OptionList).size.width - 4, 40)  # one line per row
         for choice in self.picker.choices:
             haystack = f"{choice.group} {choice.label} {choice.detail}".casefold()
             if not all(word in haystack for word in words):
@@ -560,9 +562,12 @@ class PickerScreen(ModalScreen[Choice | None]):
                 group = choice.group
                 options.append(Option(Text(group, style="bold"), disabled=True))
                 self.shown.append(None)
-            line = Text((f"{g.SELECTED} " if choice.current else "  ") + choice.label)
+            line = Text(
+                (f"{g.SELECTED} " if choice.current else "  ") + choice.label.ljust(label_width)
+            )
             if choice.detail:
                 line.append(f"  {choice.detail}", style="dim")
+            line.truncate(width, overflow="ellipsis")
             if choice.current and current is None:
                 current = len(options)
             options.append(Option(line, disabled=not choice.enabled))
@@ -577,6 +582,9 @@ class PickerScreen(ModalScreen[Choice | None]):
 
     def on_input_changed(self, event: Input.Changed) -> None:
         self.refill(event.value)
+
+    def on_resize(self) -> None:
+        self.refill(self.query_one(Input).value)
 
     def on_key(self, event: events.Key) -> None:
         # Odak arama kutusundayken de ok tuşları listeyi gezer.
