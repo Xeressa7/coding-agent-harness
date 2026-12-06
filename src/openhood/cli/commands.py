@@ -265,6 +265,7 @@ LAYER_TITLES = {
     "persistent_cwd": "Kalıcı dizin",
     "ask_user": "Kullanıcıya sorma",
     "finish_check": "Bitiş kontrolü",
+    "tool_call_fallback": "Araç çağrısı yakalama",
     "tool_guidance": "Araç yönlendirme",
     "timeout_hint": "Zaman aşımı ipucu",
     "scope_focus": "Odak",

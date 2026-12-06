@@ -11,6 +11,8 @@ Bilgisayar Mühendisliği bitirme projesi.
 > dokuz araç, dokuz sağlayıcı, tam ekran ve sade sohbet, `-p` ile tek seferlik görev,
 > zaman çizelgeli koşu incelemesi ve küçük bir değerlendirme görev seti
 > (`tasks/`, `core/evaluation.py`) var.
+>
+> Sunum akışı → [`docs/SUNUM.md`](docs/SUNUM.md).
 
 ## Kullanım
 
@@ -20,6 +22,7 @@ Alışılmış kodlama ajanı CLI'larının biçimi:
 openhood                          # sohbet: terminalde tam ekran, boruda sade akış
 openhood -p "soru"                # tek görev; yalnız cevap stdout'a (betiklerde kullanılır)
 openhood -p "düzelt" --allow write_file --allow bash   # -p'de izin önceden verilir
+openhood -p "görev" --auto        # görevin karmaşıklığına göre effort+anatomi otomatik seçilir
 openhood -c                       # bu projenin son oturumuna devam (-p ile de olur)
 openhood -r                       # açılışta geçmiş oturumlardan birini seç
 openhood -m opencode-go/glm-5.3 --effort high   # yalnız bu koşu için başka model
@@ -28,6 +31,8 @@ openhood sessions                 # bu projenin oturumları
 openhood eval -m opencode-go/glm-5.3 --anatomy files --anatomy bash -n 3   # deney
 openhood eval --report <deney klasörü>  # biten deneyin özetini yeniden göster
 openhood watch [--evals]          # canlı panel: kayıtlar tarayıcıda akar
+openhood serve [-m ...]           # tarayıcıda sohbet (tek sayfa + WebSocket)
+openhood desktop [-m ...]         # chat ile aynı, tarayıcı/sunucu yerine native pencerede
 openhood inspect <kayıt>.jsonl --open   # koşu incelemesini (HTML) üret ve aç
 openhood replay <kayıt>.jsonl     # ayrıntılı terminal gösterimiyle yeniden oynat
 openhood demo [--tui]             # sahte modelle hazır görev (eğitim; sağlayıcı çağrısı yok)
@@ -319,3 +324,18 @@ uv run ruff check           # lint
 uv run ruff format --check  # biçim
 uv run pyright              # tip kontrolü (strict)
 ```
+
+### Masaüstü uygulamasını tek `.exe`'ye paketleme
+
+`openhood desktop`'ı, Python/uv kurulu olmayan bir Windows makinesinde de
+çalışan tek dosyalık bir `.exe`'ye paketler (PyInstaller, `packaging/Openhood.spec`):
+
+```sh
+uv sync --extra desktop --extra exe
+uv run pyinstaller packaging/Openhood.spec --noconfirm
+```
+
+Çıktı: `dist/Openhood.exe` — konsol penceresi açmadan, kendi ikonuyla doğrudan
+`openhood desktop`'ı başlatır. `.spec` dosyasına yeni bir Python-dışı veri
+dosyası (`prompts/`, `native_assets/` gibi) eklenirse `datas` listesine de
+eklenmesi gerekir, yoksa paketlenmiş exe açılışta `FileNotFoundError` verir.

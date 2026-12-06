@@ -101,6 +101,8 @@ class Anatomy(BaseModel):
     persistent_cwd: bool = False
     ask_user: bool = False  # belirsiz istekte kullanıcıya soru aracı (tools/ask_user.py)
     finish_check: bool = False  # "bitti"de eksik varsa bir kez hatırlatır (core/finish_check.py)
+    # metne düz JSON yazılan araç çağrısını yakalar (core/tool_call_fallback.py)
+    tool_call_fallback: bool = False
     # Araç arayüzü yönlendirmesi (G03): read_file sekmeli önek, edit_file sonucu bölgeyi gösterir,
     # bash okuma için dosya araçlarını önerir, talimat bağımsız çağrıları birlikte istemeyi söyler.
     tool_guidance: bool = False
@@ -176,6 +178,8 @@ LAYERS: dict[str, str] = {
     "persistent_cwd": "bash'te `cd` sonraki komutlara taşınır; kök dışına çıkmaz",
     "ask_user": "belirsiz istekte kullanıcıya soru sorma aracı; -p'de cevap yok, varsayım yazar",
     "finish_check": "bitirirken: düzenlemeden sonra komut yoksa ya da plan yarımsa bir kez sorar",
+    "tool_call_fallback": "metne düz JSON yazılan araç çağrısını (bilinen ad + şemaya uyan "
+    "argüman) yakalar; model boş elle 'bitti' sanılmaz",
     "tool_guidance": "araç arayüzü: sekmeli satır öneki, düzenleme sonucu bölge, okuma için "
     "dosya araçları, bağımsız çağrılar birlikte",
     "timeout_hint": "bash zaman aşımında daha dar test ve arka plan işi önerir; tam takım "

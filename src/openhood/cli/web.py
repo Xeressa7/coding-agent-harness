@@ -3,11 +3,13 @@
 Çekirdek hiçbir şey bilmez: Agent.run() aynı olayları (events.py) üretir, biz
 onları JSON'a çevirip soket üzerinden akıtırız. "Sor" kararında aynı asend
 protokolü kullanılır — PermissionRequested gönderilir, tarayıcıdan gelen
-cevap (allow/deny/always) agent'a asend ile geri verilir. Her WebSocket
+cevap (allow/deny/always) agent'a asend ile geri verilir; ask_user aracının
+QuestionAsked'ı da aynı şekilde, tarayıcının gönderdiği serbest metin
+cevapla (ya da boşsa "kimse yok" varsayımıyla) geri verilir. Her WebSocket
 bağlantısı kendi Agent'ını (ve izin hafızasını) alır; LLM istemcisi paylaşılır.
 
 `log_dir` verilirse her bağlantı kendi oturum kaydını yazar (TUI ve sade akışla
-aynı biçim): canlı panel, harita, `harness inspect` ve `-c` tarayıcı sohbetlerini de görür.
+aynı biçim): canlı panel, harita, `openhood inspect` ve `-c` tarayıcı sohbetlerini de görür.
 """
 
 from collections.abc import Callable
@@ -22,7 +24,7 @@ from openhood.cli.commands import new_session_log
 from openhood.cli.themes import web_css
 from openhood.core.agent import Agent
 from openhood.core.anatomy import Anatomy
-from openhood.core.events import Event, PermissionRequested
+from openhood.core.events import Event, PermissionRequested, QuestionAsked
 from openhood.core.instructions import Instructions
 from openhood.core.permissions import PermissionManager, PermissionMode
 from openhood.core.session_log import SessionLogger
@@ -103,5 +105,9 @@ async def _run_turn(
                 if choice == "always":
                     agent.permissions.grant(event.call.name)
                 send = choice in ("allow", "always")
+            elif isinstance(event, QuestionAsked):
+                reply: dict[str, Any] = await websocket.receive_json()
+                given = reply.get("answer")
+                send = given if isinstance(given, str) else None
     except StopAsyncIteration:
         pass

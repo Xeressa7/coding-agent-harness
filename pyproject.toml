@@ -21,6 +21,14 @@ dependencies = [
     "uvicorn[standard]>=0.34",
 ]
 
+[project.optional-dependencies]
+# `openhood desktop` için; çekirdek bağımlılık değil (uv sync --extra desktop).
+# PySide6: native pencere + zengin metin (QTextBrowser). qasync: Qt'nin olay döngüsünü
+# asyncio ile birleştirir — Agent.run() thread/kuyruk gerekmeden doğrudan tüketilir.
+desktop = ["PySide6>=6.8,<7", "qasync>=0.28,<1"]
+# `packaging/Openhood.spec` ile tek-exe üretimi için (uv sync --extra desktop --extra exe).
+exe = ["pyinstaller>=6.22,<7"]
+
 [project.scripts]
 openhood = "openhood.cli.app:main"
 # Geçiş dönemi: eski komut adı da çalışır (deney betikleri, alışkanlık).

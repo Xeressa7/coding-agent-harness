@@ -54,6 +54,7 @@ from openhood.core.permissions import Decision, PermissionManager
 from openhood.core.project_context import CtxMemory, MemoryUnavailable, load_instructions
 from openhood.core.prompt_refine import RefineFailed, refine, should_refine, unchanged
 from openhood.core.pruning import ContextPruner
+from openhood.core.tool_call_fallback import recover_tool_calls
 from openhood.llm import pricing
 from openhood.llm.base import (
     NO_TOOL_CALLS,
@@ -489,7 +490,23 @@ class Agent:
                     timestamp=datetime.now(UTC),
                 )
 
-                if not reply.tool_calls:
+                calls = reply.tool_calls
+                if not calls and self._layers.tool_call_fallback:
+                    recovered = recover_tool_calls(reply.text, self._tools)
+                    if recovered:
+                        calls = recovered
+                        # results need a preceding assistant message that names the calls
+                        self.history[-1] = reply.model_copy(update={"tool_calls": tuple(recovered)})
+                        yield HarnessIntervened(
+                            step=step,
+                            layer="tool_call_fallback",
+                            action="recover",
+                            summary="metne yazılmış araç çağrısı yakalandı: "
+                            + ", ".join(c.name for c in recovered),
+                            timestamp=datetime.now(UTC),
+                        )
+
+                if not calls:
                     missing = finish.check(reply.text) if finish is not None else None
                     if missing is not None:  # bir kez: eksik söylenir, döngü bir adım sürer
                         self.history.append(UserMessage(text=finish_note(missing)))
@@ -519,7 +536,7 @@ class Agent:
                     )
                     return
 
-                for call in reply.tool_calls:
+                for call in calls:
                     category, summary = self._tools.describe(call)
                     verdict = guard.check(call) if guard else None
                     if verdict is not None:

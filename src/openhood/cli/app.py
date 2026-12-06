@@ -52,6 +52,7 @@ from openhood.cli.commands import (
     refine_choice,
     refine_picker,
 )
+from openhood.cli.complexity import ANATOMY_BY_COMPLEXITY, classify_complexity, effort_for
 from openhood.cli.eval_report import result_line, summary_table, task_table
 from openhood.cli.headless import OUTPUT_FORMATS, result_object
 from openhood.cli.inspector import (
@@ -456,6 +457,12 @@ def root_command(
     model: ModelOption = None,
     effort: EffortOption = None,
     anatomy_name: AnatomyOption = None,
+    auto: Annotated[
+        bool,
+        typer.Option(
+            "--auto", help="Görev karmaşıklığına göre effort+anatomiyi otomatik seç (yalnız -p)"
+        ),
+    ] = False,
     allow: AllowOption = None,
     permission_mode: PermissionModeOption = None,
     skip_permissions: SkipPermissionsOption = False,
@@ -498,6 +505,8 @@ def root_command(
     use_theme(load_settings().theme)
     if ctx.invoked_subcommand is not None:
         return
+    if auto and prompt is None:
+        raise typer.BadParameter("--auto yalnız -p ile kullanılır", param_hint="--auto")
     if output_format not in OUTPUT_FORMATS:
         raise typer.BadParameter(
             f"{', '.join(OUTPUT_FORMATS)} değerlerinden biri olmalı", param_hint="--output-format"
@@ -523,6 +532,7 @@ def root_command(
             images=load_images(image),
             output_format=output_format,
             session_id=session_id,
+            auto=auto,
         )
     else:
         if image:
@@ -548,6 +558,7 @@ def run_once(
     images: tuple[ImageAttachment, ...] = (),
     output_format: str = "text",
     session_id: str | None = None,
+    auto: bool = False,
 ) -> None:
     """Tek görev. `quiet` (-p): cevap stdout'a, geri kalan her şey stderr'e.
 
@@ -570,8 +581,25 @@ def run_once(
             print(event.model_dump_json(), flush=True)
 
     async def run() -> TurnOutcome | None:
-        nonlocal log_path, failure
+        nonlocal log_path, failure, config
         async with httpx.AsyncClient(timeout=120) as http:
+            if auto:
+                classify_llm = make_llm(
+                    config.provider, config.model, effort_for(config.provider, "basit"), http
+                )
+                complexity = await classify_complexity(question, classify_llm)
+                config = replace(
+                    config,
+                    effort=effort_for(config.provider, complexity),
+                    anatomy=get_preset(ANATOMY_BY_COMPLEXITY[complexity]),
+                )
+                errors.print(
+                    Text(
+                        f"otomatik: karmaşıklık={complexity} · "
+                        f"effort={config.effort or 'varsayılan'} · anatomi={config.anatomy.name}",
+                        style="h.muted",
+                    )
+                )
             # tek tur: /undo yok; cevap dili kişisel ayara bağlı değil (deney koşusu)
             session = chat_session(root, config, http, checkpoints=False, personal=False)
             reply = session.resume_session(session_id) if session_id is not None else None
@@ -1571,28 +1599,17 @@ def watch_command(
         panel.close()
 
 
-@app.command()
-def serve(
-    host: Annotated[str, typer.Option(help="Dinlenecek adres")] = "127.0.0.1",
-    port: Annotated[int, typer.Option(help="Dinlenecek port")] = 8765,
-    demo: Annotated[
-        bool, typer.Option("--demo", help="Sahte modelle, giriş gerektirmeden dener")
-    ] = False,
-    model: ModelOption = None,
-    effort: EffortOption = None,
-    anatomy_name: AnatomyOption = None,
-    permission_mode: PermissionModeOption = None,
-    skip_permissions: SkipPermissionsOption = False,
-    ollama: Annotated[
-        bool, typer.Option("--ollama", hidden=True, help="Eski ad: -m ollama/<model> ile aynı")
-    ] = False,
-) -> None:
-    """Tarayıcıda sohbet: tek sayfa + WebSocket, aynı çekirdek döngüsü üzerinden.
-
-    Sağlayıcı ve model sohbetteki gibi seçilir (-m sağlayıcı/model, verilmezse kayıtlı
-    seçim). Her bağlantı bu projenin oturum kaydına yazılır: canlı panel ve harita
-    tarayıcı sohbetlerini de gösterir.
-    """
+def _resolve_web_session(
+    model: str | None,
+    effort: str | None,
+    anatomy_name: str | None,
+    permission_mode: str | None,
+    skip_permissions: bool,
+    demo: bool,
+    ollama: bool,
+    label: str,
+) -> tuple[RunConfig, Path, Instructions]:
+    """`serve`/`desktop`'ın paylaştığı kurulum: config, hazırlık kontrolü, oturum, talimat."""
     if ollama and not (model or "").startswith("ollama/"):
         model = f"ollama/{model or 'llama3.2'}"
     config = resolve_config(
@@ -1603,11 +1620,28 @@ def serve(
         if not ready:
             console.print(Text(f"{config.provider.name} hazır değil: {why}", style="h.error"))
             raise typer.Exit(1)
-    root = start_session("web · sahte model" if demo else f"web · {config.label}")
+    root = start_session(f"{label} · sahte model" if demo else f"{label} · {config.label}")
     settings = load_settings()
     prompt = personal_instructions(settings)(config.anatomy)
     styled = style_section(settings.style)
     prompt = prompt if styled is None else prompt.add(styled)
+    return config, root, prompt
+
+
+def _web_app_runner(
+    config: RunConfig,
+    root: Path,
+    prompt: Instructions,
+    demo: bool,
+    host: str,
+    port: int,
+    server_box: list[Any] | None = None,
+) -> Callable[[], Coroutine[Any, Any, None]]:
+    """`serve`/`desktop`'ın paylaştığı: httpx + llm_factory + create_app + uvicorn.
+
+    `server_box` verilirse kurulan `uvicorn.Server` oraya eklenir; çağıran onu
+    (ör. pencere kapanınca) `server.should_exit = True` ile durdurabilir.
+    """
 
     async def run() -> None:
         import uvicorn
@@ -1632,14 +1666,110 @@ def serve(
                 effort=None if demo else config.effort,
                 permission_mode=config.permission_mode,
             )
-            console.print(Text.assemble(("Tarayıcıda aç: ", "h.ok"), f"http://{host}:{port}"))
             uvicorn_config = uvicorn.Config(web_app, host=host, port=port, log_level="warning")
-            await uvicorn.Server(uvicorn_config).serve()
+            server = uvicorn.Server(uvicorn_config)
+            if server_box is not None:
+                server_box.append(server)
+            await server.serve()
 
+    return run
+
+
+@app.command()
+def serve(
+    host: Annotated[str, typer.Option(help="Dinlenecek adres")] = "127.0.0.1",
+    port: Annotated[int, typer.Option(help="Dinlenecek port")] = 8765,
+    demo: Annotated[
+        bool, typer.Option("--demo", help="Sahte modelle, giriş gerektirmeden dener")
+    ] = False,
+    model: ModelOption = None,
+    effort: EffortOption = None,
+    anatomy_name: AnatomyOption = None,
+    permission_mode: PermissionModeOption = None,
+    skip_permissions: SkipPermissionsOption = False,
+    ollama: Annotated[
+        bool, typer.Option("--ollama", hidden=True, help="Eski ad: -m ollama/<model> ile aynı")
+    ] = False,
+) -> None:
+    """Tarayıcıda sohbet: tek sayfa + WebSocket, aynı çekirdek döngüsü üzerinden.
+
+    Sağlayıcı ve model sohbetteki gibi seçilir (-m sağlayıcı/model, verilmezse kayıtlı
+    seçim). Her bağlantı bu projenin oturum kaydına yazılır: canlı panel ve harita
+    tarayıcı sohbetlerini de gösterir.
+    """
+    config, root, prompt = _resolve_web_session(
+        model, effort, anatomy_name, permission_mode, skip_permissions, demo, ollama, "web"
+    )
+    console.print(Text.assemble(("Tarayıcıda aç: ", "h.ok"), f"http://{host}:{port}"))
+    run = _web_app_runner(config, root, prompt, demo, host, port)
     try:
         asyncio.run(run())
     except KeyboardInterrupt:
         console.print("Durduruldu.")
+
+
+@app.command()
+def desktop(
+    demo: Annotated[
+        bool, typer.Option("--demo", help="Sahte modelle, giriş gerektirmeden dener")
+    ] = False,
+    model: ModelOption = None,
+    effort: EffortOption = None,
+    anatomy_name: AnatomyOption = None,
+    permission_mode: PermissionModeOption = None,
+    skip_permissions: SkipPermissionsOption = False,
+    ollama: Annotated[
+        bool, typer.Option("--ollama", hidden=True, help="Eski ad: -m ollama/<model> ile aynı")
+    ] = False,
+    title: Annotated[str, typer.Option(help="Pencere başlığı")] = "Openhood",
+) -> None:
+    """Aynı sohbeti bağımsız, native bir masaüstü penceresinde açar (sunucu/port yok).
+
+    `chat`'le aynı çekirdek döngü ve aynı seçenekler; PySide6+qasync isteğe bağlı
+    bir bağımlılıktır (`uv sync --extra desktop`). Kurulu değilse anlaşılır bir
+    uyarı verip `serve` ile tarayıcıda açmaya döner.
+    """
+    from openhood.cli import native
+
+    if not native.available():
+        console.print(Text(native.MISSING, style="h.warn"))
+        serve(
+            demo=demo,
+            model=model,
+            effort=effort,
+            anatomy_name=anatomy_name,
+            permission_mode=permission_mode,
+            skip_permissions=skip_permissions,
+            ollama=ollama,
+        )
+        return
+
+    if demo:
+        root = start_session("masaüstü · sahte model")
+
+        async def no_models(provider: Provider) -> list[ModelInfo]:
+            raise RuntimeError("demo sahte modelle çalışır")
+
+        def make_demo_session(http: httpx.AsyncClient) -> ChatSession:
+            return ChatSession(
+                root=root,
+                anatomy=get_preset("files"),  # senaryo read_file çağırır
+                provider=DEMO_PROVIDER,
+                model=DEMO_PROVIDER.label,
+                effort=None,
+                make_llm=lambda provider, model, effort: ScriptedLLM(DEMO_SCRIPT),
+                load_models=no_models,
+                load_prompt=build_instructions,
+                sessions_dir=sessions_dir(root),
+            )
+
+        native.run_native(make_demo_session, title=title, initial_task=DEMO_TASK)
+        return
+
+    config, root, _ = _resolve_web_session(
+        model, effort, anatomy_name, permission_mode, skip_permissions, False, ollama, "masaüstü"
+    )
+    native.run_native(lambda http: chat_session(root, config, http), title=title)
 
 
 @app.command(name="inspect")
