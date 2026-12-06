@@ -55,6 +55,9 @@ class ComposeInput(TextArea):
             super().__init__()
             self.enter = enter
 
+    class ShowShortcuts(Message):
+        """`?` on an empty editor: the shortcuts overlay."""
+
     class PullQueued(Message):
         """Boş editörde ↑: sıradaki son mesaj editöre geri alınsın."""
 
@@ -73,14 +76,24 @@ class ComposeInput(TextArea):
     # ---- chips -------------------------------------------------------------
 
     def _spans(self, row: int) -> list[tuple[int, int]]:
-        if not (self._attachments or self._pastes):
-            return []
+        if not (getattr(self, "_attachments", None) or getattr(self, "_pastes", None)):
+            return []  # (also true while TextArea.__init__ builds its first highlight map)
         line = self.document.get_line(row)
         return [
             (m.start(), m.end())
             for m in CHIP.finditer(line)
             if m.group() in self._attachments or m.group() in self._pastes
         ]
+
+    def _build_highlight_map(self) -> None:
+        """Chips get the theme's "chip" style so they read as one token."""
+        super()._build_highlight_map()
+        for row in range(self.document.line_count):
+            for low, high in self._spans(row):
+                line = self.document.get_line(row)
+                start = len(line[:low].encode("utf-8"))
+                end = len(line[:high].encode("utf-8"))
+                self._highlights[row].append((start, end, "chip"))
 
     def _snap(self, start: Location, end: Location) -> tuple[Location, Location]:
         """A range touching the inside of a chip grows to cover it whole."""
@@ -154,6 +167,8 @@ class ComposeInput(TextArea):
             self._attachments[label] = image
             number = int(label.strip("[]").split()[-1])
             self._next_image = max(self._next_image, number + 1)
+        self._build_highlight_map()
+        self.refresh()
         self.post_message(self.AttachmentsChanged())
 
     def clear_attachments(self) -> None:
@@ -263,6 +278,11 @@ class ComposeInput(TextArea):
                 else:
                     self.post_message(self.SuggestAccept(enter=key != "tab"))
                 return
+        if event.character == "?" and not self.text:
+            event.stop()
+            event.prevent_default()
+            self.post_message(self.ShowShortcuts())
+            return
         if key == "up" and self._cannot_move(up=True):
             if not self.text and self.queue_waiting:
                 event.stop()

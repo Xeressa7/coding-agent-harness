@@ -16,8 +16,10 @@ from dataclasses import dataclass, fields, replace
 from pathlib import Path
 from typing import cast
 
+from rich.style import Style
 from rich.theme import Theme as RichTheme
 from textual.theme import Theme as TextualTheme
+from textual.widgets.text_area import TextAreaTheme
 
 from openhood.core.config import OPENHOOD_HOME
 
@@ -218,6 +220,19 @@ def available(path: Path | None = None) -> dict[str, Palette]:
 
 def palette_for(name: str | None, path: Path | None = None) -> Palette:
     return available(path).get(name or DEFAULT_THEME, PALETTES[DEFAULT_THEME])
+
+
+def _mix(base: str, top: str, amount: float) -> str:
+    """`top` laid over `base` at `amount` (0..1), as a hex color."""
+    a = [int(base.lstrip("#")[i : i + 2], 16) for i in (0, 2, 4)]
+    b = [int(top.lstrip("#")[i : i + 2], 16) for i in (0, 2, 4)]
+    return "#" + "".join(f"{round(x + (y - x) * amount):02x}" for x, y in zip(a, b, strict=True))
+
+
+def textarea_theme(palette: Palette) -> TextAreaTheme:
+    """The message editor: chips (`[Görsel 1]`, pasted-text placeholders) as tinted tokens."""
+    chip = Style(color=palette.primary, bgcolor=_mix(palette.background, palette.primary, 0.22))
+    return TextAreaTheme(name=f"harness-{palette.name}", syntax_styles={"chip": chip})
 
 
 def textual_theme(palette: Palette) -> TextualTheme:

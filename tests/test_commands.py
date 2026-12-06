@@ -154,7 +154,7 @@ async def test_model_switch_keeps_history_and_next_turn_records_new_model(tmp_pa
     efforts = (await session.run("/effort")).picker
     assert efforts is not None and "high" in [c.value for c in efforts.choices]
     await session.run("/effort high")
-    assert session.label == "sol · effort: high · chatgpt"
+    assert session.label == "sol · düşünme: high · chatgpt"
     assert built[-1] == ("sol", "high")
     started = [e for e in read_session(session.log.path) if isinstance(e, TaskStarted)]
     assert [(e.model, e.effort) for e in started] == [("luna", None), ("sol", None)]
@@ -166,7 +166,7 @@ async def test_bad_choices_change_nothing(tmp_path: Path) -> None:
     assert "yok" in (await session.run("/effort high")).text  # luna'da high yok
     assert "yok" in (await session.run("/model 9")).text
     assert "Bilinmeyen" in (await session.run("/uçur")).text
-    assert session.label == "luna · effort: varsayılan · chatgpt" and len(built) == 1
+    assert session.label == "luna · düşünme: varsayılan · chatgpt" and len(built) == 1
 
 
 async def test_model_list_failure_is_reported_not_raised(tmp_path: Path) -> None:
@@ -423,7 +423,7 @@ async def test_tools_status_and_usage_describe_the_session(tmp_path: Path) -> No
     await turn(session, "selam")
     status = (await session.run("/status")).text
     assert "chatgpt" in status and "`luna`" in status and str(tmp_path) in status
-    assert "| Talimat | taban custom |" in status
+    assert "**Talimat:** taban custom" in status
     usage = (await session.run("/cost")).text  # takma ad
     assert "Tur / model çağrısı | 1 / 1" in usage
     assert "Girdi tokenı | —" in usage  # sahte model sayım vermez; 0 yazılmaz
@@ -622,7 +622,7 @@ async def test_style_adds_its_own_section_and_keeps_the_conversation(tmp_path: P
     ]
 
     reply = await session.run("/style concise")
-    assert "concise" in reply.text and session.style == "concise"
+    assert "kısa" in reply.text and session.style == "concise"
     kinds = [s.kind for s in session.agent.instructions.sections]
     assert kinds == ["base", "style"]
     assert "## Response style: concise" in session.agent.instructions.text()
@@ -660,3 +660,20 @@ async def test_permission_mode_survives_rebuilds_and_switches_with_the_command(
     assert session.permissions.decide(write) is Decision.ASK
     assert "adlı izin kipi yok" in (await session.run("/permissions bilinmeyen")).text
     assert any(c.name == "/permissions" for c in COMMANDS)
+
+
+async def test_style_accepts_turkish_names_and_cycle_permissions_toggles_bypass(
+    tmp_path: Path,
+) -> None:
+    session, _ = make_session(tmp_path)
+    assert "kısa" in (await session.run("/style kısa")).text and session.style == "concise"
+    picker = (await session.run("/style")).picker
+    assert picker is not None and [c.label for c in picker.choices] == [
+        "varsayılan",
+        "kısa",
+        "anlatan",
+    ]
+    assert "- **Düşünme:**" in (await session.run("/status")).text
+    assert session.permissions.bypass is False
+    assert session.cycle_permissions().value == "bypassPermissions" and session.permissions.bypass
+    assert session.cycle_permissions().value == "default" and not session.permissions.bypass

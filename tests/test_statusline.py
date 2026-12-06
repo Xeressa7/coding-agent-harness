@@ -7,7 +7,9 @@ import httpx
 import pytest
 
 from openhood.cli.statusline import (
+    context_level,
     context_segment,
+    cost_segment,
     fit,
     git_branch,
     level,
@@ -22,6 +24,8 @@ pytestmark = pytest.mark.anyio
 
 def test_context_percent_bar_and_colors() -> None:
     assert level(10) == "$success" and level(70) == "$warning" and level(90) == "$error"
+    assert context_level(70) == "$success" and context_level(71) == "$warning"
+    assert context_level(90) == "$warning" and context_level(91) == "$error"
     half = context_segment(500_000, 1_000_000)
     assert half is not None and "▰▰▰▰▱▱▱▱" in half.markup and "%50" in half.markup
     assert "$success" in half.markup
@@ -47,17 +51,29 @@ def test_fit_drops_lowest_priority_first_and_keeps_order() -> None:
     found = segments(
         model="deepseek-v4.1-flash",
         effort="max",
-        provider="opencode-go",
         folder="coding_harness",
         branch="feat/skills",
         context=context_segment(240_000, 1_000_000),
         limits=limit_segment([LimitWindow("5 saat", 12)]),
+        cost=cost_segment(0.4213),
     )
     wide, _ = fit(found, 200)
     narrow, width = fit(found, 70)
     assert wide.index("deepseek") < wide.index("bağlam") < wide.index("5 saat")
-    assert "opencode-go" in wide and "opencode-go" not in narrow  # sağlayıcı önce düşer
-    assert "bağlam" in narrow and "deepseek" in narrow and width <= 70
+    assert "$0.42" in wide and "opencode-go" not in wide  # no provider name any more
+    assert "5 saat" not in narrow and "bağlam" in narrow and "deepseek" in narrow  # limit first
+    assert width <= 70
+    assert cost_segment(None) is None  # unknown price: hidden, never a made-up number
+    plain, _ = fit(
+        segments(model="m", effort=None, folder="p", branch=None, context=None, limits=None), 80
+    )
+    badge, _ = fit(
+        segments(
+            model="m", effort=None, folder="p", branch=None, context=None, limits=None, bypass=True
+        ),
+        80,
+    )
+    assert "izinsiz" not in plain and "izinsiz" in badge  # only when not the default mode
 
 
 def test_codex_headers_and_window_names() -> None:

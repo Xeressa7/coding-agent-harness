@@ -94,7 +94,7 @@ COMMANDS: tuple[Command, ...] = (
     Command("/connect", "Sağlayıcı bağlar: ChatGPT girişi ya da API anahtarı", "Model"),
     Command("/disconnect", "Kayıtlı anahtarı ya da ChatGPT girişini siler", "Model", "<ad>"),
     Command("/anatomy", "Açık katmanlar: paketler (raw, files, bash, full) ve ekler", "Openhood"),
-    Command("/style", "Cevap üslubu: default, concise ya da explanatory", "Openhood"),
+    Command("/style", "Cevap üslubu: varsayılan, kısa ya da anlatan", "Openhood"),
     Command("/memory", "Hafıza katmanını (agent-context) açar ya da kapatır", "Openhood"),
     Command("/tools", "Açık araçlar ve izin kuralları", "Openhood"),
     Command(
@@ -114,7 +114,7 @@ COMMANDS: tuple[Command, ...] = (
     Command("/compact", "Bağlamı toplar: son 5 adım dışındaki araç sonuçları nota döner", "Oturum"),
     Command("/export", "Bu oturumu Markdown olarak dışa aktarır", "Oturum", "[dosya]"),
     Command("/copy", "Ajanın son cevabını panoya kopyalar", "Oturum"),
-    Command("/status", "Model, effort, anatomi, proje ve kayıt", "Bilgi"),
+    Command("/status", "Model, düşünme seviyesi, anatomi, proje ve kayıt", "Bilgi"),
     Command("/usage", "Bu oturumun token, süre ve araç toplamları (`/cost`)", "Bilgi"),
     Command("/diff", "Çalışma dizinindeki değişiklikler (git diff)", "Bilgi"),
     Command(
@@ -232,6 +232,8 @@ STYLE_MODES = {
     "concise": "Daha da kısa: önce sonuç, adım anlatımı yok",
     "explanatory": "Anlatarak: ne yaptığını, neden ve parçaların nasıl birleştiğini açıklar",
 }
+# Turkish names of the styles for the UI; the English keys stay the stored values.
+STYLE_LABELS = {"default": "varsayılan", "concise": "kısa", "explanatory": "anlatan"}
 _ASCII = str.maketrans("çğıöşüÇĞİÖŞÜ", "cgiosuCGIOSU")
 
 
@@ -445,7 +447,7 @@ class ChatSession:
 
     @property
     def label(self) -> str:
-        return f"{self.model} · effort: {self.effort or 'varsayılan'} · {self.provider.name}"
+        return f"{self.model} · düşünme: {self.effort or 'varsayılan'} · {self.provider.name}"
 
     @property
     def instructions(self) -> Instructions:
@@ -603,19 +605,25 @@ class ChatSession:
         rows = [
             ("Sağlayıcı", f"{self.provider.name} — {self.provider.label}"),
             ("Model", f"`{self.model}`"),
-            ("Effort", self.effort or "varsayılan"),
+            ("Düşünme", self.effort or "varsayılan"),
             ("Anatomi", f"{self._anatomy_label()} ({len(self._tool_names())} araç)"),
             (
                 "Talimat",
                 instructions_line(self.agent.instructions.summary())
                 + ("" if self.agent.prepared else " · proje dosyaları ilk görevde eklenir"),
             ),
-            ("İzin kipi", f"`{self.permission_mode}`"),
+            (
+                "İzin kipi",
+                "varsayılan"
+                if self.permission_mode is PermissionMode.DEFAULT
+                else f"`{self.permission_mode}`",
+            ),
+            ("Üslup", STYLE_LABELS.get(self.style, self.style)),
             ("Sormadan çalışan", ", ".join(f"`{n}`" for n in granted) or "—"),
             ("Proje", f"`{self.root}`"),
             ("Kayıt", f"`{self.log.path}`"),
         ]
-        return "| | |\n|---|---|\n" + "\n".join(f"| {a} | {b} |" for a, b in rows)
+        return "\n".join(f"- **{a}:** {b}" for a, b in rows)
 
     def skills(self) -> SkillSet | None:
         """Açık anatomide bulunan skill'ler; `skills` katmanı kapalıysa None."""
@@ -832,7 +840,7 @@ class ChatSession:
             return f"Model listesi alınamadı: {exc}"
         info = next((m for m in models if m.slug == self.model), None)
         if info is None or not info.efforts:
-            return f"`{self.model}` için effort seviyeleri bilinmiyor."
+            return f"`{self.model}` için düşünme seviyeleri bilinmiyor."
         return info
 
     def _effort_picker(self, info: ModelInfo) -> Picker:
@@ -862,7 +870,7 @@ class ChatSession:
                 self.effort = None
                 self._rebuild()
             self._save()
-            return CommandReply(f"Effort: **{self.label}**.")
+            return CommandReply(f"Düşünme: **{self.label}**.")
         info = await self._current_info()
         if isinstance(info, str):
             return CommandReply(info)
@@ -870,12 +878,12 @@ class ChatSession:
             return CommandReply(picker=self._effort_picker(info))
         picked = _named(info.efforts, argument, lambda e: (e.name,))
         if picked is None:
-            return CommandReply(f"`{argument}` adlı effort yok. Liste için `/effort`.")
+            return CommandReply(f"`{argument}` adlı düşünme seviyesi yok. Liste için `/effort`.")
         if picked.name != self.effort:
             self.effort = picked.name
             self._rebuild()
         self._save()
-        return CommandReply(f"Effort: **{self.label}** · geçmiş korundu.")
+        return CommandReply(f"Düşünme: **{self.label}** · geçmiş korundu.")
 
     # --------------------------------------------------------------- bağlantı
 
@@ -1128,6 +1136,14 @@ class ChatSession:
         self.permissions.mode = wanted  # the agent holds this same manager
         return CommandReply(f"İzin kipi: **{wanted.value}** · {details[wanted]} · bu oturum için")
 
+    def cycle_permissions(self) -> PermissionMode:
+        """Shift+Tab: next permission mode (default <-> bypass), for this session only."""
+        modes = list(PermissionMode)
+        wanted = modes[(modes.index(self.permission_mode) + 1) % len(modes)]
+        self.permission_mode = wanted
+        self.permissions.mode = wanted  # the agent holds this same manager
+        return wanted
+
     def _theme(self, argument: str) -> CommandReply:
         themes = available()
         if not argument:
@@ -1184,18 +1200,20 @@ class ChatSession:
     def _style(self, argument: str) -> CommandReply:
         if not argument:
             choices = tuple(
-                Choice(name, name, detail, current=name == self.style)
+                Choice(name, STYLE_LABELS[name], detail, current=name == self.style)
                 for name, detail in STYLE_MODES.items()
             )
             return CommandReply(picker=Picker("style", "Cevap üslubu", choices))
-        name = argument.strip().lower()
+        wanted = argument.strip().lower()
+        names = {**{n: n for n in STYLE_MODES}, **{v: k for k, v in STYLE_LABELS.items()}}
+        name = names.get(wanted, wanted)
         if name not in STYLE_MODES:
-            return CommandReply(f"`{argument}` adlı üslup yok: {', '.join(STYLE_MODES)}.")
+            return CommandReply(f"`{argument}` adlı üslup yok: {', '.join(STYLE_LABELS.values())}.")
         if name != self.style:
             self.style = name
             self._rebuild()  # talimat değişti; geçmiş korunur
         self._save()
-        return CommandReply(f"Üslup: **{name}** · sonraki cevaptan itibaren")
+        return CommandReply(f"Üslup: **{STYLE_LABELS[name]}** · sonraki cevaptan itibaren")
 
     def cycle_theme(self) -> str:
         """Sıradaki tema (tam ekranda kısayol); seçim kalıcıdır."""

@@ -4,10 +4,11 @@ Saf fonksiyonlar (TUI'den bağımsız test edilir). Çıktı Textual içerik iş
 renkler tema değişkenleriyle (`$success`, `$warning`, `$error`, `$text-muted`) yazılır, bu
 yüzden her temada doğru renge döner; burada renk kodu yoktur.
 
-    openhood │ deepseek-v4.1-flash · max │ bağlam ▰▰▱▱▱▱▱▱ %24 │ 5 saat %12 · hafta %3 │ proje ⎇ dal
+    deepseek-v4.1-flash · max │ bağlam ▰▰▱▱▱▱▱▱ %24 │ $0.42 │ 5 saat %12 │ proje ⎇ dal
 
-Bilgisi olmayan bölüm hiç görünmez ("—" yer tutucu yok). Dar terminalde düşme sırası: sağlayıcı,
-proje/dal, limit; model ve bağlam en son gider.
+Bilgisi olmayan bölüm hiç görünmez ("—" yer tutucu yok). İzin kipi yalnız varsayılandan
+farklıysa rozet olarak çıkar. Dar terminalde düşme sırası: limit, proje/dal, maliyet; model,
+bağlam ve rozet en son gider.
 """
 
 from dataclasses import dataclass
@@ -22,6 +23,8 @@ from openhood.llm.limits import LimitWindow
 BAR_CELLS = 8
 WARN_AT = 60.0  # bu yüzdeden sonra uyarı rengi
 DANGER_AT = 85.0  # bu yüzdeden sonra hata rengi
+CONTEXT_WARN_AT = 70.0  # context fullness: warning color above, error color above the next
+CONTEXT_DANGER_AT = 90.0
 SHOW_RESET_AT = 80.0  # limit bu yüzdeyi geçince sıfırlanma saati de yazılır
 
 
@@ -37,6 +40,14 @@ def level(percent: float) -> str:
     if percent >= DANGER_AT:
         return "$error"
     if percent >= WARN_AT:
+        return "$warning"
+    return "$success"
+
+
+def context_level(percent: float) -> str:
+    if percent > CONTEXT_DANGER_AT:
+        return "$error"
+    if percent > CONTEXT_WARN_AT:
         return "$warning"
     return "$success"
 
@@ -63,7 +74,7 @@ def context_segment(used: int | None, window: int | None) -> Segment | None:
         return Segment(80, f"[$text-muted]bağlam[/] {compact(used)}", len(text))
     percent = 100 * used / window
     shown = f"%{percent:.0f}" if percent >= 1 else "%<1"
-    color = level(percent)
+    color = context_level(percent)
     text = f"bağlam {bar(percent)} {shown}"
     markup = f"[$text-muted]bağlam[/] [{color}]{bar(percent)}[/] [{color}]{shown}[/]"
     return Segment(80, markup, len(text))
@@ -90,7 +101,7 @@ def limit_segment(windows: list[LimitWindow], now: datetime | None = None) -> Se
     if not parts:
         return None
     plain = " · ".join(p for p, _ in parts)
-    return Segment(60, " [$text-muted]·[/] ".join(m for _, m in parts), len(plain))
+    return Segment(30, " [$text-muted]·[/] ".join(m for _, m in parts), len(plain))
 
 
 def git_branch(root: Path) -> str | None:
@@ -107,28 +118,34 @@ def git_branch(root: Path) -> str | None:
     return head[len(prefix) :] if head.startswith(prefix) else None
 
 
+def cost_segment(cost: float | None) -> Segment | None:
+    """Session cost; hidden while no price is known."""
+    if cost is None:
+        return None
+    text = f"${cost:.2f}" if cost >= 0.01 else f"${cost:.4f}"
+    return Segment(70, f"[$text-muted]{text}[/]", len(text))
+
+
 def segments(
     *,
     model: str,
     effort: str | None,
-    provider: str,
     folder: str,
     branch: str | None,
     context: Segment | None,
     limits: Segment | None,
+    cost: Segment | None = None,
     bypass: bool = False,
 ) -> list[Segment]:
-    brand = Segment(100, "[$text-muted]open[/][b $primary]hood[/]", 8)
     model_text = model + (f" · {effort}" if effort else "")
-    found = [brand]
-    if bypass:  # outranks everything but the brand: it must stay visible
-        found.append(Segment(95, "[b $warning]izinsiz[/]", 7))
-    found += [
-        Segment(90, escape(model_text), len(model_text)),
-        Segment(20, f"[$text-muted]{escape(provider)}[/]", len(provider)),
-    ]
+    found: list[Segment] = []
+    if bypass:  # a badge, only when the mode is not the default; it must stay visible
+        found.append(Segment(95, "[b $background on $warning] izinsiz [/]", 9))
+    found.append(Segment(90, escape(model_text), len(model_text)))
     if context is not None:
         found.append(context)
+    if cost is not None:
+        found.append(cost)
     if limits is not None:
         found.append(limits)
     place = folder + (f" ⎇ {branch}" if branch else "")

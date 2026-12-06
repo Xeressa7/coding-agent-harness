@@ -290,6 +290,14 @@ class Agent:
         if text.strip():
             self._steering.append((text, tuple(images)))
 
+    def unsteer(self, text: str, images: Sequence[ImageAttachment] = ()) -> bool:
+        """Takes an unseen steering message back; False if the agent already took it."""
+        entry = (text, tuple(images))
+        if entry not in self._steering:
+            return False
+        self._steering.remove(entry)
+        return True
+
     async def run(
         self, task: str, images: Sequence[ImageAttachment] = ()
     ) -> AsyncGenerator[Event, bool | str | None]:

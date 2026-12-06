@@ -306,3 +306,10 @@ async def test_unused_steer_is_dropped_at_turn_end_and_not_repeated(tmp_path: Pa
     )
     assert isinstance(model.received[1][-1], UserMessage)
     assert model.received[1][-1].text == "ikinci"
+
+
+def test_unsteer_takes_back_only_a_message_the_agent_has_not_seen(tmp_path: Path) -> None:
+    agent = make_agent(ScriptedLLM([]), tmp_path)
+    agent.steer("vazgeçtim")
+    assert agent.unsteer("vazgeçtim") is True
+    assert agent.unsteer("vazgeçtim") is False  # gone: the agent will not see it

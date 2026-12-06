@@ -11,6 +11,7 @@ from textual import events
 from textual.containers import VerticalScroll
 from textual.events import MouseScrollDown
 from textual.pilot import Pilot
+from textual.widget import Widget
 from textual.widgets import Button, Input, OptionList, Static
 
 from openhood.cli.commands import ChatSession
@@ -140,11 +141,11 @@ async def test_fixed_layout_and_visible_scrollbars_at_terminal_sizes(
         chat = app.query_one("#conversation", VerticalScroll)
         side = app.query_one("#flow" if panel == "akis" else "#summary-scroll", VerticalScroll)
         editor = app.query_one(ComposeInput)
-        send = app.query_one("#send", Button)
+        status = app.query_one("#status", Static)
         assert chat.region.bottom <= editor.region.y
         assert editor.region.bottom <= size[1]
-        assert send.region.bottom <= size[1]
-        assert send.region.width > 0 and chat.region.height > 0
+        assert status.region.bottom <= size[1]
+        assert status.region.width > 0 and chat.region.height > 0
         assert chat.show_vertical_scrollbar
         if size[0] >= 100:  # panel yalnız geniş terminalde görünür
             assert chat.region.right <= side.region.x
@@ -171,6 +172,11 @@ async def test_initial_demo_task_runs_after_screen_mount(tmp_path: Path) -> None
         assert not app.busy and not app.turn_failed
         assert [c.role for c in app.query(ChatMessage)] == ["Sen", "Ajan"]
         assert len(model.received) == 1 and await app.build_report() is not None
+
+
+def row_title(widget: Widget) -> str:
+    """Text of a chat tool row: a collapsible row keeps it in its title."""
+    return widget.text.plain if isinstance(widget, ToolRow) else str(widget.render())
 
 
 def toasts(app: HarnessApp) -> list[str]:
@@ -279,7 +285,7 @@ async def test_enter_send_shift_enter_multiline_and_history(tmp_path: Path) -> N
         assert cards[0].source == "ilk\nikinci satır"
         assert cards[1].source == "Birinci yanıt"
         editor.load_text("devam")
-        await pilot.click("#send")
+        await pilot.press("enter")
         await app.wait_turn()
         await pilot.pause()
         assert [c.role for c in app.query(ChatMessage)] == ["Sen", "Ajan", "Sen", "Ajan"]
@@ -331,8 +337,6 @@ async def test_message_typed_during_a_turn_steers_and_becomes_the_next_turn(
         await asyncio.wait_for(model.entered.wait(), timeout=2)
         await pilot.pause()
         assert app.busy
-        assert app.query_one("#send", Button).disabled
-        assert not app.query_one("#stop", Button).disabled
         assert list(app.query(ChatMessage))[-1].source == "İlk parça"
         assert "İlk" in app.export_screenshot()
         editor = app.query_one(ComposeInput)
@@ -441,7 +445,6 @@ async def test_escape_stops_the_turn_and_the_session_continues(tmp_path: Path) -
         await app.wait_turn()
         await pilot.pause()
         assert model.closed and app.turn_failed and not app.busy
-        assert not app.query_one("#send", Button).disabled
         assert list(app.query(ChatMessage))[-1].source == "İlk parça"
         assert "Durduruldu" in str(app.query_one("#status", Static).render())
         assert any("Durduruldu" in str(n.render()) for n in app.query(".turn-note"))
@@ -547,7 +550,7 @@ async def test_new_command_clears_the_stopped_state(tmp_path: Path) -> None:
 
         await app.submit("/new")
         await pilot.pause()
-        assert not app.turn_failed and not app.query_one("#send", Button).disabled
+        assert not app.turn_failed
         assert list(app.query(ChatMessage)) == []  # "Yeni oturum" bildirimi sohbete düşmez
         assert app.session_log.path != old_log
         assert len(app.agent.history) == 1
@@ -572,7 +575,7 @@ async def test_tool_path_shows_in_chat_row_but_content_only_in_report(tmp_path: 
         assert "PRIVATE_PATH" not in shown and "PRIVATE_TOOL_RESULT" not in shown
         # Dar akış paneli yalnız araç ve sonucu söyler; sohbet satırı göreli yolu da gösterir.
         assert "✓ read_file · 1 satır" in shown
-        row = str(app.query_one(".tool-line").render())
+        row = row_title(app.query_one(".tool-line"))
         assert row.startswith("✓ read_file PRIVATE_PATH.txt · 1 satır")
         assert "PRIVATE_TOOL_RESULT" not in row
         report = await app.build_report()
@@ -640,7 +643,7 @@ async def test_plan_progress_shows_in_the_flow(tmp_path: Path) -> None:
         await pilot.pause()
         flow = "\n".join(str(s.render()) for s in app.query("#flow Static"))
     assert "update_plan · 1/3 tamam · şimdi: Düzelt" in flow
-    assert "PLAN" in flow and "▸ Düzelt" in flow and "✓ Oku" in flow
+    assert "Plan" in flow and "▸ Düzelt" in flow and "✓ Oku" in flow
 
 
 async def test_scrolling_is_independent_editor_fixed_and_new_text_does_not_steal_position(
@@ -705,7 +708,6 @@ async def test_stop_before_worker_starts_does_not_leave_interface_busy(tmp_path:
         await app.action_stop()
         await pilot.pause()
         assert not app.busy and app.turn_failed
-        assert not app.query_one("#send", Button).disabled
         assert not app.query_one(ComposeInput).disabled
     assert app.session_log.path.exists()
     events = read_session(app.session_log.path)
@@ -757,7 +759,6 @@ async def test_model_failure_shows_an_error_card_and_enter_retries(tmp_path: Pat
         await app.wait_turn()
         await pilot.pause()
         assert app.turn_failed and not app.busy
-        assert not app.query_one("#send", Button).disabled
         assert await app.build_report() is not None
         events = read_session(app.session_log.path)
         assert isinstance(events[-1], TaskFinished) and events[-1].reason == "error"
@@ -803,7 +804,6 @@ async def test_exception_in_the_turn_loop_is_a_per_turn_error_card(
         card = app.query_one(ErrorCard)
         assert "bozuk src/x.py" in card.body and str(tmp_path) not in card.body
         assert app.turn_failed and not app.busy
-        assert not app.query_one("#send", Button).disabled
         await app.submit("iki")
         await app.wait_turn()
         assert not app.turn_failed and list(app.query(ChatMessage))[-1].source == "ikinci"
@@ -878,7 +878,7 @@ async def test_model_window_filters_as_you_type_and_then_asks_the_effort(tmp_pat
         await pilot.press("down", "down", "enter")  # varsayılan → medium → high
         await pilot.pause()
         assert not isinstance(app.screen, PickerScreen)
-        assert app.session.label == "sol · effort: high · chatgpt"
+        assert app.session.label == "sol · düşünme: high · chatgpt"
         assert "sol · high" in str(app.query_one("#infobar", Static).render())
 
 
@@ -1120,9 +1120,9 @@ async def test_summary_panel_tracks_plan_files_and_turn(tmp_path: Path) -> None:
         await app.wait_turn()
         await pilot.pause()
         shown = str(app.query_one("#summary", Static).render())
-    assert "TUR 1 · bitti" in shown
+    assert "Tur 1 · bitti" in shown
     assert "✓ Oku" in shown and "▸ Düzelt" in shown
-    assert "O  a.py" in shown and "araç   2" in shown
+    assert "O  a.py" in shown and "araç    2" in shown
 
 
 async def test_newline_keys_work_where_shift_enter_is_plain_enter(tmp_path: Path) -> None:
@@ -1205,7 +1205,11 @@ async def test_keymap_file_rebinds_and_updates_the_hint(tmp_path: Path) -> None:
         await pilot.press("f2")
         await pilot.pause()
         assert app.session.panel == "akis"
-        assert "F2 panel" in str(app.query_one("#keys", Static).render())
+        assert "? kısayollar" in str(app.query_one("#keys", Static).render())
+        assert "`F2`" in app.shortcuts_text() and "Ctrl+B" not in app.shortcuts_text()
+        await pilot.press("question_mark")
+        await pilot.pause()
+        assert isinstance(app.screen, InfoScreen) and app.screen.title_text == "Kısayollar"
 
 
 PNG_BYTES = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
@@ -1561,9 +1565,9 @@ async def test_status_reports_the_live_session_id(tmp_path: Path, run_home: Path
 
         assert status is not None and status["session_id"] == app.session_log.path.stem
         assert status["busy"] is False and status["root"] == str(tmp_path)
-        assert app.live is not None and app.live.live_id in str(
-            app.query_one("#welcome", Static).render()
-        )
+        assert app.live is not None
+        assert any(f"Canlı kanal açık: {app.live.live_id}" in m for m in toasts(app))
+        assert app.live.live_id not in str(app.query_one("#welcome", Static).render())
 
 
 async def test_no_live_channel_without_a_folder(tmp_path: Path, run_home: Path) -> None:
@@ -1726,7 +1730,7 @@ async def test_bash_row_shows_the_command_and_marks_a_nonzero_exit(tmp_path: Pat
     app.session.permissions.grant("bash")
     async with app.run_test(size=(120, 36)) as pilot:
         await run_turn(app, pilot)
-        ok_row, bad_row = (str(r.render()) for r in app.query(".tool-line"))
+        ok_row, bad_row = (row_title(r) for r in app.query(".tool-line"))
         # Success: no "çıkış kodu 0"; the command is the row.
         assert ok_row.startswith("✓ echo selam") and "çıkış kodu" not in ok_row
         # Non-zero exit: warning glyph, exit code kept, `cd <root> &&` and the root path gone.
@@ -1748,7 +1752,7 @@ async def test_file_row_shows_the_relative_path_even_when_given_absolute(tmp_pat
     app.session.permissions.grant("write_file")
     async with app.run_test(size=(120, 36)) as pilot:
         await run_turn(app, pilot)
-        row = str(app.query_one(".tool-line").render())
+        row = row_title(app.query_one(".tool-line"))
     assert row.startswith("✓ write_file a.py · ") and str(tmp_path) not in row
 
 

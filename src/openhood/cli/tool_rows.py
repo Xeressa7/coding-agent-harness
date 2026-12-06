@@ -74,6 +74,20 @@ def shorten(text: str, width: int) -> str:
     return text if len(text) <= width else text[: width - 1].rstrip() + "…"
 
 
+OUTPUT_LINES = 12
+OUTPUT_CHARS = 1500
+
+
+def output_excerpt(content: str, root: Path | None = None) -> str:
+    """The tool's result for the expanded row: paths relative, cut to a few lines."""
+    lines = relativize(content.strip("\n"), root).splitlines()
+    shown = "\n".join(line.rstrip() for line in lines[:OUTPUT_LINES])
+    cut = len(lines) - OUTPUT_LINES
+    if len(shown) > OUTPUT_CHARS:
+        shown, cut = shown[:OUTPUT_CHARS].rstrip(), max(cut, 0) or 1
+    return shown + (f"\n… +{cut} satır" if cut > 0 else "") if shown else "(çıktı yok)"
+
+
 ERROR_LINES = 6
 ERROR_CHARS = 500
 

@@ -8,7 +8,6 @@ dokunuldu, ne kadar token gitti. Olayları okur, kendisi hiçbir şey yürütmez
 import json
 import time
 from dataclasses import dataclass, field
-from typing import Any
 
 from rich.text import Text
 
@@ -45,6 +44,11 @@ def elapsed(value: float) -> str:
         return f"{value:.0f} sn"
     minutes, rest = divmod(int(value), 60)
     return f"{minutes} dk {rest:02d} sn"
+
+
+def cost_text(cost: float) -> str:
+    """Session cost in dollars: cents are enough above a cent, else the leading digits."""
+    return f"${cost:.2f}" if cost >= 0.01 else f"${cost:.4f}"
 
 
 def _compact(count: int | None) -> str:
@@ -87,6 +91,7 @@ class WorkSummary:
     input_tokens: int = 0
     output_tokens: int = 0
     usage_seen: bool = False
+    cost: float | None = None  # sum of the replies' cost; None while no price is known
     last_context: int | None = None  # son model çağrısının girdi token'ı ≈ bağlam boyutu
     last_output: int | None = None  # son çağrının çıktısı: bir sonraki isteğin girdisine eklenir
 
@@ -103,8 +108,10 @@ class WorkSummary:
             case ModelStarted(step=step):
                 self.step = step
                 self.activity = "Model düşünüyor"
-            case ModelReplied(usage=usage):
+            case ModelReplied(usage=usage, cost_usd=cost):
                 self.model_calls += 1
+                if cost is not None:
+                    self.cost = (self.cost or 0.0) + cost
                 if usage is not None:
                     self.usage_seen = True
                     self.input_tokens += usage.input_tokens or 0
@@ -152,17 +159,17 @@ class WorkSummary:
             return text
         if self.started is not None:
             took = elapsed(time.monotonic() - self.started)
-            text.append(f"TUR {self.turn} · adım {self.step} · {took}\n", style="bold")
+            text.append(f"Tur {self.turn} · adım {self.step} · {took}\n", style="bold")
             text.append(f"{g.RUNNING} {self.activity}\n")
         else:
             took = f" · {elapsed(self.last_duration)}" if self.last_duration is not None else ""
-            text.append(f"TUR {self.turn} · {self.last_finish}{took}\n", style="bold")
+            text.append(f"Tur {self.turn} · {self.last_finish}{took}\n", style="bold")
         if self.plan:
-            text.append("\nPLAN\n", style="bold")
+            text.append("\nPlan\n", style="bold")
             for line in self.plan:
                 text.append(fit_path(line, width) + "\n")
         if self.files:
-            text.append("\nDOSYALAR\n", style="bold")
+            text.append("\nDosyalar\n", style="bold")
             ordered = sorted(self.files.items(), key=lambda item: not (_CHANGED & set(item[1])))
             for path, marks in ordered[:MAX_FILES]:
                 style = "" if _CHANGED & set(marks) else "dim"
@@ -172,23 +179,23 @@ class WorkSummary:
             present = set("".join(self.files.values()))
             legend = [f"{m} {w}" for m, w in LEGEND.items() if m in present]
             text.append("harf: " + " · ".join(legend) + "\n", style="dim")
-        text.append("\nOTURUM\n", style="bold")
-        rows: list[tuple[str, Any]] = [
-            ("model", self.model_calls),
-            (
-                "araç",
-                f"{self.tool_calls}" + (f" · {self.tool_errors} hata" if self.tool_errors else ""),
-            ),
-            (
-                "token",
-                f"↑{_compact(self.input_tokens)} ↓{_compact(self.output_tokens)}"
-                if self.usage_seen
-                else "—",
-            ),
-            ("bağlam", _compact(self.last_context)),
-        ]
+        rows: list[tuple[str, str]] = []
+        if self.model_calls:
+            rows.append(("model", str(self.model_calls)))
+        if self.tool_calls:
+            errors = f" · {self.tool_errors} hata" if self.tool_errors else ""
+            rows.append(("araç", f"{self.tool_calls}{errors}"))
+        if self.usage_seen:
+            tokens = f"↑{_compact(self.input_tokens)} ↓{_compact(self.output_tokens)}"
+            rows.append(("token", tokens))
+        if self.last_context is not None:
+            rows.append(("bağlam", _compact(self.last_context)))
+        if self.cost is not None:
+            rows.append(("maliyet", cost_text(self.cost)))
+        if rows:
+            text.append("\nOturum\n", style="bold")
         for label, value in rows:
-            text.append(f"{label:<7}", style="dim")
+            text.append(f"{label:<8}", style="dim")
             text.append(f"{value}\n")
         text.rstrip()
         return text

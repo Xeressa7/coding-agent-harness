@@ -5,7 +5,7 @@ import json
 import os
 import time
 from collections import Counter, deque
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from contextlib import aclosing, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -21,6 +21,7 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.markup import escape
 from textual.notifications import SeverityLevel
 from textual.screen import ModalScreen
+from textual.theme import Theme
 from textual.widget import Widget
 from textual.widgets import Button, Collapsible, Input, Markdown, OptionList, Static, TextArea
 from textual.widgets.markdown import MarkdownStream
@@ -45,6 +46,7 @@ from openhood.cli.commands import (
     refine_picker,
 )
 from openhood.cli.compose import ComposeInput
+from openhood.cli.diff_view import diff_markup, edit_diff, stat_text
 from openhood.cli.external_editor import edit_text
 from openhood.cli.history import PromptHistory, history_file
 from openhood.cli.inspector import (
@@ -60,17 +62,19 @@ from openhood.cli.render import PermissionChoice, plan_lines
 from openhood.cli.statusline import (
     Segment,
     context_segment,
+    cost_segment,
     fit,
     git_branch,
     limit_segment,
     segments,
 )
 from openhood.cli.summary import WorkSummary, elapsed
-from openhood.cli.themes import available, textual_theme
+from openhood.cli.themes import available, textarea_theme, textual_theme
 from openhood.cli.tool_rows import (
     error_summary,
     exploration_kind,
     group_title,
+    output_excerpt,
     row_glyph,
     row_text,
     running_text,
@@ -104,6 +108,7 @@ from openhood.messages import ImageAttachment, ToolCall
 from openhood.tools.ask_user import pick_answer
 
 STOPPED_NOTE = f"{g.WARN} Durduruldu · yeni mesajla devam edebilirsin"
+DETAIL_DIFF_LINES = 80  # diff rows kept in an expanded transcript row
 NARROW_WIDTH = 100  # bundan dar terminalde sağ panel gizlenir (sohbet okunur kalsın)
 KEYMAP_FILE = OPENHOOD_HOME / "keybindings.json"
 
@@ -282,24 +287,40 @@ class ToolLine(Static):
 
 
 class ToolRow(Collapsible):
-    """Tool row that carries the step's thought: expanding the row shows the thinking."""
+    """Tool row: expanding it shows the step's thinking and the tool's output (a diff for edits).
 
-    def __init__(self, text: Text, thought: str) -> None:
+    Ctrl+O toggles the last one. Without anything to show the row looks like a plain line.
+    """
+
+    def __init__(self, text: Text, thought: str, detail: str = "") -> None:
         self.text = text
         self.thought = thought
-        body = Static(Text(thought), classes="thought-text thought")
+        self.has_detail = False
+        self._detail = Static("", classes="tool-detail")
+        body: list[Widget] = []
+        if thought:
+            body.append(Static(Text(thought), classes="thought-text thought"))
+        body.append(self._detail)
         super().__init__(
-            body,
+            *body,
             title=escape(text.plain),
             collapsed=True,
-            collapsed_symbol=g.CURRENT,
+            collapsed_symbol=g.CURRENT if thought else " ",
             expanded_symbol="▾",
-            classes="tool-line tool-thought",
+            classes="tool-line tool-thought" + ("" if thought else " tool-plain"),
         )
+        if detail:
+            self.set_detail(detail)
 
     def set_text(self, text: Text) -> None:
         self.text = text
         self.title = escape(text.plain)
+
+    def set_detail(self, markup: str) -> None:
+        """Output shown when expanded (Textual markup); the row gains an expand marker."""
+        self._detail.update(markup)
+        self.has_detail = bool(markup)
+        self.collapsed_symbol = g.CURRENT if self.thought or self.has_detail else " "
 
 
 @dataclass
@@ -332,6 +353,18 @@ class ToolGroup(Collapsible):
     def refresh_title(self) -> None:
         took = elapsed(self.last - self.started)
         self.title = escape(group_title(dict(self.counts), self.errors, took))
+
+
+OSC9_TERMINALS = {"iTerm.app", "WezTerm", "ghostty"}
+
+
+def alert_sequence(text: str, env: Mapping[str, str] | None = None) -> str:
+    """OSC 9 desktop notification for terminals known to show it; the bell for the rest."""
+    env = os.environ if env is None else env
+    if env.get("TERM_PROGRAM") in OSC9_TERMINALS:
+        clean = "".join(c for c in text if c.isprintable())
+        return f"\x1b]9;{clean}\x07"
+    return "\a"
 
 
 def permission_text(arguments: str) -> str:
@@ -370,13 +403,17 @@ class PermissionDialog(ModalScreen[PermissionChoice]):
         *,
         title: str | None = None,
         body: str | None = None,
+        diff: str | None = None,
     ) -> None:
-        """title/body: shown instead of the ones derived from the call (outside messages)."""
+        """title/body: shown instead of the ones derived from the call (outside messages).
+
+        diff: Textual markup of the edit's unified diff; it replaces the raw arguments."""
         super().__init__()
         self._call = call
         self._summary = summary
         self._title = title
         self._body = body
+        self._diff = diff
 
     def compose(self) -> ComposeResult:
         title = self._title or f"İzin isteniyor: {self._call.name}" + (
@@ -394,7 +431,10 @@ class PermissionDialog(ModalScreen[PermissionChoice]):
                 id="permission-keys",
             )
             with VerticalScroll(id="permission-scroll"):
-                yield Static(Text(body), id="permission-args")
+                if self._diff is not None:
+                    yield Static(self._diff, id="permission-args", classes="diff")
+                else:
+                    yield Static(Text(body), id="permission-args")
 
     def on_mount(self) -> None:
         self.query_one("#allow", Button).focus()
@@ -589,6 +629,8 @@ class HarnessApp(App[None]):
         Binding("pageup", "page_up", show=False, priority=True, id="page_up"),
         Binding("pagedown", "page_down", show=False, priority=True, id="page_down"),
         Binding("ctrl+t", "toggle_theme", "Tema", priority=True, id="theme"),
+        Binding("shift+tab", "cycle_permissions", "İzin kipi", priority=True, id="permissions"),
+        Binding("ctrl+o", "toggle_output", "Çıktı", id="output"),
         Binding("ctrl+r", "history_search", "Geçmiş", id="history"),
         Binding("ctrl+g", "external_edit", "Düzenleyici", id="editor"),
     ]
@@ -738,7 +780,7 @@ class HarnessApp(App[None]):
         return self.session.root if cwd in ("", ".") else self.session.root / cwd
 
     def footer_segments(self) -> list[Segment]:
-        """Alt bilgi satırının bölümleri (cli/statusline.py): model, bağlam, limit, proje."""
+        """Alt bilgi satırının bölümleri (cli/statusline.py): model, bağlam, maliyet, proje."""
         folder = self.session.root.name
         work = self.workdir
         if work != self.session.root:
@@ -747,26 +789,60 @@ class HarnessApp(App[None]):
         return segments(
             model=self.session.model,
             effort=self.session.effort,
-            provider=self.session.provider.name,
             folder=folder,
             branch=git_branch(self.session.root),
             context=context_segment(self.summary.context_used, window),
             limits=limit_segment(self._limit_windows, datetime.now().astimezone()),
+            cost=cost_segment(self.summary.cost),
             bypass=self.session.permissions.bypass,
         )
 
+    def key_label(self, binding_id: str, default: str) -> str:
+        """A shortcut's name as shown to the user; keybindings.json changes are reflected."""
+        chosen = self._keymap.get(binding_id, default).split(",")[0].strip()
+        names = {"escape": "Esc", "pageup": "PgUp", "pagedown": "PgDn", "ctrl+end": "Ctrl+End"}
+        return names.get(chosen) or "+".join(p.capitalize() for p in chosen.split("+"))
+
     def keys_hint(self) -> str:
-        """Alt satırdaki kısayol listesi; keybindings.json'daki değişiklikleri yansıtır."""
+        """Alt satırdaki kısa ipucu; tamamı `?` penceresinde."""
+        return f"{self.key_label('stop', 'escape')} durdur · ? kısayollar "
 
-        def key(binding_id: str, default: str) -> str:
-            chosen = self._keymap.get(binding_id, default).split(",")[0].strip()
-            names = {"escape": "Esc", "pageup": "PgUp", "pagedown": "PgDn"}
-            return "+".join(names.get(part, part.capitalize()) for part in chosen.split("+"))
-
-        return (
-            f"{key('stop', 'escape')} durdur · {key('panel', 'ctrl+b')} panel · "
-            f"{key('theme', 'ctrl+t')} tema · {key('quit', 'ctrl+q')} çık "
-        )
+    def shortcuts_text(self) -> str:
+        """The `?` overlay: every key, with the user's own bindings in place of the defaults."""
+        k = self.key_label
+        rows = [
+            ("Mesaj", ""),
+            ("Enter", "gönder (tur sürerken: araya gir)"),
+            ("Ctrl+J · Shift+Enter", "yeni satır (satır sonunda ters bölü + Enter de olur)"),
+            ("↑ · ↓", "önceki mesajlar; boş editörde ↑ sıradakini geri alır"),
+            (k("history", "ctrl+r"), "geçmişte ara"),
+            (k("editor", "ctrl+g"), "mesajı düzenleyicide yaz ($VISUAL, $EDITOR)"),
+            ("/", "komutlar (yazdıkça süzülür; Tab ya da Enter seçer)"),
+            ("@", "proje dosyası ekle"),
+            ("Ctrl+V", "yapıştır; panoda görsel varsa ek olur"),
+            ("Ctrl+Z", "geri al"),
+            ("Ekran", ""),
+            (k("stop", "escape"), "turu durdur; pencereyi kapat"),
+            (k("interrupt", "ctrl+c"), "seçiliyi kopyala, işi durdur, taslağı sil; iki kez: çık"),
+            (k("output", "ctrl+o"), "son aracın çıktısını aç/kapat"),
+            (k("permissions", "shift+tab"), "izin kipi: varsayılan ↔ izinsiz"),
+            (k("panel", "ctrl+b"), "sağ panel: özet, akış, kapalı"),
+            (k("theme", "ctrl+t"), "tema değiştir"),
+            ("PgUp · PgDn", "sohbeti kaydır"),
+            (k("latest", "ctrl+end"), "en alta git"),
+            (k("quit", "ctrl+q"), "çık"),
+            ("?", "bu liste (boş editörde)"),
+            ("Komutlar", ""),
+            ("/inspect", "HTML incelemeyi aç"),
+            ("/help", "bütün komutlar"),
+        ]
+        lines: list[str] = []
+        for key, what in rows:
+            if what:
+                lines.append(f"- `{key}` — {what}")
+            else:
+                lines += ["", f"**{key}**", ""] if lines else [f"**{key}**", ""]
+        return "\n".join(lines)
 
     def apply_display(self) -> None:
         """Panel ve düşünce görünümü sınıf olarak uygulanır; CSS neyin görüneceğine karar verir.
@@ -787,24 +863,38 @@ class HarnessApp(App[None]):
 
     def refresh_summary(self) -> None:
         width = max(self.query_one("#flow-pane").size.width - 3, 16)
-        self.query_one("#summary", Static).update(self.summary.render(width))
+        summary = self.query_one("#summary", Static)
+        if self.summary.turn:
+            summary.update(self.summary.render(width))
+            return
+        # Before the first turn the panel says what this session is.
+        session = self.session
+        window = self._model_info.context_window if self._model_info else None
+        items = [
+            ("Model", session.model),
+            ("Düşünme", session.effort or "varsayılan"),
+            ("Proje", session.root.name),
+            ("Bağlam", f"{window // 1000}k" if window else "—"),
+            ("İzin kipi", "varsayılan" if not session.permissions.bypass else "izinsiz"),
+        ]
+        text = Text("Bu oturum\n", style="bold")
+        for label, value in items:
+            text.append(f"{label:<10}", style="dim")
+            text.append(f"{value}\n")
+        text.append("\nİlk görevden sonra burada özet çıkar.", style="dim")
+        summary.update(text)
 
     def welcome_text(self) -> str:
-        """Açılış: yazı logosu, ne olduğu, proje ve model; altında ilk adımlar."""
+        """Açılış: sessiz karşılama, üç örnek istek ve birkaç tuş ipucu."""
         return (
-            "[$text-muted]open[/][b $primary]hood[/]\n"
-            "[$text-muted]kaputu açık kodlama ajanı[/]\n\n"
-            f"{self.session.root.name}  ·  {self.session.model}\n"
-            + (
-                "[b $warning]izin kipi: bypassPermissions · hiçbir şey sorulmaz[/]\n"
-                if self.session.permissions.bypass
-                else ""
-            )
-            + (f"[$text-muted]canlı kanal: {self.live.live_id}[/]\n" if self.live else "")
-            + "\n"
-            "[$text-muted]Mesajını aşağıya yaz; yanıtlar burada, işin durumu sağda akar.\n"
-            "[b]/[/] komutlar  ·  [b]/model[/] model  ·  [b]/sessions[/] geçmiş  ·  "
-            "[b]/help[/] yardım[/]"
+            "[b $primary]Openhood[/]\n"
+            f"[$text-muted]{escape(self.session.root.name)}  ·  {escape(self.session.model)}[/]\n\n"
+            "Bir şey sor ya da bir iş ver. Örneğin:\n"
+            "[$text-muted]› Bu projenin yapısını kısaca özetle\n"
+            "› README'deki kurulum adımlarını doğrula\n"
+            "› src/ altındaki TODO'ları listele[/]\n\n"
+            "[$text-muted][b]/[/] komutlar  ·  [b]@[/] dosya ekle  ·  [b]?[/] kısayollar  ·  "
+            "[b]Ctrl+G[/] düzenleyicide yaz[/]"
         )
 
     def compose(self) -> ComposeResult:
@@ -816,7 +906,7 @@ class HarnessApp(App[None]):
                 yield Static(self.welcome_text(), id="welcome")
             with Vertical(id="flow-pane"):
                 with VerticalScroll(id="flow", can_focus=True):
-                    yield Static(Text("Hazır.\nHenüz görev yok."), id="flow-empty")
+                    yield Static(Text("Hazır.\nAkış ilk görevle başlar."), id="flow-empty")
                 with VerticalScroll(id="summary-scroll", can_focus=True):
                     yield Static(id="summary")
         with Vertical(id="composer"):
@@ -835,9 +925,6 @@ class HarnessApp(App[None]):
                 yield Static("Hazır", id="status")
                 # Yalnız sohbet yukarı kaydırılmışken görünür (`show_latest`); yer kaplamaz.
                 yield Button("↓ En alta", id="latest", compact=True)
-                yield Button("Rapor", id="inspect", disabled=True, compact=True)
-                yield Button("Durdur", id="stop", disabled=True, compact=True)
-                yield Button("Gönder", id="send", variant="primary", compact=True)
         with Horizontal(id="footer"):
             yield Static("", id="infobar")
             yield Static(self.keys_hint(), id="keys")
@@ -848,6 +935,11 @@ class HarnessApp(App[None]):
         self.set_interval(1.0, self.tick)
         if self._keymap:
             self.set_keymap(self._keymap)
+        editor = self.query_one(ComposeInput)
+        for palette in available().values():
+            editor.register_theme(textarea_theme(palette))
+        editor.theme = self.theme
+        self.theme_changed_signal.subscribe(self, self.sync_editor_theme)
         self.apply_display()
         conversation = self.query_one("#conversation", VerticalScroll)
         conversation.anchor()
@@ -1014,7 +1106,10 @@ class HarnessApp(App[None]):
         if kind is None or (self._group is None and self._lone is None):
             if kind is None:
                 self.close_group()
-            row = ToolRow(text, source) if source else ToolLine(text)
+            if kind is None:
+                row: ToolLine | ToolRow = ToolRow(text, source, self.edit_detail(call))
+            else:
+                row = ToolRow(text, source) if source else ToolLine(text)
             await conversation.mount(row)
             if kind is not None:
                 self._lone = LoneRow(call.id, row, kind, now)
@@ -1030,6 +1125,13 @@ class HarnessApp(App[None]):
         line = ToolLine(text)
         await group.add(line)
         return line, group
+
+    def edit_detail(self, call: ToolCall) -> str:
+        """Expanded body of an edit/write row: its diff (read before the tool runs)."""
+        rows = edit_diff(call, self.session.root)
+        if not rows:
+            return ""
+        return f"[$text-muted]{stat_text(rows)}[/]\n" + diff_markup(rows, limit=DETAIL_DIFF_LINES)
 
     async def promote_lone(self) -> ToolGroup:
         """İkinci salt okuma geldi: bekleyen tek satır yeni bir grubun ilk üyesi olur."""
@@ -1059,14 +1161,8 @@ class HarnessApp(App[None]):
 
     async def on_button_pressed(self, event: Button.Pressed) -> None:
         match event.button.id:
-            case "send":
-                await self.submit(self.query_one(ComposeInput).value)
-            case "stop":
-                await self.action_stop()
             case "latest":
                 self.action_latest()
-            case "inspect":
-                await self.action_inspect()
             case _:
                 pass
 
@@ -1099,7 +1195,6 @@ class HarnessApp(App[None]):
         answer_future: asyncio.Future[str | None] = asyncio.get_running_loop().create_future()
         self._ask_options = options
         self._ask_answer = answer_future
-        self.query_one("#send", Button).disabled = False  # Gönder düğmesi de cevabı yollar
         self.query_one(ComposeInput).focus()
         # Durum ancak cevap yolu hazırken "bekleniyor" der; önce yazılırsa erken Enter boşa gider.
         self.set_status("Cevabın bekleniyor… · boş Enter: cevap yok")
@@ -1110,7 +1205,6 @@ class HarnessApp(App[None]):
             self._ask_options = ()
         suffix = f"\n\n**Cevap:** {answer}" if answer is not None else "\n\n*Cevap yok*"
         await message.finish(body + suffix)
-        self.query_one("#send", Button).disabled = True  # iş bitene dek yine kapalı
         return answer
 
     async def submit(self, text: str) -> None:
@@ -1209,24 +1303,12 @@ class HarnessApp(App[None]):
             text.append(f"\n  … +{len(items) - 3}")
         bar.update(text)
 
-    def withdraw_steer(self, item: PendingInput) -> bool:
-        """Takes a steered message back from the agent; False if the agent already took it."""
-        steering = cast(
-            "list[tuple[str, tuple[ImageAttachment, ...]]] | None",
-            getattr(self.agent, "_steering", None),
-        )
-        entry = (item.text, item.images)
-        if steering is None or entry not in steering:
-            return False
-        steering.remove(entry)
-        return True
-
     @on(ComposeInput.PullQueued)
     def pull_queued(self) -> None:
         if not self._pending:
             return
         item = self._pending[-1]
-        if item.steered and not self.withdraw_steer(item):
+        if item.steered and not self.agent.unsteer(item.text, item.images):
             self.notice("Mesaj ajana iletildi, geri alınamaz", severity="warning", timeout=3)
             return
         self._pending.pop()
@@ -1281,8 +1363,6 @@ class HarnessApp(App[None]):
         self._active_question = question
         self._active_events = []
         self._turn_number += 1
-        self.query_one("#send", Button).disabled = True
-        self.query_one("#stop", Button).disabled = False
         if show and incoming is None and not queued:
             editor.clear()
             editor.clear_attachments()
@@ -1553,8 +1633,6 @@ class HarnessApp(App[None]):
         self._last_result = ""
         self._retry = None
         self.report = None
-        self.query_one("#inspect", Button).disabled = True
-        self.query_one("#send", Button).disabled = False
 
     async def consume(self, question: str, images: tuple[ImageAttachment, ...] = ()) -> None:
         events_seen = self._active_events
@@ -1578,7 +1656,7 @@ class HarnessApp(App[None]):
                             self.close_group()
                             self._replied_this_turn = False
                             self._turn_started = time.monotonic()
-                            await self.add_flow(f"TUR {self._turn_number}")
+                            await self.add_flow(f"Tur {self._turn_number}")
                         case ModelStarted(step=step):
                             self._reply = None
                             self._thought = None
@@ -1629,6 +1707,7 @@ class HarnessApp(App[None]):
                             if self._reply is not None:
                                 await self._reply.finish(text)
                             done = f"{g.OK} Model · adım {step} · {seconds(duration)}"
+                            self.refresh_infobar()  # cost grows with every reply
                             if self._model_entry is not None:
                                 self._model_entry.update(Text(done))
                                 self._model_entry = None
@@ -1637,8 +1716,17 @@ class HarnessApp(App[None]):
                         case PermissionRequested(call=call, summary=summary):
                             self.set_status(f"{g.ASK} İzin bekleniyor")
                             await self.add_flow(f"? izin isteniyor · {call.name}")
+                            self.alert(f"İzin bekleniyor: {call.name}")
                             # Karar argümana göre verilir; ayrıntı yalnız pencerede görünür.
-                            choice = await self.push_screen_wait(PermissionDialog(call, summary))
+                            rows = edit_diff(call, self.session.root)
+                            diff = (
+                                f"[$text-muted]{stat_text(rows)}[/]\n" + diff_markup(rows)
+                                if rows
+                                else None
+                            )
+                            choice = await self.push_screen_wait(
+                                PermissionDialog(call, summary, diff=diff)
+                            )
                             if choice == "always":
                                 self.agent.permissions.grant(call.name)
                             send = choice != "deny"
@@ -1652,6 +1740,7 @@ class HarnessApp(App[None]):
                             send = None  # no answer: the model states its own assumption
                         case QuestionAsked(question=question, options=options):
                             await self.add_flow(f"? ajan soruyor · {question}")
+                            self.alert("Ajan bir soru sordu")
                             send = await self.ask_inline(question, options)
                         case ToolStarted(call=call, summary=summary):
                             self.set_activity(f"{call.name} çalışıyor")
@@ -1687,6 +1776,12 @@ class HarnessApp(App[None]):
                                 line = await self.add_tool_line("")
                             entry.update(flow_text)
                             line.set_text(line_text)
+                            if (
+                                isinstance(line, ToolRow)
+                                and group is None
+                                and (result.is_error or not line.has_detail)
+                            ):
+                                line.set_detail(escape(output_excerpt(result.content, root)))
                             line.set_class(result.is_error, "tool-error")
                             line.set_class(row_glyph(event) == g.WARN, "tool-warn")
                             if group is not None:
@@ -1697,7 +1792,7 @@ class HarnessApp(App[None]):
                                 # Kalıcı `cd` komutun bittiği klasörü değiştirir; üst barı tazele.
                                 self.refresh_infobar()
                             if call.name == "update_plan" and not result.is_error:
-                                await self.add_flow("PLAN\n" + "\n".join(plan_lines(details)))
+                                await self.add_flow("Plan\n" + "\n".join(plan_lines(details)))
                         case Steered(step=step, text=text):
                             self.close_group()
                             await self.acknowledge_steer(text)
@@ -1710,6 +1805,9 @@ class HarnessApp(App[None]):
                         case TaskFinished(reason=reason):
                             finished = True
                             self._activity = ""
+                            self.alert(
+                                "Görev bitti" if reason == "done" else f"Görev sona erdi · {reason}"
+                            )
                             self.run_worker(
                                 self.refresh_status_info(), group="status-info", exit_on_error=False
                             )
@@ -1758,17 +1856,12 @@ class HarnessApp(App[None]):
                 self._reply.query_one(".message-role", Static).update(
                     Text("Ajan · yanıt tamamlanmadı")
                 )
-        if self._active_events:
-            # Rapor burada üretilmez: büyük kayıtta saniyeler sürer; "İncele" deyince yazılır.
-            self.query_one("#inspect", Button).disabled = False
         if self._turn_error is not None:
             self._retry = self._turn_input
             await self.show_turn_error(self._turn_error)
         elif self.turn_failed:
             await self.show_turn_note(STOPPED_NOTE)
         self.busy = False
-        self.query_one("#send", Button).disabled = False
-        self.query_one("#stop", Button).disabled = True
         self.finish_external()
         if self._active_question == question:
             self._active_question = None
@@ -1830,8 +1923,8 @@ class HarnessApp(App[None]):
             self.live = None
             return
         self.notify(
-            f'Canlı kanal açık: {self.live.live_id} · `openhood send {self.live.live_id} "…"`',
-            timeout=4,
+            f"Canlı kanal açık: {self.live.live_id}",
+            timeout=5,
         )
 
     def close_live(self) -> None:
@@ -2034,6 +2127,56 @@ class HarnessApp(App[None]):
             return
         editor.load_value(result)
         editor.focus()
+
+    @on(ComposeInput.ShowShortcuts)
+    @on(events.Click, "#keys")
+    async def action_shortcuts(self) -> None:
+        if self.screen is self.screen_stack[0]:
+            await self.push_screen(InfoScreen("Kısayollar", self.shortcuts_text()))
+
+    def action_cycle_permissions(self) -> None:
+        """Shift+Tab: permission mode default <-> bypass, for this session only."""
+        if self.screen is not self.screen_stack[0]:
+            self.screen.focus_previous()  # modal dialogs keep Shift+Tab as "previous widget"
+            return
+        self.session.cycle_permissions()
+        self.refresh_infobar()
+        self.refresh_summary()
+        if self.session.permissions.bypass:
+            self.notice(
+                "İzin kipi: bypassPermissions · hiçbir şey sorulmaz",
+                severity="warning",
+                timeout=5,
+            )
+        else:
+            self.notice("İzin kipi: varsayılan · yazma, komut ve ağ araçları sorulur", timeout=4)
+
+    def action_toggle_output(self) -> None:
+        """Ctrl+O: the last tool row or group opens (its output, diff or thinking) or closes."""
+        if self.screen is not self.screen_stack[0]:
+            return
+        for widget in reversed(list(self.query_one("#conversation").children)):
+            if isinstance(widget, ToolGroup) or (
+                isinstance(widget, ToolRow) and (widget.has_detail or widget.thought)
+            ):
+                widget.collapsed = not widget.collapsed
+                return
+        self.notice("Açılacak araç çıktısı yok", timeout=2)
+
+    def alert(self, text: str) -> None:
+        """A finished turn or a waiting prompt reaches the user even when the terminal is in
+        the background: OSC 9 where the terminal shows it, else the bell."""
+        if self.app_focus or os.environ.get("OPENHOOD_NO_NOTIFY"):
+            return
+        self._write_raw(alert_sequence(text))
+
+    def _write_raw(self, sequence: str) -> None:
+        driver = getattr(self, "_driver", None)
+        if driver is not None and not self.is_headless:
+            driver.write(sequence)
+
+    def sync_editor_theme(self, theme: Theme) -> None:
+        self.query_one(ComposeInput).theme = theme.name
 
     def action_cycle_panel(self) -> None:
         name = self.session.cycle_panel()
