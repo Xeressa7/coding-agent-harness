@@ -7,18 +7,28 @@ import pytest
 from typer.testing import CliRunner
 
 from openhood.cli.app import app
+from openhood.core.agent import STEP_LIMIT_NOTE
 from openhood.core.events import (
     ContextAssembled,
     Event,
+    HarnessIntervened,
     ModelReplied,
     ModelStarted,
     ModelTextDelta,
+    Steered,
     TaskFinished,
     TaskStarted,
     ToolFinished,
 )
-from openhood.core.session_log import SessionLogger, read_session
-from openhood.messages import SystemMessage, ToolCall, ToolResult, ToolSpec, UserMessage
+from openhood.core.session_log import SessionLogger, history_from_events, read_session
+from openhood.messages import (
+    AssistantMessage,
+    SystemMessage,
+    ToolCall,
+    ToolResult,
+    ToolSpec,
+    UserMessage,
+)
 
 
 def test_events_survive_a_round_trip_through_the_log(tmp_path: Path) -> None:
@@ -149,3 +159,65 @@ def test_context_that_points_to_a_missing_previous_one_is_an_error(tmp_path: Pat
     path.write_text(line + "\n", encoding="utf-8")
     with pytest.raises(ValueError, match="önceki bağlam"):
         read_session(path)
+
+
+def test_steered_message_survives_the_log_and_rebuilds_the_history(tmp_path: Path) -> None:
+    (call,) = (ToolCall(id="c1", name="read_file", arguments='{"path": "a.txt"}'),)
+    events: list[Event] = [
+        TaskStarted(task="oku"),
+        ModelReplied(step=1, text="", tool_calls=(call,)),
+        ToolFinished(call=call, result=ToolResult(tool_call_id="c1", content="içerik")),
+        Steered(step=2, text="bir de b.txt'ye bak"),
+        ModelReplied(step=2, text="baktım"),
+        TaskFinished(reason="done", steps=2),
+    ]
+    log = SessionLogger(tmp_path / "araya.jsonl")
+    for event in events:
+        log.write(event)
+
+    assert read_session(log.path) == events
+    history = history_from_events(events)
+    texts: list[tuple[str, str]] = []
+    for message in history:
+        if isinstance(message, (UserMessage, AssistantMessage)):
+            texts.append((type(message).__name__, message.text))
+        elif isinstance(message, ToolResult):
+            texts.append((type(message).__name__, message.content))
+    assert texts == [
+        ("UserMessage", "oku"),
+        ("AssistantMessage", ""),
+        ("ToolResult", "içerik"),
+        ("UserMessage", "bir de b.txt'ye bak"),
+        ("AssistantMessage", "baktım"),
+    ]
+
+
+def test_step_limit_note_rebuilds_the_final_report_history(tmp_path: Path) -> None:
+    call = ToolCall(id="c1", name="read_file", arguments='{"path": "a.txt"}')
+    events: list[Event] = [
+        TaskStarted(task="uzun iş"),
+        ModelReplied(step=1, text="", tool_calls=(call,)),
+        ToolFinished(call=call, result=ToolResult(tool_call_id="c1", content="içerik")),
+        HarnessIntervened(step=1, layer="step_limit", action="warn", summary=STEP_LIMIT_NOTE),
+        ModelReplied(step=1, text="Kapanış raporu"),
+        TaskFinished(reason="step_limit", steps=1),
+    ]
+    log = SessionLogger(tmp_path / "sinir.jsonl")
+    for event in events:
+        log.write(event)
+
+    assert read_session(log.path) == events
+    history = history_from_events(events)
+    texts: list[tuple[str, str]] = []
+    for message in history:
+        if isinstance(message, (UserMessage, AssistantMessage)):
+            texts.append((type(message).__name__, message.text))
+        elif isinstance(message, ToolResult):
+            texts.append((type(message).__name__, message.content))
+    assert texts == [
+        ("UserMessage", "uzun iş"),
+        ("AssistantMessage", ""),
+        ("ToolResult", "içerik"),
+        ("UserMessage", STEP_LIMIT_NOTE),
+        ("AssistantMessage", "Kapanış raporu"),
+    ]

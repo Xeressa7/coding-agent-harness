@@ -23,6 +23,7 @@ from openhood.core.events import (
     PermissionRequested,
     PromptRefined,
     QuestionAsked,
+    Steered,
     TaskFinished,
     TaskStarted,
     ToolFinished,
@@ -79,6 +80,10 @@ def render(console: Console, event: Event) -> None:
             console.print(Text.assemble(("  ? ajan soruyor: ", "h.warn"), question))
         case PromptRefined(english=english):
             console.print(Text.assemble(("  ? netleştirildi: ", "h.harness"), english))
+        case Steered(step=step, text=text):
+            console.print(
+                Text.assemble((f"  {g.STEER} araya girdin (adım {step}): ", "h.user"), text)
+            )
         case (
             ContextAssembled()
             | ModelStarted()

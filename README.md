@@ -217,11 +217,19 @@ Baytlar mesajın içine yazılmaz: görsel, içeriğinin özetiyle `~/.openhood/
 
 Model listesi görsel desteğini bildiriyorsa ona bakılır: OpenCode modellerinde models.dev, ChatGPT ve OpenRouter'da API'nin giriş türleri; Claude modelleri her zaman görsel okur. Görsel desteklemeyen modelde mesaj gönderilmez, taslak korunur ve durum satırı `/model` önerir. Destek bilinmiyorsa görsel gönderilir.
 
-Model çalışırken yeni taslak yazılabilir ama ikinci görev başlatılmaz. Model `ask_user`
+Model çalışırken yazdığın mesaj araya girer: sohbete hemen düşer ve ajan onu bir
+sonraki adımda (araç sonucundan sonra, model çağrılmadan önce) görür. Tur mesajı
+almadan biterse aynı metin sıradaki tur olur; yeniden yazman gerekmez. Bilgi ve görünüm
+komutları (`/status`, `/diff`, `/usage`, `/theme`…) iş sürerken hemen çalışır; modeli,
+katmanı, üslubu ya da izin kipini değiştirenler sıraya girer ve tur bitince çalışır.
+Model `ask_user`
 ile soru sorduğunda soru konuşmaya bir mesaj olarak düşer; cevap alt editörden yazılır
 (Enter ya da Gönder cevabı yollar, boş Enter cevap yok demektir; soru beklerken de bilgi
-komutları çalışır). Esc/Durdur
-turu iptal eder; Ctrl+Q veya `/exit` kaydı koruyarak çıkar. Ctrl+T açık/koyu temayı
+komutları çalışır). Adım sınırına gelince ajan araçsız son bir çağrıyla kapanış raporu
+yazar: ne yapıldığı, ne kaldığı ve neyin doğrulanmadığı görünür; tur sessizce bitmez.
+Esc/Durdur
+turu iptal eder; sırada bekleyen girişler silinmez, `/new` ya da `/resume` ile oturum
+açılınca çalışır. Ctrl+Q veya `/exit` kaydı koruyarak çıkar. Ctrl+T açık/koyu temayı
 değiştirir. Rapor veya `/inspect` son incelemeyi açar. Kısmi/başarısız geçmişle
 devam edilmez: hata veya kesinti sonrası yeni sohbet açmak gerekir. Bu klavye ve
 kaydırma davranışları Pilot testleriyle doğrulandı; fiziksel Windows Terminal ve

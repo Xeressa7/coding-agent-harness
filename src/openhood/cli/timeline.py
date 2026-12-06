@@ -29,6 +29,7 @@ from openhood.core.events import (
     PermissionRequested,
     PromptRefined,
     QuestionAsked,
+    Steered,
     TaskFinished,
     TaskStarted,
     ToolFinished,
@@ -203,6 +204,8 @@ def build_turns(events: list[Event]) -> list[Turn]:
                 step.final = not event.tool_calls
             case QuestionAsked() | PromptRefined():
                 pass  # PromptRefined turdan önce gelir; seçim TaskStarted'ın metnindedir
+            case Steered():
+                pass  # metin bağlamda ve sohbette; tur adımlarını bölmez
             case PermissionRequested(call=call):
                 wait = Wait(name=call.name, start=at(event), end=None, allowed=None)
                 waiting[call.id] = wait

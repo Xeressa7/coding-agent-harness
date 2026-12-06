@@ -184,7 +184,9 @@ BYPASS_WARNING = (
     "Dikkat: izin kipi bypassPermissions · hiçbir şey sorulmaz; araçlar çalışma dizini dışına "
     "da erişir. Kapatmak için: /permissions default"
 )
-STEP_LIMIT_HINT = "Adım sınırı doldu; geçmiş korundu: kaldığı yerden sürmesi için “devam” yaz."
+STEP_LIMIT_HINT = (
+    "Adım sınırı doldu; kapanış raporu yukarıda: kaldığı yerden sürmesi için “devam” yaz."
+)
 
 PickerKind = Literal[
     "model",

@@ -38,6 +38,7 @@ from openhood.core.events import (
     PermissionRequested,
     PromptRefined,
     QuestionAsked,
+    Steered,
     TaskFinished,
     TaskStarted,
     ToolFinished,
@@ -68,6 +69,13 @@ from openhood.tools.skill import SkillTool, skill_index
 
 # Hafızanın "dosyaya dokununca hatırlat" kancası hangi araçlarda çalışır (ctx'in araç adlarıyla).
 _RECALL_TOOLS = {"read_file": "Read", "edit_file": "Edit", "write_file": "Write"}
+
+
+# Adım sınırına gelince modele verilen son not: tur sessizce bitmesin, kapanış raporu yazsın.
+STEP_LIMIT_NOTE = (
+    "Adım sınırı doldu; araç çağrısı yapmadan kullanıcıya son raporu yaz: "
+    "ne yapıldı, ne kaldı, nasıl doğrulandı, ne doğrulanmadı."
+)
 
 
 class Agent:
@@ -135,6 +143,9 @@ class Agent:
         # Proje bölümleri eklenmeden önceki metin: parmak izi depodan bağımsız kalır.
         self.fingerprint = harness_fingerprint(self.instructions.text(), tools)
         self._checkpoints = checkpoints
+        # Bir sonraki adımın başına eklenecek araya girişler (metin, görseller). Ön yüz
+        # `steer()` ile doldurur; tur biterse ön yüzün sırasına kalır (burada tutulmaz).
+        self._steering: list[tuple[str, tuple[ImageAttachment, ...]]] = []
         # Bir sonraki görevin başına eklenecek harness notları (ör. "kullanıcı geri aldı").
         # Görev metnine girer: kayıtta görünür, oturuma devam edilince de geçmişte kalır.
         self.notes: list[str] = []
@@ -238,6 +249,15 @@ class Agent:
         count = sum(line.startswith("- ") for line in notes.splitlines())
         return f"[harness · hafıza]\n{notes}", f"{path} → {count} not"
 
+    def steer(self, text: str, images: Sequence[ImageAttachment] = ()) -> None:
+        """Tur sürerken araya giren kullanıcı mesajı; bir sonraki adımın başında geçmişe girer.
+
+        Adım sınırı geçmişin tutarlı olduğu tek andır (araç sonuçları tamamlanmış olur).
+        Tur mesajı almadan biterse burada tutulmaz; onu sıradaki tur yapar ön yüz.
+        """
+        if text.strip():
+            self._steering.append((text, tuple(images)))
+
     async def run(
         self, task: str, images: Sequence[ImageAttachment] = ()
     ) -> AsyncGenerator[Event, bool | str | None]:
@@ -335,6 +355,12 @@ class Agent:
             for note in prepared:
                 yield note
             for step in range(1, self._max_steps + 1):
+                # Araya giren mesajlar model çağrılmadan önce geçmişe girer: adım sınırı,
+                # araç sonuçlarının tamamlandığı ve geçmişin tutarlı olduğu tek andır.
+                while self._steering:
+                    text, images = self._steering.pop(0)
+                    self.history.append(UserMessage(text=text, images=images))
+                    yield Steered(step=step, text=text, images=images, timestamp=datetime.now(UTC))
                 if pruner is not None:
                     last = next(
                         (m for m in reversed(self.history) if isinstance(m, AssistantMessage)),
@@ -576,6 +602,34 @@ class Agent:
                         full_content=full_content,
                         timestamp=datetime.now(UTC),
                     )
+
+            # Adım sınırı: tur sessizce bitmesin. Araçsız son bir çağrı kapanış raporu yazar;
+            # kullanıcı "noldu" diye sormak zorunda kalmaz. Adım numarası son iş adımıdır.
+            self.history.append(UserMessage(text=STEP_LIMIT_NOTE))
+            yield HarnessIntervened(
+                step=step,
+                layer="step_limit",
+                action="warn",
+                summary=STEP_LIMIT_NOTE,
+                timestamp=datetime.now(UTC),
+            )
+            messages = tuple(self.history)
+            yield ContextAssembled(
+                step=step, messages=messages, tools=(), timestamp=datetime.now(UTC)
+            )
+            yield ModelStarted(step=step, timestamp=datetime.now(UTC))
+            final_started = perf_counter()
+            final = await self._llm.complete(messages, ())
+            # Araç sunulmadı; model yine de çağrı üretirse yalnız metni rapor sayılır.
+            final = final.model_copy(update={"tool_calls": ()})
+            self.history.append(final)
+            yield ModelReplied(
+                step=step,
+                text=final.text,
+                usage=final.usage,
+                duration_seconds=perf_counter() - final_started,
+                timestamp=datetime.now(UTC),
+            )
         except asyncio.CancelledError:
             yield TaskFinished(
                 reason="cancelled",
@@ -593,6 +647,9 @@ class Agent:
                 timestamp=datetime.now(UTC),
             )
             raise
+        finally:
+            # Tura sığmayan araya girişler burada kalmaz: onları sıradaki tur yapar ön yüz.
+            self._steering.clear()
 
         yield TaskFinished(
             reason="step_limit",

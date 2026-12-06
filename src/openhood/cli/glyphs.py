@@ -12,6 +12,7 @@ FAIL = "✗"  # hata
 WARN = "!"  # uyarı (araç hatası değil ama dikkat)
 INTERVENTION = "⚑"  # Openhood'un modele müdahalesi (katman)
 RUNNING = "●"  # sürüyor
+STEER = "↪"  # kullanıcının tur sürerken araya girişi
 ASK = "?"  # izin ya da soru bekleniyor
 CURRENT = "▸"  # planın şu anki adımı
 PENDING = "·"  # bekleyen plan adımı
@@ -24,6 +25,7 @@ ALL = {
     "warn": WARN,
     "intervention": INTERVENTION,
     "running": RUNNING,
+    "steer": STEER,
     "ask": ASK,
     "current": CURRENT,
     "pending": PENDING,

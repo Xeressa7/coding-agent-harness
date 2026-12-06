@@ -7,6 +7,7 @@ import time
 from collections import deque
 from collections.abc import Callable
 from contextlib import aclosing, suppress
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
@@ -80,6 +81,7 @@ from openhood.core.events import (
     PermissionRequested,
     PromptRefined,
     QuestionAsked,
+    Steered,
     TaskFinished,
     TaskStarted,
     ToolFinished,
@@ -118,10 +120,15 @@ READ_ONLY_COMMANDS = {
     "/inspect",
     "/exit",
     "/quit",
+    "/q",
     "/status",
     "/tools",
     "/usage",
     "/cost",
+    "/diff",  # git diff okur; çalışan turun dosyalarını görmek için
+    "/skills",  # listeyi okur
+    "/copy",  # son cevabı panoya yazar
+    "/export",  # kaydı Markdown'a yazar
     "/watch",  # panel kaydı okur; koşu sürerken açmak asıl kullanımıdır
     "/theme",
     "/panel",  # görünüm değişir, koşu etkilenmez
@@ -129,6 +136,19 @@ READ_ONLY_COMMANDS = {
 }
 # Ağa çıkan ya da dosya tarayan komutlar: worker'da koşar, arayüz donmaz.
 SLOW_COMMANDS = {"/deps"}
+
+
+@dataclass
+class PendingInput:
+    """Tur sürerken yazılan giriş: araya giren mesaj ya da tur bitince çalışacak komut.
+
+    shown: araya giren mesaj sohbete hemen yazıldı (tur mesajı almadan biterse kart kalır,
+    metin sıradaki tur olur). Komutta None: yalnız sırada bekler.
+    """
+
+    text: str
+    images: tuple[ImageAttachment, ...] = ()
+    shown: "ChatMessage | None" = None
 
 
 class ComposeInput(TextArea):
@@ -601,7 +621,8 @@ class HarnessApp(App[None]):
         self._keymap = dict(keymap or {})
         self._live_queue: deque[Incoming] = deque()  # outside messages waiting for approval
         self._live_current: Incoming | None = None  # message being approved, not started yet
-        self._live_draining = False
+        self._pending: deque[PendingInput] = deque()  # tur sürerken yazılan mesaj/komutlar
+        self._idle_pumping = False  # boşta bekleme kuyruğunu işleyen tek worker
         self._external: Incoming | None = None  # outside message that owns the running turn
         self._external_started = 0.0
         self._ui_loop: asyncio.AbstractEventLoop | None = None
@@ -987,38 +1008,82 @@ class HarnessApp(App[None]):
         if is_command(question):
             await self.run_command(question)
             return
+        if self.busy:
+            await self.steer(question)
+            return
         await self.start_turn(question)
+
+    async def steer(self, text: str) -> None:
+        """Tur sürerken araya giren mesaj: sohbete hemen düşer, ajan bir sonraki adımda görür.
+
+        Tur mesajı almadan biterse aynı metin sıradaki tur olur; kullanıcı hiçbir şeyi
+        yeniden yazmaz. Görseller de mesajla birlikte sıraya girer.
+        """
+        editor = self.query_one(ComposeInput)
+        attached = editor.attachments()
+        images = tuple(image for _, image in attached)
+        if images and await self.session.image_support() is False:
+            self.set_status(
+                f"{self.session.model} görsel kabul etmiyor · mesaj taslakta kaldı · "
+                "/model ile görsel destekli bir model seç"
+            )
+            return
+        if not self.busy:  # görsel desteği sorulurken tur bitti: normal tur olsun
+            await self.start_turn(text)
+            return
+        editor.clear()
+        editor.clear_attachments()
+        editor.focus()
+        message = ChatMessage("Sen", text + attachment_note(attached), kind="user")
+        # Sıraya ajan görmeden önce yaz: ajan bir sonraki adımda alır, sıradaki tura kalmaz.
+        self._pending.append(PendingInput(text, images, message))
+        self.agent.steer(text, images)
+        await self.query_one("#conversation", VerticalScroll).mount(message)
+        self.set_status(f"{g.STEER} Araya alındı · model bir sonraki adımda görecek")
+
+    def acknowledge_steer(self, text: str) -> None:
+        """Ajan araya giren mesajı aldı: sıradaki bekleme kaydını düşür (kayıp sanılmasın)."""
+        for index, item in enumerate(self._pending):
+            if item.shown is not None and item.text == text:
+                del self._pending[index]
+                return
 
     async def start_turn(
         self,
         question: str,
         task: str | None = None,
         *,
+        images: tuple[ImageAttachment, ...] | None = None,
+        show: bool = True,
         incoming: Incoming | None = None,
-    ) -> None:
+    ) -> bool:
         """Görevi başlatır; ekranda `question`, ajana `task` (verilmezse aynısı) gider.
 
         incoming: turn of an outside message; the draft is left alone and the sender gets the
-        result when the turn ends. It is approved here once the turn can start, else rejected."""
+        result when the turn ends. It is approved here once the turn can start, else rejected.
+
+        images/show: sıradaki tura dönüşen araya giriş için. show=False: kart zaten sohbette
+        (araya girerken yazıldı), yeniden yazılmaz; taslak ve ekler de korunur."""
         editor = self.query_one(ComposeInput)
         if self.busy:
             if incoming is not None:
                 incoming.decide(False, "Oturum meşgul")
-            self.set_status("Görev sürüyor; taslağın korunuyor.")
-            return
+            self.set_status("Görev sürüyor.")
+            return False
         if self.failed:
             if incoming is not None:
                 incoming.decide(False, LIVE_BROKEN)
             self.set_status("Bu oturum kesildi · /new ya da /resume ile devam et")
-            return
-        attached = [] if incoming is not None else editor.attachments()
-        images = tuple(image for _, image in attached)
+            return False
+        attached = editor.attachments() if incoming is None and show else []
+        if images is None:
+            images = tuple(image for _, image in attached)
         if images and await self.session.image_support() is False:
             self.set_status(
                 f"{self.session.model} görsel kabul etmiyor · taslak korundu · "
                 "/model ile görsel destekli bir model seç ya da etiketi sil"
             )
-            return
+            return False
         if incoming is not None:
             incoming.decide(True)
         self.busy = True
@@ -1027,23 +1092,28 @@ class HarnessApp(App[None]):
         self._turn_number += 1
         self.query_one("#send", Button).disabled = True
         self.query_one("#stop", Button).disabled = False
-        if incoming is None:
+        if show and incoming is None:
             editor.clear()
             editor.clear_attachments()
             editor.focus()
-        else:
+        if incoming is not None:
             self._external = incoming
             self._external_started = time.monotonic()
         self.query_one("#welcome").display = False
         self.query_one("#flow-empty").display = False
         # Çizimi beklemeden worker'ı kaydet; durdurma önceki turu hedeflemesin.
         role = "Sen" if incoming is None else f"Dışarıdan ({incoming.sender})"
-        user_mounted = self.query_one("#conversation", VerticalScroll).mount(
-            ChatMessage(role, question + attachment_note(attached), kind="user")
+        user_mounted = (
+            self.query_one("#conversation", VerticalScroll).mount(
+                ChatMessage(role, question + attachment_note(attached), kind="user")
+            )
+            if show
+            else None
         )
 
         async def turn() -> None:
-            await user_mounted
+            if user_mounted is not None:
+                await user_mounted
             await self.consume(task if task is not None else question, images)
 
         self._turn = self.run_worker(
@@ -1052,24 +1122,33 @@ class HarnessApp(App[None]):
             group="agent",
             exit_on_error=False,
         )
+        return True
 
-    async def run_command(self, text: str) -> None:
+    async def run_command(self, text: str, *, clear_editor: bool = True) -> None:
         name = text.split()[0].lower()
         if self.busy and name not in READ_ONLY_COMMANDS:
-            self.set_status("Görev sürüyor; komut için bitmesini bekle ya da Esc.")
+            # Ayarları değiştiren komut çalışan ajanı altından çekemez: tur bitince çalışır.
+            self._pending.append(PendingInput(text))
+            if clear_editor:
+                self.query_one(ComposeInput).clear()
+            self.set_status(f"{g.PENDING} Komut sıraya alındı · tur bitince çalışacak")
             return
         if name in SLOW_COMMANDS:
             if self.job is not None and self.job.is_running:
+                if not clear_editor:  # sıradan gelen komut kaybolmasın
+                    self._pending.appendleft(PendingInput(text))
                 self.notify("Bir komut zaten çalışıyor · Esc: durdur", timeout=3)
                 return
-            self.query_one(ComposeInput).clear()
+            if clear_editor:
+                self.query_one(ComposeInput).clear()
             self._job_started = time.monotonic()
             self.set_job("Komut çalışıyor")
             self.job = self.run_worker(
                 self.run_slow_command(text), name="command", group="command", exit_on_error=False
             )
             return
-        self.query_one(ComposeInput).clear()
+        if clear_editor:
+            self.query_one(ComposeInput).clear()
         self.set_status("Komut çalışıyor…")
         await self.finish_command(text, await self.session.run(text))
 
@@ -1155,6 +1234,7 @@ class HarnessApp(App[None]):
                 self.notify(note_text(reply.text), title="Openhood", timeout=8, markup=False)
         self.refresh_infobar()
         self.set_status("Görev sürüyor…" if self.busy else "Hazır · Enter gönder")
+        self.pump_idle()  # /new ya da /resume kesik oturumu açtıysa sıradakiler devam eder
 
     @on(ComposeInput.AttachmentsChanged)
     @on(TextArea.Changed, "#message-input")
@@ -1338,6 +1418,10 @@ class HarnessApp(App[None]):
                                 self.refresh_infobar()
                             if call.name == "update_plan" and not result.is_error:
                                 await self.add_flow("PLAN\n" + "\n".join(plan_lines(details)))
+                        case Steered(step=step, text=text):
+                            self.acknowledge_steer(text)
+                            await self.add_flow(f"{g.STEER} araya girildi · adım {step}")
+                            self.set_status(f"{g.STEER} Araya girildi · adım {step}")
                         case CodeBlocksSaved():
                             await self.add_flow(f"{g.OK} {code_blocks_summary(event)}")
                         case HarnessIntervened():
@@ -1397,7 +1481,15 @@ class HarnessApp(App[None]):
             if self._active_question == question:
                 self._active_question = None
                 self._active_events = []
-            self.pump_live()
+            if self.failed:
+                self.reject_live()
+                if self._pending:
+                    # Sıradakiler kaybolmaz: /new ya da /resume sonrası kendiliğinden çalışır.
+                    self.set_status(
+                        f"{g.WARN} Durduruldu · {len(self._pending)} giriş sırada · "
+                        "/new ya da /resume ile devam et"
+                    )
+            self.pump_idle()
 
     def _record_cancelled_turn(self, question: str, events_seen: list[Event]) -> None:
         if not any(isinstance(event, TaskStarted) for event in events_seen):
@@ -1457,17 +1549,58 @@ class HarnessApp(App[None]):
                 self._ui_loop.call_soon_threadsafe(self.enqueue_live, incoming)
 
     def enqueue_live(self, incoming: Incoming) -> None:
+        if self.failed:
+            incoming.decide(False, LIVE_BROKEN)
+            return
         self._live_queue.append(incoming)
         if self.busy:
             self.set_status(f"{g.ASK} Dışarıdan mesaj sırada · {incoming.sender}")
-        self.pump_live()
+        self.pump_idle()
 
-    def pump_live(self) -> None:
-        """Asks about the next outside message when no turn runs; called again when a turn ends."""
-        if self._live_draining or self.busy or not self._live_queue:
+    def reject_live(self) -> None:
+        """Kesik oturumda bekleyen dış mesajlar boşuna beklemesin: gerekçesiyle reddedilir."""
+        while self._live_queue:
+            self._live_queue.popleft().decide(False, LIVE_BROKEN)
+
+    # ---- boşta bekleme kuyruğu: tur bitince önce yerel sıra (araya giren mesaj, komut),
+    # sonra dışarıdan gelen mesajlar. Tek worker, tek sıra.
+
+    def pump_idle(self) -> None:
+        """Boştayken bekleyen ilk girişi başlatır; her tur/komut bitince yeniden çağrılır."""
+        if self._idle_pumping or self.busy or self.failed:
             return
-        self._live_draining = True
-        self.run_worker(self.drain_live(), name="live-queue", group="live", exit_on_error=False)
+        first = self._pending[0] if self._pending else None
+        if (
+            first is not None
+            and is_command(first.text)
+            and self.job is not None
+            and self.job.is_running
+        ):
+            return  # yavaş komut bitince finish_command yeniden çağırır
+        if first is None and not self._live_queue:
+            return
+        self._idle_pumping = True
+        self.run_worker(self.drain_idle(), name="idle-queue", group="idle", exit_on_error=False)
+
+    async def drain_idle(self) -> None:
+        """Sıradaki tek girişi başlatır: araya giren mesaj tur, komut komut, dışarıdan onay."""
+        try:
+            if self._pending:
+                item = self._pending.popleft()
+                if is_command(item.text):
+                    await self.run_command(item.text, clear_editor=False)
+                else:
+                    started = await self.start_turn(
+                        item.text, images=item.images, show=item.shown is None
+                    )
+                    if not started and (self.busy or self.failed):
+                        self._pending.appendleft(item)  # yer kapılmış: kaybetme, sonra dene
+                return
+            await self.drain_live()
+        finally:
+            self._idle_pumping = False
+            if not self.busy and not self.failed and (self._pending or self._live_queue):
+                self.call_later(self.pump_idle)
 
     async def drain_live(self) -> None:
         """Approves the next message (no question once trusted) and starts its turn."""
@@ -1497,7 +1630,6 @@ class HarnessApp(App[None]):
                 return
         finally:
             self._live_current = None
-            self._live_draining = False
 
     def finish_external(self) -> None:
         """The outside message's turn ended or was stopped: hand its result to the sender."""
@@ -1600,11 +1732,13 @@ class HarnessApp(App[None]):
                     self._active_events = []
                 self.busy = False
                 self.failed = True
-                self.set_status("Durduruldu · /new ya da /resume ile devam et")
+                note = f" · {len(self._pending)} giriş sırada" if self._pending else ""
+                self.set_status(f"{g.WARN} Durduruldu{note} · /new ya da /resume ile devam et")
                 self.query_one("#send", Button).disabled = True
                 self.query_one("#stop", Button).disabled = True
                 self.finish_external()
-                self.pump_live()
+                self.reject_live()
+                self.pump_idle()
 
     def on_unmount(self) -> None:
         self.pop_window_title()

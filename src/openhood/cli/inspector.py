@@ -20,6 +20,7 @@ from openhood.core.events import (
     PermissionRequested,
     PromptRefined,
     QuestionAsked,
+    Steered,
     TaskFinished,
     TaskStarted,
     ToolFinished,
@@ -281,6 +282,9 @@ def _event_html(event: Event, previous: ContextAssembled | None = None) -> str:
         case QuestionAsked(question=question, options=options):
             title = f"Ajan kullanıcıya sordu · adım {event.step}"
             detail = _pre("\n".join([question, *(f"{i}. {o}" for i, o in enumerate(options, 1))]))
+        case Steered(step=step, text=text):
+            title = f"Kullanıcı araya girdi · adım {step}"
+            detail = _pre(text)
         case ToolStarted(call=call):
             title = f"Araç başladı · {call.name} · {call.id}"
             detail = _pre(call.arguments)

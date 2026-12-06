@@ -110,6 +110,21 @@ class QuestionAsked(_Event):
     options: tuple[str, ...] = ()
 
 
+class Steered(_Event):
+    """Kullanıcı tur sürerken araya bir mesaj soktu; metin bu adımın başından beri geçmişte.
+
+    Ön yüz metni `Agent.steer()` ile verir. Ajan bir sonraki adıma geçmeden önce onu
+    `UserMessage` olarak geçmişe ekler ve bu olayı yayınlar; aynı adımın
+    `ContextAssembled`'ı metni zaten taşır. Tur mesajı almadan biterse ön yüz onu
+    sıradaki tur olarak başlatır.
+    """
+
+    kind: Literal["steered"] = "steered"
+    step: int
+    text: str
+    images: tuple[ImageAttachment, ...] = ()  # kullanıcının araya soktuğu görseller
+
+
 class PromptRefined(_Event):
     """`prompt_refine` katmanı mesajı yeniden yazdı; hangisi gitsin, ön yüz `asend` ile söyler.
 
@@ -201,6 +216,7 @@ Event = Annotated[
     | PermissionRequested
     | QuestionAsked
     | PromptRefined
+    | Steered
     | ToolStarted
     | ToolFinished
     | CodeBlocksSaved

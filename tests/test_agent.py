@@ -4,13 +4,15 @@ from pathlib import Path
 
 import pytest
 
-from openhood.core.agent import Agent
+from openhood.core.agent import STEP_LIMIT_NOTE, Agent
 from openhood.core.events import (
     ContextAssembled,
     Event,
+    HarnessIntervened,
     ModelReplied,
     ModelStarted,
     PermissionRequested,
+    Steered,
     TaskFinished,
     TaskStarted,
     ToolFinished,
@@ -126,14 +128,27 @@ async def test_tool_error_goes_back_to_the_model_and_loop_continues(tmp_path: Pa
     assert events[-1].reason == "done" and events[-1].steps == 2
 
 
-async def test_stops_at_step_limit_even_if_model_keeps_asking(tmp_path: Path) -> None:
-    model = ScriptedLLM([read_call(f"c{i}", "yok.txt") for i in range(10)])
+async def test_stops_at_step_limit_with_a_final_report_instead_of_silence(
+    tmp_path: Path,
+) -> None:
+    model = ScriptedLLM(
+        [read_call(f"c{i}", "yok.txt") for i in range(3)]
+        + [AssistantMessage(text="Kapanış: dosya yok.")]
+    )
 
     events = await collect(make_agent(model, tmp_path, max_steps=3), "oku")
 
     assert isinstance(events[-1], TaskFinished)
     assert events[-1].reason == "step_limit" and events[-1].steps == 3
-    assert len(model.received) == 3
+    # Üç iş adımı + araçsız kapanış çağrısı: kullanıcı "noldu" diye sormak zorunda kalmaz.
+    assert len(model.received) == 4
+    assert model.offered_tools[-1] == ()
+    assert isinstance(model.received[-1][-1], UserMessage)
+    assert model.received[-1][-1].text == STEP_LIMIT_NOTE
+    notes = [e for e in events if isinstance(e, HarnessIntervened) and e.layer == "step_limit"]
+    assert [e.action for e in notes] == ["warn"]
+    replies = [e for e in events if isinstance(e, ModelReplied)]
+    assert replies[-1].text == "Kapanış: dosya yok." and replies[-1].tool_calls == ()
 
 
 async def test_model_is_offered_the_tools_on_every_step(tmp_path: Path) -> None:
@@ -237,3 +252,56 @@ async def test_granting_a_tool_skips_asking_again_in_the_same_run(tmp_path: Path
     assert (tmp_path / "a.txt").read_text(encoding="utf-8") == "bir"
     assert (tmp_path / "b.txt").read_text(encoding="utf-8") == "iki"
     assert sum(isinstance(e, PermissionRequested) for e in events) == 1
+
+
+async def collect_steering_when(
+    agent: Agent,
+    task: str,
+    when: type[Event],
+    text: str,
+) -> list[Event]:
+    """`when` türündeki ilk olayda araya girer; kalan olayları toplar."""
+    events: list[Event] = []
+    stream = agent.run(task)
+    try:
+        while True:
+            try:
+                event = await stream.asend(None)
+            except StopAsyncIteration:
+                return events
+            events.append(event)
+            if isinstance(event, when):
+                agent.steer(text)
+    finally:
+        await stream.aclose()
+
+
+async def test_steer_enters_history_before_the_next_model_call(tmp_path: Path) -> None:
+    (tmp_path / "a.txt").write_text("içerik", encoding="utf-8")
+    model = ScriptedLLM([read_call("c1", "a.txt"), AssistantMessage(text="gördüm")])
+    agent = make_agent(model, tmp_path)
+
+    events = await collect_steering_when(agent, "oku", ToolStarted, "bir de b.txt'ye bak")
+
+    steered = [e for e in events if isinstance(e, Steered)]
+    assert [(e.step, e.text) for e in steered] == [(2, "bir de b.txt'ye bak")]
+    # İkinci model çağrısı: araç sonucundan hemen sonra kullanıcının araya giren mesajı.
+    second = model.received[1]
+    assert isinstance(second[-1], UserMessage)
+    assert second[-1].text == "bir de b.txt'ye bak"
+    assert isinstance(second[-2], ToolResult) and second[-2].tool_call_id == "c1"
+
+
+async def test_unused_steer_is_dropped_at_turn_end_and_not_repeated(tmp_path: Path) -> None:
+    model = ScriptedLLM([AssistantMessage(text="bitti"), AssistantMessage(text="ikinci")])
+    agent = make_agent(model, tmp_path)
+
+    # Adım 1'in bağlamı kurulduktan sonra araya gir: tur başka adım görmeden biter.
+    await collect_steering_when(agent, "tek adım", ContextAssembled, "geç kalan mesaj")
+    await collect(agent, "ikinci")
+
+    assert all(
+        not (isinstance(m, UserMessage) and m.text == "geç kalan mesaj") for m in model.received[1]
+    )
+    assert isinstance(model.received[1][-1], UserMessage)
+    assert model.received[1][-1].text == "ikinci"

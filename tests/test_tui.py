@@ -87,6 +87,7 @@ class ControlledModel:
         self.pieces: asyncio.Queue[str | None] = asyncio.Queue()
         self.closed = False
         self.calls = 0
+        self.received: list[tuple[Message, ...]] = []
 
     async def complete(
         self, history: Sequence[Message], tools: Sequence[ToolSpec] = ()
@@ -97,6 +98,7 @@ class ControlledModel:
         self, history: Sequence[Message], tools: Sequence[ToolSpec] = ()
     ) -> AsyncGenerator[TextDelta | AssistantMessage, None]:
         self.calls += 1
+        self.received.append(tuple(history))
         self.entered.set()
         text = self.first
         try:
@@ -312,7 +314,9 @@ async def test_second_turn_is_registered_before_slow_message_mount(
         await pilot.pause()
 
 
-async def test_stream_visible_before_finish_and_editor_stays_responsive(tmp_path: Path) -> None:
+async def test_message_typed_during_a_turn_steers_and_becomes_the_next_turn(
+    tmp_path: Path,
+) -> None:
     model = ControlledModel()
     app = make_app(model, tmp_path)
     async with app.run_test(size=(100, 30)) as pilot:
@@ -325,19 +329,95 @@ async def test_stream_visible_before_finish_and_editor_stays_responsive(tmp_path
         assert list(app.query(ChatMessage))[-1].source == "İlk parça"
         assert "İlk" in app.export_screenshot()
         editor = app.query_one(ComposeInput)
-        editor.load_text("taslak")
+        editor.load_text("şuna da bak")
         await pilot.press("enter")
         await pilot.pause()
-        assert editor.text == "taslak" and model.calls == 1
+        # Mesaj hemen sohbete düştü, editör boşaldı; model hâlâ ilk turda.
+        assert editor.text == "" and model.calls == 1
+        assert [c.role for c in app.query(ChatMessage)] == ["Sen", "Ajan", "Sen"]
+        assert list(app.query(ChatMessage))[-1].source == "şuna da bak"
+        assert "Araya alındı" in str(app.query_one("#status", Static).render())
+        # Tur mesajı almadan bitti: aynı metin sıradaki tur olur, yeniden yazılmaz.
         model.pieces.put_nowait(" tamamlandı")
         model.pieces.put_nowait(None)
+        model.pieces.put_nowait(" ikinci yanıt")
+        model.pieces.put_nowait(None)
+        for _ in range(100):
+            await pilot.pause(0.02)
+            if not app.busy and not app._pending and model.calls == 2:  # type: ignore[attr-defined]
+                break
+        await pilot.pause()
+        assert not app.busy and not app.failed
+        assert [c.role for c in app.query(ChatMessage)] == ["Sen", "Ajan", "Sen", "Ajan"]
+        assert [c.source for c in app.query(ChatMessage)].count("şuna da bak") == 1
+        second_task = model.received[1][-1]
+        assert isinstance(second_task, UserMessage) and second_task.text == "şuna da bak"
+        events = read_session(app.session_log.path)
+        assert [e.kind for e in events].count("task_started") == 2
+        assert model.closed
+
+
+async def test_steered_message_reaches_the_model_at_the_next_step(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from openhood.tools.read_file import ReadFile
+
+    entered, release = asyncio.Event(), asyncio.Event()
+    real_run = ReadFile.run
+
+    async def slow_run(self: ReadFile, params: object) -> object:
+        entered.set()
+        await release.wait()
+        return await real_run(self, params)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(ReadFile, "run", slow_run)
+    (tmp_path / "a.txt").write_text("içerik", encoding="utf-8")
+    call = ToolCall(id="r1", name="read_file", arguments='{"path": "a.txt"}')
+    model = ScriptedLLM([AssistantMessage(tool_calls=(call,)), AssistantMessage(text="gördüm")])
+    app = make_app(model, tmp_path)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await app.submit("oku")
+        await asyncio.wait_for(entered.wait(), timeout=2)
+        await pilot.pause()
+        editor = app.query_one(ComposeInput)
+        editor.load_text("bir de b.txt'ye bak")
+        await pilot.press("enter")
+        await pilot.pause()
+        assert app.busy and "Araya alındı" in str(app.query_one("#status", Static).render())
+        release.set()
         await app.wait_turn()
         await pilot.pause()
-        assert list(app.query(ChatMessage))[-1].source == "İlk parça tamamlandı"
-        assert len(app.query(".agent-message")) == 1
         assert not app.busy and not app.failed
-        assert editor.text == "taslak"
-        assert model.closed
+        events = read_session(app.session_log.path)
+        steered = [e for e in events if e.kind == "steered"]
+        assert [e.step for e in steered] == [2]  # type: ignore[attr-defined]
+        steered_message = model.received[1][-1]
+        assert isinstance(steered_message, UserMessage)
+        assert steered_message.text == "bir de b.txt'ye bak"
+        flow = "\n".join(str(entry.render()) for entry in app.query(".flow-entry"))
+        assert "araya girildi" in flow
+
+
+async def test_command_typed_during_a_turn_runs_when_it_ends(tmp_path: Path) -> None:
+    model = ControlledModel()
+    app = make_app(model, tmp_path)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await app.submit("başla")
+        await asyncio.wait_for(model.entered.wait(), timeout=2)
+        await pilot.pause()
+        editor = app.query_one(ComposeInput)
+        editor.load_text("/style concise")
+        await pilot.press("enter")
+        await pilot.pause()
+        assert editor.text == "" and app.session.style == "default"
+        assert "sıraya alındı" in str(app.query_one("#status", Static).render()).lower()
+        model.pieces.put_nowait(None)
+        for _ in range(100):
+            await pilot.pause(0.02)
+            if cast(str, app.session.style) == "concise":
+                break
+        assert cast(str, app.session.style) == "concise"
+        assert not app.busy and not app.failed
 
 
 async def test_escape_cancels_without_allowing_broken_history_to_continue(tmp_path: Path) -> None:
@@ -1496,3 +1576,27 @@ async def test_bypass_outside_message_skips_the_approval_dialog(
         reply = await asyncio.wait_for(sending, timeout=10)
         await pilot.pause()
         assert reply.kind == "result" and not dialog_open(app)
+
+
+async def test_step_limit_shows_the_final_report_in_the_conversation(tmp_path: Path) -> None:
+    call = ToolCall(id="r1", name="read_file", arguments='{"path": "yok.txt"}')
+    model = ScriptedLLM(
+        [AssistantMessage(tool_calls=(call,)), AssistantMessage(text="Kapanış: dosya yok.")]
+    )
+    app = make_app(model, tmp_path)
+    app.session.max_steps = 1
+    app.session.agent = app.session._build_agent([])  # pyright: ignore[reportPrivateUsage]
+    async with app.run_test(size=(100, 30)) as pilot:
+        await app.submit("oku")
+        await app.wait_turn()
+        await pilot.pause()
+        assert not app.busy and not app.failed
+        assert [c.role for c in app.query(ChatMessage)] == ["Sen", "Ajan"]
+        assert list(app.query(ChatMessage))[-1].source == "Kapanış: dosya yok."
+        status = str(app.query_one("#status", Static).render())
+        assert "kapanış raporu yukarıda" in status
+        events = read_session(app.session_log.path)
+        assert any(
+            e.kind == "harness_intervened" and e.layer == "step_limit"
+            for e in events  # type: ignore[attr-defined]
+        )

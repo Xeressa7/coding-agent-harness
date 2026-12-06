@@ -21,6 +21,7 @@ from openhood.core.events import (
     Event,
     HarnessIntervened,
     ModelReplied,
+    Steered,
     TaskStarted,
     ToolFinished,
 )
@@ -136,6 +137,14 @@ def history_from_events(events: Sequence[Event]) -> list[Message]:
             and event.action == "warn"
         ):
             history.append(UserMessage(text=finish_note(event.summary)))  # modele giden metin
+        elif (
+            isinstance(event, HarnessIntervened)
+            and event.layer == "step_limit"
+            and event.action == "warn"
+        ):
+            history.append(UserMessage(text=event.summary))  # kapanış raporu çağrısının notu
+        elif isinstance(event, Steered):
+            history.append(UserMessage(text=event.text, images=event.images))
         elif isinstance(event, ToolFinished) and event.call.id in waiting:
             pending.append(event.result)
             waiting.discard(event.call.id)
