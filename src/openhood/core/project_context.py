@@ -19,13 +19,13 @@ kapanır ve farkları ölçülebilir.
 """
 
 import asyncio
-import json
 import re
 import shutil
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
-from typing import cast
+
+from openhood.core.hooks import additional_context, run_process
 
 INSTRUCTION_FILES = ("AGENTS.md", "CLAUDE.md")
 MAX_INSTRUCTION_CHARS = 20_000
@@ -98,31 +98,14 @@ def ctx_command() -> str | None:
 
 
 def _run_ctx(command: str, args: list[str], payload: dict[str, object], cwd: Path) -> str:
-    done = subprocess.run(
-        [command, *args],
-        input=json.dumps(payload),
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        cwd=cwd,
-        timeout=CTX_TIMEOUT_SECONDS,
-        check=False,
-    )
-    if done.returncode != 0:
+    done = run_process([command, *args], payload, cwd, CTX_TIMEOUT_SECONDS)
+    if done.code != 0:
         # Hata metni not gibi modele gitmesin: başarısız ctx çıktısı hiç kullanılmaz.
         why = (done.stderr or done.stdout).strip().splitlines()
         raise MemoryUnavailable(
-            f"ctx {' '.join(args)} hata verdi ({done.returncode})" + (f": {why[-1]}" if why else "")
+            f"ctx {' '.join(args)} hata verdi ({done.code})" + (f": {why[-1]}" if why else "")
         )
     return done.stdout
-
-
-def _field(data: object, key: str) -> object:
-    """JSON nesnesinin alanı; nesne değilse ya da alan yoksa None."""
-    if not isinstance(data, dict):
-        return None
-    return cast("dict[str, object]", data).get(key)
 
 
 class MemoryUnavailable(Exception):
@@ -151,16 +134,7 @@ class CtxMemory:
             out = await asyncio.to_thread(_run_ctx, command, ["hook", name], payload, self._root)
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise MemoryUnavailable(f"ctx hook {name} çalışmadı: {exc}") from exc
-        if not out.strip():
-            return None
-        try:
-            data: object = json.loads(out)
-        except json.JSONDecodeError:
-            return out.strip()
-        # Beklenmeyen biçim (liste, null, sayı…) çökertmez: not yok sayılır.
-        specific = _field(data, "hookSpecificOutput")
-        extra = _field(specific, "additionalContext")
-        return extra.strip() if isinstance(extra, str) and extra.strip() else None
+        return additional_context(out)
 
     async def index(self) -> str | None:
         """Not haritası (her notun tek satırı); notun kendisi değil."""

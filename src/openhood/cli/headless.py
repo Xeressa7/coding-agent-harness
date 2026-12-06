@@ -8,6 +8,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from openhood.core.events import Event, ModelReplied, PermissionRequested, TaskFinished
+from openhood.llm.pricing import total_cost
 
 OUTPUT_FORMATS = ("text", "json", "stream-json")
 SUBTYPES = {
@@ -63,7 +64,8 @@ def result_object(
         "session_id": session_id,
         "num_turns": finish.steps if finish is not None else 0,
         "duration_ms": duration_ms,
-        "total_cost_usd": None,  # no price table; unknown
+        # sum of priced steps (llm/pricing.py); None when the model has no known price
+        "total_cost_usd": total_cost(e.cost_usd for e in events if isinstance(e, ModelReplied)),
         "usage": usage_totals(events),
         "log_path": log_path,
         "permission_denials": denied,

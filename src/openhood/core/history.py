@@ -1,0 +1,50 @@
+"""Konuşma geçmişinin tutarlılığı: araç isteyen her model cevabının sonucu olmalı.
+
+Tur iptal edilir ya da yarıda kesilirse son model cevabı araç istemiş ama sonuçlarını
+alamamış kalabilir; sağlayıcılar böyle bir geçmişi 400 ile reddeder. Eksik çağrılara
+"iptal edildi" sonucu yazılır; böylece oturum aynı geçmişle sürebilir.
+"""
+
+from collections.abc import Sequence
+
+from openhood.messages import AssistantMessage, Message, ToolCall, ToolResult
+
+CANCELLED_RESULT = "İptal edildi: araç çalıştırılmadı."
+
+
+def cancelled_result(call: ToolCall) -> ToolResult:
+    return ToolResult(tool_call_id=call.id, content=CANCELLED_RESULT, is_error=True)
+
+
+def open_calls(history: Sequence[Message]) -> list[ToolCall]:
+    """Geçmişin sonundaki model cevabının sonuçsuz kalan araç çağrıları."""
+    for index in range(len(history) - 1, -1, -1):
+        message = history[index]
+        if isinstance(message, ToolResult):
+            continue
+        if not isinstance(message, AssistantMessage):
+            return []
+        answered = {m.tool_call_id for m in history[index + 1 :] if isinstance(m, ToolResult)}
+        return [call for call in message.tool_calls if call.id not in answered]
+    return []
+
+
+def close_open_calls(history: Sequence[Message]) -> list[Message]:
+    """Her araç isteyen cevabın eksik sonuçlarını, mevcut sonuçlarının hemen ardına ekler."""
+    fixed: list[Message] = []
+    index = 0
+    while index < len(history):
+        message = history[index]
+        fixed.append(message)
+        index += 1
+        if not isinstance(message, AssistantMessage) or not message.tool_calls:
+            continue
+        answered: set[str] = set()
+        while index < len(history) and isinstance(history[index], ToolResult):
+            result = history[index]
+            assert isinstance(result, ToolResult)
+            answered.add(result.tool_call_id)
+            fixed.append(result)
+            index += 1
+        fixed.extend(cancelled_result(c) for c in message.tool_calls if c.id not in answered)
+    return fixed

@@ -9,7 +9,7 @@ import pytest
 
 from openhood.llm.base import LLMError, StreamingLLMClient, retry_after_seconds
 from openhood.llm.retry import RetryingStreamingLLM, RetryPolicy, with_retry
-from openhood.messages import AssistantMessage, Message, TextDelta, ToolSpec
+from openhood.messages import AssistantMessage, Message, ReasoningDelta, TextDelta, ToolSpec
 
 pytestmark = pytest.mark.anyio
 REPLY = AssistantMessage(text="tamam")
@@ -129,3 +129,36 @@ async def test_waits_go_to_the_retry_log_only_when_asked(
     lines = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
     assert [(w["attempt"], w["seconds"]) for w in lines] == [(1, 3), (2, 4.0)]
     assert "429" in lines[0]["reason"]
+
+
+class DropsAfterThinking:
+    """Düşünce parçası verip kopar; ikinci denemede cevap verir."""
+
+    def __init__(self, visible: bool) -> None:
+        self.visible = visible
+        self.calls = 0
+
+    async def stream(
+        self, history: Sequence[Message], tools: Sequence[ToolSpec] = ()
+    ) -> AsyncGenerator[ReasoningDelta | TextDelta | AssistantMessage, None]:
+        self.calls += 1
+        yield ReasoningDelta(text="düşünüyorum")
+        if self.calls == 1:
+            if self.visible:
+                yield TextDelta(text="yarım cevap")
+            raise LLMError("HTTP 503", status=503)
+        yield REPLY
+
+
+async def test_drop_while_thinking_is_retried_but_drop_after_text_is_not() -> None:
+    _, sleep = recorder()
+    thinking = DropsAfterThinking(visible=False)
+    llm = RetryingStreamingLLM(thinking, RetryPolicy(), sleep)  # type: ignore[arg-type]
+    assert await collect(llm) == [ReasoningDelta(text="düşünüyorum")] * 2 + [REPLY]
+    assert thinking.calls == 2
+
+    typing = DropsAfterThinking(visible=True)
+    llm = RetryingStreamingLLM(typing, RetryPolicy(), sleep)  # type: ignore[arg-type]
+    with pytest.raises(LLMError, match="503"):
+        await collect(llm)
+    assert typing.calls == 1

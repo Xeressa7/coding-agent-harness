@@ -110,3 +110,17 @@ class ContextPruner:
         after = max(0, tokens - round(removed / CHARS_PER_TOKEN))
         self._armed_at = max(self._threshold, after + self._regrow)
         return pruned, PruneReport(count, removed, tokens, after)
+
+    def force(self, history: list[Message]) -> tuple[list[Message], PruneReport] | None:
+        """Eşiği beklemeden budar (sağlayıcı bağlam taşmasını bildirdi); son adım kadar saklanır.
+
+        Önce normal sayıda, olmazsa tek adım saklanarak denenir; budanacak sonuç yoksa None.
+        """
+        before = estimate_tokens(history)
+        for keep in (self._keep_steps, 1):
+            pruned, count, removed = prune(history, keep)
+            if count:
+                after = max(0, before - round(removed / CHARS_PER_TOKEN))
+                self._armed_at = max(self._threshold, after + self._regrow)
+                return pruned, PruneReport(count, removed, before, after)
+        return None

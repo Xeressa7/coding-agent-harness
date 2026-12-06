@@ -21,7 +21,14 @@ from typing import Any, Literal
 
 import httpx
 
-from openhood.llm.base import Effort, LLMError, ModelInfo, error_message, retry_after_seconds
+from openhood.llm.base import (
+    NO_TOOL_CALLS,
+    Effort,
+    LLMError,
+    ModelInfo,
+    error_message,
+    retry_after_seconds,
+)
 from openhood.llm.images import data_url, missing_note
 from openhood.messages import (
     AssistantMessage,
@@ -251,6 +258,8 @@ def build_request(
             }
             for tool in tools
         ]
+        if NO_TOOL_CALLS.get():
+            body["tool_choice"] = "none"
     return body
 
 

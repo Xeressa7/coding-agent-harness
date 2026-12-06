@@ -8,9 +8,17 @@ Sınır bilerek geniştir: read_file kendi bütçesiyle (satır/karakter) sonucu
 zaten bu sınırın altında tutar; kesme ancak dev bash çıktısı gibi durumlarda
 çalışır. Önceki sürüm her sonucu 2.000 + 2.000 karaktere sessizce kesiyordu ve
 modeli aynı dosyayı çakışan aralıklarla tekrar okumaya itiyordu.
+
+`output_spill` katmanı ortayı atmaz: tam çıktıyı `.openhood/tool-output/<call_id>.txt`
+dosyasına yazar, modele baş + son + dosya yolu verir; model gerekirse dosyayı aralıkla okur.
 """
 
+import re
+from pathlib import Path
+
 OUTPUT_LIMIT_CHARS = 40_000
+SPILL_KEEP_CHARS = 6_000  # `output_spill`: modele giden baş ve son parçanın her biri
+SPILL_DIR = Path(".openhood") / "tool-output"
 
 
 def grouped(number: int) -> str:
@@ -30,5 +38,34 @@ def limit_output(text: str, limit: int = OUTPUT_LIMIT_CHARS) -> str | None:
     note = (
         f"[harness: çıktı {grouped(len(text))} karakterdi; ortadaki {grouped(omitted)} karakter "
         "atıldı. Gerekirse daha dar bir aralık ya da filtreyle yeniden iste.]"
+    )
+    return f"{head}\n\n{note}\n\n{tail}"
+
+
+def spill_output(
+    text: str, root: Path, call_id: str, limit: int = OUTPUT_LIMIT_CHARS
+) -> str | None:
+    """Sınırı aşan çıktıyı dosyaya yazar, modele baş + son + yol verir; sığıyorsa None.
+
+    Klasör kendi `.gitignore`'unu (`*`) taşır: kullanıcının deposu kirlenmez. Yazılamazsa
+    OSError çıkar; çağıran ortayı kesmeye döner.
+    """
+    if len(text) <= limit:
+        return None
+    folder = root / SPILL_DIR
+    folder.mkdir(parents=True, exist_ok=True)
+    ignore = folder / ".gitignore"
+    if not ignore.exists():
+        ignore.write_text("*\n", encoding="utf-8")
+    path = folder / f"{re.sub(r'[^A-Za-z0-9_.-]', '_', call_id) or 'call'}.txt"
+    path.write_text(text, encoding="utf-8")
+    shown = path.relative_to(root).as_posix()
+    head, tail = text[:SPILL_KEEP_CHARS], text[-SPILL_KEEP_CHARS:]
+    omitted = len(text) - len(head) - len(tail)
+    note = (
+        f"[harness: çıktı {grouped(len(text))} karakterdi; baş ve son {grouped(SPILL_KEEP_CHARS)}"
+        f" karakter burada, ortadaki {grouped(omitted)} karakter atlandı. Tamamı `{shown}` "
+        "dosyasında: read_file ile start_line/end_line vererek aralık oku, ya da search/grep ile "
+        "ara.]"
     )
     return f"{head}\n\n{note}\n\n{tail}"

@@ -6,6 +6,7 @@ ayrı dosyadadır (llm/credentials.py); bu dosyada sır yoktur.
 
 import re
 from pathlib import Path
+from typing import Any
 
 from pydantic import BaseModel
 
@@ -55,6 +56,9 @@ class Settings(BaseModel):
     # Extra CLI flags per harness for sub-agents (they run non-interactively), e.g.
     # {"claude": ["--permission-mode", "acceptEdits"]}. Empty: read-only sub-agents.
     subagent_args: dict[str, list[str]] = {}
+    # PreToolUse/PostToolUse hooks (core/hooks.py), Claude Code's JSON shape. Held here only
+    # so saving other settings does not drop the user's hooks.
+    hooks: dict[str, Any] = {}
 
 
 def load_settings(path: Path = DEFAULT_SETTINGS_PATH) -> Settings:

@@ -221,3 +221,67 @@ def test_step_limit_note_rebuilds_the_final_report_history(tmp_path: Path) -> No
         ("UserMessage", STEP_LIMIT_NOTE),
         ("AssistantMessage", "Kapanış raporu"),
     ]
+
+
+def test_resume_restores_provider_data_reasoning_and_pruning_stubs(tmp_path: Path) -> None:
+    from openhood.core.pruning import stub
+    from openhood.llm.chat_completions import build_request
+
+    source = "https://api.deepseek.com"
+    echo = {"source": source, "fields": {"reasoning_content": "önce dosyayı okurum"}}
+    call = ToolCall(id="c1", name="read_file", arguments='{"path": "a.txt"}')
+    system, task = SystemMessage(text="talimat"), UserMessage(text="görev")
+    asked = AssistantMessage(
+        tool_calls=(call,), reasoning="önce dosyayı okurum", provider_data=echo
+    )
+    pruned = ToolResult(tool_call_id="c1", content=stub(9_000))  # modelin gördüğü budanmış hâl
+    log = SessionLogger(tmp_path / "kayit.jsonl")
+    for event in (
+        TaskStarted(task="görev"),
+        ContextAssembled(step=1, messages=(system, task)),
+        ModelReplied(step=1, text="", tool_calls=(call,), reasoning="önce dosyayı okurum"),
+        ToolFinished(call=call, result=ToolResult(tool_call_id="c1", content="tam içerik")),
+        ContextAssembled(step=2, messages=(system, task, asked, pruned)),
+        ModelReplied(step=2, text="bitti", reasoning="son düşünce"),
+        TaskFinished(reason="done", steps=2),
+    ):
+        log.write(event)
+
+    history = history_from_events(read_session(log.path))
+
+    assert history == [task, asked, pruned, AssistantMessage(text="bitti", reasoning="son düşünce")]
+    sent = build_request("m", [system, *history], source=source)["messages"]
+    assert sent[2]["reasoning_content"] == "önce dosyayı okurum"  # DeepSeek geri ister
+    assert "bağlamdan çıkarıldı" in sent[3]["content"]  # budama notu tam metne dönmedi
+
+
+def test_resume_closes_calls_a_cancelled_turn_left_open() -> None:
+    call = ToolCall(id="c1", name="bash", arguments="{}")
+    asked = AssistantMessage(tool_calls=(call,))
+    events: list[Event] = [
+        TaskStarted(task="ilk"),
+        ContextAssembled(step=1, messages=(SystemMessage(text="t"), UserMessage(text="ilk"))),
+        ModelReplied(step=1, text="", tool_calls=(call,)),
+        TaskFinished(reason="cancelled", steps=1),
+        TaskStarted(task="ikinci"),
+        # eski kayıt: iptalden sonraki bağlam sonuçsuz çağrıyı taşıyor
+        ContextAssembled(
+            step=1,
+            messages=(
+                SystemMessage(text="t"),
+                UserMessage(text="ilk"),
+                asked,
+                UserMessage(text="ikinci"),
+            ),
+        ),
+    ]
+
+    history = history_from_events(events)
+
+    assert [type(m).__name__ for m in history] == [
+        "UserMessage",
+        "AssistantMessage",
+        "ToolResult",
+        "UserMessage",
+    ]
+    assert isinstance(history[2], ToolResult) and history[2].tool_call_id == "c1"

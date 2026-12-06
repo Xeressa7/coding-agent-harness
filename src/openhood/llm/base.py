@@ -7,6 +7,7 @@ bilmez.
 """
 
 from collections.abc import AsyncGenerator, Sequence
+from contextvars import ContextVar
 from typing import Protocol, cast, runtime_checkable
 
 from pydantic import BaseModel
@@ -46,6 +47,42 @@ class LLMError(Exception):
 
 
 RETRYABLE_STATUS = frozenset({408, 409, 425, 429, 500, 502, 503, 504, 529})
+
+# Set by the agent around the closing call at the step limit: tool specs are still sent
+# (history holds tool calls; Anthropic wants `tools` defined, and it keeps the prompt cache
+# prefix intact) but the adapter adds `tool_choice: none`.
+NO_TOOL_CALLS: ContextVar[bool] = ContextVar("no_tool_calls", default=False)
+
+# Provider wording for "the prompt does not fit the model's window" (HTTP 400/413).
+_OVERFLOW_MARKERS = (
+    "context_length_exceeded",
+    "maximum context length",
+    "prompt is too long",
+    "exceeds the context window",
+    "request_too_large",
+    "input is too long",
+    "reduce the length of the messages",
+)
+
+
+def is_context_overflow(error: BaseException) -> bool:
+    """Hata, isteğin modelin bağlam penceresine sığmadığını mı söylüyor."""
+    if not isinstance(error, LLMError) or error.status not in (None, 400, 413):
+        return False
+    text = str(error).lower()
+    return any(marker in text for marker in _OVERFLOW_MARKERS)
+
+
+class ContextOverflowError(LLMError):
+    """Bağlam pencereye sığmadı; mesaj kullanıcıya ne yapacağını söyler."""
+
+    def __init__(self, cause: BaseException) -> None:
+        detail = " ".join(str(cause).split())[:200]
+        super().__init__(
+            "Bağlam modelin penceresine sığmadı. `/compact` ile eski araç sonuçlarını topla "
+            f"ya da `/new` ile yeni oturum aç. ({detail})",
+            status=cause.status if isinstance(cause, LLMError) else None,
+        )
 
 
 def retry_after_seconds(value: str | None) -> float | None:

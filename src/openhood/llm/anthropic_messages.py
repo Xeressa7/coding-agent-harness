@@ -21,7 +21,7 @@ from typing import Any
 import anthropic
 from anthropic import AsyncAnthropic
 
-from openhood.llm.base import Effort, LLMError, ModelInfo, error_message
+from openhood.llm.base import NO_TOOL_CALLS, Effort, LLMError, ModelInfo, error_message
 from openhood.llm.images import image_base64, missing_note
 from openhood.messages import (
     AssistantMessage,
@@ -232,6 +232,8 @@ def build_request(
             }
             for tool in tools
         ]
+        if NO_TOOL_CALLS.get():
+            request["tool_choice"] = {"type": "none"}
     if fallbacks and model in _FALLBACK_MODELS:
         request["fallbacks"] = "default"
         request["betas"] = [FALLBACK_BETA]

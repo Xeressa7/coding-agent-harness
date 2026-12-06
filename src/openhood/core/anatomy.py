@@ -119,6 +119,11 @@ class Anatomy(BaseModel):
     prompt_refine: bool = False
     # Delegation tools (tools/subagent.py); not offered inside a sub-agent.
     subagents: bool = False
+    # Oversized tool output goes to `.openhood/tool-output/<call_id>.txt`; the model gets head and
+    # tail plus the path (core/context.py). Replaces the middle cut of `output_limit`.
+    output_spill: bool = False
+    # PreToolUse/PostToolUse shell hooks from settings.json (core/hooks.py).
+    hooks: bool = False
 
     def tool_registry(
         self, root: Path, *, subagent_args: Mapping[str, Sequence[str]] | None = None
@@ -154,9 +159,9 @@ PRESETS: dict[str, Anatomy] = {
         ask_user=True,
     ),
 }
-# Product default: `bash` plus tool guidance, skills, timeout hint and context pruning.
-# The `bash` preset stays unchanged: it is the experiment baseline (A0).
-DEFAULT_PRESET = "bash+tool_guidance+skills+timeout_hint+context_prune"
+# Product default: `bash` plus tool guidance, skills, timeout hint, context pruning and output
+# spill. The `bash` preset stays unchanged: it is the experiment baseline (A0).
+DEFAULT_PRESET = "bash+tool_guidance+skills+timeout_hint+context_prune+output_spill"
 
 # Preset'in üstüne `+ad` ile açılıp `-ad` ile kapatılan katmanlar: `bash+loop_guard`.
 # Varsayılanı açık olan katman (output_limit; bash/full'da persistent_cwd) `-ad` ile kapatılır.
@@ -185,6 +190,10 @@ LAYERS: dict[str, str] = {
     "kullanıcının açık sohbetine (onayıyla) mesaj gider",
     "prompt_refine": "mesaj ayrı bir çağrıda netleşir; seçim sorulur, cevapsızda İngilizcesi "
     "ajana gider",
+    "output_spill": "40.000 karakteri aşan araç çıktısının tamamı `.openhood/tool-output/` "
+    "altına yazılır; modele baş, son ve dosya yolu gider (ortayı kesmenin yerine geçer)",
+    "hooks": "settings.json'daki PreToolUse/PostToolUse kabuk kancaları; PreToolUse çıkış kodu 2 "
+    "çağrıyı engeller",
 }
 
 

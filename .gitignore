@@ -14,6 +14,9 @@ build/
 .ruff_cache/
 .import_linter_cache/
 
+# output_spill katmanının taşan araç çıktıları
+.openhood/tool-output/
+
 # Oturum kayıtları (JSONL) — kişisel çalışma verisi
 sessions/
 .temp_files/

@@ -68,3 +68,20 @@ async def test_missing_bash_is_reported(tmp_path: Path) -> None:
 
     with pytest.raises(FileNotFoundError):
         await env.run("echo x", timeout_seconds=5)
+
+
+async def test_commands_do_not_inherit_provider_api_keys_but_keep_other_variables(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in ("OPENAI_API_KEY", "deepseek_api_key"):
+        monkeypatch.setenv(name, "gizli")
+    for name in ("GH_TOKEN", "DB_SECRET", "EDITOR_HOME"):
+        monkeypatch.setenv(name, "kalir")
+    env = LocalEnvironment(tmp_path)
+
+    result = await env.run("env", timeout_seconds=30)
+    lines = {line.split("=", 1)[0] for line in result.stdout.splitlines()}
+
+    assert not lines & {"OPENAI_API_KEY", "deepseek_api_key"}
+    assert {"PATH", "GH_TOKEN", "DB_SECRET", "EDITOR_HOME"} <= lines
+    assert "gizli" not in result.stdout

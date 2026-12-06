@@ -8,11 +8,15 @@ birlikte öldürülür; arkada sahipsiz süreç kalmaz (environments/processes.p
 Komut bittiği hâlde `&` ile bıraktığı bir süreç çıktı borusunu tutuyorsa (ör.
 `npm run dev &`) eskiden araç zaman aşımına kadar beklerdi. Artık kısa bir bekleyişten
 sonra o süreç öldürülür ve sonuç bunu söyler; bitmeyen işler için arka plan işi vardır.
+
+Komutun ortamından `*_API_KEY` değişkenleri çıkarılır (harness'ın kendi sağlayıcı anahtarları
+modelin yazdığı komuta sızmasın); `*_TOKEN`, `*_SECRET` ve PATH gibi diğerleri kalır (gh, git).
 """
 
 import asyncio
 import contextlib
 import os
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -39,9 +43,14 @@ def find_bash() -> Path | None:
     return next((path for path in candidates if path.is_file()), None)
 
 
+# Model commands must not read the harness's provider keys (gh/git tokens stay).
+_SECRET_NAME = re.compile(r"_API_KEY$", re.IGNORECASE)
+
+
 def _environment() -> dict[str, str]:
+    kept = {k: v for k, v in os.environ.items() if not _SECRET_NAME.search(k)}
     # Alt süreçteki Python da UTF-8 yazsın: Türkçe harfler çıktıda bozulmasın.
-    return {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
+    return {**kept, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
 
 
 class LocalEnvironment:

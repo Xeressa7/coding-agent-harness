@@ -142,7 +142,8 @@ async def test_stops_at_step_limit_with_a_final_report_instead_of_silence(
     assert events[-1].reason == "step_limit" and events[-1].steps == 3
     # Üç iş adımı + araçsız kapanış çağrısı: kullanıcı "noldu" diye sormak zorunda kalmaz.
     assert len(model.received) == 4
-    assert model.offered_tools[-1] == ()
+    # Şemalar yine gider (bkz. tests/test_resilience.py): geçmiş araç çağrısı taşıyor.
+    assert [spec.name for spec in model.offered_tools[-1]] == ["read_file"]
     assert isinstance(model.received[-1][-1], UserMessage)
     assert model.received[-1][-1].text == STEP_LIMIT_NOTE
     notes = [e for e in events if isinstance(e, HarnessIntervened) and e.layer == "step_limit"]

@@ -19,13 +19,13 @@ from contextlib import aclosing
 from datetime import UTC, datetime
 from pathlib import Path
 from time import perf_counter
-from typing import Any
+from typing import Any, cast
 from uuid import uuid4
 
 from openhood.core.anatomy import Anatomy
 from openhood.core.checkpoints import Checkpoints, CheckpointUnavailable
 from openhood.core.code_blocks import extract_code_blocks, save_code_blocks
-from openhood.core.context import grouped, limit_output
+from openhood.core.context import grouped, limit_output, spill_output
 from openhood.core.events import (
     CodeBlocksSaved,
     ContextAssembled,
@@ -47,12 +47,22 @@ from openhood.core.events import (
 from openhood.core.finish_check import FinishCheck
 from openhood.core.finish_check import note as finish_note
 from openhood.core.guards import RepeatGuard, TestGuard
+from openhood.core.history import cancelled_result, close_open_calls, open_calls
+from openhood.core.hooks import HookRunner, Hooks, load_hooks
 from openhood.core.instructions import Instructions, Section, project_section
 from openhood.core.permissions import Decision, PermissionManager
 from openhood.core.project_context import CtxMemory, MemoryUnavailable, load_instructions
 from openhood.core.prompt_refine import RefineFailed, refine, should_refine, unchanged
 from openhood.core.pruning import ContextPruner
-from openhood.llm.base import LLMClient, StreamingLLMClient
+from openhood.llm import pricing
+from openhood.llm.base import (
+    NO_TOOL_CALLS,
+    ContextOverflowError,
+    LLMClient,
+    LLMError,
+    StreamingLLMClient,
+    is_context_overflow,
+)
 from openhood.messages import (
     AssistantMessage,
     ImageAttachment,
@@ -102,6 +112,7 @@ class Agent:
         history: Sequence[Message] = (),
         memory_session_id: str | None = None,
         checkpoints: Checkpoints | None = None,
+        hooks: Hooks | None = None,
     ) -> None:
         """root: harness'ın kendisinin dosya yazdığı çalışma dizini (seviye 0 kod blokları).
 
@@ -114,6 +125,8 @@ class Agent:
 
         checkpoints: her görevden önce çalışma dizininin görüntüsünü alır (sohbetin `/undo`'su).
         Model bunu görmez; katman değil, kullanıcının güvenlik ağıdır.
+
+        hooks: `hooks` katmanının kancaları; verilmezse ayar dosyalarından okunur.
         """
         if anatomy is not None and anatomy.save_code_blocks and root is None:
             raise ValueError("Kod bloklarını kaydeden anatomi bir çalışma dizini (root) ister.")
@@ -129,9 +142,15 @@ class Agent:
         # Anatomisiz kurulan ajan (testler, eski çağıranlar) katmanlarda varsayılanları kullanır.
         self._layers = anatomy if anatomy is not None else Anatomy(name="varsayılan")
         self._prepared = False
+        self._session_id = memory_session_id or uuid4().hex
         self._memory = (
-            CtxMemory(root, session_id=memory_session_id or uuid4().hex)
+            CtxMemory(root, session_id=self._session_id)
             if self._layers.memory and root is not None
+            else None
+        )
+        self._hooks = (
+            HookRunner(hooks if hooks is not None else load_hooks(root), root, self._session_id)
+            if self._layers.hooks and root is not None
             else None
         )
         self.instructions = (
@@ -208,6 +227,19 @@ class Agent:
                         summary=f"not haritası · {grouped(len(index))} karakter",
                         timestamp=now(UTC),
                     )
+        if self._hooks is not None:
+            for problem in self._hooks.hooks.problems:
+                yield HarnessIntervened(
+                    step=0, layer="hooks", action="skip", summary=problem, timestamp=now(UTC)
+                )
+            if self._hooks.hooks:
+                yield HarnessIntervened(
+                    step=0,
+                    layer="hooks",
+                    action="inject",
+                    summary=f"{self._hooks.hooks.count()} kanca yüklendi",
+                    timestamp=now(UTC),
+                )
         tool = self._tools.get(SkillTool.name)
         if isinstance(tool, SkillTool):
             for problem in tool.skills.problems:
@@ -293,6 +325,7 @@ class Agent:
         if self.notes:
             task = "\n\n".join([*self.notes, task])
             self.notes.clear()
+        self.history[:] = close_open_calls(self.history)  # yarıda kalan tur geçmişi bozmasın
         self.history.append(UserMessage(text=task, images=tuple(images)))
         guard = RepeatGuard() if self._anatomy and self._anatomy.loop_guard else None
         tests = TestGuard(self._root) if self._layers.test_guard and self._root else None
@@ -377,35 +410,63 @@ class Agent:
                             summary=report.summary(),
                             timestamp=datetime.now(UTC),
                         )
-                messages = tuple(self.history)
-                specs = tuple(self._tools.specs())
-                yield ContextAssembled(
-                    step=step, messages=messages, tools=specs, timestamp=datetime.now(UTC)
-                )
-                yield ModelStarted(step=step, timestamp=datetime.now(UTC))
-                model_started = perf_counter()
-                consumer_seconds = 0.0
-                if isinstance(self._llm, StreamingLLMClient):
-                    reply: AssistantMessage | None = None
-                    async with aclosing(self._llm.stream(messages, specs)) as parts:
-                        async for part in parts:
-                            if isinstance(part, AssistantMessage):
-                                reply = part
-                                break
-                            if part.text:
-                                paused = perf_counter()
-                                now = datetime.now(UTC)
-                                if isinstance(part, ReasoningDelta):
-                                    yield ModelReasoningDelta(
-                                        step=step, text=part.text, timestamp=now
-                                    )
-                                else:
-                                    yield ModelTextDelta(step=step, text=part.text, timestamp=now)
-                                consumer_seconds += perf_counter() - paused
-                    if reply is None:
-                        raise RuntimeError("Model akışı tamamlanmış yanıt vermeden bitti.")
-                else:
-                    reply = await self._llm.complete(messages, specs)
+                overflow_retried = False
+                while True:
+                    messages = tuple(self.history)
+                    specs = tuple(self._tools.specs())
+                    yield ContextAssembled(
+                        step=step, messages=messages, tools=specs, timestamp=datetime.now(UTC)
+                    )
+                    yield ModelStarted(step=step, timestamp=datetime.now(UTC))
+                    model_started = perf_counter()
+                    consumer_seconds = 0.0
+                    try:
+                        if isinstance(self._llm, StreamingLLMClient):
+                            reply: AssistantMessage | None = None
+                            async with aclosing(self._llm.stream(messages, specs)) as parts:
+                                async for part in parts:
+                                    if isinstance(part, AssistantMessage):
+                                        reply = part
+                                        break
+                                    if part.text:
+                                        paused = perf_counter()
+                                        now = datetime.now(UTC)
+                                        if isinstance(part, ReasoningDelta):
+                                            yield ModelReasoningDelta(
+                                                step=step, text=part.text, timestamp=now
+                                            )
+                                        else:
+                                            yield ModelTextDelta(
+                                                step=step, text=part.text, timestamp=now
+                                            )
+                                        consumer_seconds += perf_counter() - paused
+                            if reply is None:
+                                raise RuntimeError("Model akışı tamamlanmış yanıt vermeden bitti.")
+                        else:
+                            reply = await self._llm.complete(messages, specs)
+                    except LLMError as exc:
+                        if isinstance(exc, ContextOverflowError) or not is_context_overflow(exc):
+                            raise
+                        # Bağlam pencereye sığmadı: budama açıksa bir kez budanıp yeniden denenir.
+                        forced = (
+                            None
+                            if overflow_retried or pruner is None
+                            else pruner.force(self.history)
+                        )
+                        if forced is None:
+                            raise ContextOverflowError(exc) from exc
+                        overflow_retried = True
+                        self.history[:], report = forced
+                        yield HarnessIntervened(
+                            step=step,
+                            layer="context_prune",
+                            action="prune",
+                            summary=f"bağlam pencereye sığmadı, yeniden deneniyor · "
+                            f"{report.summary()}",
+                            timestamp=datetime.now(UTC),
+                        )
+                        continue
+                    break
                 model_duration = perf_counter() - model_started - consumer_seconds
                 self.history.append(reply)
                 yield ModelReplied(
@@ -416,6 +477,7 @@ class Agent:
                     first_text_seconds=reply.first_text_seconds,
                     duration_seconds=model_duration,
                     reasoning=reply.reasoning,
+                    cost_usd=pricing.cost_usd(self._provider, self._model_label, reply.usage),
                     timestamp=datetime.now(UTC),
                 )
 
@@ -476,6 +538,42 @@ class Agent:
                             timestamp=datetime.now(UTC),
                         )
                         continue
+                    if self._hooks is not None:
+                        gate = await self._hooks.pre(call)
+                        for problem in gate.problems:
+                            yield HarnessIntervened(
+                                step=step,
+                                layer="hooks",
+                                action="skip",
+                                summary=problem,
+                                call_id=call.id,
+                                timestamp=datetime.now(UTC),
+                            )
+                        if gate.blocked:
+                            result = ToolResult(
+                                tool_call_id=call.id,
+                                content=f"Kanca çağrıyı engelledi: {gate.message}",
+                                is_error=True,
+                            )
+                            self.history.append(result)
+                            yield HarnessIntervened(
+                                step=step,
+                                layer="hooks",
+                                action="block",
+                                summary=f"{call.name}: {short(gate.message, 160)}",
+                                call_id=call.id,
+                                timestamp=datetime.now(UTC),
+                            )
+                            yield ToolFinished(
+                                call=call,
+                                result=result,
+                                duration_seconds=0.0,
+                                category=category,
+                                summary=summary,
+                                outcome="kanca engelledi",
+                                timestamp=datetime.now(UTC),
+                            )
+                            continue
                     decision = self.permissions.decide(call)
                     if decision is Decision.ASK:
                         answer = yield PermissionRequested(
@@ -531,13 +629,23 @@ class Agent:
                     # Önce aracın kendi çıktısı kesilir; harness notları sonra eklenir. Böylece
                     # `full_content` yalnız aracın tam metnidir ve notlar kesilip kaybolmaz.
                     full_content: str | None = None
-                    limited = limit_output(result.content) if self._layers.output_limit else None
+                    limited: str | None = None
+                    layer = "output_limit"
+                    if self._layers.output_spill and self._root is not None:
+                        layer = "output_spill"
+                        try:
+                            limited = spill_output(result.content, self._root, call.id)
+                        except OSError:  # yazılamadı: ortayı kesmeye dönülür
+                            layer = "output_limit"
+                            limited = limit_output(result.content)
+                    elif self._layers.output_limit:
+                        limited = limit_output(result.content)
                     if limited is not None:  # modele kesilmiş hâl gider, tam hâl kayıtta kalır
                         full_content = result.content
                         result = result.model_copy(update={"content": limited})
                         yield HarnessIntervened(
                             step=step,
-                            layer="output_limit",
+                            layer=layer,
                             action="truncate",
                             summary=f"{call.name} sonucu {grouped(len(full_content))} → "
                             f"{grouped(len(limited))} karakter",
@@ -588,6 +696,28 @@ class Agent:
                             call_id=call.id,
                             timestamp=datetime.now(UTC),
                         )
+                    if self._hooks is not None and not result.is_error:
+                        after = await self._hooks.post(call, result)
+                        for problem in after.problems:
+                            yield HarnessIntervened(
+                                step=step,
+                                layer="hooks",
+                                action="skip",
+                                summary=problem,
+                                call_id=call.id,
+                                timestamp=datetime.now(UTC),
+                            )
+                        if after.message:
+                            content = f"{result.content}\n\n[harness · kanca]\n{after.message}"
+                            result = result.model_copy(update={"content": content})
+                            yield HarnessIntervened(
+                                step=step,
+                                layer="hooks",
+                                action="warn",
+                                summary=f"{call.name}: {short(after.message, 160)}",
+                                call_id=call.id,
+                                timestamp=datetime.now(UTC),
+                            )
                     self.history.append(result)
                     if finish is not None:
                         finish.saw(call, result, outcome.details)
@@ -614,13 +744,25 @@ class Agent:
                 timestamp=datetime.now(UTC),
             )
             messages = tuple(self.history)
+            # Geçmiş araç çağrısı taşıdığı için şemalar yine gider (Anthropic `tools` ister,
+            # önbellek öneki bozulmaz); adaptör `tool_choice: none` ekler.
+            specs = tuple(self._tools.specs())
             yield ContextAssembled(
-                step=step, messages=messages, tools=(), timestamp=datetime.now(UTC)
+                step=step, messages=messages, tools=specs, timestamp=datetime.now(UTC)
             )
             yield ModelStarted(step=step, timestamp=datetime.now(UTC))
             final_started = perf_counter()
-            final = await self._llm.complete(messages, ())
-            # Araç sunulmadı; model yine de çağrı üretirse yalnız metni rapor sayılır.
+            no_tools = NO_TOOL_CALLS.set(True)
+            try:
+                closing = cast(LLMClient, self._llm)  # akış daraltmasından kurtulur
+                final = await closing.complete(messages, specs)
+            except LLMError as exc:
+                if isinstance(exc, ContextOverflowError) or not is_context_overflow(exc):
+                    raise
+                raise ContextOverflowError(exc) from exc
+            finally:
+                NO_TOOL_CALLS.reset(no_tools)
+            # Model yine de çağrı üretirse yalnız metni rapor sayılır.
             final = final.model_copy(update={"tool_calls": ()})
             self.history.append(final)
             yield ModelReplied(
@@ -628,9 +770,24 @@ class Agent:
                 text=final.text,
                 usage=final.usage,
                 duration_seconds=perf_counter() - final_started,
+                cost_usd=pricing.cost_usd(self._provider, self._model_label, final.usage),
                 timestamp=datetime.now(UTC),
             )
         except asyncio.CancelledError:
+            # Sonuçsuz kalan araç çağrıları "iptal edildi" olur: oturum aynı geçmişle sürebilsin.
+            for call in open_calls(self.history):
+                result = cancelled_result(call)
+                self.history.append(result)
+                category, summary = self._tools.describe(call)
+                yield ToolFinished(
+                    call=call,
+                    result=result,
+                    duration_seconds=0.0,
+                    category=category,
+                    summary=summary,
+                    outcome="iptal edildi",
+                    timestamp=datetime.now(UTC),
+                )
             yield TaskFinished(
                 reason="cancelled",
                 steps=step,

@@ -25,7 +25,7 @@ from typing import Literal
 
 from openhood.cli import glyphs as g
 from openhood.cli.deps_view import deps_detail, deps_notice, deps_summary, deps_table
-from openhood.cli.inspector import instructions_line, reread_text, section_label, work_rows
+from openhood.cli.inspector import instructions_line, reread_text, work_rows
 from openhood.cli.themes import THEME_FILE, available, palette_for
 from openhood.cli.watch import WatchServer
 from openhood.core.agent import Agent
@@ -269,6 +269,8 @@ LAYER_TITLES = {
     "minimal_prompt": "Asgari talimat",
     "subagents": "Alt ajanlar",
     "prompt_refine": "İstek netleştirme",
+    "output_spill": "Çıktı taşırma",
+    "hooks": "Kancalar",
 }
 # Layers shown under "Günlük katmanlar"; the rest are experiment layers.
 DAILY_LAYERS = (

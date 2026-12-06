@@ -6,8 +6,9 @@ sürdü). Kurallar:
 
 - Yalnız `retryable` hatalar (LLMError.retryable) ve httpx bağlantı hataları yeniden denenir;
   anahtar reddi (401/403) ya da geçersiz istek (400) hemen yükselir.
-- Akışta ilk parça çıktıktan sonra yeniden denenmez: model metni ekrana ve geçmişe yazılmaya
-  başlamıştır, ikinci deneme cevabı ikiler.
+- Akışta ilk metin parçası çıktıktan sonra yeniden denenmez: model metni ekrana yazılmaya
+  başlamıştır, ikinci deneme cevabı ikiler. Düşünce parçaları bunu başlatmaz: düşünce
+  sırasında kopan akış yeniden denenir (ekranda düşünce baştan yazılabilir).
 - Bekleme üstel artar (2, 4, 8 ... en çok 60 sn); sunucu Retry-After verdiyse ona uyulur
   (en çok 120 sn). Toplam bekleme ~5 dakikayı aşınca son hata yükselir.
 
@@ -129,7 +130,10 @@ class RetryingStreamingLLM(RetryingLLM):
             try:
                 async with aclosing(self.inner.stream(history, tools)) as parts:
                     async for part in parts:
-                        started = True
+                        if isinstance(part, TextDelta) and part.text:
+                            started = True  # düşünce parçaları sayılmaz; metin ve cevap sayılır
+                        elif isinstance(part, AssistantMessage):
+                            started = True
                         yield part
                 return
             except (LLMError, httpx.TransportError) as error:

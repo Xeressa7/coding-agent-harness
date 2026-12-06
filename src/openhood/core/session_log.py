@@ -26,7 +26,8 @@ from openhood.core.events import (
     ToolFinished,
 )
 from openhood.core.finish_check import note as finish_note
-from openhood.messages import AssistantMessage, Message, UserMessage
+from openhood.core.history import close_open_calls
+from openhood.messages import AssistantMessage, Message, SystemMessage, UserMessage
 
 _EVENT = TypeAdapter[Event](Event)
 
@@ -109,11 +110,26 @@ def read_session(path: Path) -> list[Event]:
 def history_from_events(events: Sequence[Event]) -> list[Message]:
     """Kayıttan, oturuma devam etmek için gereken konuşmayı (talimat hariç) yeniden kurar.
 
+    Son `ContextAssembled` modelin gördüğü geçmişin birebir kopyasıdır (düşünce verisi ve
+    budama notları dahil); konuşma ondan başlar, sonrasındaki olaylar üstüne eklenir.
+    Bağlam kaydı olmayan eski oturumlar yalnız olaylardan kurulur.
+
     Yarıda kalmış adım atılır: araç istemiş ama sonuçlarının hepsini alamamış bir
     model cevabı sağlayıcıya geri gönderilemez. Böylece durdurulmuş ya da hata
     almış bir oturum da kaldığı yerden sürer.
     """
+    start = next(
+        (i for i in range(len(events) - 1, -1, -1) if isinstance(events[i], ContextAssembled)),
+        None,
+    )
     history: list[Message] = []
+    if start is not None:
+        context = cast(ContextAssembled, events[start])
+        seed = list(context.messages)
+        if seed and isinstance(seed[0], SystemMessage):
+            seed = seed[1:]  # talimatı ajan kendisi kurar
+        history = close_open_calls(seed)
+        events = events[start + 1 :]
     pending: list[Message] = []  # sonuçları tamamlanana kadar bekleyen adım
     waiting: set[str] = set()
 
@@ -124,7 +140,10 @@ def history_from_events(events: Sequence[Event]) -> list[Message]:
         elif isinstance(event, ModelReplied):
             pending, waiting = [], set()
             reply = AssistantMessage(
-                text=event.text, tool_calls=event.tool_calls, usage=event.usage
+                text=event.text,
+                tool_calls=event.tool_calls,
+                usage=event.usage,
+                reasoning=event.reasoning,
             )
             if not event.tool_calls:
                 history.append(reply)
