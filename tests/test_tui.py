@@ -339,11 +339,11 @@ async def test_message_typed_during_a_turn_steers_and_becomes_the_next_turn(
         editor.load_text("şuna da bak")
         await pilot.press("enter")
         await pilot.pause()
-        # Mesaj hemen sohbete düştü, editör boşaldı; model hâlâ ilk turda.
+        # Mesaj "Sırada" önizlemesinde, editör boşaldı; model hâlâ ilk turda.
         assert editor.text == "" and model.calls == 1
-        assert [c.role for c in app.query(ChatMessage)] == ["Sen", "Ajan", "Sen"]
-        assert list(app.query(ChatMessage))[-1].source == "şuna da bak"
-        assert any("Araya alındı" in m for m in toasts(app))
+        assert [c.role for c in app.query(ChatMessage)] == ["Sen", "Ajan"]
+        queue = app.query_one("#queue", Static)
+        assert queue.display and "şuna da bak" in str(queue.render())
         # Tur mesajı almadan bitti: aynı metin sıradaki tur olur, yeniden yazılmaz.
         model.pieces.put_nowait(" tamamlandı")
         model.pieces.put_nowait(None)
@@ -390,7 +390,7 @@ async def test_steered_message_reaches_the_model_at_the_next_step(
         editor.load_text("bir de b.txt'ye bak")
         await pilot.press("enter")
         await pilot.pause()
-        assert app.busy and any("Araya alındı" in m for m in toasts(app))
+        assert app.busy and "b.txt" in str(app.query_one("#queue", Static).render())
         release.set()
         await app.wait_turn()
         await pilot.pause()
@@ -403,6 +403,9 @@ async def test_steered_message_reaches_the_model_at_the_next_step(
         assert steered_message.text == "bir de b.txt'ye bak"
         flow = "\n".join(str(entry.render()) for entry in app.query(".flow-entry"))
         assert "araya girildi" in flow
+        # Ajan alınca önizleme boşalır, mesaj sohbete düşer.
+        assert not app.query_one("#queue", Static).display
+        assert "bir de b.txt'ye bak" in [c.source for c in app.query(ChatMessage)]
 
 
 async def test_command_typed_during_a_turn_runs_when_it_ends(tmp_path: Path) -> None:
@@ -927,12 +930,15 @@ async def test_slash_opens_palette_suggests_and_tab_completes(tmp_path: Path) ->
         editor = app.query_one(ComposeInput)
         editor.text = "/se"
         await pilot.pause()
-        assert "/sessions" in str(app.query_one("#status", Static).render())
+        popup = app.query_one("#suggest")
+        assert popup.display and "/sessions" in [str(o.prompt) for o in popup.options][0]
         await pilot.press("tab")
         await pilot.pause()
-        assert editor.text == "/sessions "
+        assert editor.text == "/sessions " and not popup.display
 
         editor.text = "/"
+        await pilot.pause()
+        assert popup.display  # a bare `/` lists commands; Enter without moving opens the palette
         await pilot.press("enter")
         await pilot.pause()
         palette = app.screen
@@ -1177,7 +1183,7 @@ async def test_ctrl_v_pastes_the_system_clipboard(
     def paste() -> str | None:
         return "panodan gelen"
 
-    monkeypatch.setattr("openhood.cli.tui.paste_text", paste)
+    monkeypatch.setattr("openhood.cli.compose.paste_text", paste)
     app = make_app(ScriptedLLM([]), tmp_path)
     async with app.run_test() as pilot:
         await pilot.press("ctrl+v")
@@ -1296,8 +1302,8 @@ async def test_ctrl_v_attaches_a_clipboard_image_when_there_is_no_text(
     def screenshot() -> bytes | None:
         return PNG_BYTES
 
-    monkeypatch.setattr("openhood.cli.tui.paste_text", no_text)
-    monkeypatch.setattr("openhood.cli.tui.paste_image", screenshot)
+    monkeypatch.setattr("openhood.cli.compose.paste_text", no_text)
+    monkeypatch.setattr("openhood.cli.compose.paste_image", screenshot)
     app = make_app(ScriptedLLM([]), tmp_path)
     async with app.run_test() as pilot:
         editor = app.query_one(ComposeInput)

@@ -83,7 +83,18 @@ Screen {
 .message MarkdownFence { margin: 1 0; padding: 0 1; }
 .flow-entry { height: auto; margin-bottom: 1; }
 #flow-empty { height: auto; color: $text-muted; }
-#composer { height: auto; max-height: 8; padding: 0 0; background: $background; }
+#composer { height: auto; padding: 0 0; background: $background; }
+#queue { height: auto; display: none; padding: 0 1; color: $text-muted; text-wrap: nowrap; text-overflow: ellipsis; }
+#suggest {
+    display: none;
+    height: auto;
+    max-height: 8;
+    margin: 0 1;
+    padding: 0;
+    border: none;
+    background: $surface;
+}
+#suggest > .option-list--option-highlighted { background: $primary 30%; }
 #attachments { height: 1; color: $primary; display: none; }
 #message-input {
     height: 5;
@@ -115,8 +126,6 @@ Screen {
 #infobar { width: 1fr; height: 1; color: $text-muted; text-wrap: nowrap; text-overflow: ellipsis; }
 #keys { width: auto; height: 1; color: $text-muted; }
 .narrow #keys { display: none; }
-.compact #composer { max-height: 5; }
-.compact #message-input { height: 3; }
 .compact #keys { display: none; }
 PermissionDialog { align: center middle; }
 #permission-dialog {

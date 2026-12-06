@@ -210,6 +210,7 @@ PickerKind = Literal[
     "sessions",
     "session",
     "command",
+    "history",
 ]
 # Sağ panel ve düşünce görünümleri (tam ekran). Ad ASCII'dir (ayar dosyası, komut argümanı);
 # Türkçe harfli yazım da kabul edilir. Sözlük sırası Ctrl+B'nin dolaşma sırasıdır.

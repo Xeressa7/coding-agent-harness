@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from openhood.cli import app as cli
-from openhood.cli import commands, themes
+from openhood.cli import commands, history, themes
 from openhood.core import checkpoints
 from openhood.core.config import Settings, load_settings, save_settings
 from openhood.llm import credentials, providers
@@ -16,6 +16,14 @@ def sessions_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     home = tmp_path / "harness-sessions"
     monkeypatch.setattr(cli, "SESSIONS_HOME", home)
     monkeypatch.setattr(cli, "EVALS_HOME", tmp_path / "harness-evals")
+    return home
+
+
+@pytest.fixture(autouse=True)
+def history_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Prompt history goes to a temp folder, never to the real ~/.openhood."""
+    home = tmp_path / "prompt-history"
+    monkeypatch.setattr(history, "HISTORY_HOME", home)
     return home
 
 

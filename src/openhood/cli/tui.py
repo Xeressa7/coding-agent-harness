@@ -10,16 +10,15 @@ from contextlib import aclosing, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, cast
+from typing import cast
 
 import httpx
 from rich.text import Text
 from textual import events, on
-from textual.app import App, ComposeResult
+from textual.app import App, ComposeResult, SuspendNotSupported
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.markup import escape
-from textual.message import Message
 from textual.notifications import SeverityLevel
 from textual.screen import ModalScreen
 from textual.widget import Widget
@@ -29,14 +28,8 @@ from textual.widgets.option_list import Option
 from textual.worker import Worker, WorkerCancelled
 
 from openhood.cli import glyphs as g
-from openhood.cli.attachments import (
-    AttachmentError,
-    dropped_paths,
-    from_file,
-    human_size,
-    store,
-)
-from openhood.cli.clipboard import copy_text, paste_image, paste_text
+from openhood.cli.attachments import human_size
+from openhood.cli.clipboard import copy_text
 from openhood.cli.commands import (
     PANEL_MODES,
     STEP_LIMIT_HINT,
@@ -51,6 +44,9 @@ from openhood.cli.commands import (
     refine_choice,
     refine_picker,
 )
+from openhood.cli.compose import ComposeInput
+from openhood.cli.external_editor import edit_text
+from openhood.cli.history import PromptHistory, history_file
 from openhood.cli.inspector import (
     code_blocks_summary,
     intervention_summary,
@@ -59,6 +55,7 @@ from openhood.cli.inspector import (
     write_report,
 )
 from openhood.cli.live import Incoming, LiveServer, agent_task, turn_result
+from openhood.cli.mentions import match_files, mention_at, project_files
 from openhood.cli.render import PermissionChoice, plan_lines
 from openhood.cli.statusline import (
     Segment,
@@ -77,6 +74,7 @@ from openhood.cli.tool_rows import (
     row_glyph,
     row_text,
     running_text,
+    shorten,
 )
 from openhood.core.agent import Agent
 from openhood.core.config import OPENHOOD_HOME
@@ -151,128 +149,18 @@ SLOW_COMMANDS = {"/deps"}
 
 @dataclass
 class PendingInput:
-    """Tur sürerken yazılan giriş: araya giren mesaj ya da tur bitince çalışacak komut.
+    """Sırada bekleyen giriş: tur sürerken yazılan mesaj ya da tur bitince çalışacak komut.
 
-    shown: araya giren mesaj sohbete hemen yazıldı (tur mesajı almadan biterse kart kalır,
-    metin sıradaki tur olur). Komutta None: yalnız sırada bekler.
+    steered: mesaj ajana araya giriş olarak verildi; ajan alınca (Steered) sohbete düşer, tur
+    onu almadan biterse aynı metin sıradaki tur olur. note: sohbet kartının ek listesi.
+    attached: etiketiyle ekler, geri alınınca editöre yeniden konur.
     """
 
     text: str
     images: tuple[ImageAttachment, ...] = ()
-    shown: "ChatMessage | None" = None
-
-
-class ComposeInput(TextArea):
-    """Enter gönderir; Ctrl+J, Shift+Enter ve satır sonundaki `\\` yeni satır açar.
-
-    Çoğu Linux terminali (GNOME Terminal, Konsole) Shift+Enter'ı düz Enter olarak yollar;
-    Ctrl+J ve `\\` + Enter her terminalde çalışır. Ctrl+V sistem panosunu yapıştırır
-    (Textual'ın kendi Ctrl+V'si yalnız uygulama içinde kopyalananı bilir).
-
-    Görsel ekleri: panoda metin yoksa Ctrl+V panodaki görseli, terminale sürüklenen
-    görsel dosyası da kendisini ekler. Ek, imlecin yerine `[Görsel N]` etiketi olarak
-    girer; etiket metinden silinirse ek de düşer (ayrı bir silme tuşu gerekmez).
-    """
-
-    class Submitted(Message):
-        def __init__(self, text: str) -> None:
-            super().__init__()
-            self.text = text
-
-    class Complete(Message):
-        """Tab: yazılmakta olan /komut ilk öneriyle tamamlansın."""
-
-    class AttachmentsChanged(Message):
-        """Ek listesi değişti: üstteki ek satırı yenilensin."""
-
-    def __init__(self, *args: Any, **kwargs: Any) -> None:
-        super().__init__(*args, **kwargs)
-        self._attachments: dict[str, ImageAttachment] = {}  # etiket -> görsel
-        self._next_image = 1
-
-    def attach(self, image: ImageAttachment) -> None:
-        """Görseli imlecin yerine etiketiyle ekler."""
-        label = f"[Görsel {self._next_image}]"
-        self._next_image += 1
-        self._attachments[label] = image
-        before = self._before_cursor()
-        spaced = ("" if not before or before.endswith((" ", "\n")) else " ") + label + " "
-        result = self.replace(spaced, *self.selection)
-        self.move_cursor(result.end_location)
-        self.post_message(self.AttachmentsChanged())
-
-    def attachments(self) -> list[tuple[str, ImageAttachment]]:
-        """Metinde etiketi duran ekler (silinen etiketin eki sayılmaz)."""
-        return [(label, image) for label, image in self._attachments.items() if label in self.text]
-
-    def clear_attachments(self) -> None:
-        self._attachments.clear()
-        self._next_image = 1
-        self.post_message(self.AttachmentsChanged())
-
-    async def _on_paste(self, event: events.Paste) -> None:
-        """Sürüklenen görsel dosyaları (terminal yolu yapıştırır) ek olur; gerisi metindir."""
-        paths = dropped_paths(event.text)
-        if paths is None:
-            await super()._on_paste(event)
-            return
-        event.stop()
-        event.prevent_default()
-        for path in paths:
-            try:
-                image = await asyncio.to_thread(from_file, path)
-            except AttachmentError as exc:
-                self.notify(str(exc), title="Görsel eklenemedi", severity="error")
-                continue
-            self.attach(image)
-
-    async def _on_key(self, event: events.Key) -> None:
-        if event.key == "tab" and self.text.startswith("/") and " " not in self.text:
-            event.stop()
-            event.prevent_default()
-            self.post_message(self.Complete())
-        elif event.key in {"enter", "ctrl+enter"} and self._before_cursor().endswith("\\"):
-            event.stop()
-            event.prevent_default()
-            row, column = self.cursor_location
-            result = self.replace("\n", (row, column - 1), (row, column))
-            self.move_cursor(result.end_location)
-        elif event.key in {"enter", "ctrl+enter"}:
-            event.stop()
-            event.prevent_default()
-            self.post_message(self.Submitted(self.text))
-        elif event.key in {"shift+enter", "ctrl+j"}:
-            event.stop()
-            event.prevent_default()
-            self.insert("\n")
-        else:
-            await super()._on_key(event)
-
-    def _before_cursor(self) -> str:
-        row, column = self.cursor_location
-        return self.document.get_line(row)[:column]
-
-    def action_paste(self) -> None:
-        """Sistem panosundan yapıştırır; pano aracı yoksa uygulama içi panoya düşer."""
-        if not self.read_only:
-            self.run_worker(self._paste_system(), group="paste", exclusive=True)
-
-    async def _paste_system(self) -> None:
-        text = await asyncio.to_thread(paste_text)
-        if not text:
-            data = await asyncio.to_thread(paste_image)
-            if data is not None:
-                try:
-                    image = await asyncio.to_thread(store, data, f"pano-{self._next_image}")
-                except AttachmentError as exc:
-                    self.notify(str(exc), title="Görsel eklenemedi", severity="error")
-                    return
-                self.attach(image)
-                return
-            text = self.app.clipboard  # pyright: ignore[reportUnknownMemberType]
-        if text:
-            result = self.replace(text, *self.selection)
-            self.move_cursor(result.end_location)
+    steered: bool = False
+    note: str = ""
+    attached: tuple[tuple[str, ImageAttachment], ...] = ()
 
 
 USER_FOLD_LINES = 8  # longer user messages start folded
@@ -333,6 +221,10 @@ class ChatMessage(Vertical):
 
     async def on_unmount(self) -> None:
         await self.close_stream()
+
+
+class SuggestList(OptionList, can_focus=False):
+    """Slash-command and `@` file suggestions above the editor (the editor keeps focus)."""
 
 
 class ErrorCard(Vertical):
@@ -697,6 +589,8 @@ class HarnessApp(App[None]):
         Binding("pageup", "page_up", show=False, priority=True, id="page_up"),
         Binding("pagedown", "page_down", show=False, priority=True, id="page_down"),
         Binding("ctrl+t", "toggle_theme", "Tema", priority=True, id="theme"),
+        Binding("ctrl+r", "history_search", "Geçmiş", id="history"),
+        Binding("ctrl+g", "external_edit", "Düzenleyici", id="editor"),
     ]
     QUIT_WINDOW_SECONDS = 2.0  # boştayken iki Ctrl+C arasındaki süre: çıkış
 
@@ -723,6 +617,11 @@ class HarnessApp(App[None]):
         self._turn_input: tuple[str, str | None, tuple[ImageAttachment, ...]] | None = None
         self._turn_error: str | None = None  # error text of the running turn, shown as a card
         self._hold_pending = False  # queued inputs wait after a stop until the user sends again
+        self._files: list[str] = []  # project files for `@` mentions (loaded in a worker)
+        self._suggest_kind = ""  # "command" or "file" while the suggestion list is open
+        self._suggest_items: list[str] = []
+        self._suggest_moved = False
+        self._suggest_dismissed: str | None = None  # text whose suggestions Esc closed
         self.report: Path | None = None
         self._title_pushed = False
         self._replied_this_turn = False
@@ -739,7 +638,6 @@ class HarnessApp(App[None]):
         self._turn_number = 0
         self._active_question: str | None = None
         self._active_events: list[Event] = []
-        self._suggesting = False  # durum satırı şu an komut önerisi gösteriyor
         self._ask_options: tuple[str, ...] = ()  # bekleyen ask_user sorusunun seçenekleri
         self._ask_answer: asyncio.Future[str | None] | None = None
         self.summary = WorkSummary()
@@ -922,8 +820,11 @@ class HarnessApp(App[None]):
                 with VerticalScroll(id="summary-scroll", can_focus=True):
                     yield Static(id="summary")
         with Vertical(id="composer"):
+            yield Static(id="queue")
+            yield SuggestList(id="suggest")
             yield Static(id="attachments")
             yield ComposeInput(
+                history=PromptHistory(history_file(self.session.root)),
                 id="message-input",
                 placeholder="Mesajını yaz…   Enter gönder · Ctrl+J yeni satır",
                 soft_wrap=True,
@@ -959,9 +860,13 @@ class HarnessApp(App[None]):
             await self.handle_reply(self.initial_reply)
         if self.initial_task:
             await self.submit(self.initial_task)
+        self.run_worker(self.load_files(), group="files", exit_on_error=False)
         self.run_worker(self.show_deps_notice(), group="deps", exit_on_error=False)
         self.run_worker(self.refresh_status_info(), group="status-info", exit_on_error=False)
         self.open_live()
+
+    async def load_files(self) -> None:
+        self._files = await asyncio.to_thread(project_files, self.session.root)
 
     async def show_deps_notice(self) -> None:
         """Önbellekteki bağımlılık bilgisinde açık ya da büyük güncelleme varsa tek satır not."""
@@ -977,6 +882,7 @@ class HarnessApp(App[None]):
         # Dar terminalde panel sohbeti ezer: görünüm ayarı korunur, panel yalnız gizlenir.
         self.set_class(event.size.width < NARROW_WIDTH, "narrow")
         self.refresh_infobar()
+        self.call_after_refresh(self.fit_editor)
         self.call_after_refresh(self.refresh_summary)
 
     def set_activity(self, text: str) -> None:
@@ -995,8 +901,8 @@ class HarnessApp(App[None]):
         self.render_job()
 
     def render_job(self) -> None:
-        if not self._job_started or self.busy or self._suggesting:
-            return  # an agent turn or the command suggestions own the status line
+        if not self._job_started or self.busy:
+            return  # an agent turn owns the status line
         took = elapsed(time.monotonic() - self._job_started)
         self.set_status(f"{g.RUNNING} {self._job_step} · {took}")
 
@@ -1154,7 +1060,7 @@ class HarnessApp(App[None]):
     async def on_button_pressed(self, event: Button.Pressed) -> None:
         match event.button.id:
             case "send":
-                await self.submit(self.query_one(ComposeInput).text)
+                await self.submit(self.query_one(ComposeInput).value)
             case "stop":
                 await self.action_stop()
             case "latest":
@@ -1221,6 +1127,9 @@ class HarnessApp(App[None]):
             await self.retry_last()
             return
         self.release_pending()
+        editor = self.query_one(ComposeInput)
+        editor.prompts.add(question)
+        editor.reset_browsing()
         if is_command(question):
             await self.run_command(question)
             return
@@ -1241,10 +1150,12 @@ class HarnessApp(App[None]):
         self._hold_pending = False
 
     async def steer(self, text: str) -> None:
-        """Tur sürerken araya giren mesaj: sohbete hemen düşer, ajan bir sonraki adımda görür.
+        """Tur sürerken araya giren mesaj: editörün üstünde "Sırada" olarak durur, ajan bir
+        sonraki adımda alınca sohbete düşer (Steered).
 
         Tur mesajı almadan biterse aynı metin sıradaki tur olur; kullanıcı hiçbir şeyi
-        yeniden yazmaz. Görseller de mesajla birlikte sıraya girer.
+        yeniden yazmaz. Görseller de mesajla birlikte sıraya girer. Boş editörde ↑ mesajı
+        ajan almadan geri alır.
         """
         editor = self.query_one(ComposeInput)
         attached = editor.attachments()
@@ -1262,20 +1173,67 @@ class HarnessApp(App[None]):
         editor.clear()
         editor.clear_attachments()
         editor.focus()
-        message = ChatMessage("Sen", text + attachment_note(attached), kind="user")
-        self.close_group()
-        # Sıraya ajan görmeden önce yaz: ajan bir sonraki adımda alır, sıradaki tura kalmaz.
-        self._pending.append(PendingInput(text, images, message))
+        self._pending.append(
+            PendingInput(text, images, True, attachment_note(attached), tuple(attached))
+        )
         self.agent.steer(text, images)
-        await self.query_one("#conversation", VerticalScroll).mount(message)
-        self.notice(f"{g.STEER} Araya alındı · model bir sonraki adımda görecek", timeout=3)
+        self.refresh_queue()
 
-    def acknowledge_steer(self, text: str) -> None:
-        """Ajan araya giren mesajı aldı: sıradaki bekleme kaydını düşür (kayıp sanılmasın)."""
+    async def acknowledge_steer(self, text: str) -> None:
+        """Ajan araya giren mesajı aldı: sırada olmaktan çıkar, sohbete düşer."""
+        note = ""
         for index, item in enumerate(self._pending):
-            if item.shown is not None and item.text == text:
+            if item.steered and item.text == text:
+                note = item.note
                 del self._pending[index]
-                return
+                break
+        self.refresh_queue()
+        message = ChatMessage("Sen", text + note, kind="user")
+        await self.query_one("#conversation", VerticalScroll).mount(message)
+
+    def refresh_queue(self) -> None:
+        """Editörün üstündeki gri "Sırada" önizlemesi; ↑ son mesajı geri alır."""
+        bar = self.query_one("#queue", Static)
+        editor = self.query_one(ComposeInput)
+        items = list(self._pending)
+        editor.queue_waiting = bool(items)
+        bar.display = bool(items)
+        if not items:
+            return
+        text = Text(no_wrap=True, overflow="ellipsis")
+        text.append(f"Sırada · {len(items)} giriş · ↑ ile geri al")
+        for item in items[-3:]:
+            first = " ".join(item.text.split())
+            text.append(f"\n  {g.STEER if item.steered else g.PENDING} {first}")
+        if len(items) > 3:
+            text.append(f"\n  … +{len(items) - 3}")
+        bar.update(text)
+
+    def withdraw_steer(self, item: PendingInput) -> bool:
+        """Takes a steered message back from the agent; False if the agent already took it."""
+        steering = cast(
+            "list[tuple[str, tuple[ImageAttachment, ...]]] | None",
+            getattr(self.agent, "_steering", None),
+        )
+        entry = (item.text, item.images)
+        if steering is None or entry not in steering:
+            return False
+        steering.remove(entry)
+        return True
+
+    @on(ComposeInput.PullQueued)
+    def pull_queued(self) -> None:
+        if not self._pending:
+            return
+        item = self._pending[-1]
+        if item.steered and not self.withdraw_steer(item):
+            self.notice("Mesaj ajana iletildi, geri alınamaz", severity="warning", timeout=3)
+            return
+        self._pending.pop()
+        editor = self.query_one(ComposeInput)
+        editor.load_value(item.text)
+        editor.restore_attachments(item.attached)
+        self.refresh_queue()
 
     async def start_turn(
         self,
@@ -1283,6 +1241,7 @@ class HarnessApp(App[None]):
         task: str | None = None,
         *,
         images: tuple[ImageAttachment, ...] | None = None,
+        note: str | None = None,
         show: bool = True,
         incoming: Incoming | None = None,
     ) -> bool:
@@ -1291,15 +1250,17 @@ class HarnessApp(App[None]):
         incoming: turn of an outside message; the draft is left alone and the sender gets the
         result when the turn ends. It is approved here once the turn can start, else rejected.
 
-        images/show: sıradaki tura dönüşen araya giriş için. show=False: kart zaten sohbette
-        (araya girerken yazıldı), yeniden yazılmaz; taslak ve ekler de korunur."""
+        images/note: sıradaki tura dönüşen araya giriş için (note: kartın ek listesi); taslak ve
+        ekler korunur, editöre dokunulmaz. Hata sonrası yeniden denemede kart zaten sohbettedir
+        (`retry_last`): yeniden yazılmaz."""
         editor = self.query_one(ComposeInput)
         if self.busy:
             if incoming is not None:
                 incoming.decide(False, "Oturum meşgul")
             self.notice("Görev sürüyor.", timeout=2)
             return False
-        attached = editor.attachments() if incoming is None and show else []
+        queued = note is not None
+        attached = editor.attachments() if incoming is None and show and not queued else []
         if images is None:
             images = tuple(image for _, image in attached)
         if images and await self.session.image_support() is False:
@@ -1322,7 +1283,7 @@ class HarnessApp(App[None]):
         self._turn_number += 1
         self.query_one("#send", Button).disabled = True
         self.query_one("#stop", Button).disabled = False
-        if show and incoming is None:
+        if show and incoming is None and not queued:
             editor.clear()
             editor.clear_attachments()
             editor.focus()
@@ -1335,7 +1296,7 @@ class HarnessApp(App[None]):
         role = "Sen" if incoming is None else f"Dışarıdan ({incoming.sender})"
         user_mounted = (
             self.query_one("#conversation", VerticalScroll).mount(
-                ChatMessage(role, question + attachment_note(attached), kind="user")
+                ChatMessage(role, question + (note or attachment_note(attached)), kind="user")
             )
             if show
             else None
@@ -1359,6 +1320,7 @@ class HarnessApp(App[None]):
         if self.busy and name not in READ_ONLY_COMMANDS:
             # Ayarları değiştiren komut çalışan ajanı altından çekemez: tur bitince çalışır.
             self._pending.append(PendingInput(text))
+            self.refresh_queue()
             if clear_editor:
                 self.query_one(ComposeInput).clear()
             self.notice(f"{g.PENDING} Komut sıraya alındı · tur bitince çalışacak", timeout=3)
@@ -1367,6 +1329,7 @@ class HarnessApp(App[None]):
             if self.job is not None and self.job.is_running:
                 if not clear_editor:  # sıradan gelen komut kaybolmasın
                     self._pending.appendleft(PendingInput(text))
+                    self.refresh_queue()
                 self.notify("Bir komut zaten çalışıyor · Esc: durdur", timeout=3)
                 return
             if clear_editor:
@@ -1480,31 +1443,93 @@ class HarnessApp(App[None]):
             bar.update(Text(f"{shown}   (etiketi silince ek düşer)", no_wrap=True))
 
     @on(TextArea.Changed, "#message-input")
-    def suggest_commands(self, event: TextArea.Changed) -> None:
-        """`/` ile başlayan taslakta eşleşen komutlar durum satırında; Tab ilkini tamamlar."""
-        text = event.text_area.text
-        if not text.startswith("/") or " " in text or "\n" in text:
-            if self._suggesting:
-                self._suggesting = False
-                self.set_status(self.idle_status())
+    def update_suggestions(self, event: TextArea.Changed) -> None:
+        """`/xx` komut, `@xx` dosya önerileri editörün üstünde; Tab/Enter kabul eder."""
+        self.fit_editor()
+        editor = event.text_area
+        text = editor.text
+        if text == self._suggest_dismissed or self._ask_answer is not None or editor.browsing:
+            self.hide_suggestions()
             return
-        found = matching_commands(text)
-        self._suggesting = True
-        if text == "/":
-            self.set_status("Enter: komut listesi · ya da yazmaya devam et")
-        elif found:
-            shown = " · ".join(f"{c.name} {c.summary.split(';')[0]}" for c in found[:3])
-            self.set_status(f"Tab ↹ {shown}")
-        else:
-            self.set_status(f"{text}: böyle bir komut yok · / Enter: liste")
+        self._suggest_dismissed = None
+        if text.startswith("/") and " " not in text and "\n" not in text:
+            found = matching_commands(text)
+            items = [(c.name, f"{c.name}  {c.summary.split(';')[0]}") for c in found]
+            self.show_suggestions("command", items)
+            return
+        row, column = editor.cursor_location
+        mention = mention_at(editor.document.get_line(row)[:column])
+        if mention is not None and self._files:
+            paths = match_files(mention[1], self._files)
+            self.show_suggestions("file", [(p, p) for p in paths])
+            return
+        self.hide_suggestions()
 
-    @on(ComposeInput.Complete)
-    def complete_command(self) -> None:
+    def show_suggestions(self, kind: str, items: list[tuple[str, str]]) -> None:
+        if not items:
+            self.hide_suggestions()
+            return
+        popup = self.query_one("#suggest", SuggestList)
+        self._suggest_kind = kind
+        self._suggest_items = [value for value, _ in items]
+        self._suggest_moved = False
+        popup.clear_options()
+        options: list[Option] = []
+        for value, label in items:
+            line = Text(no_wrap=True, overflow="ellipsis")
+            if kind == "command":
+                name, _, summary = label.partition("  ")
+                line.append(name)
+                line.append(f"  {summary}", style="dim")
+            else:
+                folder, slash, name = value.rpartition("/")
+                line.append(f"{folder}{slash}", style="dim")
+                line.append(name)
+            options.append(Option(line))
+        popup.add_options(options)
+        popup.highlighted = 0
+        popup.display = True
+        self.query_one(ComposeInput).popup_open = True
+
+    def hide_suggestions(self) -> None:
+        self._suggest_kind = ""
+        self._suggest_items = []
+        self.query_one("#suggest", SuggestList).display = False
+        self.query_one(ComposeInput).popup_open = False
+
+    @on(ComposeInput.SuggestMove)
+    def move_suggestion(self, event: ComposeInput.SuggestMove) -> None:
+        popup = self.query_one("#suggest", SuggestList)
+        self._suggest_moved = True
+        popup.action_cursor_down() if event.delta > 0 else popup.action_cursor_up()
+
+    @on(ComposeInput.SuggestAccept)
+    async def accept_suggestion(self, event: ComposeInput.SuggestAccept) -> None:
         editor = self.query_one(ComposeInput)
-        found = matching_commands(editor.text)
-        if found:
-            editor.text = found[0].name + " "
-            editor.move_cursor(editor.document.end)
+        popup = self.query_one("#suggest", SuggestList)
+        index = popup.highlighted or 0
+        if not self._suggest_items:
+            return
+        value = self._suggest_items[min(index, len(self._suggest_items) - 1)]
+        kind = self._suggest_kind
+        moved = self._suggest_moved
+        self.hide_suggestions()
+        if kind == "file":
+            row, column = editor.cursor_location
+            start = mention_at(editor.document.get_line(row)[:column])
+            if start is not None:
+                result = editor.replace(f"{value} ", (row, start[0]), (row, column))
+                editor.move_cursor(result.end_location)
+            return
+        text = editor.text
+        if event.enter and (text == value or (text == "/" and not moved)):
+            await self.submit(editor.value)  # typed in full (or a bare `/`): run as written
+            return
+        command = next((c for c in matching_commands(value) if c.name == value), None)
+        if event.enter and command is not None and not command.usage:
+            await self.submit(value)
+            return
+        editor.load_value(value + " ")
 
     async def reset_conversation(self, transcript: tuple[tuple[str, str], ...]) -> None:
         """Yeni ya da devam edilen oturum: ekran o oturumun konuşmasını gösterir."""
@@ -1675,7 +1700,7 @@ class HarnessApp(App[None]):
                                 await self.add_flow("PLAN\n" + "\n".join(plan_lines(details)))
                         case Steered(step=step, text=text):
                             self.close_group()
-                            self.acknowledge_steer(text)
+                            await self.acknowledge_steer(text)
                             await self.add_flow(f"{g.STEER} araya girildi · adım {step}")
                         case CodeBlocksSaved():
                             await self.add_flow(f"{g.OK} {code_blocks_summary(event)}")
@@ -1857,14 +1882,14 @@ class HarnessApp(App[None]):
         try:
             if self._pending and not self._hold_pending:
                 item = self._pending.popleft()
+                self.refresh_queue()
                 if is_command(item.text):
                     await self.run_command(item.text, clear_editor=False)
                 else:
-                    started = await self.start_turn(
-                        item.text, images=item.images, show=item.shown is None
-                    )
+                    started = await self.start_turn(item.text, images=item.images, note=item.note)
                     if not started and self.busy:
                         self._pending.appendleft(item)  # yer kapılmış: kaybetme, sonra dene
+                        self.refresh_queue()
                 return
             await self.drain_live()
         finally:
@@ -1962,6 +1987,54 @@ class HarnessApp(App[None]):
         self._last_interrupt = now
         self.notice("Çıkmak için Ctrl+C'ye tekrar bas", timeout=2)
 
+    def fit_editor(self) -> None:
+        """The editor grows with its text: 3 lines at least, about 12 at most (less on a short
+        terminal), then it scrolls."""
+        editor = self.query_one(ComposeInput)
+        lines = editor.wrapped_document.height
+        if self.has_class("compact"):
+            low, high = 1, 4
+        else:
+            low, high = 3, max(3, min(12, (self.size.height - 12) // 2))
+        editor.styles.height = min(max(lines, low), high) + 2  # + border
+
+    async def action_history_search(self) -> None:
+        """Ctrl+R: search the sent prompts of this project; the choice goes into the editor."""
+        if self.screen is not self.screen_stack[0]:
+            return
+        editor = self.query_one(ComposeInput)
+        entries = editor.prompts.search("")
+        if not entries:
+            self.notice("Geçmiş boş · gönderdiğin mesajlar burada birikir", timeout=3)
+            return
+        choices = tuple(Choice(value=e, label=shorten(e, 300)) for e in entries[:300])
+
+        def picked(choice: Choice | None) -> None:
+            if choice is not None:
+                editor.load_value(choice.value)
+            editor.focus()
+
+        await self.push_screen(PickerScreen(Picker("history", "Geçmişte ara", choices)), picked)
+
+    def action_external_edit(self) -> None:
+        """Ctrl+G: the draft opens in $VISUAL/$EDITOR (nano or vi if unset); the result returns."""
+        if self.screen is not self.screen_stack[0]:
+            return
+        editor = self.query_one(ComposeInput)
+        try:
+            with self.suspend():
+                result = edit_text(editor.value)
+        except SuspendNotSupported:
+            result = edit_text(editor.value)
+        if result is None:
+            self.notice(
+                "Düzenleyici açılamadı · EDITOR tanımla (nano ya da vi kuruluysa o kullanılır)",
+                severity="warning",
+            )
+            return
+        editor.load_value(result)
+        editor.focus()
+
     def action_cycle_panel(self) -> None:
         name = self.session.cycle_panel()
         self.apply_display()
@@ -1982,6 +2055,10 @@ class HarnessApp(App[None]):
             return
         if isinstance(self.screen, (PickerScreen, KeyScreen, InfoScreen)):
             self.screen.dismiss(None)
+            return
+        if self.query_one("#suggest", SuggestList).display:
+            self._suggest_dismissed = self.query_one(ComposeInput).text
+            self.hide_suggestions()
             return
         if not self.busy and self.job is not None and self.job.is_running:
             self.job.cancel()
