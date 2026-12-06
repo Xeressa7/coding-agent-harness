@@ -21,7 +21,7 @@ from pydantic import BaseModel, Field
 
 from openhood.environments.base import BackgroundEnvironment, CommandResult, Environment
 from openhood.environments.jobs import JobOutput
-from openhood.tools.base import Tool, ToolError, ToolOutput, count_lines, short
+from openhood.tools.base import Tool, ToolError, ToolOutput, ToolSpec, count_lines, short
 
 
 class BashParams(BaseModel):
@@ -35,6 +35,9 @@ class BashParams(BaseModel):
     )
 
 
+TIMEOUT_FIELD_NOTE = (
+    "Timeout in seconds (default 60, max 600). A `timeout` inside the command does not extend it."
+)
 BACKGROUND_FIRST_SECONDS = 3.0  # arka plan işinin ilk çıktısı için beklenen süre
 TIMEOUT_HINT = (
     "\n[harness] Uzun süren test takımı için: önce değiştirdiğin kodun testlerini ayrı çalıştır; "
@@ -73,16 +76,29 @@ class Bash(Tool[BashParams]):
         self._cwd = PurePosixPath()  # köke göre; "." kökün kendisi
         self._marker = f"__harness_cwd_{secrets.token_hex(4)}__"
         if self._root is not None:
+            start = (
+                "Commands start in the project root, so no `cd <root> &&` prefix is needed; "
+                if timeout_hint
+                else ""
+            )
             self.description = (
-                "Runs a bash command; returns the exit code, stdout and stderr. `cd` carries over "
-                "to later commands (it never leaves the root); file tool paths stay relative "
-                "to the root. The command gets no input; interactive commands do not work."
+                f"Runs a bash command; returns the exit code, stdout and stderr. {start}`cd` "
+                "carries over to later commands (it never leaves the root); file tool paths "
+                "stay relative to the root. The command gets no input; interactive commands "
+                "do not work."
             )
         if guidance:
             self.description += (
                 " Use read_file instead of cat/head/tail/sed to read files and search instead of "
                 "grep/find to search; bash is for builds, tests, git and installed tools."
             )
+
+    def spec(self) -> ToolSpec:
+        spec = super().spec()
+        if self._timeout_hint:  # the baseline schema stays byte-identical
+            props = spec.parameters["properties"]["timeout_seconds"]
+            props["description"] = TIMEOUT_FIELD_NOTE
+        return spec
 
     @property
     def cwd(self) -> str:
@@ -106,8 +122,13 @@ class Bash(Tool[BashParams]):
             result, note = self._follow(result)
         if result.timed_out:
             hint = TIMEOUT_HINT if self._timeout_hint else ""
+            clause = (
+                " (komut içindeki `timeout` sınırı uzatmaz; timeout_seconds ver)"
+                if self._timeout_hint
+                else ""
+            )
             raise ToolError(
-                f"Komut {params.timeout_seconds} sn içinde bitmedi, durduruldu.\n"
+                f"Komut {params.timeout_seconds} sn içinde bitmedi, durduruldu{clause}.\n"
                 + _format(result)
                 + hint
             )

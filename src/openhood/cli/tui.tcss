@@ -39,10 +39,24 @@ Screen {
 .panel-akis #summary-scroll { display: none; }
 .panel-kapali #flow-pane, .narrow #flow-pane { display: none; }
 /* Araç satırı sohbette: akış paneli görünürken orada durduğu için sohbette gizlenir. */
-.tool-line { height: auto; padding: 0 1 0 2; color: $text-muted; }
-.tool-line.tool-error { color: $warning; }
-.panel-akis .tool-line { display: none; }
-.narrow .tool-line { display: block; }
+.tool-line { height: auto; padding: 0 1 0 2; color: $text-muted; text-wrap: nowrap; text-overflow: ellipsis; }
+.tool-line.tool-warn { color: $warning; }
+.tool-line.tool-error { color: $error; }
+.panel-akis .tool-plain, .panel-akis .tool-group { display: none; }
+.narrow .tool-plain { display: block; }
+.narrow .tool-group { display: block; }
+/* Keşif grubu ve düşünceli araç satırı: katlanan tek satır; açılınca satırlar ya da düşünce. */
+.tool-group, .tool-thought { height: auto; margin: 0; padding: 0; border: none; background: transparent; }
+.tool-group CollapsibleTitle, .tool-thought CollapsibleTitle {
+    width: 1fr;
+    color: $text-muted;
+    padding: 0 1 0 0;
+    text-wrap: nowrap;
+    text-overflow: ellipsis;
+}
+.tool-thought.tool-warn CollapsibleTitle { color: $warning; }
+.tool-thought.tool-error CollapsibleTitle { color: $error; }
+.tool-group Contents, .tool-thought Contents { height: auto; padding: 0 0 0 2; }
 /* Düşünce görünümü (/thinking): gizliyken hiç çizilmez; kayıtta durur. */
 .thinking-gizli .thought { display: none; }
 #welcome { height: 1fr; width: 1fr; padding: 1 2; content-align: center middle; text-align: center; }
@@ -51,6 +65,8 @@ Screen {
 .user-message { background: $surface; border-left: solid $primary; }
 .command-message { border-left: solid $text-muted; }
 .command-message .message-role { color: $text-muted; }
+.foldable { pointer: pointer; }
+.message-more { height: 1; color: $text-muted; }
 .message-role { height: 1; text-style: bold; color: $primary; }
 .thought { height: auto; margin: 0; padding: 0; border: none; background: transparent; }
 .thought CollapsibleTitle { color: $text-muted; padding: 0 1; }

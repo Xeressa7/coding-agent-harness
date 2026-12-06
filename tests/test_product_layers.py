@@ -41,9 +41,9 @@ def digest(name: str, root: Path) -> str:
 def test_product_default_is_bash_with_tool_guidance_and_skills() -> None:
     default = get_preset(DEFAULT_PRESET)
 
-    assert DEFAULT_PRESET == "bash+tool_guidance+skills"
+    assert DEFAULT_PRESET == "bash+tool_guidance+skills+timeout_hint+context_prune"
     assert default.skills and not get_preset("bash").skills
-    assert default.tool_guidance and not default.timeout_hint and not default.scope_focus
+    assert default.tool_guidance and default.timeout_hint and not default.scope_focus
     assert not get_preset("bash").tool_guidance  # A0 aynı kaldı
 
 
@@ -53,9 +53,10 @@ def test_experiment_arm_a1_is_frozen(tmp_path: Path) -> None:
 
 def test_new_layers_are_off_and_named() -> None:
     assert {"timeout_hint", "scope_focus"} <= set(LAYERS)
-    for name in ("raw", "files", "bash", "full", DEFAULT_PRESET):
+    for name in ("raw", "files", "bash", "full"):
         anatomy = get_preset(name)
         assert not anatomy.timeout_hint and not anatomy.scope_focus
+    assert not get_preset(DEFAULT_PRESET).scope_focus
 
 
 # --- parmak izi --------------------------------------------------------------------------------

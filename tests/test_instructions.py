@@ -127,3 +127,11 @@ def test_style_section_sits_between_layers_and_language() -> None:
     for style in (None, "default", "uydurma"):
         plain = build_instructions(get_preset("bash"), None, style)
         assert "style" not in [s.kind for s in plain.sections]
+
+
+def test_style_reminder_is_the_last_line_only_when_a_style_is_set() -> None:
+    anatomy = get_preset("bash")
+    styled = build_instructions(anatomy, "Turkish", "concise").text()
+    assert styled.rstrip().endswith("keep the final report short (see Response style).")
+    for style in (None, "default"):
+        assert "Response style:" not in build_instructions(anatomy, "Turkish", style).text()

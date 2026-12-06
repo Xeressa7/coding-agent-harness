@@ -92,3 +92,27 @@ async def test_the_layer_is_on_in_bash_and_can_be_switched_off(project: Path) ->
     listing = await registry.call(bash("ls"))
 
     assert "kök.txt" in listing.content  # eski davranış: her komut kökten
+
+
+def test_timeout_text_names_the_parameter_and_root_hint(project: Path) -> None:
+    def desc(tool: Bash) -> str:
+        return tool.spec().parameters["properties"]["timeout_seconds"]["description"]
+
+    hinted = Bash(LocalEnvironment(project), root=project, timeout_hint=True)
+    assert "default 60" in desc(hinted) and "inside the command" in desc(hinted)
+    assert "no `cd <root> &&` prefix" in hinted.description
+    plain = Bash(LocalEnvironment(project), root=project)
+    assert desc(plain) == "Timeout (seconds)" and "prefix" not in plain.description
+
+
+async def test_timeout_error_names_timeout_seconds(project: Path) -> None:
+    from openhood.tools.base import ToolError
+    from openhood.tools.bash import BashParams
+
+    plain = Bash(LocalEnvironment(project), root=project)
+    with pytest.raises(ToolError) as plain_err:
+        await plain.run(BashParams(command="sleep 5", timeout_seconds=1))
+    assert "timeout_seconds" not in str(plain_err.value)
+    hinted = Bash(LocalEnvironment(project), root=project, timeout_hint=True)
+    with pytest.raises(ToolError, match="timeout_seconds"):
+        await hinted.run(BashParams(command="sleep 5", timeout_seconds=1))

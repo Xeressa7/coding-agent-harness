@@ -762,7 +762,8 @@ async def run_turn(
 
 
 def tool_trace(event: ToolFinished) -> Text:
-    return Text(f"  {live_outcome(event)}", style="h.warn" if event.result.is_error else "h.muted")
+    line = live_outcome(event, find_project_root(Path.cwd()))
+    return Text(f"  {line}", style="h.warn" if event.result.is_error else "h.muted")
 
 
 def _question(event: QuestionAsked) -> str | None:

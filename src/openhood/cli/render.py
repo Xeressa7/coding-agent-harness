@@ -1,6 +1,7 @@
 """Çekirdeğin olaylarını terminale çizer: model metni, araç çağrıları, onay istemleri (Rich)."""
 
 import json
+from pathlib import Path
 from typing import Any, Literal
 
 from rich.console import Console
@@ -11,6 +12,7 @@ from rich.text import Text
 
 from openhood.cli import glyphs as g
 from openhood.cli.inspector import code_blocks_summary, intervention_summary
+from openhood.cli.tool_rows import row_text
 from openhood.core.events import (
     CodeBlocksSaved,
     ContextAssembled,
@@ -131,16 +133,12 @@ def _describe(call: ToolCall) -> str:
 _PLAN_MARK = {"completed": g.OK, "in_progress": g.CURRENT, "pending": g.PENDING}
 
 
-def live_outcome(event: ToolFinished) -> str:
-    """Canlı ekranlar için tek satır: araç ve sonucu; yol, komut ve çıktı yok.
+def live_outcome(event: ToolFinished, root: Path | None = None) -> str:
+    """Plain-stream line: tool name and outcome, same glyph/reason rules as the TUI rows.
 
-    Ayrıntılar akan sohbeti bölmesin, rapordan incelensin (kullanıcı tercihi, 2026-10-17).
-    Hata metni yol içerebildiği için hatada yalnız "hata" yazılır.
+    The command and paths stay out; a failure reason has its project paths made relative.
     """
-    if event.result.is_error:
-        refused = event.outcome == "izin verilmedi"
-        return f"! {event.call.name} · {'izin verilmedi' if refused else 'hata'}"
-    return f"{g.OK} {event.call.name}" + (f" · {event.outcome}" if event.outcome else "")
+    return row_text(event, root, with_action=False)
 
 
 def plan_lines(details: dict[str, Any]) -> list[str]:

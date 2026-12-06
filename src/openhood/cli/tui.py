@@ -4,7 +4,7 @@ import asyncio
 import json
 import os
 import time
-from collections import deque
+from collections import Counter, deque
 from collections.abc import Callable
 from contextlib import aclosing, suppress
 from dataclasses import dataclass
@@ -18,8 +18,10 @@ from textual import events, on
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.markup import escape
 from textual.message import Message
 from textual.screen import ModalScreen
+from textual.widget import Widget
 from textual.widgets import Button, Collapsible, Input, Markdown, OptionList, Static, TextArea
 from textual.widgets.markdown import MarkdownStream
 from textual.widgets.option_list import Option
@@ -56,7 +58,7 @@ from openhood.cli.inspector import (
     write_report,
 )
 from openhood.cli.live import Incoming, LiveServer, agent_task, turn_result
-from openhood.cli.render import PermissionChoice, live_outcome, plan_lines
+from openhood.cli.render import PermissionChoice, plan_lines
 from openhood.cli.statusline import (
     Segment,
     context_segment,
@@ -67,6 +69,13 @@ from openhood.cli.statusline import (
 )
 from openhood.cli.summary import WorkSummary, elapsed
 from openhood.cli.themes import available, textual_theme
+from openhood.cli.tool_rows import (
+    exploration_kind,
+    group_title,
+    row_glyph,
+    row_text,
+    running_text,
+)
 from openhood.core.agent import Agent
 from openhood.core.config import OPENHOOD_HOME
 from openhood.core.events import (
@@ -264,19 +273,45 @@ class ComposeInput(TextArea):
             self.move_cursor(result.end_location)
 
 
+USER_FOLD_LINES = 8  # longer user messages start folded
+
+
 class ChatMessage(Vertical):
     def __init__(self, role: str, source: str = "", *, kind: str = "agent") -> None:
         """kind: user (kullanıcı), agent (model) ya da command (/komut cevabı)."""
         super().__init__(classes=f"message {kind}-message")
         self.role = role
         self.source = source
-        self.markdown = Markdown(source, open_links=False)
+        self._foldable = kind == "user" and len(source.splitlines()) > USER_FOLD_LINES
+        self._folded = self._foldable
+        self.markdown = Markdown(self._shown(), open_links=False)
+        self._more = Static(self._more_hint(), classes="message-more")
         self._stream: MarkdownStream | None = None
+        self.set_class(self._foldable, "foldable")
+
+    def _shown(self) -> str:
+        if not self._folded:
+            return self.source
+        return "\n".join(self.source.splitlines()[:USER_FOLD_LINES])
+
+    def _more_hint(self) -> Text:
+        if not self._folded:
+            return Text("(daralt: tıkla)")
+        return Text(f"… +{len(self.source.splitlines()) - USER_FOLD_LINES} satır (tıkla)")
 
     def compose(self) -> ComposeResult:
         if self.role:  # boş rol: aynı turda ajanın devam cevabı, başlık tekrarlanmaz
             yield Static(Text(self.role), classes="message-role")
         yield self.markdown
+        if self._foldable:
+            yield self._more
+
+    async def on_click(self) -> None:
+        if not self._foldable:
+            return
+        self._folded = not self._folded
+        self._more.update(self._more_hint())
+        await self.markdown.update(self._shown())
 
     async def append_delta(self, text: str) -> None:
         self.source += text
@@ -325,6 +360,71 @@ class ThoughtBlock(Collapsible):
     def finish(self) -> None:
         self.done = True
         self.title = self._heading()
+
+
+class ToolLine(Static):
+    """One-line tool row; `text` keeps what is shown so a row can move into a group."""
+
+    def __init__(self, text: Text) -> None:
+        super().__init__(text, classes="tool-line tool-plain")
+        self.text = text
+
+    def set_text(self, text: Text) -> None:
+        self.text = text
+        self.update(text)
+
+
+class ToolRow(Collapsible):
+    """Tool row that carries the step's thought: expanding the row shows the thinking."""
+
+    def __init__(self, text: Text, thought: str) -> None:
+        self.text = text
+        self.thought = thought
+        body = Static(Text(thought), classes="thought-text thought")
+        super().__init__(
+            body,
+            title=escape(text.plain),
+            collapsed=True,
+            collapsed_symbol=g.CURRENT,
+            expanded_symbol="▾",
+            classes="tool-line tool-thought",
+        )
+
+    def set_text(self, text: Text) -> None:
+        self.text = text
+        self.title = escape(text.plain)
+
+
+@dataclass
+class LoneRow:
+    call_id: str
+    row: ToolLine | ToolRow
+    kind: str
+    started: float
+
+
+class ToolGroup(Collapsible):
+    """Consecutive read-only steps in one collapsed row: `Keşif · 9 okuma, 6 arama · 41 sn`."""
+
+    def __init__(self, started: float) -> None:
+        super().__init__(
+            title="Keşif",
+            collapsed=True,
+            collapsed_symbol=g.CURRENT,
+            expanded_symbol="▾",
+            classes="tool-group",
+        )
+        self.counts: Counter[str] = Counter()
+        self.errors = 0
+        self.started = started
+        self.last = started
+
+    async def add(self, widget: Widget) -> None:
+        await self.query_one(Collapsible.Contents).mount(widget)
+
+    def refresh_title(self) -> None:
+        took = elapsed(self.last - self.started)
+        self.title = escape(group_title(dict(self.counts), self.errors, took))
 
 
 def permission_text(arguments: str) -> str:
@@ -615,7 +715,12 @@ class HarnessApp(App[None]):
         self._ask_options: tuple[str, ...] = ()  # bekleyen ask_user sorusunun seçenekleri
         self._ask_answer: asyncio.Future[str | None] | None = None
         self.summary = WorkSummary()
-        self._tool_entries: dict[str, tuple[Static, Static]] = {}  # çağrı -> (akış, sohbet satırı)
+        # çağrı -> (akış, sohbet satırı, keşif grubu)
+        self._tool_entries: dict[str, tuple[Static, ToolLine | ToolRow, ToolGroup | None]] = {}
+        self._group: ToolGroup | None = None  # açık keşif grubu; başka bir olay kapatır
+        self._lone: LoneRow | None = None  # grup olmayı bekleyen tek salt okuma satırı
+        # bu adımın düşüncesi; araç satırına ya da gruba geçebilir
+        self._last_thought: ThoughtBlock | None = None
         self._model_entry: Static | None = None
         self._last_interrupt = 0.0
         self._keymap = dict(keymap or {})
@@ -928,11 +1033,78 @@ class HarnessApp(App[None]):
         text.rstrip()
         return text
 
-    async def add_tool_line(self, text: str) -> Static:
+    async def add_tool_line(self, text: str) -> ToolLine:
         """Sohbette tek satırlık araç izi (akış paneli görünmüyorken ne olduğunu söyler)."""
-        line = Static(Text(text), classes="tool-line")
+        line = ToolLine(Text(text, no_wrap=True, overflow="ellipsis"))
         await self.query_one("#conversation", VerticalScroll).mount(line)
         return line
+
+    def close_group(self) -> None:
+        """Salt okuma serisi bitti: sonraki okuma yeni bir seri başlatır."""
+        self._group = None
+        self._lone = None
+
+    async def add_tool_row(
+        self, call: ToolCall, summary: str
+    ) -> tuple[ToolLine | ToolRow, ToolGroup | None]:
+        """Sohbette çağrının satırı. Art arda ikinci salt okuma çağrısı bir "Keşif" grubu açar.
+
+        Katlı düşünce kipinde adımın düşüncesi (cevap metni yoksa) satırın içine ya da grubun
+        içine taşınır; ayrı satır olarak kalmaz.
+        """
+        text = Text(
+            running_text(call, summary, self.session.root), no_wrap=True, overflow="ellipsis"
+        )
+        kind = exploration_kind(call, summary)
+        thought, self._last_thought = self._last_thought, None
+        if self._reply is not None or self.session.thinking != "katli":
+            thought = None
+        source = thought.source if thought is not None else ""
+        if thought is not None:
+            await thought.remove()
+        conversation = self.query_one("#conversation", VerticalScroll)
+        now = time.monotonic()
+        if kind is None or (self._group is None and self._lone is None):
+            if kind is None:
+                self.close_group()
+            row = ToolRow(text, source) if source else ToolLine(text)
+            await conversation.mount(row)
+            if kind is not None:
+                self._lone = LoneRow(call.id, row, kind, now)
+            return row, None
+        group = self._group
+        if group is None:
+            group = await self.promote_lone()
+        if source:
+            await group.add(ThoughtBlock(source, collapsed=True, done=True))
+        group.counts[kind] += 1
+        group.last = now
+        group.refresh_title()
+        line = ToolLine(text)
+        await group.add(line)
+        return line, group
+
+    async def promote_lone(self) -> ToolGroup:
+        """İkinci salt okuma geldi: bekleyen tek satır yeni bir grubun ilk üyesi olur."""
+        lone = self._lone
+        assert lone is not None
+        group = self._group = ToolGroup(lone.started)
+        await self.query_one("#conversation", VerticalScroll).mount(group, before=lone.row)
+        if isinstance(lone.row, ToolRow) and lone.row.thought:
+            await group.add(ThoughtBlock(lone.row.thought, collapsed=True, done=True))
+        moved = ToolLine(lone.row.text)
+        moved.set_class("tool-error" in lone.row.classes, "tool-error")
+        moved.set_class("tool-warn" in lone.row.classes, "tool-warn")
+        await lone.row.remove()
+        await group.add(moved)
+        group.counts[lone.kind] += 1
+        group.errors += "tool-error" in lone.row.classes
+        group.refresh_title()
+        self._lone = None
+        entry = self._tool_entries.get(lone.call_id)
+        if entry is not None:
+            self._tool_entries[lone.call_id] = (entry[0], moved, group)
+        return group
 
     @on(ComposeInput.Submitted)
     async def input_submitted(self, event: ComposeInput.Submitted) -> None:
@@ -975,6 +1147,7 @@ class HarnessApp(App[None]):
             body += "\n\n" + "\n".join(f"{i}. {option}" for i, option in enumerate(options, 1))
         body += f"\n\n*{hint}*"
         message = ChatMessage("Ajan soruyor", body, kind="agent")
+        self.close_group()
         await self.query_one("#conversation", VerticalScroll).mount(message)
         answer_future: asyncio.Future[str | None] = asyncio.get_running_loop().create_future()
         self._ask_options = options
@@ -1035,6 +1208,7 @@ class HarnessApp(App[None]):
         editor.clear_attachments()
         editor.focus()
         message = ChatMessage("Sen", text + attachment_note(attached), kind="user")
+        self.close_group()
         # Sıraya ajan görmeden önce yaz: ajan bir sonraki adımda alır, sıradaki tura kalmaz.
         self._pending.append(PendingInput(text, images, message))
         self.agent.steer(text, images)
@@ -1281,8 +1455,10 @@ class HarnessApp(App[None]):
         await self.query(ChatMessage).remove()
         await self.query(".flow-entry").remove()
         await self.query(".tool-line").remove()
+        await self.query(ToolGroup).remove()
         await self.query(ThoughtBlock).remove()
         self._tool_entries.clear()
+        self.close_group()
         self.summary.reset()
         self.refresh_summary()
         conversation = self.query_one("#conversation", VerticalScroll)
@@ -1316,17 +1492,20 @@ class HarnessApp(App[None]):
                     self.refresh_summary()
                     match event:
                         case TaskStarted():
+                            self.close_group()
                             self._replied_this_turn = False
                             self._turn_started = time.monotonic()
                             await self.add_flow(f"TUR {self._turn_number}")
                         case ModelStarted(step=step):
                             self._reply = None
                             self._thought = None
+                            self._last_thought = None
                             self.set_activity("Model bekleniyor")
                             running = f"{g.RUNNING} Model · adım {step}"
                             self._model_entry = await self.add_flow(running)
                         case ModelTextDelta(text=text):
                             if self._reply is None:
+                                self.close_group()
                                 self._reply = self.new_reply()
                                 await self.query_one("#conversation", VerticalScroll).mount(
                                     self._reply
@@ -1335,6 +1514,8 @@ class HarnessApp(App[None]):
                             await self._reply.append_delta(text)
                         case ModelReasoningDelta(text=text):
                             if self._thought is None:
+                                if self.session.thinking == "acik":
+                                    self.close_group()  # open thinking reads inline, in order
                                 self._thought = self.new_thought()
                                 await self.query_one("#conversation", VerticalScroll).mount(
                                     self._thought, before=self._reply
@@ -1346,13 +1527,18 @@ class HarnessApp(App[None]):
                         ):
                             if self._thought is None and reasoning:
                                 # Akış vermeyen adaptör: özet tamamlanmış yanıtla gelir.
+                                self._thought = self.new_thought(reasoning, done=True)
+                                if self.session.thinking == "acik":
+                                    self.close_group()
                                 await self.query_one("#conversation", VerticalScroll).mount(
-                                    self.new_thought(reasoning, done=True), before=self._reply
+                                    self._thought, before=self._reply
                                 )
                             elif self._thought is not None:
                                 self._thought.finish()
+                            self._last_thought = self._thought
                             self._thought = None
                             if self._reply is None and text:
+                                self.close_group()
                                 self._reply = self.new_reply()
                                 await self.query_one("#conversation", VerticalScroll).mount(
                                     self._reply
@@ -1384,11 +1570,13 @@ class HarnessApp(App[None]):
                         case QuestionAsked(question=question, options=options):
                             await self.add_flow(f"? ajan soruyor · {question}")
                             send = await self.ask_inline(question, options)
-                        case ToolStarted(call=call):
+                        case ToolStarted(call=call, summary=summary):
                             self.set_activity(f"{call.name} çalışıyor")
+                            line, group = await self.add_tool_row(call, summary)
                             self._tool_entries[call.id] = (
                                 await self.add_flow(f"{g.RUNNING} {call.name}"),
-                                await self.add_tool_line(f"{g.RUNNING} {call.name} …"),
+                                line,
+                                group,
                             )
                         case ToolFinished(
                             call=call,
@@ -1396,29 +1584,39 @@ class HarnessApp(App[None]):
                             duration_seconds=duration,
                             details=details,
                         ):
-                            # Yol, komut ve çıktı akışta görünmez (rapordadır); ne olduğu görünür.
-                            outcome = live_outcome(event)
-                            entry, line = self._tool_entries.pop(call.id, (None, None))
-                            flow_text = Text(f"{outcome}\n  {seconds(duration)}")
+                            root = self.session.root
+                            entry, line, group = self._tool_entries.pop(call.id, (None, None, None))
+                            # Akış paneli dar: komut/yol yalnız sohbet satırında, orada göreli.
+                            flow_text = Text(
+                                f"{row_text(event, root, with_action=False)}\n  {seconds(duration)}"
+                            )
                             # Kısa sürenin sohbette anlamı yok; yarım saniyeyi aşınca yazılır.
                             took = (
                                 f" · {elapsed(duration)}"
                                 if duration is not None and duration >= 0.5
                                 else ""
                             )
-                            line_text = Text(f"{outcome}{took}")
+                            line_text = Text(
+                                f"{row_text(event, root)}{took}", no_wrap=True, overflow="ellipsis"
+                            )
                             if entry is None or line is None:
                                 entry = await self.add_flow("")
                                 line = await self.add_tool_line("")
                             entry.update(flow_text)
-                            line.update(line_text)
+                            line.set_text(line_text)
                             line.set_class(result.is_error, "tool-error")
+                            line.set_class(row_glyph(event) == g.WARN, "tool-warn")
+                            if group is not None:
+                                group.errors += result.is_error
+                                group.last = time.monotonic()
+                                group.refresh_title()
                             if call.name == "bash":
                                 # Kalıcı `cd` komutun bittiği klasörü değiştirir; üst barı tazele.
                                 self.refresh_infobar()
                             if call.name == "update_plan" and not result.is_error:
                                 await self.add_flow("PLAN\n" + "\n".join(plan_lines(details)))
                         case Steered(step=step, text=text):
+                            self.close_group()
                             self.acknowledge_steer(text)
                             await self.add_flow(f"{g.STEER} araya girildi · adım {step}")
                             self.set_status(f"{g.STEER} Araya girildi · adım {step}")

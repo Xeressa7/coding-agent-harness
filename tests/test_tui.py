@@ -26,6 +26,8 @@ from openhood.cli.tui import (
     PermissionDialog,
     PickerScreen,
     ThoughtBlock,
+    ToolGroup,
+    ToolRow,
     load_keymap,
 )
 from openhood.core.anatomy import get_preset
@@ -537,7 +539,7 @@ async def test_new_command_recovers_a_cancelled_session(tmp_path: Path) -> None:
         assert len(app.agent.history) == 1
 
 
-async def test_tool_details_only_in_report_not_chat_or_flow(tmp_path: Path) -> None:
+async def test_tool_path_shows_in_chat_row_but_content_only_in_report(tmp_path: Path) -> None:
     (tmp_path / "PRIVATE_PATH.txt").write_text("PRIVATE_TOOL_RESULT", encoding="utf-8")
     call = ToolCall(id="c1", name="read_file", arguments='{"path":"PRIVATE_PATH.txt"}')
     model = ScriptedLLM(
@@ -554,8 +556,11 @@ async def test_tool_details_only_in_report_not_chat_or_flow(tmp_path: Path) -> N
         shown = "\n".join(c.source for c in app.query(ChatMessage))
         shown += "\n".join(str(s.render()) for s in app.query("#flow Static"))
         assert "PRIVATE_PATH" not in shown and "PRIVATE_TOOL_RESULT" not in shown
-        # Yol yok ama ne olduğu var: araç ve sonucun özeti.
+        # Dar akış paneli yalnız araç ve sonucu söyler; sohbet satırı göreli yolu da gösterir.
         assert "✓ read_file · 1 satır" in shown
+        row = str(app.query_one(".tool-line").render())
+        assert row.startswith("✓ read_file PRIVATE_PATH.txt · 1 satır")
+        assert "PRIVATE_TOOL_RESULT" not in row
         report = await app.build_report()
         assert report is not None
         html = report.read_text(encoding="utf-8")
@@ -1600,3 +1605,212 @@ async def test_step_limit_shows_the_final_report_in_the_conversation(tmp_path: P
             e.kind == "harness_intervened" and e.layer == "step_limit"
             for e in events  # type: ignore[attr-defined]
         )
+
+
+def tool_rows(app: HarnessApp) -> list[str]:
+    """Chat rows in order, groups included: tool lines show their text, groups their title."""
+    rows: list[str] = []
+    for widget in app.query_one("#conversation").children:
+        if not (widget.has_class("tool-line") or widget.has_class("tool-group")):
+            continue
+        if isinstance(widget, ToolGroup):
+            rows.append(f"[group] {widget.title}")
+        elif isinstance(widget, ToolRow):
+            rows.append(widget.text.plain)
+        else:
+            rows.append(str(widget.render()))
+    return rows
+
+
+def calls(*items: tuple[str, str, dict[str, Any]], reasoning: str = "") -> AssistantMessage:
+    tool_calls = tuple(
+        ToolCall(id=call_id, name=name, arguments=json.dumps(args)) for call_id, name, args in items
+    )
+    return AssistantMessage(tool_calls=tool_calls, reasoning=reasoning)
+
+
+async def run_turn(app: HarnessApp, pilot: Pilot[None], text: str = "yap") -> None:
+    await app.submit(text)
+    await app.wait_turn()
+    await pilot.pause()
+
+
+async def test_failed_tool_row_has_a_fail_glyph_and_a_short_reason(tmp_path: Path) -> None:
+    model = ScriptedLLM(
+        [calls(("c1", "read_file", {"path": "yok.txt"})), AssistantMessage(text="Bulamadım.")]
+    )
+    app = make_app(model, tmp_path)
+    async with app.run_test(size=(120, 36)) as pilot:
+        await run_turn(app, pilot)
+        row = app.query_one(".tool-line")
+        text = str(row.render())
+        assert text.startswith("✗ read_file yok.txt · ") and len(text) > len(
+            "✗ read_file yok.txt · "
+        )
+        assert row.has_class("tool-error") and not row.has_class("tool-warn")
+
+
+@pytest.mark.skipif(find_bash() is None, reason="bash yok")
+async def test_bash_row_shows_the_command_and_marks_a_nonzero_exit(tmp_path: Path) -> None:
+    command = f"cd {tmp_path} && echo hi && exit 3"
+    model = ScriptedLLM(
+        [
+            calls(("c1", "bash", {"command": "echo selam"})),
+            calls(("c2", "bash", {"command": command})),
+            AssistantMessage(text="Bitti."),
+        ]
+    )
+    app = make_app(model, tmp_path, "bash")
+    app.session.permissions.grant("bash")
+    async with app.run_test(size=(120, 36)) as pilot:
+        await run_turn(app, pilot)
+        ok_row, bad_row = (str(r.render()) for r in app.query(".tool-line"))
+        # Success: no "çıkış kodu 0"; the command is the row.
+        assert ok_row.startswith("✓ echo selam") and "çıkış kodu" not in ok_row
+        # Non-zero exit: warning glyph, exit code kept, `cd <root> &&` and the root path gone.
+        assert bad_row.startswith("! echo hi && exit 3 · çıkış kodu 3")
+        assert str(tmp_path) not in bad_row
+        assert [r.has_class("tool-warn") for r in app.query(".tool-line")] == [False, True]
+
+
+async def test_file_row_shows_the_relative_path_even_when_given_absolute(tmp_path: Path) -> None:
+    (tmp_path / "a.py").write_text("x = 1\n", encoding="utf-8")
+    absolute = str(tmp_path / "a.py")
+    model = ScriptedLLM(
+        [
+            calls(("c1", "write_file", {"path": absolute, "content": "y = 2\n"})),
+            AssistantMessage(text="Yazdım."),
+        ]
+    )
+    app = make_app(model, tmp_path)
+    app.session.permissions.grant("write_file")
+    async with app.run_test(size=(120, 36)) as pilot:
+        await run_turn(app, pilot)
+        row = str(app.query_one(".tool-line").render())
+    assert row.startswith("✓ write_file a.py · ") and str(tmp_path) not in row
+
+
+async def test_long_user_message_starts_folded_and_a_click_expands_it(tmp_path: Path) -> None:
+    text = "\n".join(f"satır {n}" for n in range(1, 21))
+    app = make_app(ScriptedLLM([AssistantMessage(text="Tamam.")]), tmp_path)
+    async with app.run_test(size=(120, 50)) as pilot:
+        await run_turn(app, pilot, text)
+        message = next(m for m in app.query(ChatMessage) if m.role == "Sen")
+        more = message.query_one(".message-more", Static)
+        assert message.source == text  # the full text stays the source of truth
+        assert str(more.render()) == "… +12 satır (tıkla)"
+        folded_height = message.region.height
+        assert "satır 8" in message.markdown.source and "satır 9" not in message.markdown.source
+        await pilot.click(message)
+        await pilot.pause()
+        assert "satır 20" in message.markdown.source and message.region.height > folded_height
+        short = ChatMessage("Sen", "\n".join(["a"] * 8), kind="user")
+        assert not short.has_class("foldable")
+
+
+async def test_consecutive_reads_collapse_into_one_exploration_row(tmp_path: Path) -> None:
+    for name in ("a.py", "b.py", "c.py"):
+        (tmp_path / name).write_text("x = 1\n", encoding="utf-8")
+    model = ScriptedLLM(
+        [
+            calls(("c1", "read_file", {"path": "a.py"})),
+            calls(("c2", "read_file", {"path": "b.py"})),
+            calls(("c3", "search", {"pattern": "x"})),
+            calls(("c4", "write_file", {"path": "d.py", "content": "z = 3\n"})),
+            calls(("c5", "read_file", {"path": "c.py"})),
+            AssistantMessage(text="Bitti."),
+        ]
+    )
+    app = make_app(model, tmp_path)
+    app.session.permissions.grant("write_file")
+    async with app.run_test(size=(120, 40)) as pilot:
+        await run_turn(app, pilot)
+        groups = list(app.query(ToolGroup))
+        assert len(groups) == 1 and groups[0].collapsed
+        assert groups[0].title.startswith("Keşif · 2 okuma, 1 arama · ")
+        inside = [str(r.render()) for r in groups[0].query(".tool-line")]
+        assert [r.split(" · ")[0] for r in inside] == [
+            "✓ read_file a.py",
+            "✓ read_file b.py",
+            "✓ search “x”",
+        ]
+        # The write closes the group; the single read after it stays a plain row.
+        rows = tool_rows(app)
+        assert rows[-2].startswith("✓ write_file d.py") and rows[-1].startswith("✓ read_file c.py")
+        assert sum(r.startswith("[group]") for r in rows) == 1
+
+
+async def test_model_text_closes_the_exploration_group(tmp_path: Path) -> None:
+    (tmp_path / "a.py").write_text("x = 1\n", encoding="utf-8")
+    read = ("c1", "read_file", {"path": "a.py"})
+    model = ScriptedLLM(
+        [
+            calls(read),
+            AssistantMessage(text="Bakıyorum.", tool_calls=calls(("c2", *read[1:])).tool_calls),
+            calls(("c3", *read[1:])),
+            AssistantMessage(text="Bitti."),
+        ]
+    )
+    app = make_app(model, tmp_path)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await run_turn(app, pilot)
+        # read | text + read | read: the text keeps the first read out of the later pair.
+        assert [r.startswith("[group]") for r in tool_rows(app)] == [False, True]
+        assert tool_rows(app)[1].startswith("[group] Keşif · 2 okuma")
+
+
+@pytest.mark.skipif(find_bash() is None, reason="bash yok")
+async def test_read_only_bash_groups_but_a_write_command_does_not(tmp_path: Path) -> None:
+    (tmp_path / "a.txt").write_text("abc\n", encoding="utf-8")
+    model = ScriptedLLM(
+        [
+            calls(("c1", "bash", {"command": "cat a.txt"})),
+            calls(("c2", "bash", {"command": 'grep -rn "abc" . | head -5'})),
+            calls(("c3", "bash", {"command": "echo x > out.txt"})),
+            AssistantMessage(text="Bitti."),
+        ]
+    )
+    app = make_app(model, tmp_path, "bash")
+    app.session.permissions.grant("bash")
+    async with app.run_test(size=(120, 40)) as pilot:
+        await run_turn(app, pilot)
+        rows = tool_rows(app)
+        assert rows[0].startswith("[group] Keşif · 1 okuma, 1 arama")
+        assert rows[1].startswith("✓ echo x > out.txt") and len(rows) == 2
+
+
+async def test_folded_thinking_moves_into_the_group_or_onto_the_row(tmp_path: Path) -> None:
+    (tmp_path / "a.py").write_text("x = 1\n", encoding="utf-8")
+    model = ScriptedLLM(
+        [
+            calls(("c1", "read_file", {"path": "a.py"}), reasoning="Önce a.py'ye bakayım."),
+            calls(("c2", "read_file", {"path": "a.py"}), reasoning="Bir daha okuyayım."),
+            calls(
+                ("c3", "write_file", {"path": "b.py", "content": "y\n"}), reasoning="Şimdi yazarım."
+            ),
+            AssistantMessage(text="Bitti.", reasoning="Özet."),
+        ]
+    )
+    app = make_app(model, tmp_path)
+    app.session.permissions.grant("write_file")
+    async with app.run_test(size=(120, 40)) as pilot:
+        await run_turn(app, pilot)
+        group = app.query_one(ToolGroup)
+        assert [t.source for t in group.query(ThoughtBlock)] == [
+            "Önce a.py'ye bakayım.",
+            "Bir daha okuyayım.",
+        ]
+        row = app.query_one(ToolRow)
+        assert row.thought == "Şimdi yazarım." and row.title.startswith("✓ write_file b.py")
+        # Only the answer's own thought stays a separate row, and it is not inside the others.
+        loose = [t for t in app.query(ThoughtBlock) if t not in group.query(ThoughtBlock)]
+        assert [t.source for t in loose] == ["Özet."]
+        # Expanding the group shows the rows; the flow panel still logs every call.
+        group.collapsed = False
+        await pilot.pause()
+        assert group.query(".tool-line").first().region.height == 1
+        await pilot.press("ctrl+b")
+        await pilot.pause()
+        flow = [str(e.render()) for e in app.query(".flow-entry")]
+        assert sum(e.startswith("✓ read_file") for e in flow) == 2
+        assert group.region.height == 0  # the panel lists the calls, the chat group hides

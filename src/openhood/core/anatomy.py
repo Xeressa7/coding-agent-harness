@@ -154,10 +154,9 @@ PRESETS: dict[str, Anatomy] = {
         ask_user=True,
     ),
 }
-# Ürün varsayılanı: `bash` + araç arayüzü yönlendirmesi (G03, 2026-11-23) + skill'ler (2026-11-29).
-# `bash` hazır ayarı
-# bilerek değiştirilmez: deneylerin tabanıdır (A0) ve eski kayıtlardaki "bash" aynı anlamı taşır.
-DEFAULT_PRESET = "bash+tool_guidance+skills"
+# Product default: `bash` plus tool guidance, skills, timeout hint and context pruning.
+# The `bash` preset stays unchanged: it is the experiment baseline (A0).
+DEFAULT_PRESET = "bash+tool_guidance+skills+timeout_hint+context_prune"
 
 # Preset'in üstüne `+ad` ile açılıp `-ad` ile kapatılan katmanlar: `bash+loop_guard`.
 # Varsayılanı açık olan katman (output_limit; bash/full'da persistent_cwd) `-ad` ile kapatılır.
@@ -175,7 +174,7 @@ LAYERS: dict[str, str] = {
     "tool_guidance": "araç arayüzü: sekmeli satır öneki, düzenleme sonucu bölge, okuma için "
     "dosya araçları, bağımsız çağrılar birlikte",
     "timeout_hint": "bash zaman aşımında daha dar test ve arka plan işi önerir; tam takım "
-    "yine koşulur",
+    "yine koşulur; timeout_seconds ve kökte başlama (`cd <kök> &&` gerekmez) notu eklenir",
     "scope_focus": "talimata ekler: kurulu ortamı yeniden kurma, isteğin dışında cila yapma",
     "skills": "proje ve kullanıcı skill'lerinin ad + açıklama listesi talimata girer; gövdeyi "
     "model `skill` aracıyla yükler",

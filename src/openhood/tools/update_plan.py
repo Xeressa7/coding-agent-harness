@@ -6,7 +6,8 @@ hâlini tutar ve ölçüm olarak kayda geçirir. Zaman çizelgesi planın adım 
 nasıl ilerlediğini buradan çizer.
 """
 
-from typing import Literal
+import json
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -24,6 +25,25 @@ class PlanStep(BaseModel):
 class UpdatePlanParams(BaseModel):
     steps: list[PlanStep] = Field(min_length=1, description="The whole plan, in order")
     explanation: str | None = Field(default=None, description="Why it changed (optional)")
+
+    @model_validator(mode="before")
+    @classmethod
+    def accept_aliases(cls, data: Any) -> Any:
+        """Models send the steps as `plan`/`todos`/`items` or as a JSON string."""
+        if not isinstance(data, dict):
+            return data
+        data = dict(data)
+        if "steps" not in data:
+            for alias in ("plan", "todos", "items"):
+                if alias in data:
+                    data["steps"] = data.pop(alias)
+                    break
+        if isinstance(data.get("steps"), str):
+            try:
+                data["steps"] = json.loads(data["steps"])
+            except json.JSONDecodeError as e:
+                raise ValueError(f"steps geçerli bir JSON listesi değil: {e.msg}") from e
+        return data
 
     @model_validator(mode="after")
     def one_step_at_a_time(self) -> "UpdatePlanParams":

@@ -106,6 +106,15 @@ def language_line(language: str | None) -> str:
     )
 
 
+def style_reminder(style: str | None) -> str:
+    """One-line style reminder placed at the very end of the prompt."""
+    if style not in STYLES or style == "default":
+        return ""
+    if style == "concise":
+        return "Response style: concise — keep the final report short (see Response style)."
+    return f"Response style: {style} (see Response style)."
+
+
 def style_section(style: str | None) -> Section | None:
     """Seçilen üslubun bölümü; varsayılan ya da bilinmeyen üslupta None."""
     if style not in STYLES or style == "default":
@@ -156,7 +165,7 @@ def build_instructions(
             kind="language",
             name=language or "user's language",
             source="settings.language" if language else "default",
-            text=language_line(language),
+            text="\n\n".join(t for t in (language_line(language), style_reminder(style)) if t),
         )
     )
     return Instructions(tuple(sections))
