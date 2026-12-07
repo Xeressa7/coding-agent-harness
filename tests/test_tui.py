@@ -1195,7 +1195,7 @@ async def test_copy_also_uses_the_system_clipboard_tool(
         copied.append(text)
         return True
 
-    monkeypatch.setattr("openhood.cli.tui.copy_text", copy)
+    monkeypatch.setattr("openhood.cli.tui.base.copy_text", copy)
     app = make_app(ScriptedLLM([]), tmp_path)
     async with app.run_test() as pilot:
         app.copy_to_clipboard("merhaba")

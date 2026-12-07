@@ -91,7 +91,7 @@ def run_native(
 ) -> Path:
     """Opens the native window; returns the session log path when it closes.
 
-    `make_session` has the same signature as in `run_tui()` of `cli/tui.py`, so the same
+    `make_session` has the same signature as in `run_tui()` of `cli/tui/`, so the same
     `ChatSession` factories (e.g. `cli/app.py:chat_session`) can be passed directly. The real
     setup is in `cli/native_window.py` (PySide6/qasync are imported only there, after
     `available()` has already checked).

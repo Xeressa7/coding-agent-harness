@@ -1,6 +1,6 @@
 """In-chat slash commands: model, effort, connections, layers and sessions.
 
-The full-screen TUI (tui.py) and the plain chat (app.py) share one ChatSession; this module
+The full-screen TUI (cli/tui/) and the plain chat (app.py) share one ChatSession; this module
 decides what a command does, the front ends decide how it looks. Replies are Markdown text.
 
 Commands that need a choice (`/model`, `/effort`, `/connect`, `/anatomy`, `/resume`) return a

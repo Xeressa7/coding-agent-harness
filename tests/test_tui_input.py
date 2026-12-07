@@ -248,7 +248,7 @@ async def test_ctrl_g_edits_the_draft_in_the_external_editor(
         seen.append(text)
         return "düzenlenmiş\nmetin"
 
-    monkeypatch.setattr("openhood.cli.tui.edit_text", fake)
+    monkeypatch.setattr("openhood.cli.tui.composer.edit_text", fake)
     app = make_app(ScriptedLLM([]), tmp_path)
     async with app.run_test() as pilot:
         editor = app.query_one(ComposeInput)
@@ -256,7 +256,7 @@ async def test_ctrl_g_edits_the_draft_in_the_external_editor(
         await pilot.press("ctrl+g")
         await pilot.pause()
         assert seen == ["taslak"] and editor.text == "düzenlenmiş\nmetin"
-        monkeypatch.setattr("openhood.cli.tui.edit_text", lambda text: None)
+        monkeypatch.setattr("openhood.cli.tui.composer.edit_text", lambda text: None)
         await pilot.press("ctrl+g")
         await pilot.pause()
         assert editor.text == "düzenlenmiş\nmetin"
