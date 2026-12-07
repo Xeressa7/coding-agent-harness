@@ -174,7 +174,7 @@ def test_print_mode_denies_tools_that_need_permission_unless_allowed(
 
     install_model(monkeypatch, write_then_answer())
     denied = CliRunner().invoke(cli.app, ["-p", "yaz"])
-    assert denied.exit_code == 0, denied.output
+    assert denied.exit_code == 4, denied.output  # a refused permission has its own exit code
     assert not (tmp_path / "b.txt").exists()
     assert "--allow write_file" in denied.stderr
 

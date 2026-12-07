@@ -27,6 +27,7 @@ from typing import Annotated, Any
 
 import httpx
 import typer
+from click import ClickException
 from rich.console import Console
 from rich.markdown import Markdown
 from rich.table import Table
@@ -47,12 +48,13 @@ from openhood.cli.commands import (
     CommandReply,
     Picker,
     is_command,
+    known_command,
     refine_choice,
     refine_picker,
 )
 from openhood.cli.complexity import ANATOMY_BY_COMPLEXITY, classify_complexity, effort_for
 from openhood.cli.eval_report import result_line, summary_table, task_table
-from openhood.cli.headless import OUTPUT_FORMATS, result_object
+from openhood.cli.headless import OUTPUT_FORMATS, STOP_REASONS, exit_code, result_object
 from openhood.cli.inspector import (
     code_blocks_summary,
     compaction_summary,
@@ -518,6 +520,9 @@ def root_command(
         max_steps=max_steps,
     )
     if prompt is not None:
+        command = known_command(prompt)
+        if command is not None:  # commands change the chat session; -p runs one task
+            raise typer.BadParameter(copy.print_mode_command(command), param_hint="--print")
         run_once(
             prompt,
             config,
@@ -616,14 +621,27 @@ def run_once(
                     sink=sink if machine else None,
                 )
             except FAILURES as exc:
-                if not machine:
-                    raise
                 failure = str(exc)
                 errors.print(Text(copy.failure_line(exc), style="h.error"))
                 return None
 
     started = time.perf_counter()
-    outcome = run_async(run)
+    outcome: TurnOutcome | None = None
+    interrupted = False
+    try:
+        outcome = asyncio.run(run())
+    except (typer.Exit, ClickException):
+        raise
+    except KeyboardInterrupt:
+        interrupted = True
+        errors.print(copy.STOPPED)
+    except FAILURES as exc:
+        failure = str(exc)
+        errors.print(Text(copy.failure_line(exc), style="h.error"))
+    except Exception as exc:  # whatever happens, a machine reader still gets its result object
+        failure = f"{type(exc).__name__}: {exc}"
+        errors.print(Text(copy.failure_line(failure), style="h.error"))
+    finish = outcome.finish if outcome else None
     if machine:
         result = result_object(
             events,
@@ -631,14 +649,20 @@ def run_once(
             log_path=str(log_path) if log_path else None,
             duration_ms=round((time.perf_counter() - started) * 1000),
             failure=failure,
+            interrupted=interrupted,
         )
         print(json.dumps(result, ensure_ascii=False), flush=True)
-        if result["is_error"]:
-            raise typer.Exit(1)
-        return
-    finish = outcome.finish if outcome else None
-    if failure is not None or (finish is not None and finish.reason in {"error", "cancelled"}):
-        raise typer.Exit(1)
+        code = exit_code(result["stop_reason"], result["permission_denied"])
+    else:
+        if interrupted:
+            stop = "cancelled"
+        elif failure is not None or finish is None:
+            stop = "error"
+        else:
+            stop = STOP_REASONS[finish.reason]
+        code = exit_code(stop, bool(outcome and outcome.denied))
+    if code:
+        raise typer.Exit(code)
 
 
 # ---------------------------------------------------------------- task
@@ -648,6 +672,7 @@ def run_once(
 class TurnOutcome:
     finish: TaskFinished | None  # None: cut off before the finish event was written
     report: Path | None
+    denied: tuple[str, ...] = ()  # tools -p had to refuse (it cannot ask)
 
 
 async def run_turn(
@@ -722,10 +747,10 @@ async def run_turn(
                     streamed_text = ""
                     thought_seen = False
                     status.start()
-                    status.update(copy.ACTIVITY_THINKING)
+                    status.update(Text(copy.ACTIVITY_THINKING))
                 elif isinstance(event, ToolStarted):
                     status.start()
-                    status.update(copy.activity_tool(call_target(event.call)))
+                    status.update(Text(copy.activity_tool(call_target(event.call))))
                 elif isinstance(event, ToolFinished):
                     # Tool output stays hidden; one line shows what was done and the outcome.
                     status.stop()
@@ -786,7 +811,10 @@ async def run_turn(
             console.print(Text(copy.PLAIN_PARTIAL_NOTE, style="h.warn"))
         if events:
             report = _after_turn(events, log, quiet, with_report)
-    return TurnOutcome(finish, report)
+    refused = (
+        tuple(e.call.name for e in events if isinstance(e, PermissionRequested)) if quiet else ()
+    )
+    return TurnOutcome(finish, report, refused)
 
 
 def tool_trace(event: ToolFinished) -> Text:
@@ -951,6 +979,14 @@ async def plain_loop(session: ChatSession, live_folder: Path | None = None) -> N
         running = True
         try:
             await run_turn(session.agent, task, session.log, with_report=False)
+        except FAILURES as exc:  # one failed task ends the task, not the chat
+            errors.print(Text(copy.failure_line(exc), style="h.error"))
+        except (asyncio.CancelledError, KeyboardInterrupt):
+            # Ctrl+C stops the task and returns to the prompt (a second one quits).
+            current = asyncio.current_task()
+            if current is not None:
+                current.uncancel()
+            errors.print(copy.STOPPED)
         finally:
             running = False
         has_tasks = True  # the report is built on /inspect
@@ -1028,7 +1064,7 @@ async def plain_loop(session: ChatSession, live_folder: Path | None = None) -> N
             if is_command(question):
                 with console.status(copy.PLAIN_COMMAND_RUNNING) as busy:
                     reply = await session.run(
-                        question, on_progress=lambda step: busy.update(f"{step}…")
+                        question, on_progress=lambda step: busy.update(Text(f"{step}…"))
                     )
                 if reply.exit:
                     break

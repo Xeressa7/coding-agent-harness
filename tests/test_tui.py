@@ -259,7 +259,9 @@ async def test_permission_block_long_content_keeps_options_and_keys(
         await pilot.press("pagedown")
         await pilot.pause()
         assert scroll.scroll_y > 0
-        await pilot.press("enter")
+        await pilot.press(
+            "right", "enter"
+        )  # the marker starts on "Reddet"; Right wraps to the first
         assert await asking == "allow"
         await pilot.pause()
         assert not dialog_open(app) and app.focused is app.query_one(ComposeInput)
@@ -283,7 +285,7 @@ async def test_permission_block_long_content_keeps_options_and_keys(
             await pilot.pause()
             if dialog_open(app):
                 break
-        await pilot.press("tab", "enter")  # the marker moves to "Oturum boyu"
+        await pilot.press("left", "enter")  # the marker moves from "Reddet" to "Oturum boyu"
         assert await asking == "always"
 
 
@@ -306,7 +308,8 @@ async def test_permission_block_speaks_in_verbs_and_orders_the_answers(
         shown = [
             str(o.render()).removeprefix(g.FOCUS).strip() for o in block.query(PermissionOption)
         ]
-        assert shown == [copy.perm_button(a) for a in ("allow", "always", "deny")]
+        assert shown == [copy.perm_button(a, "edit_file") for a in ("allow", "always", "deny")]
+        assert "düzenleme için oturum boyu" in shown[1]  # the grant says what it covers
         # The block sits above the editor: title first, then the choices.
         editor_row = app.query_one("#input-row")
         assert not editor_row.display and block.region.bottom <= app.size.height
@@ -948,6 +951,22 @@ async def test_escape_closes_the_window_without_changing_anything(tmp_path: Path
         assert app.session.anatomy.name == "files"
 
 
+async def test_layer_menu_escape_drops_the_changes_and_a_applies_them(tmp_path: Path) -> None:
+    app = picker_app(tmp_path)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await app.submit("/anatomy")
+        await pilot.pause()
+        await pilot.press("space", "escape")  # context_prune switched, then dropped
+        await pilot.pause()
+        assert not isinstance(app.screen, LayerScreen)
+        assert not app.session.anatomy.context_prune
+        await app.submit("/anatomy")
+        await pilot.pause()
+        await pilot.press("space", "a")
+        await pilot.pause()
+        assert app.session.anatomy.context_prune
+
+
 async def test_layer_menu_switches_layers_and_applies_them_once_on_close(tmp_path: Path) -> None:
     app = picker_app(tmp_path)
     async with app.run_test(size=(120, 40)) as pilot:
@@ -964,7 +983,9 @@ async def test_layer_menu_switches_layers_and_applies_them_once_on_close(tmp_pat
         assert not app.session.anatomy.context_prune  # nothing applied while the window is open
         detail = str(screen.query_one("#layer-detail", Static).render())
         assert copy.EFFECT_PROMPT in detail and copy.LAYER_DIFFERS in detail
-        await pilot.press("escape")
+        hint = str(screen.query_one(".dialog-keys", Static).render())
+        assert "Enter uygula" in hint and "Esc vazgeç" in hint
+        await pilot.press("enter")
         await pilot.pause()
         assert not isinstance(app.screen, LayerScreen)
         assert app.session.anatomy.context_prune and app.session.anatomy.memory

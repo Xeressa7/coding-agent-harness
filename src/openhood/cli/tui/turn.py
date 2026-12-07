@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 
 from rich.text import Text
 from textual.containers import VerticalScroll
-from textual.markup import escape
+from textual.content import Content
 from textual.widgets import Static, TextArea
 
 from openhood.cli import copy
@@ -17,7 +17,7 @@ from openhood.cli.commands import (
     refine_picker,
 )
 from openhood.cli.compose import ComposeInput
-from openhood.cli.diff_view import diff_markup, edit_diff, stat_text
+from openhood.cli.diff_view import diff_block, edit_diff
 from openhood.cli.inspector import (
     code_blocks_summary,
     compaction_summary,
@@ -74,6 +74,7 @@ class TurnMixin(CommandsMixin):
         note: str | None = None,
         show: bool = True,
         incoming: Incoming | None = None,
+        retry: bool = False,
     ) -> bool:
         """Starts a task; the screen shows `question`, the agent gets `task` (same if omitted).
 
@@ -82,9 +83,10 @@ class TurnMixin(CommandsMixin):
 
         images/note: for a steer that became the next task (note: the card's attachment list);
         the draft and attachments are kept, the editor is untouched. On a retry the card is already
-        in the chat (`retry_last`): it is not drawn again."""
+        in the chat (`retry_last`): it is not drawn again, and the failed attempt's copy of the
+        message leaves the history so the model sees it once."""
         editor = self.query_one(ComposeInput)
-        if self.busy:
+        if self.busy or self.job_running:
             if incoming is not None:
                 incoming.decide(False, copy.LIVE_BUSY)
             self.notice(copy.TOAST_BUSY, timeout=2)
@@ -128,6 +130,8 @@ class TurnMixin(CommandsMixin):
         async def turn() -> None:
             if user_mounted is not None:
                 await user_mounted
+            if retry:
+                self.session.drop_unanswered(task if task is not None else question)
             await self.consume(task if task is not None else question, images)
 
         self._turn = self.run_worker(
@@ -140,7 +144,7 @@ class TurnMixin(CommandsMixin):
 
     async def consume(self, question: str, images: tuple[ImageAttachment, ...] = ()) -> None:
         events_seen = self._active_events
-        finished = False
+        self._task_finished = False
         self._reply = None
         try:
             async with aclosing(self.agent.run(question, images)) as stream:
@@ -150,216 +154,220 @@ class TurnMixin(CommandsMixin):
                         event = await stream.asend(send)
                     except StopAsyncIteration:
                         break
-                    send = None
                     self.session_log.write(event)
                     events_seen.append(event)
                     self.summary.update(event)
                     self.refresh_summary()
-                    match event:
-                        case TaskStarted():
-                            self.close_group()
-                            self._replied_this_turn = False
-                            self._turn_started = time.monotonic()
-                            await self.add_flow(copy.flow_task(self._turn_number))
-                        case ModelStarted(step=step):
-                            self._reply = None
-                            self._thought = None
-                            self._last_thought = None
-                            self.set_activity(copy.ACTIVITY_THINKING)
-                            running = f"{g.RUNNING} {copy.flow_model(step)}"
-                            self._model_entry = await self.add_flow(running)
-                        case ModelTextDelta(text=text):
-                            if self._reply is None:
-                                self.close_group()
-                                self._reply = self.new_reply()
-                                await self.query_one("#conversation", VerticalScroll).mount(
-                                    self._reply
-                                )
-                            self.set_activity(copy.ACTIVITY_WRITING)
-                            await self._reply.append_delta(text)
-                        case ModelReasoningDelta(text=text):
-                            if self._thought is None:
-                                if self.session.thinking == "open":
-                                    self.close_group()  # open thinking reads inline, in order
-                                self._thought = self.new_thought()
-                                await self.query_one("#conversation", VerticalScroll).mount(
-                                    self._thought, before=self._reply
-                                )
-                            self.set_activity(copy.ACTIVITY_THINKING)
-                            self._thought.append(text)
-                        case ModelReplied(
-                            step=step, text=text, duration_seconds=duration, reasoning=reasoning
-                        ):
-                            if self._thought is None and reasoning:
-                                # No streaming: the summary comes with the reply.
-                                self._thought = self.new_thought(reasoning, done=True)
-                                if self.session.thinking == "open":
-                                    self.close_group()
-                                await self.query_one("#conversation", VerticalScroll).mount(
-                                    self._thought, before=self._reply
-                                )
-                            elif self._thought is not None:
-                                self._thought.finish()
-                            self._last_thought = self._thought
-                            self._thought = None
-                            if self._reply is None and text:
-                                self.close_group()
-                                self._reply = self.new_reply()
-                                await self.query_one("#conversation", VerticalScroll).mount(
-                                    self._reply
-                                )
-                            if self._reply is not None:
-                                await self._reply.finish(text)
-                            done = f"{g.OK} {copy.flow_model(step)}" + (
-                                f" · {seconds(duration)}" if duration and duration >= 0.1 else ""
-                            )
-                            self.refresh_infobar()  # cost grows with every reply
-                            if self._model_entry is not None:
-                                self._model_entry.update(Text(done))
-                                self._model_entry = None
-                            else:
-                                await self.add_flow(done)
-                        case PermissionRequested(call=call, summary=summary):
-                            self.set_status("")  # the permission block says what is asked
-                            await self.add_flow(f"{g.ASK} {copy.tool_verb(call.name, 'ask')}")
-                            self.alert(copy.ACTIVITY_WAITING_PERMISSION)
-                            # The detail shows only in the permission block.
-                            rows = edit_diff(call, self.session.root)
-                            diff = (
-                                f"[$text-muted]{stat_text(rows)}[/]\n" + diff_markup(rows)
-                                if rows
-                                else None
-                            )
-                            choice = await self.ask_permission(call, summary, diff=diff)
-                            self.restore_status()
-                            if choice == "always":
-                                self.agent.permissions.grant(call.name)
-                            send = choice != "deny"
-                        case PromptRefined() if self.session.permissions.bypass:
-                            send = None  # no picker: the English version, the first choice
-                        case PromptRefined():
-                            self.set_status(f"{g.ASK} {copy.ACTIVITY_WAITING_CHOICE}")
-                            picked = await self.push_screen_wait(PickerScreen(refine_picker(event)))
-                            send = refine_choice(event, picked.value if picked else None)
-                            self.restore_status()
-                        case QuestionAsked() if self.session.permissions.bypass:
-                            send = None  # no answer: the model states its own assumption
-                        case QuestionAsked(question=question, options=options):
-                            await self.add_flow(f"{g.ASK} {question}")
-                            self.alert(copy.ACTIVITY_WAITING_ANSWER)
-                            send = await self.ask_inline(question, options)
-                            self.restore_status()
-                        case ToolStarted(call=call, summary=summary):
-                            target = call_target(call, self.session.root)
-                            self.set_activity(copy.activity_tool(target))
-                            line, group = await self.add_tool_row(call, summary)
-                            self._tool_entries[call.id] = (
-                                await self.add_flow(
-                                    f"{g.RUNNING} {copy.tool_verb(call.name, 'running')}"
-                                ),
-                                line,
-                                group,
-                            )
-                        case ToolFinished(
-                            call=call,
-                            result=result,
-                            duration_seconds=duration,
-                            details=details,
-                        ):
-                            root = self.session.root
-                            entry, line, group = self._tool_entries.pop(call.id, (None, None, None))
-                            # The flow panel is narrow: command/path show only in the chat row.
-                            flow_text = Text(
-                                row_text(event, root, with_action=False)
-                                + (
-                                    f"\n  {seconds(duration)}"
-                                    if duration and duration >= 0.1
-                                    else ""
-                                )
-                            )
-                            # Shown only above half a second; shorter means nothing in the chat.
-                            took = (
-                                elapsed(duration)
-                                if duration is not None and duration >= 0.5
-                                else ""
-                            )
-                            view = finished_view(event, root, took)
-                            if entry is None or line is None:
-                                entry = await self.add_flow("")
-                                line = await self.add_tool_line(view)
-                            entry.update(flow_text)
-                            line.set_view(view)
-                            if (
-                                isinstance(line, ToolRow)
-                                and group is None
-                                and (result.is_error or not line.has_detail)
-                            ):
-                                line.set_detail(escape(output_excerpt(result.content, root)))
-                            line.set_class(result.is_error, "tool-error")
-                            line.set_class(row_glyph(event) == g.WARN, "tool-warn")
-                            if group is not None:
-                                group.errors += result.is_error
-                                group.last = time.monotonic()
-                                group.refresh_title()
-                            if call.name == "bash":
-                                # A persistent `cd` moves the folder: refresh the info bar.
-                                self.refresh_infobar()
-                            if call.name == "update_plan" and not result.is_error:
-                                await self.add_flow(
-                                    copy.FLOW_PLAN + "\n" + "\n".join(plan_lines(details))
-                                )
-                        case Steered(step=step, text=text):
-                            self.close_group()
-                            await self.acknowledge_steer(text)
-                            await self.add_flow(f"{g.STEER} {copy.flow_steered(step)}")
-                        case CodeBlocksSaved():
-                            await self.add_flow(f"{g.OK} {code_blocks_summary(event)}")
-                        case HarnessIntervened():
-                            note = intervention_summary(event)
-                            await self.add_flow(f"{g.INTERVENTION} {copy.APP_NAME} · {note}")
-                        case ContextCompacted():
-                            await self.add_flow(
-                                f"{g.INTERVENTION} {copy.APP_NAME} · {compaction_summary(event)}"
-                            )
-                        case TaskFinished(reason=reason):
-                            finished = True
-                            self._activity = ""
-                            self.alert(copy.label_of(copy.FINISH_LABELS, reason))
-                            self.run_worker(
-                                self.refresh_status_info(), group="status-info", exit_on_error=False
-                            )
-                            if reason in {"cancelled", "error"}:
-                                self.turn_failed = True
-                            if reason == "error":
-                                self._turn_error = event.error or ""
-                            entry = Static(
-                                self.pairs_text(
-                                    [(str(k), str(v)) for k, v in visible_items(events_seen)]
-                                ),
-                                classes="flow-entry",
-                            )
-                            await self.query_one("#flow", VerticalScroll).mount(entry)
-                            took = elapsed(time.monotonic() - self._turn_started)
-                            if reason == "done":
-                                await self.show_turn_note(g.OK, took)
-                            elif reason == "step_limit":
-                                await self.show_turn_note(
-                                    g.WARN, copy.step_limit_status(event.steps), state="warn"
-                                )
-                            # cancelled and error close in end_turn: a note, or the error card
-                        case ContextAssembled():
-                            pass  # too big for a terminal; stays in the log and the HTML inspection
+                    send = await self.handle_event(event, events_seen)
         except asyncio.CancelledError:
-            if not finished:
+            if not self._task_finished:
                 self._record_cancelled_turn(question, events_seen)
                 self.turn_failed = True
             raise
         except Exception as exc:
             self.turn_failed = True
-            if not finished:
+            if not self._task_finished:
                 self._turn_error = exc
         finally:
             await self.end_turn(question)
+
+    async def handle_event(self, event: Event, events_seen: list[Event]) -> bool | str | None:
+        """Draws one agent event; the return value is the answer sent back to the agent."""
+        match event:
+            case TaskStarted():
+                await self.on_task_started()
+            case ModelStarted():
+                await self.on_model_started(event)
+            case ModelTextDelta():
+                await self.on_text_delta(event)
+            case ModelReasoningDelta():
+                await self.on_reasoning_delta(event)
+            case ModelReplied():
+                await self.on_replied(event)
+            case PermissionRequested():
+                return await self.on_permission(event)
+            case PromptRefined():
+                return await self.on_refinement(event)
+            case QuestionAsked():
+                return await self.on_question(event)
+            case ToolStarted():
+                await self.on_tool_started(event)
+            case ToolFinished():
+                await self.on_tool_finished(event)
+            case Steered():
+                self.close_group()
+                await self.acknowledge_steer(event.text)
+                await self.add_flow(f"{g.STEER} {copy.flow_steered(event.step)}")
+            case CodeBlocksSaved():
+                await self.add_flow(f"{g.OK} {code_blocks_summary(event)}")
+            case HarnessIntervened():
+                note = intervention_summary(event)
+                await self.add_flow(f"{g.INTERVENTION} {copy.APP_NAME} · {note}")
+            case ContextCompacted():
+                await self.add_flow(
+                    f"{g.INTERVENTION} {copy.APP_NAME} · {compaction_summary(event)}"
+                )
+            case TaskFinished():
+                await self.on_task_finished(event, events_seen)
+            case ContextAssembled():
+                pass  # too big for a terminal; stays in the log and the HTML inspection
+        return None
+
+    async def on_task_started(self) -> None:
+        self.close_group()
+        self._replied_this_turn = False
+        self._turn_started = time.monotonic()
+        await self.add_flow(copy.flow_task(self._turn_number))
+
+    async def on_model_started(self, event: ModelStarted) -> None:
+        self._reply = None
+        self._thought = None
+        self._last_thought = None
+        self.set_activity(copy.ACTIVITY_THINKING)
+        running = f"{g.RUNNING} {copy.flow_model(event.step)}"
+        self._model_entry = await self.add_flow(running)
+
+    async def mount_reply(self) -> ChatMessage:
+        """The reply message of this step, mounted at the end of the chat."""
+        self.close_group()
+        self._reply = self.new_reply()
+        await self.query_one("#conversation", VerticalScroll).mount(self._reply)
+        return self._reply
+
+    async def on_text_delta(self, event: ModelTextDelta) -> None:
+        reply = self._reply if self._reply is not None else await self.mount_reply()
+        self.set_activity(copy.ACTIVITY_WRITING)
+        await reply.append_delta(event.text)
+
+    async def on_reasoning_delta(self, event: ModelReasoningDelta) -> None:
+        if self._thought is None:
+            if self.session.thinking == "open":
+                self.close_group()  # open thinking reads inline, in order
+            self._thought = self.new_thought()
+            await self.query_one("#conversation", VerticalScroll).mount(
+                self._thought, before=self._reply
+            )
+        self.set_activity(copy.ACTIVITY_THINKING)
+        self._thought.append(event.text)
+
+    async def on_replied(self, event: ModelReplied) -> None:
+        if self._thought is None and event.reasoning:
+            # No streaming: the summary comes with the reply.
+            self._thought = self.new_thought(event.reasoning, done=True)
+            if self.session.thinking == "open":
+                self.close_group()
+            await self.query_one("#conversation", VerticalScroll).mount(
+                self._thought, before=self._reply
+            )
+        elif self._thought is not None:
+            self._thought.finish()
+        self._last_thought = self._thought
+        self._thought = None
+        if self._reply is None and event.text:
+            await self.mount_reply()
+        if self._reply is not None:
+            await self._reply.finish(event.text)
+        duration = event.duration_seconds
+        done = f"{g.OK} {copy.flow_model(event.step)}" + (
+            f" · {seconds(duration)}" if duration and duration >= 0.1 else ""
+        )
+        self.refresh_infobar()  # cost grows with every reply
+        if self._model_entry is not None:
+            self._model_entry.update(Text(done))
+            self._model_entry = None
+        else:
+            await self.add_flow(done)
+
+    async def on_permission(self, event: PermissionRequested) -> bool:
+        call = event.call
+        self.set_status("")  # the permission block says what is asked
+        await self.add_flow(f"{g.ASK} {copy.tool_verb(call.name, 'ask')}")
+        self.alert(copy.ACTIVITY_WAITING_PERMISSION)
+        # The detail shows only in the permission block.
+        rows = edit_diff(call, self.session.root)
+        diff = diff_block(rows) if rows else None
+        choice = await self.ask_permission(call, event.summary, diff=diff)
+        self.restore_status()
+        if choice == "always":
+            self.session.grant(call.name)
+        return choice != "deny"
+
+    async def on_refinement(self, event: PromptRefined) -> bool | str | None:
+        if self.session.permissions.bypass:
+            return None  # no picker: the English version, the first choice
+        self.set_status(f"{g.ASK} {copy.ACTIVITY_WAITING_CHOICE}")
+        picked = await self.push_screen_wait(PickerScreen(refine_picker(event)))
+        self.restore_status()
+        return refine_choice(event, picked.value if picked else None)
+
+    async def on_question(self, event: QuestionAsked) -> str | None:
+        if self.session.permissions.bypass:
+            return None  # no answer: the model states its own assumption
+        await self.add_flow(f"{g.ASK} {event.question}")
+        self.alert(copy.ACTIVITY_WAITING_ANSWER)
+        answer = await self.ask_inline(event.question, event.options)
+        self.restore_status()
+        return answer
+
+    async def on_tool_started(self, event: ToolStarted) -> None:
+        call = event.call
+        self.set_activity(copy.activity_tool(call_target(call, self.session.root)))
+        line, group = await self.add_tool_row(call, event.summary)
+        entry = await self.add_flow(f"{g.RUNNING} {copy.tool_verb(call.name, 'running')}")
+        self._tool_entries[call.id] = (entry, line, group)
+
+    async def on_tool_finished(self, event: ToolFinished) -> None:
+        call, result, duration = event.call, event.result, event.duration_seconds
+        root = self.session.root
+        entry, line, group = self._tool_entries.pop(call.id, (None, None, None))
+        # The flow panel is narrow: command/path show only in the chat row.
+        flow_text = Text(
+            row_text(event, root, with_action=False)
+            + (f"\n  {seconds(duration)}" if duration and duration >= 0.1 else "")
+        )
+        # Shown only above half a second; shorter means nothing in the chat.
+        took = elapsed(duration) if duration is not None and duration >= 0.5 else ""
+        view = finished_view(event, root, took)
+        if entry is None or line is None:
+            entry = await self.add_flow("")
+            line = await self.add_tool_line(view)
+        entry.update(flow_text)
+        line.set_view(view)
+        if isinstance(line, ToolRow) and group is None and (result.is_error or not line.has_detail):
+            line.set_detail(Content(output_excerpt(result.content, root)))
+        line.set_class(result.is_error, "tool-error")
+        line.set_class(row_glyph(event) == g.WARN, "tool-warn")
+        if group is not None:
+            group.errors += result.is_error
+            group.last = time.monotonic()
+            group.refresh_title()
+        if call.name == "bash":
+            # A persistent `cd` moves the folder: refresh the info bar.
+            self.refresh_infobar()
+        if call.name == "update_plan" and not result.is_error:
+            await self.add_flow(copy.FLOW_PLAN + "\n" + "\n".join(plan_lines(event.details)))
+
+    async def on_task_finished(self, event: TaskFinished, events_seen: list[Event]) -> None:
+        reason = event.reason
+        self._task_finished = True
+        self._activity = ""
+        self.alert(copy.label_of(copy.FINISH_LABELS, reason))
+        self.run_worker(self.refresh_status_info(), group="status-info", exit_on_error=False)
+        if reason in {"cancelled", "error"}:
+            self.turn_failed = True
+        if reason == "error":
+            self._turn_error = event.error or ""
+        entry = Static(
+            self.pairs_text([(str(k), str(v)) for k, v in visible_items(events_seen)]),
+            classes="flow-entry",
+        )
+        await self.query_one("#flow", VerticalScroll).mount(entry)
+        took = elapsed(time.monotonic() - self._turn_started)
+        if reason == "done":
+            await self.show_turn_note(g.OK, took)
+        elif reason == "step_limit":
+            await self.show_turn_note(g.WARN, copy.step_limit_status(event.steps), state="warn")
+        # cancelled and error close in end_turn: a note, or the error card
 
     async def end_turn(self, question: str) -> None:
         """Turn is over (done, stopped or errored): the session stays usable either way."""
@@ -432,14 +440,15 @@ class TurnMixin(CommandsMixin):
         self.notice(copy.TOAST_QUIT_AGAIN, timeout=2)
 
     async def action_stop(self) -> None:
-        if self.permission_block is not None:
-            self.permission_block.choose("deny")  # Esc on a permission request means deny
-            return
+        # A window on top answers first: Esc closes it; it never answers the request below it.
         if isinstance(self.screen, LayerScreen):
-            self.screen.close()  # closing the layer menu applies what was changed
+            self.screen.cancel()
             return
         if isinstance(self.screen, (PickerScreen, KeyScreen, InfoScreen)):
             self.screen.dismiss(None)
+            return
+        if self.permission_block is not None:
+            self.permission_block.choose("deny")  # Esc on a permission request means deny
             return
         if self.query_one("#suggest", SuggestList).display:
             self._suggest_dismissed = self.query_one(ComposeInput).text

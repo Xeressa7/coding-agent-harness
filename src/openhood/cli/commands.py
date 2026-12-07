@@ -310,6 +310,14 @@ def is_command(text: str) -> bool:
     return text.startswith("/")
 
 
+def known_command(text: str) -> str | None:
+    """The slash command a text starts with (aliases included), else None: a path such as
+    `/etc/hosts oku` is an ordinary task, not a command."""
+    words = text.split()
+    name = words[0].casefold() if words else ""
+    return name if name in {c.name for c in COMMANDS} or name in ALIASES else None
+
+
 class ChatSession:
     """The chat's current provider, model, effort, layers, agent and log file.
 
@@ -379,6 +387,8 @@ class ChatSession:
         # permission manager (new session, resume, layer change). Session-wide grants given in
         # the chat last only as long as their manager.
         self.allowed: tuple[str, ...] = ()
+        self.session_grants: set[str] = set()  # "session-long" grants given in the chat
+        self.dropped_grants: list[str] = []  # grants the last permission reset removed
         self.permissions = self._new_permissions()
         # Snapshot of the working folder before every task (core/checkpoints.py); `/undo` restores.
         self.checkpoints = self._new_checkpoints()
@@ -437,9 +447,32 @@ class ChatSession:
         self.allowed = (*self.allowed, *names)
         self._apply_allowed(self.permissions)
 
+    def grant(self, tool: str) -> None:
+        """Session-long grant from the chat ("always"); a permission reset drops it."""
+        self.permissions.grant(tool)
+        self.session_grants.add(tool)
+
+    def drop_unanswered(self, text: str) -> bool:
+        """A retried message must not enter the history twice: the failed attempt left it last."""
+        history = self.agent.history
+        if history and isinstance(history[-1], UserMessage) and history[-1].text == text:
+            history.pop()
+            return True
+        return False
+
+    def take_dropped_grants(self) -> list[str]:
+        """Grants the last reset (new session, resume, layer change) removed; read once."""
+        dropped, self.dropped_grants = self.dropped_grants, []
+        return dropped
+
     def _new_permissions(self) -> PermissionManager:
         permissions = PermissionManager(self.root, self.tools, self.permission_mode)
         self._apply_allowed(permissions)
+        kept = {n for n in self._tool_names() if permissions.policy(n) is Decision.ALLOW}
+        lost = sorted(self.session_grants - kept)
+        if lost:
+            self.dropped_grants = lost
+        self.session_grants = set()
         return permissions
 
     def _apply_allowed(self, permissions: PermissionManager) -> None:

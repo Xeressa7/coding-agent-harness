@@ -198,7 +198,8 @@ def test_row_view_is_verb_first_with_the_outcome_dim_beside_it() -> None:
         "40 satır",
     )
     assert view.result == "" and view.plain() == f"{g.DOT} Okudu a/b.py  40 satır"
-    assert "[$success]" in view.markup() and "[$text-muted]40 satır[/]" in view.markup()
+    spans = {view.content().plain[sp.start : sp.end]: sp.style for sp in view.content().spans}
+    assert spans[g.DOT] == "$success" and spans["40 satır"] == "$text-muted"
     timed = finished_view(event, ROOT, "1,2 sn")
     assert timed.note == "40 satır · 1,2 sn"
 
@@ -207,11 +208,14 @@ def test_row_view_puts_warnings_and_failures_on_a_result_line_not_in_the_row_col
     warn = finished_view(finished(bash("false"), outcome="çıkış kodu 1", exit_code=1), ROOT)
     assert warn.state == "warn" and warn.result == f"{g.WARN} çıkış 1" and warn.note == ""
     assert warn.plain() == f"{g.DOT} Çalıştırdı false\n   {g.CHILD} {g.WARN} çıkış 1"
-    assert warn.markup().count("[$warning]") == 1  # the bullet only, never the whole row
+    warned = [sp for sp in warn.content().spans if sp.style == "$warning"]
+    assert [warn.content().plain[sp.start : sp.end] for sp in warned] == [g.DOT]  # bullet only
 
     bad = finished_view(finished(bash("x"), content="x: yok", is_error=True), ROOT)
     assert bad.state == "error" and bad.verb == "Çalıştıramadı"
-    assert bad.result.startswith(f"{g.FAIL} ") and "[$error]" in bad.markup()
+    assert bad.result.startswith(f"{g.FAIL} ") and any(
+        sp.style == "$error" for sp in bad.content().spans
+    )
 
     edit = ToolCall(id="c", name="edit_file", arguments="{}")
     edited = finished_view(finished(edit, outcome="satır 13 · −1 +1", summary="a.py"), ROOT)

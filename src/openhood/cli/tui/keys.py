@@ -106,5 +106,5 @@ class KeysMixin(AppBase):
     @on(ComposeInput.ShowShortcuts)
     @on(events.Click, "#keys")
     async def action_shortcuts(self) -> None:
-        if self.screen is self.screen_stack[0]:
+        if self.screen is self.screen_stack[0] and self.permission_block is None:
             await self.push_screen(InfoScreen(copy.SHORTCUTS_TITLE, self.shortcuts_text()))

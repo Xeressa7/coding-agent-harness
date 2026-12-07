@@ -245,7 +245,7 @@ def create_window(session: ChatSession, *, title: str = "Openhood") -> Any:
                                 self.status.setText(copy.ACTIVITY_WAITING_PERMISSION)
                                 choice = await self._ask_permission(call, summary)
                                 if choice == "always":
-                                    self.session.agent.permissions.grant(call.name)
+                                    self.session.grant(call.name)
                                 send = choice != "deny"
                             case QuestionAsked(question=question, options=options):
                                 body = question

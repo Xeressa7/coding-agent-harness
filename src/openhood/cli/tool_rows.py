@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
 
-from textual.markup import escape
+from textual.content import Content
 
 from openhood.cli import copy
 from openhood.cli import glyphs as g
@@ -128,6 +128,20 @@ def action_text(call: ToolCall, summary: str, root: Path | None) -> str:
     return f"& {text}" if background and text else text
 
 
+def full_command(call: ToolCall, root: Path | None) -> str:
+    """The whole bash command (no leading `cd … &&`) when the row label cuts it, else "".
+
+    The expanded row (Ctrl+O) shows it, so a long command can be read in full."""
+    if call.name != "bash":
+        return ""
+    command = _LEADING_CD.sub("", _bash_args(call)[0]).strip()
+    if not command:
+        return ""
+    command = relativize(command, root)
+    label = action_text(call, "", root).removeprefix("& ")
+    return command if label != " ".join(command.split()) else ""
+
+
 _TARGET_KEYS = ("path", "command", "pattern", "url", "name", "question", "task", "prompt")
 
 
@@ -199,11 +213,6 @@ def row_text(event: ToolFinished, root: Path | None, *, with_action: bool = True
     return f"{row_glyph(event)} {head}" + (f" · {tail}" if tail else "")
 
 
-def running_text(call: ToolCall, summary: str, root: Path | None) -> str:
-    action = action_text(call, summary, root)
-    return f"{g.RUNNING} {_head(call, action, 'running')} …"
-
-
 # Bullet color per row state: the only color of a transcript row.
 BULLET_COLORS = {
     "running": "$text-muted",
@@ -234,16 +243,19 @@ class RowView:
             head += f"  {self.note}"
         return head + (f"\n   {g.CHILD} {self.result}" if self.result else "")
 
-    def markup(self) -> str:
-        """Textual markup: colored bullet, verb and target plain, note dim, result below."""
-        head = f"[{BULLET_COLORS[self.state]}]{g.DOT}[/] {escape(self.verb)}"
+    def content(self) -> Content:
+        """Styled content: colored bullet, verb and target plain, note dim, result below.
+
+        Built from parts, never from a markup string: the target is a command or a path and may
+        hold any bracket sequence."""
+        parts: list[str | tuple[str, str]] = [(g.DOT, BULLET_COLORS[self.state]), " ", self.verb]
         if self.target:
-            head += f" {escape(self.target)}"
+            parts += [" ", self.target]
         if self.note:
-            head += f"  [$text-muted]{escape(self.note)}[/]"
+            parts += ["  ", (self.note, "$text-muted")]
         if self.result:
-            head += f"\n   [$text-muted]{g.CHILD}[/] {escape(self.result)}"
-        return head
+            parts += ["\n   ", (g.CHILD, "$text-muted"), " ", self.result]
+        return Content.assemble(*parts)
 
 
 def running_view(call: ToolCall, summary: str, root: Path | None) -> RowView:

@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from textual.markup import escape
+from textual.content import Content
 
 from openhood.cli import copy
 from openhood.cli import glyphs as g
@@ -28,14 +28,16 @@ WARN_AT = 60.0  # bu yüzdeden sonra uyarı rengi
 DANGER_AT = 85.0  # bu yüzdeden sonra hata rengi
 CONTEXT_WARN_AT = 70.0  # context fullness: warning color above, error color above the next
 CONTEXT_DANGER_AT = 90.0
+MUTED = "$text-muted"
+DOT = Content.assemble(" ", ("·", MUTED), " ")
 SHOW_RESET_AT = 80.0  # limit bu yüzdeyi geçince sıfırlanma saati de yazılır
 
 
 @dataclass(frozen=True)
 class Segment:
     priority: int  # büyük = daha önemli; sığmazsa küçükten başlayarak düşer
-    markup: str
-    width: int  # görünen karakter sayısı (işaretleme hariç)
+    content: Content
+    width: int  # görünen karakter sayısı
 
 
 def level(percent: float) -> str:
@@ -74,39 +76,39 @@ def context_segment(used: int | None, window: int | None) -> Segment | None:
         return None
     if not window:
         text = f"{copy.ROW_CONTEXT} {compact(used)}"
-        return Segment(80, f"[$text-muted]{text}[/]", len(text))
+        return Segment(80, Content.assemble((text, MUTED)), len(text))
     percent = 100 * used / window
     shown = f"%{percent:.0f}" if percent >= 1 else "%<1"
     color = context_level(percent)
     if color == "$success":
         color = "$text-muted"  # quiet until the context fills up
     text = f"{copy.ROW_CONTEXT} {bar(percent)} {shown}"
-    markup = f"[$text-muted]{copy.ROW_CONTEXT}[/] [{color}]{bar(percent)} {shown}[/]"
-    return Segment(80, markup, len(text))
+    content = Content.assemble((copy.ROW_CONTEXT, MUTED), " ", (f"{bar(percent)} {shown}", color))
+    return Segment(80, content, len(text))
 
 
 def limit_segment(windows: list[LimitWindow], now: datetime | None = None) -> Segment | None:
     """İlk iki limit penceresi; eşik aşılınca sıfırlanma saati de."""
-    parts: list[tuple[str, str]] = []  # (düz metin, işaretleme)
+    parts: list[tuple[str, Content]] = []  # (plain text, styled)
     for window in windows[:2]:
         if window.percent is None:
             if window.detail:
                 plain = f"{window.label} {window.detail}"
-                parts.append((plain, f"[$text-muted]{window.label}[/] {escape(window.detail)}"))
+                parts.append((plain, Content.assemble((window.label, MUTED), " ", window.detail)))
             continue
         color = level(window.percent)
         value = f"%{window.percent:.0f}"
         plain = f"{window.label} {value}"
-        markup = f"[$text-muted]{window.label}[/] [{color}]{value}[/]"
+        content = Content.assemble((window.label, MUTED), " ", (value, color))
         if window.percent >= SHOW_RESET_AT and window.resets_at is not None:
             when = window.resets_at.astimezone(now.tzinfo if now else None).strftime("%H:%M")
             plain += f" → {when}"
-            markup += f" [$text-muted]→ {when}[/]"
-        parts.append((plain, markup))
+            content += Content.assemble(" ", (f"→ {when}", MUTED))
+        parts.append((plain, content))
     if not parts:
         return None
     plain = " · ".join(p for p, _ in parts)
-    return Segment(30, " [$text-muted]·[/] ".join(m for _, m in parts), len(plain))
+    return Segment(30, DOT.join(c for _, c in parts), len(plain))
 
 
 def git_branch(root: Path) -> str | None:
@@ -128,10 +130,12 @@ def cost_segment(cost: float | None) -> Segment | None:
     if cost is None:
         return None
     text = f"${cost:.2f}" if cost >= 0.01 else f"${cost:.4f}"
-    return Segment(70, f"[$text-muted]{text}[/]", len(text))
+    return Segment(70, Content.assemble((text, MUTED)), len(text))
 
 
-def top_line(*, folder: str, branch: str | None, model: str, effort: str | None, width: int) -> str:
+def top_line(
+    *, folder: str, branch: str | None, model: str, effort: str | None, width: int
+) -> Content:
     """Project and branch on the left, model and effort on the right; the branch drops first,
     then the effort, when the line does not fit."""
     right_full = model + (f" · {effort}" if effort else "")
@@ -140,12 +144,13 @@ def top_line(*, folder: str, branch: str | None, model: str, effort: str | None,
     for left_extra, right in options:
         gap = width - 2 - len(folder) - len(left_extra) - len(right)
         if gap >= 2 or not right:
-            left = escape(folder) + (f"[$text-muted]{escape(left_extra)}[/]" if left_extra else "")
-            return f" {left}{' ' * max(gap, 1)}[$text-muted]{escape(right)}[/]"
-    return f" {escape(folder)}"
+            return Content.assemble(
+                " ", folder, (left_extra, MUTED), " " * max(gap, 1), (right, MUTED)
+            )
+    return Content.assemble(" ", folder)
 
 
-def footer_line(left: list[Segment], hint_width: int, width: int) -> tuple[str, bool]:
+def footer_line(left: list[Segment], hint_width: int, width: int) -> tuple[Content, bool]:
     """Quiet footer sections joined by dots, and whether the key hint (on the right) fits.
 
     Segments with a lower priority than the context drop first, then the hint, then the rest."""
@@ -161,8 +166,7 @@ def footer_line(left: list[Segment], hint_width: int, width: int) -> tuple[str, 
     show_hint = body() + hint_width + 2 <= width
     while kept and body() > width:
         kept.remove(min(kept, key=_priority))
-    dot = " [$text-muted]·[/] "
-    return " " + dot.join(s.markup for s in left if s in kept), show_hint
+    return " " + DOT.join(s.content for s in left if s in kept), show_hint
 
 
 def _priority(segment: Segment) -> int:
@@ -172,5 +176,7 @@ def _priority(segment: Segment) -> int:
 def badge_segment() -> Segment:
     """The permission mode when it is not the default: it must stay visible."""
     return Segment(
-        95, f"[b $background on $warning] {copy.PERM_BYPASS} [/]", len(copy.PERM_BYPASS) + 2
+        95,
+        Content.assemble((f" {copy.PERM_BYPASS} ", "b $background on $warning")),
+        len(copy.PERM_BYPASS) + 2,
     )

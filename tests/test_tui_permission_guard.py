@@ -1,0 +1,172 @@
+"""The permission block under typing, shortcuts and windows; grants that say what they cover;
+the frame timer that runs only while something runs; queued commands that must not pop a window."""
+
+# pyright: reportPrivateUsage=false
+# (these tests look inside the app on purpose)
+
+import asyncio
+import json
+from pathlib import Path
+
+import pytest
+from test_tui import ControlledModel, make_app, open_dialog, toasts
+from textual.pilot import Pilot
+
+from openhood.cli import copy
+from openhood.cli.tui import HarnessApp, LayerScreen, PermissionBlock
+from openhood.cli.tui.pickers import InfoScreen
+from openhood.llm.scripted import ScriptedLLM
+from openhood.messages import AssistantMessage, ToolCall
+
+pytestmark = pytest.mark.anyio
+
+
+def write_call(call_id: str = "c1") -> AssistantMessage:
+    arguments = json.dumps({"path": "w.txt", "content": "x"})
+    call = ToolCall(id=call_id, name="write_file", arguments=arguments)
+    return AssistantMessage(text="", tool_calls=(call,))
+
+
+def writer_app(tmp_path: Path) -> HarnessApp:
+    return make_app(ScriptedLLM([write_call(), AssistantMessage(text="tamam")]), tmp_path)
+
+
+async def settle(pilot: Pilot[None], rounds: int = 10) -> None:
+    for _ in range(rounds):
+        await pilot.pause()
+
+
+async def test_typed_letters_do_not_answer_a_block_that_just_opened(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(PermissionBlock, "GUARD_SECONDS", 0.5)
+    app = writer_app(tmp_path)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await app.submit("yaz")
+        block = await open_dialog(app, pilot)
+        assert block.index == 2  # the marker starts on "Reddet"
+        await pilot.press("o", "e", "enter", "left")  # the tail of what the user was typing
+        await settle(pilot, 3)
+        assert app.permission_block is block and block.index == 2
+        assert "write_file" not in app.session.session_grants
+        await asyncio.sleep(0.6)
+        await pilot.press("enter")  # the marked answer is the safe one
+        await app.wait_turn()
+        await settle(pilot)
+    assert not (tmp_path / "w.txt").exists()
+
+
+async def test_escape_denies_even_inside_the_guard_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(PermissionBlock, "GUARD_SECONDS", 0.5)
+    app = writer_app(tmp_path)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await app.submit("yaz")
+        await open_dialog(app, pilot)
+        await pilot.press("escape")
+        await app.wait_turn()
+        await settle(pilot)
+        assert app.permission_block is None and not (tmp_path / "w.txt").exists()
+
+
+async def test_shift_tab_moves_the_marker_and_never_changes_the_permission_mode(
+    tmp_path: Path,
+) -> None:
+    app = writer_app(tmp_path)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await app.submit("yaz")
+        block = await open_dialog(app, pilot)
+        await pilot.press("shift+tab")
+        await settle(pilot, 3)
+        assert not app.session.permissions.bypass and block.index == 1
+        block.choose("deny")
+        await app.wait_turn()
+
+
+async def test_history_search_editor_and_shortcuts_do_nothing_while_a_request_is_open(
+    tmp_path: Path,
+) -> None:
+    app = writer_app(tmp_path)
+    async with app.run_test(size=(100, 30)) as pilot:
+        app.query_one("#message-input").prompts.add("eski istem")  # type: ignore[attr-defined]
+        await app.submit("yaz")
+        block = await open_dialog(app, pilot)
+        await pilot.press("ctrl+r", "ctrl+g")
+        await app.action_shortcuts()
+        await settle(pilot, 5)
+        assert app.screen is app.screen_stack[0] and app.permission_block is block
+        await pilot.press("escape")  # still answers the request
+        await app.wait_turn()
+
+
+async def test_escape_closes_a_window_on_top_and_leaves_the_request_open(tmp_path: Path) -> None:
+    app = writer_app(tmp_path)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await app.submit("yaz")
+        block = await open_dialog(app, pilot)
+        await app.push_screen(InfoScreen("Başlık", "metin"))
+        await settle(pilot, 3)
+        await pilot.press("escape")
+        await settle(pilot, 3)
+        assert app.screen is app.screen_stack[0] and app.permission_block is block
+        await pilot.press("escape")
+        await app.wait_turn()
+        assert not (tmp_path / "w.txt").exists()
+
+
+async def test_session_grant_names_its_tool_and_a_reset_says_so(tmp_path: Path) -> None:
+    app = writer_app(tmp_path)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await app.submit("yaz")
+        block = await open_dialog(app, pilot)
+        labels = [str(o.render()) for o in block.query("PermissionOption")]
+        assert any("yazma için oturum boyu" in label for label in labels)
+        block.choose("always")
+        await app.wait_turn()
+        await settle(pilot)
+        assert app.session.session_grants == {"write_file"}
+        await app.submit("/new")
+        await settle(pilot, 20)
+        assert any(copy.toast_grants_reset(["write_file"]) == m for m in toasts(app))
+        assert app.session.session_grants == set()
+
+
+async def test_frame_timer_runs_only_while_a_task_runs(tmp_path: Path) -> None:
+    model = ControlledModel()
+    app = make_app(model, tmp_path)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await settle(pilot, 3)
+        idle_frame = app._frame
+        await asyncio.sleep(0.5)
+        assert app._frame == idle_frame  # idle: no ticks
+        await app.submit("uzun iş")
+        await asyncio.wait_for(model.entered.wait(), 5)
+        await asyncio.sleep(0.5)
+        assert app._frame > idle_frame + 2  # the task runs: the spinner turns
+        model.pieces.put_nowait(None)
+        await app.wait_turn()
+        await settle(pilot, 10)
+        done_frame = app._frame
+        await asyncio.sleep(0.5)
+        assert app._frame == done_frame
+
+
+async def test_a_command_queued_during_a_task_does_not_open_a_window_by_itself(
+    tmp_path: Path,
+) -> None:
+    model = ControlledModel()
+    app = make_app(model, tmp_path)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await app.submit("uzun iş")
+        await asyncio.wait_for(model.entered.wait(), 5)
+        await app.submit("/anatomy")  # queued behind the task
+        assert [p.text for p in app._pending] == ["/anatomy"]
+        model.pieces.put_nowait(None)
+        await app.wait_turn()
+        await settle(pilot, 30)
+        assert not isinstance(app.screen, LayerScreen)
+        assert copy.toast_window_skipped("/anatomy") in toasts(app)
+        await app.submit("/anatomy")  # typed while idle it still opens
+        await settle(pilot, 5)
+        assert isinstance(app.screen, LayerScreen)

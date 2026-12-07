@@ -129,3 +129,27 @@ def test_error_text_classifies_instead_of_leaking_raw_exceptions() -> None:
     assert shown.startswith("Bağlantı kurulamadı")
     assert copy.error_text(RuntimeError("[Errno 2] boom\nsecond line")) == "boom"
     assert copy.error_text("") == "Beklenmeyen hata"
+
+
+ONE_TERM = re.compile(r"\b(?:[Ss]ohbet|[Kk]onuş|[Oo]nay)\w*|system_prompt_file")
+
+
+def test_one_term_per_concept_in_every_catalog_string() -> None:
+    """The session is "oturum", a permission "izin": no "sohbet", "konuşma" or "onay"; no
+    setting name on screen. Checked over every literal of copy.py, functions included."""
+    tree = ast.parse((CLI / "copy.py").read_text(encoding="utf-8"))
+    docstrings: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Module | ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+            first = node.body[0] if node.body else None
+            if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant):
+                docstrings.add(id(first.value))
+    problems = [
+        f"copy.py:{node.lineno}: {node.value[:60]!r}"
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Constant)
+        and isinstance(node.value, str)
+        and id(node) not in docstrings
+        and ONE_TERM.search(node.value)
+    ]
+    assert not problems, "\n".join(problems)

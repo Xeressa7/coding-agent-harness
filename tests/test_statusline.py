@@ -28,14 +28,18 @@ def test_context_percent_bar_and_colors() -> None:
     assert context_level(70) == "$success" and context_level(71) == "$warning"
     assert context_level(90) == "$warning" and context_level(91) == "$error"
     half = context_segment(500_000, 1_000_000)
-    assert half is not None and "▰▰▰▰▱▱▱▱" in half.markup and "%50" in half.markup
-    assert "$success" not in half.markup  # quiet until the context fills up
+    assert half is not None and "▰▰▰▰▱▱▱▱" in half.content.markup and "%50" in half.content.markup
+    assert "$success" not in half.content.markup  # quiet until the context fills up
     hot = context_segment(950_000, 1_000_000)
-    assert hot is not None and "$error" in hot.markup
+    assert hot is not None and "$error" in hot.content.markup
     tiny = context_segment(3_000, 1_000_000)
-    assert tiny is not None and "%<1" in tiny.markup
+    assert tiny is not None and "%<1" in tiny.content.markup
     unknown = context_segment(76_000, None)
-    assert unknown is not None and "76k" in unknown.markup and "▰" not in unknown.markup
+    assert (
+        unknown is not None
+        and "76k" in unknown.content.markup
+        and "▰" not in unknown.content.markup
+    )
     assert context_segment(None, 1000) is None
 
 
@@ -43,26 +47,35 @@ def test_limits_show_reset_time_only_when_close() -> None:
     reset = datetime(2026, 11, 29, 16, 15, tzinfo=UTC)
     calm = limit_segment([LimitWindow("5 saat", 12, reset), LimitWindow("hafta", 3)])
     hot = limit_segment([LimitWindow("5 saat", 84, reset)], datetime(2026, 11, 29, tzinfo=UTC))
-    assert calm is not None and "→" not in calm.markup and "hafta" in calm.markup
-    assert hot is not None and "$error" not in hot.markup and "→ 16:15" in hot.markup
+    assert calm is not None and "→" not in calm.content.markup and "hafta" in calm.content.markup
+    assert (
+        hot is not None and "$error" not in hot.content.markup and "→ 16:15" in hot.content.markup
+    )
     credit = limit_segment([LimitWindow("kredi", detail="$4.20 kaldı")])
-    assert credit is not None and "$4.20 kaldı" in credit.markup
+    assert credit is not None and "$4.20 kaldı" in credit.content.markup
     assert limit_segment([]) is None
 
 
 def test_top_line_puts_project_left_and_model_right_and_drops_the_branch_first() -> None:
     wide = top_line(
         folder="coding_harness", branch="feat/rotalar", model="sol", effort="high", width=80
-    )
+    ).plain
     assert wide.index("coding_harness") < wide.index("feat/rotalar") < wide.index("sol")
-    assert "sol · high" in wide and len(wide.replace("[$text-muted]", "").replace("[/]", "")) <= 80
+    assert "sol · high" in wide and len(wide) <= 80
     narrow = top_line(
         folder="coding_harness", branch="feat/rotalar", model="sol", effort="high", width=34
-    )
+    ).plain
     assert "feat/rotalar" not in narrow and "sol · high" in narrow
-    tight = top_line(folder="coding_harness", branch=None, model="sol", effort="high", width=24)
+    tight = top_line(
+        folder="coding_harness", branch=None, model="sol", effort="high", width=24
+    ).plain
     assert "high" not in tight and "sol" in tight
-    assert "sol" not in top_line(folder="p", branch=None, model="sol", effort=None, width=4)
+    assert "sol" not in top_line(folder="p", branch=None, model="sol", effort=None, width=4).plain
+
+
+def test_top_line_shows_brackets_in_names_as_written() -> None:
+    line = top_line(folder="a[bold", branch=None, model="[/usr", effort=None, width=40)
+    assert "a[bold" in line.plain and "[/usr" in line.plain
 
 
 def test_footer_drops_limit_then_cost_then_the_hint_and_keeps_the_context() -> None:
@@ -75,15 +88,18 @@ def test_footer_drops_limit_then_cost_then_the_hint_and_keeps_the_context() -> N
     ]
     found = [s for s in left if s is not None]
     wide, hint = footer_line(found, 21, 120)
+    wide = wide.plain
     assert hint and wide.index("bağlam") < wide.index("$0.42") < wide.index("5 saat")
     mid, hint = footer_line(found, 21, 50)
+    mid = mid.plain
     assert "5 saat" not in mid and "bağlam" in mid  # the limit goes first
     narrow, hint = footer_line(found, 21, 30)
+    narrow = narrow.plain
     assert "$0.42" not in narrow and "bağlam" in narrow and not hint  # then cost, then the hint
     assert cost_segment(None) is None  # unknown price: hidden, never a made-up number
     plain, _ = footer_line([context], 21, 80)
     badge, _ = footer_line([badge_segment(), context], 21, 80)
-    assert "Sormadan çalış" not in plain and "Sormadan çalış" in badge  # only when not default
+    assert "Sormadan çalış" not in plain.plain and "Sormadan çalış" in badge.plain  # not default
 
 
 def test_codex_headers_and_window_names() -> None:

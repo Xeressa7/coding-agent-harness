@@ -4,7 +4,7 @@ from rich.text import Text
 from textual import events
 from textual.app import ComposeResult
 from textual.containers import Vertical
-from textual.markup import escape
+from textual.content import Content
 from textual.screen import ModalScreen
 from textual.widgets import OptionList, Static
 from textual.widgets.option_list import Option
@@ -16,7 +16,7 @@ from openhood.cli.tool_rows import shorten
 
 
 class LayerScreen(ModalScreen[frozenset[str] | None]):
-    """Arrows move, Space or Enter switch a layer, Esc closes and applies what changed.
+    """Arrows move, Space switches a layer, Enter (or `a`) applies what changed, Esc drops it.
 
     Each row says on or off, one sentence of what it does and, when it differs from the product
     default, the mark. Under the list: the selected layer in a few lines and the cost of the change
@@ -60,9 +60,9 @@ class LayerScreen(ModalScreen[frozenset[str] | None]):
             if row.group != group:
                 group = row.group
                 heading = copy.label_of(copy.LAYER_GROUPS, group)
-                options.append(Option(f"[b $text-muted]{escape(heading)}[/]", disabled=True))
+                options.append(Option(Content.assemble((heading, "b $text-muted")), disabled=True))
                 self.shown.append(None)
-            options.append(Option(self.row_markup(row, title_width, width)))
+            options.append(Option(self.row_content(row, title_width, width)))
             self.shown.append(row)
         listing.clear_options()
         listing.add_options(options)
@@ -72,16 +72,15 @@ class LayerScreen(ModalScreen[frozenset[str] | None]):
         self.show_detail(self.current_row())
         self.show_changes()
 
-    def row_markup(self, row: LayerRow, title_width: int, width: int) -> str:
+    def row_content(self, row: LayerRow, title_width: int, width: int) -> Content:
         on = row.name in self.on
-        mark = f"[$warning]{g.CHANGED}[/]" if on != row.default_on else " "
-        dot = f"[$success]{g.SELECTED}[/]" if on else f"[$text-muted]{g.OFF}[/]"
+        mark = (g.CHANGED, "$warning") if on != row.default_on else " "
+        dot = (g.SELECTED, "$success") if on else (g.OFF, "$text-muted")
         state = copy.layer_state(on).ljust(len(copy.LAYER_OFF))
         used = 2 + 1 + len(state) + 2 + title_width + 2
         detail = shorten(row.detail, max(width - used, 10))
-        return (
-            f"{mark} {dot} {escape(state)}  {escape(row.title.ljust(title_width))}  "
-            f"[$text-muted]{escape(detail)}[/]"
+        return Content.assemble(
+            mark, " ", dot, f" {state}  {row.title.ljust(title_width)}  ", (detail, "$text-muted")
         )
 
     def current_row(self) -> LayerRow | None:
@@ -96,11 +95,11 @@ class LayerScreen(ModalScreen[frozenset[str] | None]):
             detail.update("")
             return
         on = row.name in self.on
-        head = f"[b]{escape(row.title)}[/] · {copy.layer_state(on)}"
+        head: list[str | tuple[str, str]] = [(row.title, "b"), f" · {copy.layer_state(on)}"]
         if on != row.default_on:
-            head += f" · [$warning]{copy.LAYER_DIFFERS}[/]"
+            head += [" · ", (copy.LAYER_DIFFERS, "$warning")]
         effect = copy.EFFECT_PROMPT if row.effect == "prompt" else copy.EFFECT_RUNTIME
-        detail.update(f"{head}\n{escape(row.long)}\n[$text-muted]{escape(effect)}[/]")
+        detail.update(Content.assemble(*head, "\n", row.long, "\n", (effect, "$text-muted")))
 
     def show_changes(self) -> None:
         added, removed, resets = layer_changes(self.start, frozenset(self.on))
@@ -114,12 +113,15 @@ class LayerScreen(ModalScreen[frozenset[str] | None]):
 
     def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
         event.stop()
-        self.toggle()
+        self.apply()
 
     def on_key(self, event: events.Key) -> None:
         if event.key == "space":
             event.stop()
             self.toggle()
+        elif event.key == "a":
+            event.stop()
+            self.apply()
 
     def toggle(self) -> None:
         row = self.current_row()
@@ -128,6 +130,10 @@ class LayerScreen(ModalScreen[frozenset[str] | None]):
         self.on ^= {row.name}
         self.refill()
 
-    def close(self) -> None:
-        """Esc: the result is the open set when something changed, else nothing."""
+    def apply(self) -> None:
+        """Enter: the result is the open set when something changed, else nothing."""
         self.dismiss(frozenset(self.on) if frozenset(self.on) != self.start else None)
+
+    def cancel(self) -> None:
+        """Esc: nothing is applied."""
+        self.dismiss(None)
