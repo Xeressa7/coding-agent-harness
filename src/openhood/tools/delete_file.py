@@ -6,19 +6,22 @@ Yalnız dosya siler, klasör silmez: geri alınamaz bir işin kapsamı küçük 
 
 from pathlib import Path
 
-from pydantic import BaseModel, Field
+from pydantic import Field
 
-from openhood.tools.base import Tool, ToolError, ToolOutput, resolve_inside
+from openhood.tools.base import StrictParams, Tool, ToolError, ToolOutput, resolve_inside
 from openhood.tools.hints import missing_path
 
 
-class DeleteFileParams(BaseModel):
+class DeleteFileParams(StrictParams):
     path: str = Field(description="Path of the file to delete, relative to the working directory")
 
 
 class DeleteFile(Tool[DeleteFileParams]):
     name = "delete_file"
-    description = "Deletes a file (not a folder). Cannot be undone."
+    description = (
+        "Deletes a file (not a folder); a symbolic link is removed, not its target. "
+        "Cannot be undone."
+    )
     params_model = DeleteFileParams
     category = "write"
 
@@ -29,7 +32,14 @@ class DeleteFile(Tool[DeleteFileParams]):
         return params.path
 
     async def run(self, params: DeleteFileParams) -> ToolOutput:
-        path = resolve_inside(self._root, params.path)
+        path = resolve_inside(self._root, params.path, follow_link=False)
+        if path.is_symlink():  # remove the link itself, never what it points to
+            path.unlink()
+            return ToolOutput(
+                f"{params.path}: symbolic link deleted (its target was not touched).",
+                summary="bağ silindi",
+                details={"path": params.path, "bytes": 0, "symlink": True},
+            )
         if path.is_dir():
             raise ToolError(f"{params.path}: is a directory; delete_file removes files only.")
         if not path.is_file():

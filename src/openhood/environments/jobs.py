@@ -60,7 +60,11 @@ class BackgroundJob:
 
     @property
     def exit_code(self) -> int | None:
-        return self._process.poll()
+        """None while the shell or anything it started is still running."""
+        code = self._process.poll()
+        if code is not None and self._tree.alive():
+            return None  # the shell is gone, but its children (`cmd &`) live on
+        return code
 
     def _pump(self) -> None:
         assert self._process.stdout is not None
@@ -85,11 +89,11 @@ class BackgroundJob:
         with self._changed:
             while (
                 len(self._text) == self._read_at
-                and self._process.poll() is None
+                and self.exit_code is None
                 and (left := deadline - time.monotonic()) > 0
             ):
                 self._changed.wait(min(left, 0.2))
-        if self._process.poll() is not None:
+        if self.exit_code is not None:
             self._reader.join(timeout=2)  # bitmiş işin son çıktısı da gelsin
         with self._lock:
             fresh = self._text[self._read_at :]
@@ -99,12 +103,15 @@ class BackgroundJob:
                 fresh = fresh[-READ_CHARS:]
             self._read_at = len(self._text)
             self._dropped = 0
-        return JobOutput(self.job_id, self.command, fresh, dropped, self._process.poll())
+        return JobOutput(self.job_id, self.command, fresh, dropped, self.exit_code)
 
     def stop(self) -> JobOutput:
         self._tree.kill()
         with contextlib.suppress(subprocess.TimeoutExpired):
             self._process.wait(timeout=5)
+        deadline = time.monotonic() + 2  # killed children stay visible until they are reaped
+        while self._tree.alive() and time.monotonic() < deadline:
+            time.sleep(0.02)
         output = self.read()
         self._tree.close()
         return output

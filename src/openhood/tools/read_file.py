@@ -1,10 +1,16 @@
-"""read_file: reads a file with line numbers, optionally a line range (FR-02)."""
+"""read_file: reads a file with line numbers, optionally a line range (FR-02).
 
+The file is streamed line by line: only the lines shown are held in memory, so a huge log costs
+no more than a small file. Lines are split on \\n only (tools/base.py:split_lines)."""
+
+import asyncio
+from collections.abc import Iterator
 from pathlib import Path
+from typing import BinaryIO, ClassVar
 
-from pydantic import BaseModel, Field
+from pydantic import Field
 
-from openhood.tools.base import Tool, ToolError, ToolOutput, resolve_inside
+from openhood.tools.base import StrictParams, Tool, ToolError, ToolOutput, resolve_inside
 from openhood.tools.file_state import FileTracker
 from openhood.tools.hints import missing_path
 
@@ -14,7 +20,14 @@ MAX_CHARS = 22_000
 MAX_LINE_CHARS = 2000  # one-line giants (minified JS) must not eat the budget
 
 
-class ReadFileParams(BaseModel):
+class ReadFileParams(StrictParams):
+    unknown_hints: ClassVar[dict[str, str]] = {
+        "offset": "use `start_line` (first line, counting from 1)",
+        "limit": "use `end_line` (last line, inclusive; a line number, not a count)",
+        "line": "use `start_line` and `end_line`",
+        "lines": "use `start_line` and `end_line`",
+    }
+
     path: str = Field(description="File path relative to the working directory")
     start_line: int | None = Field(default=None, ge=1, description="First line (starts at 1)")
     end_line: int | None = Field(default=None, ge=1, description="Last line (inclusive)")
@@ -61,13 +74,14 @@ class ReadFile(Tool[ReadFileParams]):
             raise ToolError(f"{params.path}: is a directory; use list_dir to see its contents.")
         if not path.is_file():
             raise ToolError(missing_path(self._root, params.path))
-        try:
-            lines = path.read_text(encoding="utf-8").splitlines()
-        except UnicodeDecodeError as e:
-            raise ToolError(f"{params.path}: not a UTF-8 text file (binary?).") from e
+        start = params.start_line or 1
+        if params.end_line is not None and params.end_line < start:
+            raise ToolError(
+                f"{params.path}: end_line {params.end_line} is before start_line {start}."
+            )
+        read = await asyncio.to_thread(_stream, path, params.path, start, params.end_line)
         self._tracker.record(path)
-
-        total = len(lines)
+        total, shown = read.total, read.rows
         if total == 0:
             return ToolOutput(
                 "(file is empty)",
@@ -81,21 +95,15 @@ class ReadFile(Tool[ReadFileParams]):
                     "cut": False,
                 },
             )
-        start = params.start_line or 1
         if start > total:
             raise ToolError(
                 f"{params.path}: start_line {start} is past the end; the file has {total} lines."
             )
         end = min(params.end_line or total, total)
-        if end < start:
-            raise ToolError(f"{params.path}: end_line {end} is before start_line {start}.")
         width = len(str(end))
         rows: list[str] = []
         size = 0
-        for number in range(start, end + 1):
-            line = lines[number - 1]
-            if len(line) > MAX_LINE_CHARS:
-                line = f"{line[:MAX_LINE_CHARS]} … [{len(line) - MAX_LINE_CHARS} chars truncated]"
+        for number, line in shown:
             row = f"{number:>{width}}{self._separator}{line}"
             if rows and (len(rows) >= MAX_LINES or size + len(row) + 1 > MAX_CHARS):
                 break
@@ -122,3 +130,85 @@ class ReadFile(Tool[ReadFileParams]):
                 "cut": cut,
             },
         )
+
+
+class _Read:
+    """What a streamed read found: the wanted lines (number, text) and the file's line count."""
+
+    def __init__(self) -> None:
+        self.rows: list[tuple[int, str]] = []
+        self.total = 0
+
+
+_LINE_READ_BYTES = 1 << 20  # a longer line is read in pieces; only its start is kept
+_COUNT_CHUNK = 1 << 22
+
+
+def _shorten(line: str, extra: int) -> str:
+    """`line` cut to MAX_LINE_CHARS with a note; `extra` counts characters not even loaded."""
+    over = len(line) + extra - MAX_LINE_CHARS
+    return line if over <= 0 else f"{line[:MAX_LINE_CHARS]} … [{over} chars truncated]"
+
+
+def _lines(stream: BinaryIO) -> Iterator[tuple[bytes, int]]:
+    """(line without its newline, bytes dropped from a giant line) for every line of the file."""
+    keep = MAX_LINE_CHARS * 4
+    while True:
+        raw = stream.readline(_LINE_READ_BYTES)
+        if not raw:
+            return
+        dropped = 0
+        if len(raw) == _LINE_READ_BYTES and not raw.endswith(b"\n"):
+            dropped = len(raw) - keep
+            raw = raw[:keep]
+            while rest := stream.readline(_LINE_READ_BYTES):
+                dropped += len(rest)
+                if rest.endswith(b"\n"):
+                    break
+        line = raw.rstrip(b"\n")
+        yield (line[:-1] if line.endswith(b"\r") else line), dropped
+
+
+def _stream(path: Path, shown: str, start: int, end: int | None) -> _Read:
+    """Reads lines start..end (and enough after `start` for the budget), then counts the rest."""
+    read = _Read()
+    # Lines beyond this are never shown: the budget is MAX_LINES rows.
+    wanted_last = start + MAX_LINES - 1 if end is None else min(end, start + MAX_LINES - 1)
+    with path.open("rb") as stream:
+        head = stream.read(8192)
+        if b"\x00" in head:
+            raise ToolError(f"{shown}: not a UTF-8 text file (binary: contains NUL bytes).")
+        stream.seek(0)
+        number = 0
+        for raw, extra in _lines(stream):
+            number += 1
+            if number < start:
+                continue
+            if number > wanted_last:
+                break
+            try:
+                text = raw.decode("utf-8")
+            except UnicodeDecodeError as e:
+                if extra:
+                    text = raw.decode("utf-8", errors="ignore")  # cut inside a character
+                else:
+                    raise ToolError(f"{shown}: not a UTF-8 text file (binary?).") from e
+            if number == 1:
+                text = text.removeprefix("\ufeff")  # byte-order mark is not content
+            read.rows.append((number, _shorten(text, extra)))
+        else:
+            read.total = number
+            return read
+        # stopped early: count the remaining lines without decoding them
+        read.total = number + _count_rest(stream)
+    return read
+
+
+def _count_rest(stream: BinaryIO) -> int:
+    """Lines left in the stream, counted by newline (a last line without one counts too)."""
+    count = 0
+    last = b"\n"
+    while chunk := stream.read(_COUNT_CHUNK):
+        count += chunk.count(b"\n")
+        last = chunk[-1:]
+    return count + (0 if last == b"\n" else 1)

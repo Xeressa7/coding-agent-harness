@@ -7,14 +7,14 @@ hazır mı?" için döngüde art arda çağırmak yerine tek çağrı yeter.
 
 import asyncio
 
-from pydantic import BaseModel, Field
+from pydantic import Field
 
 from openhood.environments.jobs import JobTable
-from openhood.tools.base import Tool, ToolError, ToolOutput, short
+from openhood.tools.base import StrictParams, Tool, ToolError, ToolOutput, short
 from openhood.tools.bash import job_text
 
 
-class JobOutputParams(BaseModel):
+class JobOutputParams(StrictParams):
     job_id: str = Field(default="", description="Job id (e.g. j1); empty: list all jobs")
     wait_seconds: int = Field(
         default=0, ge=0, le=60, description="Maximum wait for new output or exit (seconds)"
@@ -63,7 +63,7 @@ class JobOutput(Tool[JobOutputParams]):
         )
 
 
-class JobStopParams(BaseModel):
+class JobStopParams(StrictParams):
     job_id: str = Field(description="Id of the job to stop (e.g. j1)")
 
 

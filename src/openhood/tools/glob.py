@@ -1,21 +1,22 @@
 """glob: finds files by name pattern, newest first.
 
 Respects .gitignore and skips dependency and build folders (tools/paths.py). ripgrep lists the
-files when it is on PATH; otherwise a Python walk gives the same result.
+files when it is on PATH; otherwise a Python walk lists them (same skip list and root
+.gitignore; nested .gitignore files are honoured by ripgrep only).
 """
 
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import Field
 
-from openhood.tools.base import Tool, ToolError, ToolOutput, resolve_inside
-from openhood.tools.paths import find_rg, list_files
+from openhood.tools.base import StrictParams, Tool, ToolError, ToolOutput, resolve_inside
+from openhood.tools.paths import EMPTY_HINT, find_rg, inside_skipped, list_files
 
 _MAX_PATHS = 100
 
 
-class GlobParams(BaseModel):
+class GlobParams(StrictParams):
     pattern: str = Field(
         min_length=1,
         description="File pattern: without '/' it matches the file name at any depth "
@@ -26,6 +27,13 @@ class GlobParams(BaseModel):
     )
     head_limit: int = Field(default=100, ge=1, le=1000, description="Maximum paths to return")
     offset: int = Field(default=0, ge=0, description="Skip this many paths first")
+
+
+def _rel(root: Path, path: Path) -> str:
+    try:
+        return path.relative_to(root).as_posix()
+    except ValueError:
+        return path.as_posix()
 
 
 class Glob(Tool[GlobParams]):
@@ -65,6 +73,8 @@ class Glob(Tool[GlobParams]):
         }
         if not page:
             note = "No files matched." if total == 0 else f"No files at offset {params.offset}."
+            if total == 0 and not inside_skipped(_rel(self._root, base)):
+                note += EMPTY_HINT
             return ToolOutput(note, summary="eşleşme yok", details=details)
         lines = list(page)
         left = total - params.offset - len(page)

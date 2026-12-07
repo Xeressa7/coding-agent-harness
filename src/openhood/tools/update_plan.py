@@ -11,7 +11,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
-from openhood.tools.base import Tool, ToolOutput
+from openhood.tools.base import StrictParams, Tool, ToolOutput
 
 StepStatus = Literal["pending", "in_progress", "completed"]
 _MARK = {"pending": "[ ]", "in_progress": "[>]", "completed": "[x]"}
@@ -22,7 +22,7 @@ class PlanStep(BaseModel):
     status: StepStatus = Field(description="pending, in_progress or completed")
 
 
-class UpdatePlanParams(BaseModel):
+class UpdatePlanParams(StrictParams):
     steps: list[PlanStep] = Field(min_length=1, description="The whole plan, in order")
     explanation: str | None = Field(default=None, description="Why it changed (optional)")
 

@@ -6,14 +6,18 @@ the nearest region of the file. The scan is bounded, so a hint never slows a big
 
 import difflib
 import os
+import time
 from pathlib import Path
 
+from openhood.tools.base import split_lines
 from openhood.tools.paths import skipped_dir
 
 _SCAN_LIMIT = 20_000  # at most this many entries are looked at
 _SHOWN = 3
 _REGION_MAX_LINES = 5
 _QUOTE_CHARS = 160
+_ANCHOR_SECONDS = 1.0  # the nearest-line search of a failed edit gives up after this long
+_ANCHOR_LINE_CHARS = 400  # longer lines are compared by their start
 
 
 def missing_path(root: Path, raw: str, *, want_dir: bool = False) -> str:
@@ -42,7 +46,7 @@ def closest_line(text: str, wanted: str) -> str | None:
     if found is None:
         return None
     number, same_content = found
-    shown = _clip(text.splitlines()[number - 1])
+    shown = _clip(split_lines(text)[number - 1])
     note = " (same content, different indentation or whitespace)" if same_content else ""
     return f"Closest line {number}{note}: {shown}"
 
@@ -53,8 +57,8 @@ def nearest_region(text: str, wanted: str) -> str | None:
     if found is None:
         return None
     number, same_content = found
-    lines = text.splitlines()
-    span = min(max(len(wanted.splitlines()), 1), _REGION_MAX_LINES)
+    lines = split_lines(text)
+    span = min(max(len(split_lines(wanted)), 1), _REGION_MAX_LINES)
     last = min(len(lines), number + span - 1)
     width = len(str(last))
     quote = "\n".join(f"{n:>{width}}\t{_clip(lines[n - 1])}" for n in range(number, last + 1))
@@ -64,15 +68,30 @@ def nearest_region(text: str, wanted: str) -> str | None:
 
 
 def _anchor(text: str, wanted: str) -> tuple[int, bool] | None:
-    """(line number, content equal ignoring surrounding whitespace) of the best-matching line."""
-    first = next((line.strip() for line in wanted.splitlines() if line.strip()), "")
+    """(line number, content equal ignoring surrounding whitespace) of the best-matching line.
+
+    Bounded by time: on a huge file the best line found so far is used."""
+    first = next((line.strip() for line in split_lines(wanted) if line.strip()), "")
     if not first:
         return None
-    stripped = [line.strip() for line in text.splitlines()]
-    best = difflib.get_close_matches(first, stripped, n=1, cutoff=0.6)
-    if not best:
-        return None
-    return stripped.index(best[0]) + 1, best[0] == first
+    matcher = difflib.SequenceMatcher(None, autojunk=False)
+    matcher.set_seq2(first[:_ANCHOR_LINE_CHARS])
+    deadline = time.monotonic() + _ANCHOR_SECONDS
+    best, best_number = 0.6, 0
+    for number, line in enumerate(split_lines(text), 1):
+        stripped = line.strip()
+        if stripped == first:
+            return number, True
+        if number % 256 == 0 and time.monotonic() > deadline:
+            break
+        matcher.set_seq1(stripped[:_ANCHOR_LINE_CHARS])
+        if (
+            matcher.real_quick_ratio() > best
+            and matcher.quick_ratio() > best
+            and (ratio := matcher.ratio()) > best
+        ):
+            best, best_number = ratio, number
+    return (best_number, False) if best_number else None
 
 
 def _clip(line: str) -> str:

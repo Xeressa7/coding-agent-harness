@@ -27,9 +27,9 @@ from pathlib import Path
 from typing import Any, cast
 
 import yaml
-from pydantic import BaseModel, Field
+from pydantic import Field
 
-from openhood.tools.base import Tool, ToolError, ToolOutput, short
+from openhood.tools.base import StrictParams, Tool, ToolError, ToolOutput, short
 
 SKILL_FILE = "SKILL.md"
 PROJECT_DIRS = (".agents/skills", ".claude/skills")
@@ -209,7 +209,7 @@ def invocation_text(skill: Skill, argument: str, root: Path | None = None) -> st
     )
 
 
-class SkillParams(BaseModel):
+class SkillParams(StrictParams):
     name: str = Field(min_length=1, description="The skill's name (as in the list)")
     file: str | None = Field(
         default=None,

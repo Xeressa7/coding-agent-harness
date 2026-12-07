@@ -1818,7 +1818,7 @@ async def test_bash_row_shows_the_command_and_marks_a_nonzero_exit(tmp_path: Pat
 
 
 async def test_file_row_shows_the_relative_path_even_when_given_absolute(tmp_path: Path) -> None:
-    (tmp_path / "a.py").write_text("x = 1\n", encoding="utf-8")
+    (tmp_path / "a.py").write_text("", encoding="utf-8")  # an empty file may be rewritten unread
     absolute = str(tmp_path / "a.py")
     model = ScriptedLLM(
         [

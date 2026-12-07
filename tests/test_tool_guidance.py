@@ -184,7 +184,9 @@ def test_prompt_asks_for_independent_calls_together_with_or_without_the_layer() 
 # 2026-12-07 review fixes: base prompt made binding on assumptions (first sentence), edit over
 # rewrite, nothing-to-fix is said, no stash/reset with nobody to ask ("Needs decision" line);
 # previous digests bash e3a5fd5d51f497da, files e01b838142b0cd61, full 6a550700478fc1aa.
-BASELINE = {"bash": "c6c47dd9e230b48b", "files": "7177c15d29d705bb", "full": "fac97fd5bdbf374f"}
+# Then the tool hardening (strict parameters, new list_dir/write_file/delete_file/search texts,
+# nested models inlined) changed tool texts and schemas.
+BASELINE = {"bash": "b68e271fa6242756", "files": "cb4ecb24baab78ae", "full": "b8ff135de80c14d4"}
 
 
 @pytest.mark.parametrize("name", sorted(BASELINE))

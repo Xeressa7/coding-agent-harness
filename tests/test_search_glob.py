@@ -181,7 +181,7 @@ async def test_case_insensitive_flag_and_its_old_name(tmp_path: Path, backend: s
         SearchParams.model_validate({"pattern": "hello", "ignore_case": True})
     )
 
-    assert sensitive.content == "No matches found."
+    assert sensitive.content.startswith("No matches found.")
     assert insensitive.content == legacy.content == "a.txt:1: Hello World"
 
 
@@ -246,7 +246,7 @@ async def test_searching_inside_a_skipped_folder_on_purpose_works(
     plain = await search.run(SearchParams(pattern="needle"))
     explicit = await search.run(SearchParams(pattern="needle", path="node_modules/lib"))
 
-    assert plain.content == "No matches found."
+    assert plain.content.startswith("No matches found.")
     assert explicit.content == "node_modules/lib/index.js:1: needle"
 
 
@@ -381,7 +381,7 @@ async def test_glob_with_no_match_and_a_bad_folder(tmp_path: Path, backend: str)
     write(tmp_path, "a.txt")
     glob = make_glob(tmp_path, backend)
 
-    assert (await glob.run(GlobParams(pattern="*.rs"))).content == "No files matched."
+    assert (await glob.run(GlobParams(pattern="*.rs"))).content.startswith("No files matched.")
     with pytest.raises(ToolError, match="not a folder"):
         await glob.run(GlobParams(pattern="*", path="a.txt"))
 

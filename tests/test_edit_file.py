@@ -74,7 +74,7 @@ async def test_trailing_whitespace_difference_is_matched_and_reported(
     result = await tools.do_edit("a.py", "def f():\n    return 1", "def f():\n    return 2")
 
     assert "ignoring trailing whitespace" in result
-    assert path.read_text(encoding="utf-8") == "def f():\n    return 2\n"
+    assert path.read_text(encoding="utf-8") == "def f():  \n    return 2\n"  # untouched line kept
 
 
 async def test_typographic_quotes_in_the_file_are_matched(tools: Tools, tmp_path: Path) -> None:

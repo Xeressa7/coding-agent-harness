@@ -48,6 +48,22 @@ def limit_output(text: str, limit: int = OUTPUT_LIMIT_CHARS) -> str | None:
     return f"{head}\n\n{note}\n\n{tail}"
 
 
+def _kept_parts(text: str, keep: int) -> tuple[str, str]:
+    """The first and last `keep` characters, rounded inward to whole lines (a lone giant line
+    stays as cut)."""
+    end = keep
+    if text[end - 1] != "\n" and text[end] != "\n":  # the head ends mid-line
+        newline = text.rfind("\n", 0, end)
+        if newline > 0:
+            end = newline + 1
+    start = len(text) - keep
+    if text[start - 1] != "\n":  # the tail starts mid-line
+        newline = text.find("\n", start)
+        if newline != -1 and newline + 1 < len(text):
+            start = newline + 1
+    return text[:end], text[start:]
+
+
 def spill_output(
     text: str, root: Path, call_id: str, limit: int = OUTPUT_LIMIT_CHARS
 ) -> str | None:
@@ -66,7 +82,7 @@ def spill_output(
     path = folder / f"{re.sub(r'[^A-Za-z0-9_.-]', '_', call_id) or 'call'}.txt"
     path.write_text(text, encoding="utf-8")
     shown = path.relative_to(root).as_posix()
-    head, tail = text[:SPILL_KEEP_CHARS], text[-SPILL_KEEP_CHARS:]
+    head, tail = _kept_parts(text, SPILL_KEEP_CHARS)
     omitted = len(text) - len(head) - len(tail)
     note = (
         f"[harness: output was {count(len(text))} characters; the first and last "

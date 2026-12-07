@@ -88,7 +88,8 @@ def test_nested_models_lose_their_titles_too(tmp_path: Path) -> None:
     schema = spec.spec().parameters
 
     assert "title" not in all_keys(schema)
-    assert "$defs" in schema and "PlanStep" in schema["$defs"]
+    assert "$defs" not in schema and "$ref" not in json.dumps(schema)  # nested model inlined
+    assert set(schema["properties"]["steps"]["items"]["properties"]) == {"step", "status"}
 
 
 def test_schemas_are_much_smaller_than_the_raw_pydantic_ones(tmp_path: Path) -> None:
