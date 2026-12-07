@@ -24,7 +24,7 @@ from anthropic import AsyncAnthropic
 from pydantic import BaseModel, ConfigDict
 
 from openhood.llm.anthropic_messages import AnthropicLLM
-from openhood.llm.base import Effort, LLMError, ModelInfo
+from openhood.llm.base import Effort, LLMError, ModelInfo, default_effort
 from openhood.llm.chat_completions import StreamingChatCompletionsLLM
 from openhood.llm.responses import ResponsesLLM
 from openhood.messages import (
@@ -237,13 +237,14 @@ class OpenCodeLLM:
             return self._adapter
         entry = (await self._catalog()).get(self._model)
         route = entry.route if entry else guess_route(self._model)
+        effort = self._effort or (default_effort(self._model, entry.efforts) if entry else None)
         match route:
             case "responses":
                 adapter: Adapter = ResponsesLLM(
                     StaticToken(self._api_key),
                     self._model,
                     self._http,
-                    self._effort,
+                    effort,
                     base_url=f"{self._root}/openai/v1",
                     headers=self.headers,
                     namespace=None,
@@ -255,14 +256,14 @@ class OpenCodeLLM:
                     default_headers=self.headers,
                 )
                 # Sunucu tarafı yedek model Anthropic'e özgü bir beta; aracı geçirmeyebilir.
-                adapter = AnthropicLLM(client, self._model, self._effort, fallbacks=False)
+                adapter = AnthropicLLM(client, self._model, effort, fallbacks=False)
             case "chat":
                 adapter = StreamingChatCompletionsLLM(
                     f"{self._root}/openai/v1",
                     self._model,
                     self._http,
                     self._api_key,
-                    self._effort,
+                    effort,
                     headers=self.headers,
                 )
             case "google":
@@ -340,6 +341,7 @@ async def list_opencode_models(
                 slug=model_id,
                 display_name=known.name if known else model_id,
                 description=" · ".join(notes),
+                default_effort=default_effort(model_id, known.efforts) if known else None,
                 efforts=[Effort(name=name) for name in (known.efforts if known else ())],
                 images=known.images if known else None,
                 context_window=known.context if known else None,

@@ -20,7 +20,7 @@ from pydantic import BaseModel, ConfigDict
 
 from openhood.llm.anthropic_messages import EFFORTS as ANTHROPIC_EFFORTS
 from openhood.llm.anthropic_messages import AnthropicLLM, list_anthropic_models
-from openhood.llm.base import LLMClient, LLMError, ModelInfo
+from openhood.llm.base import LLMClient, LLMError, ModelInfo, default_effort
 from openhood.llm.chat_completions import (
     EffortStyle,
     StreamingChatCompletionsLLM,
@@ -231,7 +231,12 @@ def _adapter(
             if provider.api_key_env and not key and not provider.local:
                 raise ProviderError(missing_key(provider))
             return StreamingChatCompletionsLLM(
-                provider.url(env), model, http, key, effort, provider.effort_style
+                provider.url(env),
+                model,
+                http,
+                key,
+                effort or default_effort(model, provider.efforts),
+                provider.effort_style,
             )
         case "opencode":
             key = provider.api_key(env)

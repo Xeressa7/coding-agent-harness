@@ -77,7 +77,6 @@ def test_off_bash_preset_tools_and_prompt_are_unchanged(tmp_path: Path) -> None:
     assert tools["read_file"].description == READ_DESCRIPTION
     assert tools["edit_file"].description == EDIT_DESCRIPTION
     assert tools["bash"].description == BASH_DESCRIPTION
-    assert "together in a single response" not in load_system_prompt(get_preset("bash"))
     assert not get_preset("bash").tool_guidance
 
 
@@ -90,7 +89,15 @@ def test_layer_is_named_and_composable() -> None:
     assert anatomy.tool_guidance and anatomy.name == "bash+tool_guidance"
     assert (
         compose(
-            "bash", {"output_limit", "agents_md", "persistent_cwd", "ask_user", "tool_guidance"}
+            "bash",
+            {
+                "output_limit",
+                "agents_md",
+                "persistent_cwd",
+                "ask_user",
+                "environment",
+                "tool_guidance",
+            },
         )
         == "bash+tool_guidance"
     )
@@ -158,12 +165,13 @@ def test_on_bash_points_reading_to_file_tools(tmp_path: Path) -> None:
     assert "search instead of grep/find" in plain.description
 
 
-def test_on_prompt_asks_for_independent_calls_together() -> None:
-    prompt = load_system_prompt(get_preset("bash+tool_guidance"))
+def test_prompt_asks_for_independent_calls_together_with_or_without_the_layer() -> None:
+    off = load_system_prompt(get_preset("bash"))
+    on = load_system_prompt(get_preset("bash+tool_guidance"))
 
-    assert prompt.startswith(prompt_body(load_system_prompt(get_preset("bash"))))
-    assert "together in a single response" in prompt
-    assert "<!--" not in prompt
+    assert on == off  # the layer's instruction text moved into the base
+    assert "together in" in on and "one step" in on
+    assert "<!--" not in on
 
 
 # 2026-11-23, katman eklenmeden önceki kodla (7602fb3) aynı çıktığı doğrulanan özetler: araç
@@ -173,7 +181,9 @@ def test_on_prompt_asks_for_independent_calls_together() -> None:
 # full 321ea9af5d4492b8).
 # Aynı gün yeni taban (bölümlü system.md) ve ask_user açıklaması geldi; ara özetler bash
 # 101911a9208f3472, files 58b347cad04063c8, full f0e02727b3dcc825. Eski taban `+minimal_prompt`.
-BASELINE = {"bash": "141ed50da1457435", "files": "3d338fbb6902471f", "full": "de1ab279c3dc9166"}
+# 2026-12-07: taban talimat yeniden yazıldı; tool_guidance eki tabana katlandı (eski özetler
+# bash 141ed50da1457435, files 3d338fbb6902471f, full de1ab279c3dc9166).
+BASELINE = {"bash": "7c92073e27b3cb4f", "files": "3a408b90f91876be", "full": "703daf83beee310f"}
 
 
 @pytest.mark.parametrize("name", sorted(BASELINE))

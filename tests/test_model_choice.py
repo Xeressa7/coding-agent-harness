@@ -203,3 +203,12 @@ def test_reasoning_summary_is_read_from_reasoning_items() -> None:
 
     assert reply.reasoning == "Önce README.\n\nSonra kod."
     assert reply.text == "Cevap"
+
+
+def test_saved_former_default_does_not_pin_the_old_anatomy(saved: Path) -> None:
+    saved.write_text('{"anatomy": "bash+tool_guidance+skills+timeout_hint"}', encoding="utf-8")
+
+    assert cli.resolve_config(None, None, None).anatomy.name == DEFAULT_PRESET
+    assert cli.resolve_config(None, None, "bash").anatomy.name == "bash"  # the flag still wins
+    saved.write_text('{"anatomy": "files"}', encoding="utf-8")
+    assert cli.resolve_config(None, None, None).anatomy.name == "files"

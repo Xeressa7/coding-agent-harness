@@ -66,7 +66,13 @@ from openhood.cli.render import ask_message, ask_permission, live_outcome, rende
 from openhood.cli.themes import palette_for, rich_theme
 from openhood.cli.watch import WatchServer
 from openhood.core.agent import Agent
-from openhood.core.anatomy import DEFAULT_PRESET, PRESETS, Anatomy, get_preset
+from openhood.core.anatomy import (
+    DEFAULT_PRESET,
+    PRESETS,
+    Anatomy,
+    get_preset,
+    is_product_default,
+)
 from openhood.core.config import (
     DEFAULT_SESSIONS_HOME,
     OPENHOOD_HOME,
@@ -391,7 +397,8 @@ def remember(session: ChatSession) -> None:
                 "provider": session.provider.name,
                 "model": session.model,
                 "effort": session.effort,
-                "anatomy": session.anatomy.name,
+                # Only a deliberate difference is stored: the product default follows releases.
+                "anatomy": None if is_product_default(session.anatomy) else session.anatomy.name,
                 "theme": session.theme,
                 "panel": session.panel,
                 "thinking": session.thinking,

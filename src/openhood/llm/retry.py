@@ -12,10 +12,11 @@ sürdü). Kurallar:
 - Bekleme üstel artar (2, 4, 8 ... en çok 60 sn); sunucu Retry-After verdiyse ona uyulur
   (en çok 120 sn). Toplam bekleme ~5 dakikayı aşınca son hata yükselir.
 
-Her bekleme `waits` listesine yazılır. `OPENHOOD_RETRY_LOG` (eski: `HARNESS_RETRY_LOG`) yol verirse
-her bekleme oraya da bir JSON satırı olarak eklenir (deney koşucusu 429 süresini böyle ölçer; G03 /
-5. tur ön kaydı: bekleme ajan süresinin %20'sini aşan koşu geçersiz). Değişken yoksa hiçbir şey
-yazılmaz.
+Her bekleme `waits` listesine yazılır; ajan (core/agent.py) listeyi her model çağrısından sonra
+okuyup oturum kaydına `retry` müdahalesi olarak yazar ve beklemeyi model süresinden düşer.
+`OPENHOOD_RETRY_LOG` (eski: `HARNESS_RETRY_LOG`) yol verirse her bekleme oraya da bir JSON
+satırı olarak eklenir (deney koşucusu 429 süresini böyle ölçer; G03 / 5. tur ön kaydı: bekleme
+ajan süresinin %20'sini aşan koşu geçersiz). Değişken yoksa hiçbir şey yazılmaz.
 """
 
 import asyncio
@@ -61,6 +62,7 @@ class Waited:
     attempt: int
     seconds: float
     reason: str
+    status: int | None = None  # HTTP status of the failed attempt; None for connection errors
 
 
 def _log_wait(wait: Waited) -> None:
@@ -96,7 +98,8 @@ class RetryingLLM:
         seconds = self.policy.delay(attempt, error)
         if waited + seconds > self.policy.max_total_wait:
             raise error
-        wait = Waited(attempt, seconds, str(error)[:200])
+        status = error.status if isinstance(error, LLMError) else None
+        wait = Waited(attempt, seconds, str(error)[:200], status)
         self.waits.append(wait)
         _log_wait(wait)
         await self.sleep(seconds)

@@ -86,6 +86,7 @@ SECTION_KINDS = {
     "project": "proje",
     "memory": "hafıza",
     "skills": "skill'ler",
+    "env": "ortam",
     "language": "dil",
 }
 

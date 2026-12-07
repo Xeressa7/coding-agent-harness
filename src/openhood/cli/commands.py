@@ -36,6 +36,7 @@ from openhood.core.anatomy import (
     Anatomy,
     compose,
     get_preset,
+    is_product_default,
 )
 from openhood.core.checkpoints import Checkpoints, CheckpointUnavailable
 from openhood.core.dependencies import scan as scan_dependencies
@@ -266,6 +267,7 @@ LAYER_TITLES = {
     "ask_user": "Kullanıcıya sorma",
     "finish_check": "Bitiş kontrolü",
     "tool_call_fallback": "Araç çağrısı yakalama",
+    "environment": "Ortam bilgisi",
     "tool_guidance": "Araç yönlendirme",
     "timeout_hint": "Zaman aşımı ipucu",
     "scope_focus": "Odak",
@@ -278,9 +280,9 @@ LAYER_TITLES = {
 }
 # Layers shown under "Günlük katmanlar"; the rest are experiment layers.
 DAILY_LAYERS = (
+    "environment",
     "tool_guidance",
     "skills",
-    "timeout_hint",
     "context_prune",
     "output_limit",
     "agents_md",
@@ -1017,9 +1019,7 @@ class ChatSession:
 
     def _is_default_anatomy(self, anatomy: Anatomy) -> bool:
         """Same layers and tools as the product default, whatever the name spelling."""
-        return anatomy.model_dump(exclude={"name"}) == get_preset(DEFAULT_PRESET).model_dump(
-            exclude={"name"}
-        )
+        return is_product_default(anatomy)
 
     def _anatomy_label(self) -> str:
         return "ürün varsayılanı" if self._is_default_anatomy(self.anatomy) else self.anatomy.name

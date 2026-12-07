@@ -236,3 +236,53 @@ def test_catalog_model_is_a_frozen_value() -> None:
     model = CatalogModel(name="x", route="chat")
     with pytest.raises(ValueError):
         model.name = "y"  # type: ignore[misc]
+
+
+FLASH_CATALOG: dict[str, Any] = {
+    "opencode-go": {
+        "models": {
+            "deepseek-v4.1-flash": {
+                "name": "DeepSeek V4.1 Flash",
+                "reasoning_options": [{"type": "effort", "values": ["low", "high", "max"]}],
+            },
+            "deepseek-v4.1-pro": {
+                "name": "DeepSeek V4.1 Pro",
+                "reasoning_options": [{"type": "effort", "values": ["low", "high", "max"]}],
+            },
+            "tiny-flash": {"name": "No reasoning levels"},
+        }
+    }
+}
+
+
+async def effort_sent(model: str, effort: str | None) -> str | None:
+    http, seen = recording([chat_sse("tamam")])
+
+    async def load() -> Catalog:
+        return parse_catalog(FLASH_CATALOG, "opencode-go")
+
+    async with http:
+        llm = OpenCodeLLM(GO_URL, model, "oc-key", http, effort, catalog=load)
+        await llm.complete([UserMessage(text="x")])
+    return json.loads(seen[0].content).get("reasoning_effort")
+
+
+async def test_flash_models_default_to_high_not_max() -> None:
+    assert await effort_sent("deepseek-v4.1-flash", None) == "high"
+    assert await effort_sent("deepseek-v4.1-pro", None) is None  # provider's own default
+    assert await effort_sent("tiny-flash", None) is None  # no declared levels, nothing to pick
+
+
+async def test_an_explicit_effort_wins_over_the_flash_default() -> None:
+    assert await effort_sent("deepseek-v4.1-flash", "max") == "max"
+    assert await effort_sent("deepseek-v4.1-flash", "low") == "low"
+
+
+async def test_model_list_marks_high_as_the_flash_default() -> None:
+    listing = {"data": [{"id": "deepseek-v4.1-flash"}, {"id": "deepseek-v4.1-pro"}]}
+    http, _ = recording([json.dumps(listing)])
+    async with http:
+        models = await list_opencode_models(
+            GO_URL, http, "oc-key", parse_catalog(FLASH_CATALOG, "opencode-go")
+        )
+    assert [m.default_effort for m in models] == ["high", None]

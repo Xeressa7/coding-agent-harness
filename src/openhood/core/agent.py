@@ -26,6 +26,7 @@ from openhood.core.anatomy import Anatomy
 from openhood.core.checkpoints import Checkpoints, CheckpointUnavailable
 from openhood.core.code_blocks import extract_code_blocks, save_code_blocks
 from openhood.core.context import grouped, limit_output, spill_output
+from openhood.core.environment import environment_text, git_snapshot
 from openhood.core.events import (
     CodeBlocksSaved,
     ContextAssembled,
@@ -64,6 +65,7 @@ from openhood.llm.base import (
     StreamingLLMClient,
     is_context_overflow,
 )
+from openhood.llm.retry import RetryingLLM
 from openhood.messages import (
     AssistantMessage,
     ImageAttachment,
@@ -262,9 +264,44 @@ class Agent:
                     summary=f"{len(tool.skills.skills)} skill listelendi: {short(names, 120)}",
                     timestamp=now(UTC),
                 )
+        if self._layers.environment and self._root is not None:
+            git = await git_snapshot(self._root)
+            text = environment_text(
+                self._root,
+                model=self._model_label,
+                today=datetime.now().date(),
+                git=git,
+                has_shell=self._tools.get("bash") is not None,
+            )
+            # Not an intervention: the section shows in `TaskStarted.instructions`.
+            blocks.append(Section(kind="env", name="environment", source="runtime", text=text))
         if blocks and isinstance(self.history[0], SystemMessage):
             self.instructions = self.instructions.add(*blocks)
             self.history[0] = SystemMessage(text=self.instructions.text())
+
+    def _retry_wait(self, since: int) -> float:
+        """Seconds the retry wrapper slept in waits[since:]."""
+        if not isinstance(self._llm, RetryingLLM):
+            return 0.0
+        return sum(w.seconds for w in self._llm.waits[since:])
+
+    def _retry_notes(self, step: int, since: int) -> list[HarnessIntervened]:
+        """One `retry` event per backoff wait the LLM wrapper made during this model call."""
+        if not isinstance(self._llm, RetryingLLM):
+            return []
+        return [
+            HarnessIntervened(
+                step=step,
+                layer="retry",
+                action="wait",
+                summary=(
+                    f"{'HTTP ' + str(w.status) if w.status else 'bağlantı hatası'} · "
+                    f"{w.seconds:g} sn bekleme (deneme {w.attempt}) · {short(w.reason, 120)}"
+                ),
+                timestamp=datetime.now(UTC),
+            )
+            for w in self._llm.waits[since:]
+        ]
 
     async def _recall(
         self, tool: str, details: dict[str, Any], is_error: bool
@@ -421,6 +458,7 @@ class Agent:
                         )
                 overflow_retried = False
                 while True:
+                    waits_seen = len(self._llm.waits) if isinstance(self._llm, RetryingLLM) else 0
                     messages = tuple(self.history)
                     specs = tuple(self._tools.specs())
                     yield ContextAssembled(
@@ -454,6 +492,8 @@ class Agent:
                         else:
                             reply = await self._llm.complete(messages, specs)
                     except LLMError as exc:
+                        for note in self._retry_notes(step, waits_seen):
+                            yield note
                         if isinstance(exc, ContextOverflowError) or not is_context_overflow(exc):
                             raise
                         # Bağlam pencereye sığmadı: budama açıksa bir kez budanıp yeniden denenir.
@@ -476,7 +516,14 @@ class Agent:
                         )
                         continue
                     break
-                model_duration = perf_counter() - model_started - consumer_seconds
+                retry_notes = self._retry_notes(step, waits_seen)
+                retry_wait = self._retry_wait(waits_seen)
+                # Backoff sleeps are not model time: they are reported as `retry` events.
+                model_duration = max(
+                    perf_counter() - model_started - consumer_seconds - retry_wait, 0.0
+                )
+                for note in retry_notes:
+                    yield note
                 self.history.append(reply)
                 yield ModelReplied(
                     step=step,

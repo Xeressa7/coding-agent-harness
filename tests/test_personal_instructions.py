@@ -38,7 +38,7 @@ def test_own_base_file_replaces_the_package_base_but_keeps_layers(tmp_path: Path
     mine = tmp_path / "mine.md"
     mine.write_text("You are my agent.", encoding="utf-8")
 
-    built = build_instructions(get_preset("bash+tool_guidance"), "Turkish", base_file=mine)
+    built = build_instructions(get_preset("bash+narrow_scope"), "Turkish", base_file=mine)
     assert built.sections[0].source == str(mine) and built.text().startswith("You are my agent.")
     assert [s.kind for s in built.sections] == ["base", "layer", "language"]
     raw = build_instructions(get_preset("raw"), base_file=mine)
