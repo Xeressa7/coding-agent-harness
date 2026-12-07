@@ -9,6 +9,7 @@ import pytest
 from anthropic import AsyncAnthropic
 
 from openhood.llm.anthropic_messages import AnthropicError, AnthropicLLM, build_request
+from openhood.llm.base import ReplyCutOff
 from openhood.llm.retry import RetryPolicy, with_retry
 from openhood.messages import (
     AssistantMessage,
@@ -237,7 +238,7 @@ async def test_a_stream_without_message_stop_is_a_transient_error() -> None:
 
 
 async def test_max_tokens_is_an_error_even_without_tool_calls() -> None:
-    with pytest.raises(AnthropicError, match="max_tokens") as caught:
+    with pytest.raises(ReplyCutOff, match="max_tokens") as caught:
         await ask(
             llm_for(lambda r: stream_response(START, *text_block("half"), *end("max_tokens")))
         )
@@ -246,7 +247,7 @@ async def test_max_tokens_is_an_error_even_without_tool_calls() -> None:
 
 async def test_context_window_stop_is_an_error() -> None:
     reply = stream_response(START, *text_block("half"), *end("model_context_window_exceeded"))
-    with pytest.raises(AnthropicError, match="context window") as caught:
+    with pytest.raises(ReplyCutOff, match="context_window") as caught:
         await ask(llm_for(lambda r: reply))
     assert not caught.value.retryable
 

@@ -10,7 +10,8 @@ Komut bittiği hâlde `&` ile bıraktığı bir süreç çıktı borusunu tutuyo
 sonra o süreç öldürülür ve sonuç bunu söyler; bitmeyen işler için arka plan işi vardır.
 
 Komutun ortamından `*_API_KEY`, `*_TOKEN` ve `*_SECRET` değişkenleri çıkarılır (harness'ın
-kendi sağlayıcı anahtarları ve oturum belirteçleri modelin yazdığı komuta sızmasın).
+kendi sağlayıcı anahtarları ve oturum belirteçleri modelin yazdığı komuta sızmasın); `gh` ve
+`git` çalışsın diye `KEPT_TOKENS` (GH_TOKEN, GITHUB_TOKEN ...) kalır.
 
 Çıktı sınırsız birikmez: her akıştan baş ve son parça tutulur, ortası atılır
 (environments/capture.py). `shutdown()` çalışan ön plan komutları ve arka plan işlerini öldürür;
@@ -55,10 +56,14 @@ def find_bash() -> Path | None:
 
 # Model commands must not read the harness's provider keys or session tokens.
 _SECRET_NAME = re.compile(r"(_API_KEY|_TOKEN|_SECRET)$", re.IGNORECASE)
+# Forge tokens stay: `gh` and `git` need them to work (the only exceptions to the pattern).
+KEPT_TOKENS = frozenset(
+    {"GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"}
+)
 
 
 def _environment() -> dict[str, str]:
-    kept = {k: v for k, v in os.environ.items() if not _SECRET_NAME.search(k)}
+    kept = {k: v for k, v in os.environ.items() if k in KEPT_TOKENS or not _SECRET_NAME.search(k)}
     # Alt süreçteki Python da UTF-8 yazsın: Türkçe harfler çıktıda bozulmasın.
     return {**kept, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
 

@@ -6,6 +6,7 @@ hazır mı?" için döngüde art arda çağırmak yerine tek çağrı yeter.
 """
 
 import asyncio
+import threading
 
 from pydantic import Field
 
@@ -54,7 +55,15 @@ class JobOutput(Tool[JobOutputParams]):
         job = self._jobs.get(params.job_id)
         if job is None:
             raise ToolError(f"{params.job_id}: no such job; leave job_id empty to list jobs.")
-        output = await asyncio.to_thread(job.read, params.wait_seconds)
+        if params.wait_seconds:
+            # Waiting never moves the read position; a cancelled wait leaves the output unread.
+            stop = threading.Event()
+            try:
+                await asyncio.to_thread(job.wait, params.wait_seconds, stop)
+            except BaseException:
+                stop.set()
+                raise
+        output = job.take()
         state = "running" if output.running else f"finished, exit code {output.exit_code}"
         return ToolOutput(
             f"{job.job_id} · {state}\n{job_text(output)}",

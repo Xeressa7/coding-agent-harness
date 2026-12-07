@@ -13,6 +13,7 @@ from openhood.llm.anthropic_messages import (
     AnthropicLLM,
     build_request,
 )
+from openhood.llm.base import ReplyCutOff
 from openhood.messages import (
     AssistantMessage,
     Message,
@@ -219,7 +220,7 @@ async def test_tool_input_cut_by_max_tokens_is_not_run() -> None:
         *finish("max_tokens"),
     )
     async with client_for(body) as client:
-        with pytest.raises(AnthropicError):
+        with pytest.raises(ReplyCutOff):
             await AnthropicLLM(client, "claude-opus-5-5").complete([UserMessage(text="x")])
 
 

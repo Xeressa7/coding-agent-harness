@@ -36,6 +36,7 @@ from openhood.llm.base import (
     Effort,
     LLMError,
     ModelInfo,
+    ReplyCutOff,
     error_message,
     retry_after_from_headers,
     retry_after_from_text,
@@ -208,9 +209,9 @@ def _check_stop(final: Any) -> None:
         category = getattr(details, "category", None) if details else None
         raise AnthropicError(f"Model isteği reddetti (kategori: {category or '—'}).")
     if reason == "max_tokens":
-        raise AnthropicError("The reply hit the max_tokens limit and was cut off.")
+        raise ReplyCutOff("output_limit", "stop_reason max_tokens")
     if reason == "model_context_window_exceeded":
-        raise AnthropicError("The reply hit the model context window and was cut off.")
+        raise ReplyCutOff("context_window", "stop_reason model_context_window_exceeded")
 
 
 def build_request(

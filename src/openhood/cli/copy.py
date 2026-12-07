@@ -18,6 +18,7 @@ import re
 from collections.abc import Iterable, Mapping, Sequence
 
 from openhood.cli import glyphs as g
+from openhood.llm.base import CUT_OFF_PREFIX
 
 # --- Glossary: how things end ---------------------------------------------------------------
 TASK = "Görev"
@@ -233,9 +234,19 @@ _URL_HOST = re.compile(r"https?://([^/\s:?#]+)")
 _ERRNO = re.compile(r"\[Errno \d+\]\s*")
 
 
+CUT_OFF_TEXTS = {
+    "output_limit": "Yanıt çıktı sınırında kesildi · görevi küçük parçalara böl",
+    "context_window": "Yanıt bağlam dolduğu için kesildi · /compact ya da /new",
+    "content_filter": "Yanıt içerik süzgecinde kesildi · isteği değiştir",
+}
+_CUT_OFF = re.compile(rf"^{re.escape(CUT_OFF_PREFIX)} \((\w+)\)")
+
+
 def error_text(error: BaseException | str) -> str:
     """Short classified message for a failed task: what did not work, with the host if known."""
     raw = str(error)
+    if (cut := _CUT_OFF.match(raw)) and cut.group(1) in CUT_OFF_TEXTS:
+        return CUT_OFF_TEXTS[cut.group(1)]  # also reached from a task's error string
     name = type(error).__name__ if isinstance(error, BaseException) else ""
     host = _host(error, raw)
     where = f" ({host})" if host else ""
@@ -796,6 +807,7 @@ DISCONNECT_CHATGPT_NONE = "ChatGPT girişi yok"
 DISCONNECT_CHATGPT_DONE = "ChatGPT girişi silindi"
 DISCONNECT_KEY_DONE = "Anahtar silindi"
 DISCONNECT_KEY_NONE = "Kayıtlı anahtar yok"
+AUTH_FILE_BROKEN = "auth.json bozuk · düzelt ya da sil, hiçbir şey değişmedi"
 
 
 def connect_env_status(env: str) -> str:

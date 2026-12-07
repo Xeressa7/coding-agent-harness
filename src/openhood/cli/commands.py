@@ -10,6 +10,7 @@ Model, effort and layer choices are saved: the next `openhood` starts with them.
 """
 
 import asyncio
+import contextlib
 import os
 import secrets
 import subprocess
@@ -63,9 +64,16 @@ from openhood.core.session_log import (
     list_sessions,
     read_session,
 )
+from openhood.environments.local import shutdown_all
 from openhood.llm.base import LLMClient, LLMError, ModelInfo
 from openhood.llm.chatgpt_auth import DEFAULT_PATH as CHATGPT_CREDENTIALS
-from openhood.llm.credentials import key_source, load_keys, remove_key, save_key
+from openhood.llm.credentials import (
+    CredentialsError,
+    key_source,
+    load_keys,
+    remove_key,
+    save_key,
+)
 from openhood.llm.limits import LimitWindow
 from openhood.llm.providers import PROVIDERS, Provider, readiness
 from openhood.messages import Message, UserMessage
@@ -318,6 +326,14 @@ def known_command(text: str) -> str | None:
     return name if name in {c.name for c in COMMANDS} or name in ALIASES else None
 
 
+async def close_client(llm: object) -> None:
+    """Closes a model client that owns its HTTP client; a failed close never matters."""
+    closer = getattr(llm, "aclose", None)
+    if closer is not None:
+        with contextlib.suppress(Exception):
+            await closer()
+
+
 class ChatSession:
     """The chat's current provider, model, effort, layers, agent and log file.
 
@@ -361,6 +377,9 @@ class ChatSession:
         # True once the chat changed the layers: only then `remember` saves the anatomy (a
         # one-run `--anatomy` flag must not become the saved choice with the next `/theme`).
         self.anatomy_chosen = False
+        # Same for the model (`--model`, `--effort` are one-run flags): set by `/model`, `/effort`.
+        self.model_chosen = False
+        self.effort_chosen = False
         self.provider: Provider = provider
         self.model: str = model
         self.effort: str | None = effort
@@ -378,6 +397,7 @@ class ChatSession:
         self.style: str = style if style in STYLE_MODES else "default"
         self.permission_mode: PermissionMode = permission_mode
         self._watch: WatchServer | None = None
+        self._closing: set[asyncio.Task[None]] = set()  # replaced clients being closed
         self._models: dict[str, list[ModelInfo]] = {}
         self.sessions_dir = sessions_dir
         self.log = new_session_log(sessions_dir)
@@ -437,10 +457,25 @@ class ChatSession:
 
     def _rebuild(self) -> None:
         notes = self.agent.notes
+        old = self.agent.llm
         # The environment section (git snapshot, date) is carried over: it is a session-start
         # snapshot, and rebuilding it would rewrite the system prompt after every switch.
         self.agent = self._build_agent(self.agent.history[1:], self.agent.environment)
         self.agent.notes = notes  # a pending note still reaches the model after a change
+        if old is not self.agent.llm:
+            self._retire(old)
+
+    def _retire(self, llm: object) -> None:
+        """Closes a replaced client in the background (a no-op when it holds nothing to close).
+        Only clients that own their HTTP client have `aclose`; the shared one stays open."""
+        if getattr(llm, "aclose", None) is None:
+            return
+        try:
+            task = asyncio.get_running_loop().create_task(close_client(llm))
+        except RuntimeError:  # no loop (sync caller): nothing to await on
+            return
+        self._closing.add(task)
+        task.add_done_callback(self._closing.discard)
 
     def allow(self, names: list[str]) -> None:
         """`--allow`: these tools run without asking for this whole run (path checks stay)."""
@@ -790,7 +825,7 @@ class ChatSession:
         if provider.name != self.provider.name:
             try:
                 # Build first: without a key the current provider must stay intact.
-                self._make_llm(provider, picked.slug, None)
+                self._retire(self._make_llm(provider, picked.slug, None))
             except LLMError as exc:
                 return CommandReply(copy.provider_unavailable(provider.name, copy.error_text(exc)))
         # The effort is kept if the new model has it; otherwise back to the model's default.
@@ -798,6 +833,7 @@ class ChatSession:
         if (provider.name, picked.slug, effort) != (self.provider.name, self.model, self.effort):
             self.provider, self.model, self.effort = provider, picked.slug, effort
             self._rebuild()
+        self.model_chosen = True
         self._save()
         text = copy.model_set(self.label)
         if ask_effort and picked.efforts:
@@ -840,6 +876,7 @@ class ChatSession:
             if self.effort is not None:
                 self.effort = None
                 self._rebuild()
+            self.effort_chosen = True
             self._save()
             return CommandReply(copy.effort_set(None))
         info = await self._current_info()
@@ -853,6 +890,7 @@ class ChatSession:
         if picked.name != self.effort:
             self.effort = picked.name
             self._rebuild()
+        self.effort_chosen = True
         self._save()
         return CommandReply(copy.effort_set(picked.name))
 
@@ -920,7 +958,10 @@ class ChatSession:
             # The clipboard may hold other text instead of the key (e.g. copied terminal output).
             return CommandReply(copy.key_has_space(provider.name))
         previous = load_keys().get(env_name)
-        save_key(env_name, key)
+        try:
+            save_key(env_name, key)
+        except CredentialsError:  # a broken auth.json is never overwritten
+            return CommandReply(copy.AUTH_FILE_BROKEN)
         self._forget_models(provider)
         if key_source(env_name) == "env":
             return CommandReply(
@@ -967,7 +1008,10 @@ class ChatSession:
             return CommandReply(copy.DISCONNECT_CHATGPT_DONE)
         if provider.api_key_env is None:
             return CommandReply(copy.disconnect_local(provider.name))
-        removed = remove_key(provider.api_key_env)
+        try:
+            removed = remove_key(provider.api_key_env)
+        except CredentialsError:
+            return CommandReply(copy.AUTH_FILE_BROKEN)
         text = copy.DISCONNECT_KEY_DONE if removed else copy.DISCONNECT_KEY_NONE
         if os.environ.get(provider.api_key_env):
             text += copy.disconnect_env_still_set(provider.api_key_env)
@@ -1406,9 +1450,17 @@ class ChatSession:
         return "\n\n".join(parts)
 
     def close(self) -> None:
-        """On front-end exit: the live panel server stops."""
+        """On front-end exit: the live panel server stops, running commands and jobs are killed."""
         if self._watch is not None:
             self._watch.close()
+        shutdown_all()
+
+    async def aclose(self) -> None:
+        """`close` plus the model client: the active one and any replaced one still closing."""
+        self.close()
+        if self._closing:
+            await asyncio.gather(*self._closing, return_exceptions=True)
+        await close_client(self.agent.llm)
 
     # ---------------------------------------------------------------- sessions
 

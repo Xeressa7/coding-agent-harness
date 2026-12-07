@@ -39,7 +39,7 @@ async def settle(pilot: Pilot[None], rounds: int = 10) -> None:
 async def test_typed_letters_do_not_answer_a_block_that_just_opened(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(PermissionBlock, "GUARD_SECONDS", 0.5)
+    monkeypatch.setattr(PermissionBlock, "GUARD_SECONDS", 600)  # never ends by itself here
     app = writer_app(tmp_path)
     async with app.run_test(size=(100, 30)) as pilot:
         await app.submit("yaz")
@@ -49,7 +49,7 @@ async def test_typed_letters_do_not_answer_a_block_that_just_opened(
         await settle(pilot, 3)
         assert app.permission_block is block and block.index == 2
         assert "write_file" not in app.session.session_grants
-        await asyncio.sleep(0.6)
+        block._ready_at = 0.0  # pyright: ignore[reportPrivateUsage]  # the guard time is over
         await pilot.press("enter")  # the marked answer is the safe one
         await app.wait_turn()
         await settle(pilot)

@@ -148,7 +148,10 @@ def run_tui(
             app = HarnessApp(
                 session, initial_reply=reply, keymap=load_keymap(), live_folder=run_dir()
             )
-            await app.run_async()
+            try:
+                await app.run_async()
+            finally:
+                await session.aclose()  # model client + running commands/jobs
             return session.log.path
 
     return asyncio.run(run())

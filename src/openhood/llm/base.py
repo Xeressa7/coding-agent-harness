@@ -105,6 +105,21 @@ class ContextOverflowError(LLMError):
         )
 
 
+class ReplyCutOff(LLMError):
+    """The reply ended before it was complete (output limit, full window, content filter).
+
+    Never returned as a reply: its tool arguments may be half written. `reason` is one of
+    `CUT_OFF_REASONS`; the front end words it for the user (cli/copy.py)."""
+
+    def __init__(self, reason: str, detail: str) -> None:
+        super().__init__(f"{CUT_OFF_PREFIX} ({reason}): {detail}")
+        self.reason = reason
+
+
+CUT_OFF_PREFIX = "Reply cut off"
+CUT_OFF_REASONS = ("output_limit", "context_window", "content_filter")
+
+
 def retry_after_seconds(value: str | None, now: datetime | None = None) -> float | None:
     """Retry-After header as seconds: a number or an HTTP-date; anything else is None.
 

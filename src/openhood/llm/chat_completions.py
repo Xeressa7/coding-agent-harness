@@ -30,6 +30,7 @@ from openhood.llm.base import (
     Effort,
     LLMError,
     ModelInfo,
+    ReplyCutOff,
     default_effort,
     error_message,
     retry_after_from_headers,
@@ -434,7 +435,8 @@ def _check_finish(reason: str) -> None:
     if reason in _TRANSIENT_FINISH:
         raise ChatCompletionsError(f"The stream ended with finish_reason={reason}.", transient=True)
     if reason in _CUT_FINISH:
-        raise ChatCompletionsError(f"The reply was cut off (finish_reason={reason}).")
+        kind = "content_filter" if reason == "content_filter" else "output_limit"
+        raise ReplyCutOff(kind, f"finish_reason {reason}")
 
 
 def _merge_tool_call(

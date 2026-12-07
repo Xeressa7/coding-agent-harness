@@ -83,18 +83,23 @@ class BackgroundJob:
         with self._changed:
             self._changed.notify_all()
 
-    def read(self, wait_seconds: float = 0) -> JobOutput:
-        """Yeni çıktı; `wait_seconds` içinde yeni çıktı ya da iş bitişi beklenir."""
+    def wait(self, wait_seconds: float, cancel: threading.Event | None = None) -> None:
+        """Waits for new output or the job's end; never touches the read position, so an
+        abandoned wait (turn cancelled) consumes nothing. `cancel` ends the wait early."""
         deadline = time.monotonic() + wait_seconds
         with self._changed:
             while (
                 len(self._text) == self._read_at
                 and self.exit_code is None
+                and not (cancel is not None and cancel.is_set())
                 and (left := deadline - time.monotonic()) > 0
             ):
                 self._changed.wait(min(left, 0.2))
         if self.exit_code is not None:
             self._reader.join(timeout=2)  # bitmiş işin son çıktısı da gelsin
+
+    def take(self) -> JobOutput:
+        """The output since the last take; the read position moves only here."""
         with self._lock:
             fresh = self._text[self._read_at :]
             dropped = self._dropped
@@ -104,6 +109,11 @@ class BackgroundJob:
             self._read_at = len(self._text)
             self._dropped = 0
         return JobOutput(self.job_id, self.command, fresh, dropped, self.exit_code)
+
+    def read(self, wait_seconds: float = 0) -> JobOutput:
+        """Yeni çıktı; `wait_seconds` içinde yeni çıktı ya da iş bitişi beklenir."""
+        self.wait(wait_seconds)
+        return self.take()
 
     def stop(self) -> JobOutput:
         self._tree.kill()

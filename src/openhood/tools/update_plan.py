@@ -7,7 +7,7 @@ nasıl ilerlediğini buradan çizer.
 """
 
 import json
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -32,7 +32,7 @@ class UpdatePlanParams(StrictParams):
         """Models send the steps as `plan`/`todos`/`items` or as a JSON string."""
         if not isinstance(data, dict):
             return data
-        data = dict(data)
+        data = dict(cast(dict[str, Any], data))
         if "steps" not in data:
             for alias in ("plan", "todos", "items"):
                 if alias in data:

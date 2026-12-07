@@ -28,6 +28,7 @@ from openhood.llm.base import (
     Effort,
     LLMError,
     ModelInfo,
+    ReplyCutOff,
     error_message,
     retry_after_from_headers,
     stream_error_fields,
@@ -159,6 +160,16 @@ class ResponsesLLM:
                         raise _failure("Model hata verdi", error)
                     if kind == "response.incomplete":
                         details = event["response"].get("incomplete_details")
+                        why = (
+                            cast(dict[str, Any], details).get("reason")
+                            if isinstance(details, dict)
+                            else None
+                        )
+                        if why in ("max_output_tokens", "content_filter"):
+                            raise ReplyCutOff(
+                                "content_filter" if why == "content_filter" else "output_limit",
+                                f"incomplete_details {why}",
+                            )
                         raise ResponsesError(f"Cevap yarım kaldı: {details}")
                     if kind == "error":
                         nested = event.get("error")

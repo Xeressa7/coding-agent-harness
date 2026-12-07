@@ -1869,6 +1869,8 @@ async def test_long_user_message_starts_folded_and_a_click_expands_it(tmp_path: 
         folded_height = message.region.height
         assert "satır 8" in message.markdown.source and "satır 9" not in message.markdown.source
         await pilot.click(message)
+        # The click handler re-renders the Markdown asynchronously: wait for it, not one frame.
+        await settle(pilot, lambda: "satır 20" in message.markdown.source)
         await pilot.pause()
         assert "satır 20" in message.markdown.source and message.region.height > folded_height
         short = ChatMessage("Sen", "\n".join(["a"] * 8), kind="user")

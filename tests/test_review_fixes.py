@@ -48,7 +48,7 @@ from openhood.core.session_log import SessionLogger, history_from_events, read_s
 from openhood.core.tool_call_fallback import recover_tool_calls
 from openhood.llm import anthropic_messages
 from openhood.llm.base import LLMError
-from openhood.llm.retry import RetryingLLM, RetryPolicy
+from openhood.llm.retry import ConnectionFailed, RetryingLLM, RetryPolicy
 from openhood.llm.scripted import ScriptedLLM
 from openhood.messages import (
     AssistantMessage,
@@ -335,12 +335,14 @@ async def test_waits_are_reported_when_the_retries_run_out(tmp_path: Path) -> No
     agent = make_agent(llm, tmp_path)
     seen: list[Event] = []
 
-    with pytest.raises(httpx.ConnectError):
+    with pytest.raises(ConnectionFailed) as caught:
         async for event in agent.run("go"):
             seen.append(event)
 
+    assert isinstance(caught.value.__cause__, httpx.ConnectError)
     assert len(retry_notes(seen)) == 2
     assert isinstance(seen[-1], TaskFinished) and seen[-1].reason == "error"
+    assert "ConnectError" in (seen[-1].error or "")
 
 
 async def test_waits_of_the_compaction_call_are_reported(tmp_path: Path) -> None:
@@ -736,6 +738,8 @@ def test_an_anatomy_from_a_flag_is_not_saved_by_an_unrelated_choice(
         effort=None,
         anatomy=get_preset("full"),  # came from `--anatomy full` for this run only
         anatomy_chosen=False,
+        model_chosen=False,
+        effort_chosen=False,
         theme="x",
         panel=None,
         thinking=None,
@@ -748,6 +752,55 @@ def test_an_anatomy_from_a_flag_is_not_saved_by_an_unrelated_choice(
     session.anatomy_chosen = True  # `/anatomy` was used in the chat
     cli_app.remember(session)  # type: ignore[arg-type]
     assert saved[-1].anatomy == "full"
+
+
+def test_model_and_effort_flags_are_saved_only_when_chosen_in_the_chat(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    saved: list[Settings] = []
+    monkeypatch.setattr(
+        cli_app,
+        "load_settings",
+        lambda: Settings(provider="chatgpt", model="saved-model", effort="low"),
+    )
+    monkeypatch.setattr(cli_app, "save_settings", saved.append)
+    session = SimpleNamespace(
+        provider=SimpleNamespace(name="deepseek"),  # `-m deepseek/flag-model --effort high`
+        model="flag-model",
+        effort="high",
+        anatomy=get_preset("files"),
+        anatomy_chosen=False,
+        model_chosen=False,
+        effort_chosen=False,
+        theme="x",
+        panel=None,
+        thinking=None,
+        style="default",
+    )
+
+    cli_app.remember(session)  # type: ignore[arg-type]  # an unrelated `/theme`
+    assert (saved[-1].provider, saved[-1].model, saved[-1].effort) == (
+        "chatgpt",
+        "saved-model",
+        "low",
+    )
+
+    session.effort_chosen = True  # `/effort` on a model that is not the saved one
+    cli_app.remember(session)  # type: ignore[arg-type]
+    assert (saved[-1].model, saved[-1].effort) == ("saved-model", "low")
+
+    session.provider, session.model = SimpleNamespace(name="chatgpt"), "saved-model"
+    cli_app.remember(session)  # type: ignore[arg-type]  # `/effort` on the saved model
+    assert saved[-1].effort == "high"
+
+    session.provider, session.model = SimpleNamespace(name="deepseek"), "flag-model"
+    session.model_chosen = True  # `/model` in the chat
+    cli_app.remember(session)  # type: ignore[arg-type]
+    assert (saved[-1].provider, saved[-1].model, saved[-1].effort) == (
+        "deepseek",
+        "flag-model",
+        "high",
+    )
 
 
 # --- 10-12. prompt rules and the unanswered question -------------------------------------------

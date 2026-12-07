@@ -6,6 +6,7 @@ from typing import Any
 import httpx
 import pytest
 
+from openhood.llm.base import ReplyCutOff
 from openhood.llm.chat_completions import (
     ChatCompletionsError,
     StreamingChatCompletionsLLM,
@@ -65,7 +66,7 @@ async def test_a_cut_reply_is_an_error_and_partial_tool_arguments_never_come_bac
     reason: str,
 ) -> None:
     body = sse(call(0, "a", "write", '{"path":"a","content":"hel'), finish(reason))
-    with pytest.raises(ChatCompletionsError, match=reason) as caught:
+    with pytest.raises(ReplyCutOff, match=reason) as caught:
         await reply_of(body)
     assert not caught.value.retryable
 

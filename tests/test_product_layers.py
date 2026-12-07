@@ -33,7 +33,7 @@ pytestmark = pytest.mark.anyio
 # now a "base must not change unnoticed" guard. Later the denial rule in the base was sharpened
 # (no other tool for the same goal); previous 1b2f68a1d08e4ece. Schemas unchanged.
 # 2026-12-07 review fixes changed the base prompt and the tool hardening changed tool texts and
-# schemas; previous 8fe7015e0daccedb.
+# schemas; previous 8fe7015e0daccedb, then 7b5fadd7ef0b695d.
 A1_BASELINE = "4b5375a4ec34bc4f"
 
 

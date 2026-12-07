@@ -47,6 +47,7 @@ from openhood.cli.commands import (
     Choice,
     CommandReply,
     Picker,
+    close_client,
     is_command,
     known_command,
     refine_choice,
@@ -385,16 +386,21 @@ def remember(session: ChatSession) -> None:
     """Choices made in the chat persist: the next run opens with the same ones."""
     saved = load_settings()
     # Only a deliberate difference is stored: the product default follows releases. An
-    # anatomy that came from a `--anatomy` flag stays this run's: the saved one is kept.
+    # anatomy, model or effort that came from a flag stays this run's: the saved one is kept.
+    provider, model, effort = saved.provider, saved.model, saved.effort
+    if session.model_chosen:
+        provider, model, effort = session.provider.name, session.model, session.effort
+    elif session.effort_chosen and (session.provider.name, session.model) == (provider, model):
+        effort = session.effort  # the effort of the saved model, picked in the chat
     anatomy = saved.anatomy
     if session.anatomy_chosen:
         anatomy = None if is_product_default(session.anatomy) else session.anatomy.name
     save_settings(
         saved.model_copy(
             update={
-                "provider": session.provider.name,
-                "model": session.model,
-                "effort": session.effort,
+                "provider": provider,
+                "model": model,
+                "effort": effort,
                 "anatomy": anatomy,
                 "theme": session.theme,
                 "panel": session.panel,
@@ -586,7 +592,10 @@ def run_once(
                 classify_llm = make_llm(
                     config.provider, config.model, effort_for(config.provider, "simple"), http
                 )
-                complexity = await classify_complexity(question, classify_llm)
+                try:
+                    complexity = await classify_complexity(question, classify_llm)
+                finally:
+                    await close_client(classify_llm)
                 config = replace(
                     config,
                     effort=effort_for(config.provider, complexity),
@@ -624,6 +633,8 @@ def run_once(
                 failure = str(exc)
                 errors.print(Text(copy.failure_line(exc), style="h.error"))
                 return None
+            finally:
+                await session.aclose()
 
     started = time.perf_counter()
     outcome: TurnOutcome | None = None
@@ -940,7 +951,7 @@ def run_chat(
             try:
                 await plain_loop(session, run_dir())
             finally:
-                session.close()
+                await session.aclose()
 
     run_async(run)
 

@@ -1,5 +1,6 @@
 """`--plain`: one failed task or one Ctrl+C ends the task, not the chat."""
 
+import asyncio
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -26,9 +27,11 @@ class FirstFails:
         return AssistantMessage(text="tamam cevap")
 
 
+# asyncio.run turns the first Ctrl+C into a cancellation of the running work (a raw
+# KeyboardInterrupt inside the model-call task would escape the loop, as a second Ctrl+C does).
 @pytest.mark.parametrize(
     "exc",
-    [ResponsesError("RATE_LIMIT 429"), KeyboardInterrupt()],
+    [ResponsesError("RATE_LIMIT 429"), asyncio.CancelledError()],
     ids=["model error", "ctrl-c"],
 )
 def test_the_chat_goes_on_after_a_failed_or_stopped_task(
