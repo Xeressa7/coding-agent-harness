@@ -20,6 +20,7 @@ from openhood.cli import glyphs as g
 from openhood.core.events import (
     CodeBlocksSaved,
     ContextAssembled,
+    ContextCompacted,
     Event,
     HarnessIntervened,
     ModelReasoningDelta,
@@ -202,7 +203,7 @@ def build_turns(events: list[Event]) -> list[Turn]:
                 step.text = event.text
                 step.reasoning = event.reasoning
                 step.final = not event.tool_calls
-            case QuestionAsked() | PromptRefined():
+            case QuestionAsked() | PromptRefined() | ContextCompacted():
                 pass  # PromptRefined turdan önce gelir; seçim TaskStarted'ın metnindedir
             case Steered():
                 pass  # metin bağlamda ve sohbette; tur adımlarını bölmez

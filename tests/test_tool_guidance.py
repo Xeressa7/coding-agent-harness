@@ -178,8 +178,10 @@ def test_prompt_asks_for_independent_calls_together_with_or_without_the_layer() 
 # 2026-12-07: base instruction rewritten (tool_guidance text folded into the base; previous
 # digests bash 141ed50da1457435, files 3d338fbb6902471f, full de1ab279c3dc9166), then the tool
 # overhaul (slim schemas, new read_file / edit_file / search / glob / bash descriptions) and the
-# glob tool renewed the base on purpose.
-BASELINE = {"bash": "06490fdc4045ea08", "files": "9b24b8356fa4c790", "full": "107fac096fca6a24"}
+# glob tool renewed the base on purpose. Then the denial rule in the base was sharpened (no other
+# tool for the same goal); previous digests bash 06490fdc4045ea08, files 9b24b8356fa4c790, full
+# 107fac096fca6a24. Only the prompt changed; tool schemas are byte-identical.
+BASELINE = {"bash": "e3a5fd5d51f497da", "files": "e01b838142b0cd61", "full": "6a550700478fc1aa"}
 
 
 @pytest.mark.parametrize("name", sorted(BASELINE))

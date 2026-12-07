@@ -18,6 +18,7 @@ from pydantic import TypeAdapter
 
 from openhood.core.events import (
     ContextAssembled,
+    ContextCompacted,
     Event,
     HarnessIntervened,
     ModelReplied,
@@ -114,6 +115,9 @@ def history_from_events(events: Sequence[Event]) -> list[Message]:
     budama notları dahil); konuşma ondan başlar, sonrasındaki olaylar üstüne eklenir.
     Bağlam kaydı olmayan eski oturumlar yalnız olaylardan kurulur.
 
+    `ContextCompacted` geçmişi özet tabanlı yeni geçmişle değiştirir; ondan sonraki bağlam
+    olayı yoksa (elle `/compact` sonrası kapanan oturum) devam buradan kurulur.
+
     Yarıda kalmış adım atılır: araç istemiş ama sonuçlarının hepsini alamamış bir
     model cevabı sağlayıcıya geri gönderilemez. Böylece durdurulmuş ya da hata
     almış bir oturum da kaldığı yerden sürer.
@@ -134,7 +138,10 @@ def history_from_events(events: Sequence[Event]) -> list[Message]:
     waiting: set[str] = set()
 
     for event in events:
-        if isinstance(event, TaskStarted):
+        if isinstance(event, ContextCompacted):
+            pending, waiting = [], set()
+            history = list(event.messages)
+        elif isinstance(event, TaskStarted):
             pending, waiting = [], set()
             history.append(UserMessage(text=event.task, images=event.images))
         elif isinstance(event, ModelReplied):

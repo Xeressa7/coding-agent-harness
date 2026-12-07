@@ -131,6 +131,9 @@ class Anatomy(BaseModel):
     output_spill: bool = False
     # PreToolUse/PostToolUse shell hooks from settings.json (core/hooks.py).
     hooks: bool = False
+    # Summarizing compaction (core/compaction.py): over 85% of the model window, on a context
+    # overflow, and on `/compact`, the conversation becomes a summary plus the latest user messages.
+    compaction: bool = False
 
     def tool_registry(
         self, root: Path, *, subagent_args: Mapping[str, Sequence[str]] | None = None
@@ -171,9 +174,12 @@ PRESETS: dict[str, Anatomy] = {
         environment=True,
     ),
 }
-# Product default: `bash` plus tool guidance, skills, context pruning, output spill and the
-# tool-call fallback. Older defaults (LEGACY_DEFAULTS) are migrated to it when settings are read.
-DEFAULT_PRESET = "bash+tool_guidance+skills+context_prune+output_spill+tool_call_fallback"
+# Product default: `bash` plus tool guidance, skills, context pruning, output spill, the
+# tool-call fallback and compaction. Older defaults (LEGACY_DEFAULTS) are migrated to it when
+# settings are read.
+DEFAULT_PRESET = (
+    "bash+tool_guidance+skills+context_prune+output_spill+tool_call_fallback+compaction"
+)
 # Names that earlier versions saved as "the default": a saved one is not a deliberate choice.
 LEGACY_DEFAULTS = (
     "bash",
@@ -182,6 +188,7 @@ LEGACY_DEFAULTS = (
     "bash+tool_guidance+skills+timeout_hint",
     "bash+tool_guidance+skills+timeout_hint+context_prune",
     "bash+tool_guidance+skills+timeout_hint+context_prune+output_spill",
+    "bash+tool_guidance+skills+context_prune+output_spill+tool_call_fallback",
 )
 
 # Preset'in üstüne `+ad` ile açılıp `-ad` ile kapatılan katmanlar: `bash+loop_guard`.
@@ -217,6 +224,8 @@ LAYERS: dict[str, str] = {
     "altına yazılır; modele baş, son ve dosya yolu gider (ortayı kesmenin yerine geçer)",
     "hooks": "settings.json'daki PreToolUse/PostToolUse kabuk kancaları; PreToolUse çıkış kodu 2 "
     "çağrıyı engeller",
+    "compaction": "bağlam pencerenin %85'ini aşınca, pencereye sığmayınca ve `/compact` ile "
+    "konuşmayı modele özetletir; geçmiş özet + son kullanıcı mesajları olur",
 }
 
 

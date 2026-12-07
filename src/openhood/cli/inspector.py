@@ -11,6 +11,7 @@ from openhood.core.context import grouped
 from openhood.core.events import (
     CodeBlocksSaved,
     ContextAssembled,
+    ContextCompacted,
     Event,
     HarnessIntervened,
     ModelReasoningDelta,
@@ -59,6 +60,7 @@ LAYER_NAMES = {
     "memory": "Hafıza",
     "test_guard": "Test koruyucusu",
     "context_prune": "Bağlam budama",
+    "compaction": "Bağlam özeti",
     "checkpoint": "Kontrol noktası",
     "finish_check": "Bitiş kontrolü",
     "prompt_refine": "Netleştirme",
@@ -71,6 +73,7 @@ _ACTIONS = {
     "recall": "sonuca not eklendi",
     "skip": "bir şey eklemedi",
     "prune": "eski araç sonuçları bağlamdan çıkarıldı",
+    "start": "özet çağrısı yapılıyor",
     "save": "alındı (/undo ile geri dönülebilir)",
     "rewrite": "mesaj yeniden yazıldı",
     "keep": "mesaj aynen gitti",
@@ -105,6 +108,21 @@ def intervention_summary(event: HarnessIntervened) -> str:
     """Harness katmanının araya girişi; bütün ön yüzler bunu yazar."""
     layer = LAYER_NAMES.get(event.layer, event.layer)
     return f"{layer}: {event.summary} · {_ACTIONS.get(event.action, event.action)}"
+
+
+_TRIGGERS = {"auto": "otomatik", "manual": "elle", "overflow": "pencere dolunca"}
+
+
+def _tokens(count: int) -> str:
+    return f"~{count // 1000}k" if count >= 1000 else f"~{count}"
+
+
+def compaction_summary(event: ContextCompacted) -> str:
+    """Bağlam özetlendi satırı; bütün ön yüzler bunu yazar."""
+    return (
+        f"Bağlam özetlendi · {_tokens(event.tokens_before)} → {_tokens(event.tokens_after)} token"
+        f" · {_TRIGGERS.get(event.trigger, event.trigger)}"
+    )
 
 
 def reread_text(reading: ReadStats) -> str:
@@ -239,6 +257,18 @@ def _event_html(event: Event, previous: ContextAssembled | None = None) -> str:
             for spec in tools:
                 schema = f"{spec.description}\n{json.dumps(spec.parameters, ensure_ascii=False)}"
                 detail += f"<h4>Araç şeması: {escape(spec.name)}</h4>" + _pre(schema)
+        case ContextCompacted(step=step, summary=summary, focus=focus, messages=messages):
+            title = f"{compaction_summary(event)} · adım {step}"
+            detail = f"<p>Yeni geçmiş: özet + {max(len(messages) - 1, 0)} kullanıcı mesajı.</p>"
+            if focus:
+                detail += f"<p>Odak: {escape(focus)}</p>"
+            if event.usage and event.usage.input_tokens is not None:
+                detail += (
+                    f"<p>Özet çağrısı: {event.usage.input_tokens} girdi / "
+                    f"{event.usage.output_tokens or 0} çıktı token · "
+                    f"{seconds(event.duration_seconds)}</p>"
+                )
+            detail += _pre(summary)
         case ModelStarted(step=step):
             title = f"Model çağrısı başladı · adım {step}"
         case ModelTextDelta(step=step, text=text):

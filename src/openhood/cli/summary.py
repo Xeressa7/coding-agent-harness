@@ -14,6 +14,7 @@ from rich.text import Text
 from openhood.cli import glyphs as g
 from openhood.cli.render import plan_lines
 from openhood.core.events import (
+    ContextCompacted,
     Event,
     ModelReplied,
     ModelStarted,
@@ -119,6 +120,11 @@ class WorkSummary:
                     if usage.input_tokens is not None:
                         self.last_context = usage.input_tokens
                         self.last_output = usage.output_tokens
+            case ContextCompacted(tokens_after=after, cost_usd=cost):
+                if cost is not None:
+                    self.cost = (self.cost or 0.0) + cost
+                self.last_context = after  # next reply's usage replaces the estimate
+                self.last_output = 0
             case ToolStarted(call=call):
                 self.activity = f"{call.name} çalışıyor"
             case ToolFinished(call=call, result=result, details=details):

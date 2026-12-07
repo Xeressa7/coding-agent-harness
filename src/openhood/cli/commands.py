@@ -25,7 +25,12 @@ from typing import Literal
 
 from openhood.cli import glyphs as g
 from openhood.cli.deps_view import deps_detail, deps_notice, deps_summary, deps_table
-from openhood.cli.inspector import instructions_line, reread_text, work_rows
+from openhood.cli.inspector import (
+    compaction_summary,
+    instructions_line,
+    reread_text,
+    work_rows,
+)
 from openhood.cli.themes import THEME_FILE, available, palette_for
 from openhood.cli.watch import WatchServer
 from openhood.core.agent import Agent
@@ -42,6 +47,7 @@ from openhood.core.checkpoints import Checkpoints, CheckpointUnavailable
 from openhood.core.dependencies import scan as scan_dependencies
 from openhood.core.dependency_lookup import check as check_dependencies
 from openhood.core.events import (
+    ContextCompacted,
     Event,
     HarnessIntervened,
     ModelReplied,
@@ -66,7 +72,7 @@ from openhood.llm.chatgpt_auth import DEFAULT_PATH as CHATGPT_CREDENTIALS
 from openhood.llm.credentials import key_source, load_keys, remove_key, save_key
 from openhood.llm.limits import LimitWindow
 from openhood.llm.providers import PROVIDERS, Provider, readiness
-from openhood.messages import Message
+from openhood.messages import Message, UserMessage
 from openhood.tools.base import ToolRegistry, short
 from openhood.tools.skill import SkillSet, SkillTool, invocation_text
 
@@ -112,7 +118,9 @@ COMMANDS: tuple[Command, ...] = (
     ),
     Command("/new", "Yeni oturum: geçmiş sıfırlanır, yeni kayıt (`/clear`)", "Oturum"),
     Command("/undo", "Dosya değiştiren son turu geri alır; git geçmişine dokunmaz", "Oturum"),
-    Command("/compact", "Bağlamı toplar: son 5 adım dışındaki araç sonuçları nota döner", "Oturum"),
+    Command(
+        "/compact", "Konuşmayı özetleyip bağlamı küçültür; odak verilebilir", "Oturum", "[odak]"
+    ),
     Command("/export", "Bu oturumu Markdown olarak dışa aktarır", "Oturum", "[dosya]"),
     Command("/copy", "Ajanın son cevabını panoya kopyalar", "Oturum"),
     Command("/status", "Model, düşünme seviyesi, anatomi, proje ve kayıt", "Bilgi"),
@@ -263,6 +271,7 @@ LAYER_TITLES = {
     "test_guard": "Test koruması",
     "narrow_scope": "Dar kapsam",
     "context_prune": "Bağlam budama",
+    "compaction": "Bağlam özeti",
     "persistent_cwd": "Kalıcı dizin",
     "ask_user": "Kullanıcıya sorma",
     "finish_check": "Bitiş kontrolü",
@@ -284,6 +293,7 @@ DAILY_LAYERS = (
     "tool_guidance",
     "skills",
     "context_prune",
+    "compaction",
     "output_limit",
     "agents_md",
     "persistent_cwd",
@@ -476,7 +486,12 @@ class ChatSession:
             # /resume eski oturumun kimliğine döner (ctx o notları zaten verdiğini bilir).
             memory_session_id=self.log.path.stem,
             checkpoints=self.checkpoints,
+            window_loader=self._context_window,
         )
+
+    async def _context_window(self) -> int | None:
+        info = await self.model_info()
+        return info.context_window if info else None
 
     def _rebuild(self) -> None:
         notes = self.agent.notes
@@ -581,7 +596,7 @@ class ChatSession:
             case "/undo":
                 return CommandReply(await self._undo(), view="chat")
             case "/compact":
-                return CommandReply(self._compact())
+                return CommandReply(await self._compact(argument, on_progress))
             case _:
                 return self._skill_command(name, argument)
 
@@ -1325,7 +1340,27 @@ class ChatSession:
             timeout=10,
         )
 
-    def _compact(self) -> str:
+    async def _compact(
+        self, focus: str = "", on_progress: Callable[[str], None] | None = None
+    ) -> str:
+        """Özetleyen sıkıştırma (`compaction` katmanı); kapalıysa yalnız eski sonuçları budar."""
+        if not self.anatomy.compaction:
+            return self._prune_context()
+        if self.agent.running:
+            return "Tur sürerken özetlenemez. Turun bitmesini bekle."
+        if not any(isinstance(m, UserMessage) for m in self.agent.history):
+            return "Özetlenecek konuşma yok."
+        if on_progress is not None:
+            on_progress("Bağlam özetleniyor")
+        outcome = await self.agent.compact(focus)
+        self.log.write(outcome)  # kayıtta görünür; devam edilen oturum özetten sürer
+        if isinstance(outcome, ContextCompacted):
+            return compaction_summary(outcome) + (
+                " Sonraki çağrıda önbellek bir kez yeniden kurulur."
+            )
+        return outcome.summary
+
+    def _prune_context(self) -> str:
         """Elle bağlam toplama: budama katmanının yaptığını şimdi, bir kez yapar."""
         history = self.agent.history
         before = estimate_tokens(history)
