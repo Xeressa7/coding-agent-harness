@@ -181,7 +181,10 @@ def test_prompt_asks_for_independent_calls_together_with_or_without_the_layer() 
 # glob tool renewed the base on purpose. Then the denial rule in the base was sharpened (no other
 # tool for the same goal); previous digests bash 06490fdc4045ea08, files 9b24b8356fa4c790, full
 # 107fac096fca6a24. Only the prompt changed; tool schemas are byte-identical.
-BASELINE = {"bash": "e3a5fd5d51f497da", "files": "e01b838142b0cd61", "full": "6a550700478fc1aa"}
+# Then the tool hardening (strict parameters, new list_dir/write_file/delete_file/search texts,
+# nested models inlined): previous digests bash e3a5fd5d51f497da, files e01b838142b0cd61, full
+# 6a550700478fc1aa.
+BASELINE = {"bash": "bb3186eb9654ec28", "files": "d2490cbdf06fd5f8", "full": "b77f8a16df7f6878"}
 
 
 @pytest.mark.parametrize("name", sorted(BASELINE))

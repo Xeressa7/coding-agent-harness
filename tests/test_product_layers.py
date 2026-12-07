@@ -31,8 +31,9 @@ pytestmark = pytest.mark.anyio
 # 2026-12-07: base instruction rewritten (tool_guidance text folded into the base), then the tool
 # overhaul and the glob tool; previous af87330c519859e2. Experiments are retired: this digest is
 # now a "base must not change unnoticed" guard. Later the denial rule in the base was sharpened
-# (no other tool for the same goal); previous 1b2f68a1d08e4ece. Schemas unchanged.
-A1_BASELINE = "8fe7015e0daccedb"
+# (no other tool for the same goal); previous 1b2f68a1d08e4ece. Schemas unchanged. Then the tool
+# hardening changed some tool texts and schemas; previous 8fe7015e0daccedb.
+A1_BASELINE = "872c68a2e1b224aa"
 
 
 def digest(name: str, root: Path) -> str:

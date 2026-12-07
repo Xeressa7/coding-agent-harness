@@ -9,11 +9,11 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import Field
 
 from openhood.environments.live_client import LiveError, find_live
 from openhood.environments.subagents import Subagent, SubagentTable
-from openhood.tools.base import Tool, ToolError, ToolOutput, short
+from openhood.tools.base import StrictParams, Tool, ToolError, ToolOutput, short
 from openhood.tools.subagent_harnesses import HARNESSES, SubagentResult, build_result
 
 AGENT_DEPTH_ENV = "OPENHOOD_AGENT_DEPTH"
@@ -106,7 +106,7 @@ def _output(result: SubagentResult, elapsed: float, *, agent_id: str | None = No
     )
 
 
-class AgentParams(BaseModel):
+class AgentParams(StrictParams):
     harness: str = Field(
         description="Harness to run as the sub-agent",
         json_schema_extra={"enum": list(HARNESSES)},
@@ -234,7 +234,7 @@ class AgentTool(Tool[AgentParams]):
         return _output(_result_of(call), call.elapsed)
 
 
-class AgentOutputParams(BaseModel):
+class AgentOutputParams(StrictParams):
     agent_id: str = Field(default="", description="Sub-agent id (e.g. a1); empty: list all")
     wait_seconds: int = Field(
         default=0, ge=0, le=60, description="Maximum wait for the sub-agent to finish (seconds)"
@@ -289,7 +289,7 @@ class AgentOutput(Tool[AgentOutputParams]):
         return _output(_result_of(process), process.elapsed, agent_id=process.agent_id)
 
 
-class AgentStopParams(BaseModel):
+class AgentStopParams(StrictParams):
     agent_id: str = Field(description="Id of the sub-agent to stop (e.g. a1)")
 
 

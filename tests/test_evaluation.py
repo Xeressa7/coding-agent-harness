@@ -48,8 +48,9 @@ def make_task(tmp_path: Path, name: str = "001-ornek") -> Path:
 def fix_call(call_id: str = "c1") -> AssistantMessage:
     fixed = "def divide(a, b):\n    if b == 0:\n        return 0\n    return a / b\n"
     arguments = json.dumps({"path": "calc.py", "content": fixed})
+    read = ToolCall(id=f"{call_id}r", name="read_file", arguments='{"path": "calc.py"}')
     call = ToolCall(id=call_id, name="write_file", arguments=arguments)
-    return AssistantMessage(tool_calls=(call,))
+    return AssistantMessage(tool_calls=(read, call))  # an existing file is read before a rewrite
 
 
 async def test_passing_fix_is_graded_as_passed(tmp_path: Path) -> None:
@@ -158,7 +159,7 @@ async def test_matrix_runs_first_repeat_of_everything_first_and_logs_each_run(
     assert len(results) == 8 and seen == results
     assert [r.passed for r in results[:2]] == [True, False]
     first = results[0]
-    assert (first.tool_calls, first.tool_errors, first.cached_tokens) == (1, 0, 600)
+    assert (first.tool_calls, first.tool_errors, first.cached_tokens) == (2, 0, 600)  # read + write
     assert first.log is not None
     events = read_session(Path(first.log))
     assert events[0].kind == "task_started" and events[0].model == "iyi"
@@ -260,7 +261,10 @@ async def test_intent_task_fails_when_the_agent_edits_on_a_vague_request() -> No
         name="write_file",
         arguments=json.dumps({"path": "calc.py", "content": "def divide(a, b):\n    return 0\n"}),
     )
-    model = ScriptedLLM([AssistantMessage(tool_calls=(edit,)), AssistantMessage(text="düzelttim")])
+    read = ToolCall(id="r1", name="read_file", arguments='{"path": "calc.py"}')
+    model = ScriptedLLM(
+        [AssistantMessage(tool_calls=(read, edit)), AssistantMessage(text="düzelttim")]
+    )
 
     result = await run_task(INTENT_TASKS / "i02-bak", model, get_preset("bash"), "talimat")
 

@@ -7,18 +7,31 @@ is applied and the result says so. Otherwise nothing changes and the error shows
 text probably is.
 """
 
-from collections.abc import Callable, Iterator
+import asyncio
+import difflib
+import re
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from pydantic import BaseModel, Field
+from pydantic import Field
 
-from openhood.tools.base import Tool, ToolError, ToolOutput, count_lines, resolve_inside
+from openhood.tools.base import (
+    StrictParams,
+    Tool,
+    ToolError,
+    ToolOutput,
+    count_lines,
+    resolve_inside,
+    split_lines,
+)
 from openhood.tools.file_state import FileTracker
 from openhood.tools.hints import missing_path, nearest_region
 
+MAX_EDIT_BYTES = 32_000_000  # the whole file is held in memory while it is edited
 
-class EditFileParams(BaseModel):
+
+class EditFileParams(StrictParams):
     path: str = Field(description="File path relative to the working directory")
     old_text: str = Field(
         min_length=1, description="Text to replace; must occur exactly once in the file"
@@ -65,15 +78,35 @@ class EditFile(Tool[EditFileParams]):
         if path.is_dir():
             raise ToolError(f"{params.path}: is a directory, not a file.")
         if not path.is_file():
-            raise ToolError(missing_path(self._root, params.path))
+            raise ToolError(
+                missing_path(self._root, params.path) + " To create a new file, use write_file."
+            )
         if params.old_text == params.new_text:
             raise ToolError("old_text and new_text are identical; there is nothing to change.")
+        size = path.stat().st_size
+        if size == 0:
+            raise ToolError(
+                f"{params.path}: the file is empty, there is no text to replace; "
+                "use write_file to give it content."
+            )
+        if size > MAX_EDIT_BYTES:
+            raise ToolError(
+                f"{params.path}: {size / 1e6:.0f} MB is too large for edit_file; "
+                "change it with a bash command (sed, python) instead."
+            )
         self._tracker.check_fresh(path, params.path)
+        return await asyncio.to_thread(self._edit, path, params)
+
+    def _edit(self, path: Path, params: EditFileParams) -> ToolOutput:
         try:
             with path.open(encoding="utf-8", newline="") as f:
                 text = f.read()
         except UnicodeDecodeError as e:
             raise ToolError(f"{params.path}: not a UTF-8 text file (binary?).") from e
+        if "\x00" in text[:8192]:
+            raise ToolError(f"{params.path}: not a UTF-8 text file (binary: contains NUL bytes).")
+        bom = "\ufeff" if text.startswith("\ufeff") else ""  # read_file hides it; keep it on disk
+        text = text.removeprefix("\ufeff")
 
         matches, how = _find(text, params.old_text, params.new_text)
         if not matches:
@@ -92,7 +125,7 @@ class EditFile(Tool[EditFileParams]):
         chosen = matches if params.replace_all else matches[:1]
         updated = _apply(text, chosen)
         with path.open("w", encoding="utf-8", newline="") as f:
-            f.write(updated)
+            f.write(bom + updated)
         self._tracker.record(path)
 
         count = len(chosen)
@@ -137,23 +170,36 @@ def _apply(text: str, matches: list[_Match]) -> str:
     return "".join(out)
 
 
+def _to_crlf(text: str) -> str:
+    return re.sub(r"(?<!\r)\n", "\r\n", text)
+
+
+def _crlf_dominant(text: str) -> bool:
+    """True when most of the file's line endings are \\r\\n."""
+    crlf = text.count("\r\n")
+    return crlf > 0 and crlf * 2 > text.count("\n")
+
+
 def _find(text: str, old: str, new: str) -> tuple[list[_Match], str]:
     """Matches of `old` in `text`: exact first, then each tolerant level until one finds any.
 
     Returns (matches, description of the tolerance used; empty for an exact match)."""
-    exact = _exact(text, old, new)
+    crlf = _crlf_dominant(text)
+    exact = _exact(text, old, new, crlf)
     if exact:
         return exact, ""
-    for how, matches in _tolerant(text, old, new):
+    for how, matches in _tolerant(text, old, new, crlf):
         if matches:
             return matches, how
     return [], ""
 
 
-def _exact(text: str, old: str, new: str) -> list[_Match]:
+def _exact(text: str, old: str, new: str, crlf: bool) -> list[_Match]:
+    # the model writes \\n; a Windows file carries \\r\\n (also in the new text; a mixed file too)
+    if crlf:
+        new = _to_crlf(new)
     if old not in text and "\r\n" in text:
-        # the model writes \n; a Windows file carries \r\n
-        old, new = old.replace("\n", "\r\n"), new.replace("\n", "\r\n")
+        old, new = _to_crlf(old), _to_crlf(new)
     found: list[_Match] = []
     start = text.find(old)
     while start != -1:
@@ -182,7 +228,7 @@ def _split(text: str) -> list[str]:
     return lines + ([parts[-1]] if parts[-1] else [])
 
 
-def _tolerant(text: str, old: str, new: str) -> Iterator[tuple[str, list[_Match]]]:
+def _tolerant(text: str, old: str, new: str, crlf: bool) -> Iterator[tuple[str, list[_Match]]]:
     """Tolerance levels, strictest first, as (description, matches) pairs (lazy)."""
     lines = _split(text)
     body = [_strip_eol(line) for line in lines]
@@ -192,7 +238,8 @@ def _tolerant(text: str, old: str, new: str) -> Iterator[tuple[str, list[_Match]
     starts = _offsets(lines)
 
     def scan(norm: Callable[[str], str], how: str, *, reindent: bool) -> tuple[str, list[_Match]]:
-        return how, _windows(lines, body, starts, wanted, new, old, norm, reindent)
+        found = _windows(lines, body, starts, wanted, new, old, norm, reindent, crlf)
+        return how, found
 
     yield scan(lambda s: s.rstrip(), "trailing whitespace", reindent=False)
     yield scan(
@@ -238,10 +285,14 @@ def _windows(
     old: str,
     norm: Callable[[str], str],
     reindent: bool,
+    crlf_file: bool,
 ) -> list[_Match]:
     n = len(wanted)
     old_indent = _common_indent(wanted) if reindent else ""
     target = [norm(w[len(old_indent) :] if w.strip() else w) for w in wanted]
+    new_lines = _new_lines(new)
+    # Which lines the model left alone: they are taken from the file, not from its text.
+    ops = difflib.SequenceMatcher(None, wanted, new_lines, autojunk=False).get_opcodes()
     found: list[_Match] = []
     i = 0
     while i + n <= len(body):
@@ -256,12 +307,17 @@ def _windows(
             eol = lines[i + n - 1][len(body[i + n - 1]) :]
             if old.endswith("\n"):
                 end += len(eol)
-            crlf = "\r\n" in "".join(lines[i : i + n])
-            replacement = new.replace("\r\n", "\n")
-            if reindent and win_indent != old_indent:
-                replacement = _reindent(replacement, old_indent, win_indent)
-            if crlf:
-                replacement = replacement.replace("\n", "\r\n")
+            crlf = _window_crlf(lines[i : i + n], crlf_file)
+            replacement = _splice(
+                lines[i : i + n],
+                window,
+                new_lines,
+                ops,
+                new.endswith("\n"),
+                "\r\n" if crlf else "\n",
+                old_indent,
+                win_indent,
+            )
             found.append(_Match(start, end, replacement))
             i += n
         else:
@@ -269,13 +325,51 @@ def _windows(
     return found
 
 
-def _reindent(text: str, old_indent: str, new_indent: str) -> str:
-    out: list[str] = []
-    for line in text.split("\n"):
-        if line.strip() and line.startswith(old_indent):
-            line = new_indent + line[len(old_indent) :]
-        out.append(line)
-    return "\n".join(out)
+def _new_lines(new: str) -> list[str]:
+    """Lines of the model's new text without line endings (an empty text has none)."""
+    if not new:
+        return []
+    parts = new.split("\n")
+    if parts[-1] == "":
+        parts.pop()
+    return [part.removesuffix("\r") for part in parts]
+
+
+def _window_crlf(window: list[str], crlf_file: bool) -> bool:
+    joined = "".join(window)
+    if "\r\n" in joined:
+        return True
+    if "\n" in joined:
+        return False
+    return crlf_file  # one line without an ending: follow the file
+
+
+def _splice(
+    lines: list[str],
+    window: list[str],
+    new_lines: list[str],
+    ops: Sequence[tuple[str, int, int, int, int]],
+    ends_with_newline: bool,
+    eol: str,
+    old_indent: str,
+    win_indent: str,
+) -> str:
+    """The replacement for a tolerant match: lines the edit does not change come from the file
+    as they are (curly quotes, trailing blanks and all); only changed lines are the model's."""
+    out: list[tuple[str, str]] = []  # (line, its original ending or "")
+    for tag, i1, i2, j1, j2 in ops:
+        if tag == "equal":
+            out += [(window[k], lines[k][len(window[k]) :]) for k in range(i1, i2)]
+        else:
+            for line in new_lines[j1:j2]:
+                if old_indent != win_indent and line.strip() and line.startswith(old_indent):
+                    line = win_indent + line[len(old_indent) :]
+                out.append((line, ""))
+    pieces: list[str] = []
+    for index, (line, original) in enumerate(out):
+        last = index == len(out) - 1
+        pieces.append(line + ((original or eol) if not last or ends_with_newline else ""))
+    return "".join(pieces)
 
 
 REGION_CONTEXT = 3  # lines shown above and below the edited region
@@ -284,7 +378,7 @@ REGION_MAX = 40  # a long new text must not bloat the result
 
 def _region(updated: str, line: int, added: int, many: bool) -> str:
     """Changed lines and their surroundings from the edited file, in read_file's tab format."""
-    lines = updated.splitlines()
+    lines = split_lines(updated)
     first = max(1, line - REGION_CONTEXT)
     last = min(len(lines), line + max(added, 1) - 1 + REGION_CONTEXT)
     shown_last = min(last, first + REGION_MAX - 1)

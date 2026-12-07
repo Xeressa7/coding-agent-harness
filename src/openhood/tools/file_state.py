@@ -1,7 +1,8 @@
 """Which files the model has read, and what they looked like (mtime, size) when it did.
 
-edit_file refuses a file that was never read in the session or that changed on disk after the
-last read or write by a tool. One tracker is shared by every file tool built for the same root.
+edit_file and write_file refuse a file that was never read in the session or that changed on
+disk after the last read or write by a tool. One tracker is shared by every file tool built for
+the same root.
 """
 
 import os
@@ -40,11 +41,11 @@ class FileTracker:
         if stamp is not None:
             self._seen[path] = stamp
 
-    def check_fresh(self, path: Path, shown: str) -> None:
+    def check_fresh(self, path: Path, shown: str, *, verb: str = "editing") -> None:
         seen = self._seen.get(path)
         if seen is None:
-            raise ToolError(f"{shown}: read it with read_file before editing it.")
+            raise ToolError(f"{shown}: read it with read_file before {verb} it.")
         if _stamp(path) != seen:
             raise ToolError(
-                f"{shown}: changed on disk since you last read it; read it again before editing."
+                f"{shown}: changed on disk since you last read it; read it again before {verb} it."
             )

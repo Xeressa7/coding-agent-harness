@@ -70,18 +70,18 @@ async def test_missing_bash_is_reported(tmp_path: Path) -> None:
         await env.run("echo x", timeout_seconds=5)
 
 
-async def test_commands_do_not_inherit_provider_api_keys_but_keep_other_variables(
+async def test_commands_do_not_inherit_keys_and_tokens_but_keep_other_variables(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    for name in ("OPENAI_API_KEY", "deepseek_api_key"):
+    secret = ("OPENAI_API_KEY", "deepseek_api_key", "GH_TOKEN", "DB_SECRET", "ANTHROPIC_AUTH_TOKEN")
+    for name in secret:
         monkeypatch.setenv(name, "gizli")
-    for name in ("GH_TOKEN", "DB_SECRET", "EDITOR_HOME"):
-        monkeypatch.setenv(name, "kalir")
+    monkeypatch.setenv("EDITOR_HOME", "kalir")
     env = LocalEnvironment(tmp_path)
 
     result = await env.run("env", timeout_seconds=30)
     lines = {line.split("=", 1)[0] for line in result.stdout.splitlines()}
 
-    assert not lines & {"OPENAI_API_KEY", "deepseek_api_key"}
-    assert {"PATH", "GH_TOKEN", "DB_SECRET", "EDITOR_HOME"} <= lines
+    assert not lines & set(secret)
+    assert {"PATH", "EDITOR_HOME"} <= lines
     assert "gizli" not in result.stdout

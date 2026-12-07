@@ -1,20 +1,31 @@
 """search: finds text in files (grep). ripgrep does the work when it is on PATH.
 
-Without ripgrep a Python walk gives the same results (same skip list, .gitignore, globs,
-output modes), only slower on big trees. Results are capped; the result says how many were
-left out and how to page (`offset`).
+Without ripgrep a Python fallback runs: same skip list, root .gitignore, globs and output
+modes, but it matches Python regex syntax, ignores nested .gitignore files, does not follow
+symlinks, skips binary and over-large files and is slower on big trees. Results are capped; the
+result says how many were left out and how to page (`offset`).
 """
 
 import asyncio
 import re
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal, NamedTuple
+from typing import ClassVar, Literal, NamedTuple
 
-from pydantic import AliasChoices, BaseModel, Field
+from pydantic import AliasChoices, Field
 
-from openhood.tools.base import Tool, ToolError, ToolOutput, resolve_inside, short
+from openhood.tools.base import (
+    StrictParams,
+    Tool,
+    ToolError,
+    ToolOutput,
+    resolve_inside,
+    short,
+    split_lines,
+)
 from openhood.tools.paths import (
+    EMPTY_HINT,
     GlobMatcher,
     clean_path,
     display_arg,
@@ -23,6 +34,7 @@ from openhood.tools.paths import (
     list_files,
     rg_allowed,
     rg_base_args,
+    rg_glob,
     rg_process,
     sort_newest_first,
     walk_files,
@@ -31,15 +43,32 @@ from openhood.tools.paths import (
 _MAX_LINE_CHARS = 300
 _SCAN_EXTRA = 2000  # matches counted past the page; beyond this the remainder reads "N+"
 _MAX_PATHS = 100
+_SEARCH_SECONDS = 60
+_PY_MAX_FILE_BYTES = 10_000_000  # the Python fallback skips bigger files
 
 OutputMode = Literal["content", "files_with_matches", "count"]
 
 
-class SearchParams(BaseModel):
+class SearchParams(StrictParams):
+    unknown_hints: ClassVar[dict[str, str]] = {
+        "-A": "use `after`",
+        "-B": "use `before`",
+        "-C": "use `context`",
+        "-i": "use `case_insensitive`",
+        "-n": "line numbers are always shown",
+        "multiline": "patterns match one line at a time; search the first line, then read_file",
+        "type": "use `glob` (for example *.py)",
+        "include": "use `glob` (for example *.py)",
+        "max_results": "use `head_limit`",
+        "-m": "use `head_limit`",
+        "lines_after": "use `after`",
+        "lines_before": "use `before`",
+    }
+
     pattern: str | None = Field(
         default=None,
-        description="Regex to search for in file contents (ripgrep syntax); "
-        "empty: list file paths only",
+        description="Regex matched against one line at a time (common syntax: \\d \\w \\b, "
+        "[a-z], (?i), |; no multi-line patterns); empty: list file paths only",
     )
     path: str = Field(
         default=".", description="Folder or file to search in, relative to the working directory"
@@ -151,15 +180,39 @@ class Search(Tool[SearchParams]):
         if not base.exists():
             raise ToolError(f"{params.path}: no such file or folder.")
         if params.pattern is None:
-            return await self._list(params, base)
+            output = await self._list(params, base)
+        else:
+            output = await self._search(params, base)
+        if (
+            base.is_dir()
+            and not inside_skipped(_rel(self._root, base))
+            and output.content in ("No matches found.", "No files found.")
+        ):
+            return ToolOutput(output.content + EMPTY_HINT, output.summary, output.details)
+        return output
+
+    async def _search(self, params: SearchParams, base: Path) -> ToolOutput:
+        assert params.pattern is not None
+        if "\n" in params.pattern or (not params.literal and "\\n" in params.pattern):
+            raise ToolError(
+                "Invalid regex: multi-line patterns are not supported; a pattern matches one "
+                "line. Search for one line of it, then read_file around the result."
+            )
         if self._rg is None:
             regex = _compile(params)
-            return await asyncio.to_thread(self._python, params, base, regex)
+            try:
+                return await asyncio.to_thread(self._python, params, base, regex)
+            except TimeoutError as e:
+                raise ToolError(
+                    f"search timed out after {_SEARCH_SECONDS}s; narrow it with path or glob."
+                ) from e
         try:
-            async with asyncio.timeout(60):
+            async with asyncio.timeout(_SEARCH_SECONDS):
                 return await self._ripgrep(params, base)
         except TimeoutError as e:
-            raise ToolError("search timed out after 60s; narrow it with path or glob.") from e
+            raise ToolError(
+                f"search timed out after {_SEARCH_SECONDS}s; narrow it with path or glob."
+            ) from e
 
     # -------------------------------------------------------------------------- file list
 
@@ -186,7 +239,7 @@ class Search(Tool[SearchParams]):
 
     def _rg_args(self, params: SearchParams, base: Path, *, pcre: bool) -> list[str]:
         assert params.pattern is not None
-        args = rg_base_args(filtered=not inside_skipped(_rel(self._root, base)))
+        args = rg_base_args(filtered=not inside_skipped(_rel(self._root, base)), base=base)
         if params.case_insensitive:
             args.append("-i")
         if params.literal:
@@ -194,7 +247,7 @@ class Search(Tool[SearchParams]):
         if pcre:
             args.append("--pcre2")
         if params.glob != "*":
-            args += ["--glob", params.glob]
+            args += ["--glob", rg_glob(params.glob)]
         if params.output_mode == "files_with_matches":
             args.append("--files-with-matches")
         elif params.output_mode == "count":
@@ -255,11 +308,13 @@ class Search(Tool[SearchParams]):
         files: list[str] = []
         counts: list[tuple[str, int]] = []
         before, after = _context(params)
+        deadline = time.monotonic() + _SEARCH_SECONDS
         for rel in walk_files(self._root, base, matcher, filtered=filtered):
-            try:
-                lines = (self._root / rel).read_text(encoding="utf-8").splitlines()
-            except (UnicodeDecodeError, OSError):
-                continue  # binary or unreadable: not searched
+            if time.monotonic() > deadline:
+                raise TimeoutError
+            lines = _read_lines(self._root / rel)
+            if lines is None:
+                continue  # binary, too big or unreadable: not searched
             found = [i for i, line in enumerate(lines) if regex.search(line)]
             if not found:
                 continue
@@ -290,14 +345,49 @@ def _context(params: SearchParams) -> tuple[int, int]:
     return max(params.before, params.context), max(params.after, params.context)
 
 
+def _read_lines(path: Path) -> list[str] | None:
+    """The file's lines for the Python fallback; None for binary (NUL), huge or unreadable files.
+
+    Bytes that are not UTF-8 become U+FFFD (ripgrep searches the raw bytes)."""
+    try:
+        if path.stat().st_size > _PY_MAX_FILE_BYTES:
+            return None
+        data = path.read_bytes()
+    except OSError:
+        return None
+    if b"\x00" in data[:8192]:
+        return None
+    return split_lines(data.decode("utf-8", errors="replace"))
+
+
+_POSIX_CLASSES = {
+    "alpha": "a-zA-Z",
+    "digit": "0-9",
+    "alnum": "a-zA-Z0-9",
+    "upper": "A-Z",
+    "lower": "a-z",
+    "space": r"\s",
+    "blank": r" \t",
+    "punct": r"!-/:-@\[-`{-~",
+    "xdigit": "0-9a-fA-F",
+    "word": r"\w",
+}
+
+
+def _posix_classes(pattern: str) -> str:
+    """`[[:alpha:]]` -> `[a-zA-Z]`: ripgrep syntax that Python's re lacks."""
+    return re.sub(r"\[:(\w+):\]", lambda m: _POSIX_CLASSES.get(m[1], m[0]), pattern)
+
+
 def _compile(params: SearchParams) -> "re.Pattern[str]":
     assert params.pattern is not None
-    source = re.escape(params.pattern) if params.literal else params.pattern
+    source = re.escape(params.pattern) if params.literal else _posix_classes(params.pattern)
     try:
         return re.compile(source, re.IGNORECASE if params.case_insensitive else 0)
     except re.error as e:
         raise ToolError(
-            f"Invalid regex: {e}. Use literal=true for plain text, or omit pattern to list files."
+            f"Invalid regex: {e} (ripgrep is not installed; the fallback uses Python regex "
+            "syntax). Use literal=true for plain text, or omit pattern to list files."
         ) from e
 
 

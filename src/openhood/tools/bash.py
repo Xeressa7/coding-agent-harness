@@ -18,18 +18,20 @@ import secrets
 import time
 from pathlib import Path, PurePosixPath
 
-from pydantic import BaseModel, Field
+from pydantic import Field
 
 from openhood.environments.base import BackgroundEnvironment, CommandResult, Environment
 from openhood.environments.jobs import JobOutput
-from openhood.tools.base import Tool, ToolError, ToolOutput, count_lines, short
+from openhood.tools.base import StrictParams, Tool, ToolError, ToolOutput, count_lines, short
 
 DEFAULT_TIMEOUT_SECONDS = 120
 MAX_TIMEOUT_SECONDS = 600
 MAX_LINE_CHARS = 2000  # per output line; one minified-JSON line must not fill the context
+# Terminal colour and cursor codes (CSI, OSC) mean nothing to the model.
+_ANSI = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?|[@-Z\\-_])")
 
 
-class BashParams(BaseModel):
+class BashParams(StrictParams):
     command: str = Field(min_length=1, description="The bash command to run")
     timeout_seconds: int = Field(
         default=DEFAULT_TIMEOUT_SECONDS,
@@ -125,6 +127,8 @@ class Bash(Tool[BashParams]):
             details["cwd"] = self.cwd
             if self.cwd != ".":
                 text += f"\n(working directory: {self.cwd}/)"
+        if result.dropped_bytes:
+            details["dropped_bytes"] = result.dropped_bytes
         if result.left_behind:
             details["left_behind"] = True
             text += (
@@ -168,15 +172,26 @@ class Bash(Tool[BashParams]):
         )
 
     def _wrap(self, command: str) -> str:
-        """Komutu kayıtlı klasörde başlatır; bittiği klasörü işaretli bir satırla yazdırır."""
+        """Starts the command in the saved folder; prints the folder it ended in on a marked line.
+
+        The report goes out three ways: the EXIT trap, an `exit` function, and an explicit call
+        after the command. A command that sets its own `trap ... EXIT` replaces the first only."""
         start = str(self._cwd).replace("'", "'\\''")
         return (
-            f"__harness_where() {{ printf '\\n{self._marker}%s\\n' "
-            '"$(pwd -W 2>/dev/null || pwd)"; }\n'
+            "__harness_shown=\n"
+            "__harness_main=${BASHPID:-}\n"
+            "__harness_where() {\n"
+            '  [ -z "${__harness_shown:-}" ] || return 0\n'
+            '  [ -z "$__harness_main" ] || [ "${BASHPID:-}" = "$__harness_main" ] || return 0\n'
+            "  __harness_shown=1\n"
+            f"  printf '\\n{self._marker}%s\\n' \"$(pwd -W 2>/dev/null || pwd)\"\n"
+            "}\n"
+            'exit() { local __c=$?; __harness_where; builtin exit "${1:-$__c}"; }\n'
             "trap __harness_where EXIT\n"
             f"cd -- '{start}' 2>/dev/null || "
             f"printf '[harness] folder {start}/ is gone; the command runs in the root.\\n' >&2\n"
-            f"{command}\n"
+            f"{command}\n\n"
+            '__harness_rc=$?; __harness_where; builtin exit "$__harness_rc"\n'
         )
 
     def _follow(self, result: CommandResult) -> tuple[CommandResult, str | None]:
@@ -231,13 +246,18 @@ def _clip_lines(text: str) -> str:
     return "\n".join(lines)
 
 
+def _plain(text: str) -> str:
+    return _ANSI.sub("", text)
+
+
 def _format(result: CommandResult) -> str:
     parts = [f"exit code: {result.exit_code if result.exit_code is not None else '—'}"]
-    if result.stdout:
-        parts.append("--- stdout ---\n" + _clip_lines(result.stdout.rstrip("\n")))
-    if result.stderr:
-        parts.append("--- stderr ---\n" + _clip_lines(result.stderr.rstrip("\n")))
-    if not result.stdout and not result.stderr:
+    stdout, stderr = _plain(result.stdout), _plain(result.stderr)
+    if stdout:
+        parts.append("--- stdout ---\n" + _clip_lines(stdout.rstrip("\n")))
+    if stderr:
+        parts.append("--- stderr ---\n" + _clip_lines(stderr.rstrip("\n")))
+    if not stdout and not stderr:
         parts.append("(no output)")
     return "\n".join(parts)
 
@@ -245,5 +265,5 @@ def _format(result: CommandResult) -> str:
 def job_text(output: JobOutput, *, label: str = "new output") -> str:
     """A background job's output read; says how much was skipped if output was dropped unread."""
     lost = f"[harness: {output.dropped:,} unread characters skipped]\n"
-    body = _clip_lines(output.text.rstrip("\n")) if output.text else "(no output)"
+    body = _clip_lines(_plain(output.text).rstrip("\n")) if output.text else "(no output)"
     return f"--- {label} ---\n" + (lost if output.dropped else "") + body

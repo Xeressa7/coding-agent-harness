@@ -1,17 +1,23 @@
 """Shared file discovery for search, glob, list_dir and the path hints.
 
 One skip list, one glob dialect, one `.gitignore` reader, one ripgrep lookup. ripgrep does
-the work when it is on PATH; the Python walk below is the fallback and follows the same rules.
+the work when it is on PATH; the Python walk below is the fallback. It follows the same skip
+list and root `.gitignore`, does not follow symlinks and skips binary files, but it is an
+approximation: nested `.gitignore` files, `.git/info/exclude` and global ignores are only
+honoured by ripgrep.
 """
 
 import asyncio
 import os
 import re
 import shutil
+import sys
 import sysconfig
 from collections.abc import AsyncGenerator, Iterator
 from contextlib import asynccontextmanager
 from pathlib import Path
+
+from openhood.tools.base import credential_files
 
 # Folder names skipped at any depth: environments, dependencies, build output, caches.
 SKIPPED_DIRS = frozenset(
@@ -34,7 +40,14 @@ SKIPPED_DIRS = frozenset(
     }
 )
 # Skipped folders that are identified by a path suffix rather than a name.
-SKIPPED_PATHS = (".claude/worktrees",)
+# `.openhood/tool-output` holds spilled tool results (core/context.py), never project content.
+SKIPPED_PATHS = (".claude/worktrees", ".openhood/tool-output")
+
+# Said when a search or glob finds nothing: the usual reason is a skipped or ignored folder.
+EMPTY_HINT = (
+    " (.gitignore'd files and skipped folders such as node_modules, dist and build are not "
+    "searched; pass `path` to search inside one.)"
+)
 
 RG_TIMEOUT_SECONDS = 60
 _RG_LINE_LIMIT = 8 * 1024 * 1024
@@ -177,6 +190,7 @@ def walk_files(
     filtered=False (the search starts inside a skipped folder) turns the skip list and
     .gitignore off."""
     ignore = GitIgnore(root) if filtered else None
+    protected = {path.as_posix() for path in credential_files()}
     if base.is_file():
         rel = _rel(root, base)
         if matcher is None or matcher.match(rel):
@@ -198,8 +212,10 @@ def walk_files(
                 if filtered and (skipped_dir(rel) or (ignore and ignore.ignored(rel, is_dir=True))):
                     continue
                 yield from visit(Path(entry.path))
-            elif entry.is_file():
+            elif entry.is_file(follow_symlinks=False):  # like rg: links are not followed
                 if ignore and ignore.ignored(rel, is_dir=False):
+                    continue
+                if protected and Path(entry.path).as_posix() in protected:
                     continue
                 if matcher is None or matcher.match(rel):
                     yield rel
@@ -224,9 +240,16 @@ def display_arg(root: Path, base: Path) -> str:
 # ---------------------------------------------------------------------------------- ripgrep
 
 
-def rg_base_args(*, filtered: bool) -> list[str]:
-    """Flags shared by every rg call: hidden files in, .git out, skip list, gitignore honoured."""
+def rg_base_args(*, filtered: bool, base: Path | None = None) -> list[str]:
+    """Flags shared by every rg call: hidden files in, .git out, skip list, gitignore honoured.
+
+    base: the folder being searched; credential files below it (bypass mode can reach the home
+    folder) are left out."""
     args = ["--no-config", "--hidden", "--no-require-git", "--color", "never"]
+    if base is not None:
+        for secret in credential_files():
+            if secret.is_relative_to(base):
+                args += ["--glob", f"!{secret.name}"]
     if filtered:
         for name in sorted(SKIPPED_DIRS):
             args += ["--glob", f"!{name}"]
@@ -265,9 +288,9 @@ async def rg_process(
 
 async def _rg_list(rg: str, root: Path, base: Path, glob: str | None) -> list[str]:
     filtered = not inside_skipped(_rel(root, base))
-    args = [*rg_base_args(filtered=filtered), "--files"]
+    args = [*rg_base_args(filtered=filtered, base=base), "--files"]
     if glob and glob != "*":
-        args += ["--glob", glob]
+        args += ["--glob", rg_glob(glob)]
     args.append(display_arg(root, base))
     found: list[str] = []
     async with asyncio.timeout(RG_TIMEOUT_SECONDS):
@@ -299,8 +322,14 @@ async def rg_files(rg: str, root: Path, base: Path, glob: str | None) -> list[st
 
 
 def clean_path(path: str) -> str:
-    path = path.replace("\\", "/")
+    if sys.platform == "win32":  # on POSIX a backslash is a legal part of a file name
+        path = path.replace("\\", "/")
     return path[2:] if path.startswith("./") else path
+
+
+def rg_glob(pattern: str) -> str:
+    """A glob as ripgrep wants it: no leading `./` (it would match nothing)."""
+    return pattern.removeprefix("./")
 
 
 async def list_files(root: Path, base: Path, glob: str | None, rg: str | None) -> list[str]:
