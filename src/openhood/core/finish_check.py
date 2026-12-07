@@ -14,13 +14,13 @@ from typing import cast
 
 from openhood.core.guards import CONTRACT_LINE
 from openhood.messages import ToolCall, ToolResult
-from openhood.tools.ask_user import ASSUMPTION_LINE
+from openhood.tools.ask_user import ASSUMPTION_LINE, NEEDS_DECISION_LINE
 
 _EDIT_TOOLS = frozenset({"edit_file", "write_file", "delete_file"})
 _SEPARATOR = " · "
 # The model may write the summary line in the user's language.
 _CONTRACT_ALIASES = (CONTRACT_LINE, "Değişen sözleşme")
-_ASSUMPTION_ALIASES = (ASSUMPTION_LINE, "Varsayım")
+_ASSUMPTION_ALIASES = (ASSUMPTION_LINE, "Varsayım", NEEDS_DECISION_LINE, "Karar gerekli")
 
 
 def note(summary: str) -> str:
@@ -80,7 +80,8 @@ class FinishCheck:
             )
         if self._unanswered and not any(a in final_text for a in _ASSUMPTION_ALIASES):
             reasons.append(
-                f'your question went unanswered; your summary has no "{ASSUMPTION_LINE}: …" line'
+                f'your question went unanswered; your summary has no "{ASSUMPTION_LINE}: …" or '
+                f'"{NEEDS_DECISION_LINE}: …" line'
             )
         if not reasons:
             return None

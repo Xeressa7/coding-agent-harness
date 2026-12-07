@@ -18,9 +18,10 @@ from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
 from contextlib import aclosing
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from time import perf_counter
-from typing import Any, cast
+from typing import Any
 from uuid import uuid4
 
 from openhood.core.anatomy import Anatomy
@@ -29,15 +30,16 @@ from openhood.core.code_blocks import extract_code_blocks, save_code_blocks
 from openhood.core.compaction import (
     MIN_WINDOW_TOKENS,
     REGROW_SHARE,
-    TRIGGER_SHARE,
     CompactionFailed,
+    ContextBudget,
     Trigger,
     compact,
     context_tokens,
     estimate_context,
+    trigger_tokens,
 )
 from openhood.core.context import grouped, limit_output, spill_output
-from openhood.core.environment import environment_text, git_snapshot
+from openhood.core.environment import environment_text, git_snapshot, with_model
 from openhood.core.events import (
     CodeBlocksSaved,
     ContextAssembled,
@@ -61,6 +63,7 @@ from openhood.core.finish_check import FinishCheck
 from openhood.core.finish_check import note as finish_note
 from openhood.core.guards import GuardVerdict, RepeatGuard, TestGuard
 from openhood.core.history import (
+    EMPTY_REPLY_NOTE,
     STEP_LIMIT_NOTE,
     cancelled_result,
     close_open_calls,
@@ -70,7 +73,13 @@ from openhood.core.hooks import HookRunner, Hooks, load_hooks
 from openhood.core.instructions import Instructions, Section, project_section
 from openhood.core.permissions import Decision, PermissionManager
 from openhood.core.project_context import CtxMemory, MemoryUnavailable, load_instructions
-from openhood.core.prompt_refine import RefineFailed, refine, should_refine, unchanged
+from openhood.core.prompt_refine import (
+    RefineFailed,
+    Refinement,
+    refine,
+    should_refine,
+    unchanged,
+)
 from openhood.core.pruning import ContextPruner
 from openhood.core.tool_call_fallback import recover_tool_calls
 from openhood.llm import pricing
@@ -82,7 +91,7 @@ from openhood.llm.base import (
     StreamingLLMClient,
     is_context_overflow,
 )
-from openhood.llm.retry import RetryingLLM
+from openhood.llm.retry import RetryingLLM, Waited
 from openhood.messages import (
     AssistantMessage,
     ImageAttachment,
@@ -97,10 +106,13 @@ from openhood.messages import (
 )
 from openhood.tools.ask_user import answered, question_of
 from openhood.tools.base import OUTSIDE_ROOT_ALLOWED, ToolCategory, ToolOutcome, ToolRegistry, short
-from openhood.tools.skill import SkillTool, skill_index
+from openhood.tools.skill import SkillSet, SkillTool, skill_index
 
 # Hafızanın "dosyaya dokununca hatırlat" kancası hangi araçlarda çalışır (ctx'in araç adlarıyla).
 _RECALL_TOOLS = {"read_file": "Read", "edit_file": "Edit", "write_file": "Write"}
+
+# What a model-side call hands to `Agent._pump` for each event it wants the consumer to see.
+Emit = Callable[[Event], Awaitable[None]]
 
 
 class Agent:
@@ -129,7 +141,9 @@ class Agent:
         checkpoints: Checkpoints | None = None,
         hooks: Hooks | None = None,
         context_window: int | None = None,
-        window_loader: Callable[[], Awaitable[int | None]] | None = None,
+        max_output: int | None = None,
+        window_loader: Callable[[], Awaitable[ContextBudget | int | None]] | None = None,
+        environment: str | None = None,
     ) -> None:
         """root: harness'ın kendisinin dosya yazdığı çalışma dizini (seviye 0 kod blokları).
 
@@ -145,9 +159,14 @@ class Agent:
 
         hooks: `hooks` katmanının kancaları; verilmezse ayar dosyalarından okunur.
 
-        context_window / window_loader: modelin bağlam penceresi (token) ya da onu ilk ihtiyaçta
-        bulan kanca. Bilinmiyorsa `compaction` katmanı kendiliğinden tetiklenmez; taşma
-        hatasında ve elle `compact()` ile yine çalışır.
+        context_window / max_output / window_loader: modelin bağlam penceresi (token) ve bir
+        cevabın en çok çıktısı, ya da onları ilk ihtiyaçta bulan kanca (`ContextBudget` ya da
+        yalnız pencere döner). Pencere bilinmiyorsa `compaction` katmanı kendiliğinden
+        tetiklenmez; taşma hatasında ve elle `compact()` ile yine çalışır.
+
+        environment: önceki ajanın ortam bölümü (`Agent.environment`). Model/effort/katman
+        değişiminde ajan yeniden kurulur; ortam bölümü oturum başındaki hâliyle taşınır (yalnız
+        model satırı güncellenir), böylece sistem talimatı ve önbellek değişmez.
         """
         if anatomy is not None and anatomy.save_code_blocks and root is None:
             raise ValueError("Kod bloklarını kaydeden anatomi bir çalışma dizini (root) ister.")
@@ -184,7 +203,15 @@ class Agent:
         self.fingerprint = harness_fingerprint(self.instructions.text(), tools)
         self._checkpoints = checkpoints
         self._context_window = context_window
+        self._max_output = max_output
         self._window_loader = window_loader
+        # Ortam bölümü metni; ilk görevde kurulur (ya da taşınır), sonra oturum boyu aynı kalır.
+        self.environment: str | None = environment
+        self._waits: _WaitLog | None = None
+        if isinstance(llm, RetryingLLM):
+            if not isinstance(llm.waits, _WaitLog):
+                llm.waits = _WaitLog(llm.waits)
+            self._waits = llm.waits
         self._window_asked = context_window is not None
         self._running = False
         # Bir sonraki adımın başına eklenecek araya girişler (metin, görseller). Ön yüz
@@ -280,55 +307,159 @@ class Agent:
                     summary=f"{problem.path}: {problem.reason}",
                     timestamp=now(UTC),
                 )
-            index = skill_index(tool.skills)
+            # Built-in skills stay out of the list (it is paid on every request): the user runs
+            # one with `/<name>`; project and user skills are listed.
+            own = SkillSet(
+                tuple(s for s in tool.skills.skills if s.source != "builtin"), tool.skills.problems
+            )
+            index = skill_index(own)
             if index:
                 blocks.append(Section(kind="skills", name="skills", source="skills", text=index))
-                names = ", ".join(s.name for s in tool.skills.skills)
+                names = ", ".join(s.name for s in own.skills)
                 yield HarnessIntervened(
                     step=0,
                     layer="skills",
                     action="inject",
-                    summary=f"{len(tool.skills.skills)} skill listelendi: {short(names, 120)}",
+                    summary=f"{len(own.skills)} skill listelendi: {short(names, 120)}",
                     timestamp=now(UTC),
                 )
         if self._layers.environment and self._root is not None:
-            git = await git_snapshot(self._root)
-            text = environment_text(
-                self._root,
-                model=self._model_label,
-                today=datetime.now().date(),
-                git=git,
-                has_shell=self._tools.get("bash") is not None,
-            )
+            if self.environment is not None:  # carried from the session's first agent
+                text = with_model(self.environment, self._model_label)
+            else:
+                git = await git_snapshot(self._root)
+                text = environment_text(
+                    self._root,
+                    model=self._model_label,
+                    today=datetime.now().date(),
+                    git=git,
+                    has_shell=self._tools.get("bash") is not None,
+                )
+            self.environment = text
             # Not an intervention: the section shows in `TaskStarted.instructions`.
             blocks.append(Section(kind="env", name="environment", source="runtime", text=text))
         if blocks and isinstance(self.history[0], SystemMessage):
             self.instructions = self.instructions.add(*blocks)
             self.history[0] = SystemMessage(text=self.instructions.text())
 
-    def _retry_wait(self, since: int) -> float:
-        """Seconds the retry wrapper slept in waits[since:]."""
-        if not isinstance(self._llm, RetryingLLM):
-            return 0.0
-        return sum(w.seconds for w in self._llm.waits[since:])
+    def _retry_note(self, step: int, wait: Waited) -> HarnessIntervened:
+        return HarnessIntervened(
+            step=step,
+            layer="retry",
+            action="wait",
+            summary=(
+                f"{'HTTP ' + str(wait.status) if wait.status else 'bağlantı hatası'} · "
+                f"{wait.seconds:g} sn bekleme (deneme {wait.attempt}) · {short(wait.reason, 120)}"
+            ),
+            timestamp=datetime.now(UTC),
+        )
 
-    def _retry_notes(self, step: int, since: int) -> list[HarnessIntervened]:
-        """One `retry` event per backoff wait the LLM wrapper made during this model call."""
-        if not isinstance(self._llm, RetryingLLM):
-            return []
-        return [
-            HarnessIntervened(
-                step=step,
-                layer="retry",
-                action="wait",
-                summary=(
-                    f"{'HTTP ' + str(w.status) if w.status else 'bağlantı hatası'} · "
-                    f"{w.seconds:g} sn bekleme (deneme {w.attempt}) · {short(w.reason, 120)}"
-                ),
-                timestamp=datetime.now(UTC),
-            )
-            for w in self._llm.waits[since:]
-        ]
+    async def _pump[T](
+        self,
+        step: int,
+        work: Callable[[Emit], Awaitable[T]],
+        out: "_Pumped[T]",
+    ) -> AsyncGenerator[Event]:
+        """Runs `work` in a task and yields what it emits, plus a `retry` event at the moment
+        the LLM wrapper starts a backoff wait (not after it ends). That holds on cancellation
+        and for a call that finally fails: the events were yielded when the waits began. The
+        result and timings land in `out`; the work's own exception is raised after the last
+        event. Callers close the generator (`aclosing`): the call is cancelled with it.
+
+        `emit` is lock-step: the work waits until the consumer asked for the next event, so a
+        slow consumer slows the stream down (as with a plain loop) and its time is kept in
+        `out.blocked`, outside the call's own time."""
+        queue: asyncio.Queue[tuple[Event, asyncio.Future[None] | None] | None] = asyncio.Queue()
+        waits = self._waits
+
+        def on_wait(wait: Waited) -> None:
+            out.waited += wait.seconds
+            queue.put_nowait((self._retry_note(step, wait), None))
+
+        async def emit(event: Event) -> None:
+            ack: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+            queue.put_nowait((event, ack))
+            paused = perf_counter()
+            await ack
+            out.blocked += perf_counter() - paused
+
+        async def timed() -> T:
+            started = perf_counter()
+            try:
+                return await work(emit)
+            finally:
+                out.seconds = perf_counter() - started
+
+        if waits is not None:
+            waits.listener = on_wait
+        task = asyncio.ensure_future(timed())
+        task.add_done_callback(lambda _: queue.put_nowait(None))
+        try:
+            while (item := await queue.get()) is not None:
+                event, ack = item
+                try:
+                    yield event
+                finally:
+                    if ack is not None and not ack.done():
+                        ack.set_result(None)
+            out.value = task.result()
+        finally:
+            if waits is not None:
+                waits.listener = None
+            if not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+
+    async def _call_model(
+        self,
+        step: int,
+        messages: tuple[Message, ...],
+        specs: tuple[ToolSpec, ...],
+        emit: Emit,
+    ) -> AssistantMessage:
+        if not isinstance(self._llm, StreamingLLMClient):
+            return await self._llm.complete(messages, specs)
+        reply: AssistantMessage | None = None
+        async with aclosing(self._llm.stream(messages, specs)) as parts:
+            async for part in parts:
+                if isinstance(part, AssistantMessage):
+                    reply = part
+                    break
+                if part.text:
+                    now = datetime.now(UTC)
+                    if isinstance(part, ReasoningDelta):
+                        await emit(ModelReasoningDelta(step=step, text=part.text, timestamp=now))
+                    else:
+                        await emit(ModelTextDelta(step=step, text=part.text, timestamp=now))
+        if reply is None:
+            raise RuntimeError("Model akışı tamamlanmış yanıt vermeden bitti.")
+        return reply
+
+    async def _call_closing(
+        self,
+        messages: tuple[Message, ...],
+        specs: tuple[ToolSpec, ...],
+        emit: Emit,
+    ) -> AssistantMessage:
+        """The closing call at the step limit: no streaming, tools offered but not allowed."""
+        no_tools = NO_TOOL_CALLS.set(True)
+        try:
+            return await self._llm.complete(messages, specs)
+        finally:
+            NO_TOOL_CALLS.reset(no_tools)
+
+    async def _call_compact(
+        self,
+        trigger: Trigger,
+        step: int,
+        tokens_before: int | None,
+        specs: tuple[ToolSpec, ...],
+        emit: Emit,
+    ) -> ContextCompacted | HarnessIntervened:
+        return await self._compact(trigger, "", step=step, tokens_before=tokens_before, specs=specs)
+
+    async def _call_refine(self, task: str, emit: Emit) -> Refinement:
+        return await refine(self._llm, task, self.history[1:])
 
     async def _window(self) -> int | None:
         """Context window of the model; asked once per turn, and only for a context big enough
@@ -341,9 +472,13 @@ class Agent:
         ):
             self._window_asked = True
             try:
-                self._context_window = await self._window_loader()
+                loaded = await self._window_loader()
             except Exception:  # unknown window: no automatic trigger, the turn goes on
-                self._context_window = None
+                loaded = None
+            if isinstance(loaded, ContextBudget):
+                self._context_window, self._max_output = loaded.window, loaded.max_output
+            else:
+                self._context_window = loaded
         return self._context_window
 
     async def compact(self, focus: str = "") -> ContextCompacted | HarnessIntervened:
@@ -430,8 +565,15 @@ class Agent:
         request = task
         refined: tuple[str, str] | None = None  # prompt_refine kaydı: (eylem, özet)
         if self._layers.prompt_refine and should_refine(task):
+            refining = _Pumped[Refinement]()
             try:
-                refinement = await refine(self._llm, task, self.history[1:])
+                async with aclosing(
+                    self._pump(0, partial(self._call_refine, task), refining)
+                ) as stream:
+                    async for note in stream:
+                        yield note
+                refinement = refining.value
+                assert refinement is not None
             except RefineFailed as exc:
                 refined = ("skip", f"mesaj olduğu gibi gitti: {exc}")
             else:
@@ -474,12 +616,13 @@ class Agent:
         # tamamını söylesin; müdahale olayları ve olası hata yine turun içinde gelir.
         prepared: list[HarnessIntervened] = []
         prepare_error: Exception | None = None
-        if not self._prepared:  # yalnız ilk görevde: talimat bir kez kurulur
-            self._prepared = True
+        if not self._prepared:  # talimat bir kez kurulur; hata olursa sonraki görev yeniden dener
             try:
                 prepared = [note async for note in self._add_project_context()]
             except Exception as exc:
                 prepare_error = exc
+            else:
+                self._prepared = True
         yield TaskStarted(
             task=task,
             images=tuple(images),
@@ -519,6 +662,7 @@ class Agent:
         self._window_asked = self._context_window is not None
         compaction_floor = 0  # context size after the last compaction of this turn
         compaction_failed = False  # one failed attempt per turn is enough
+        empty_nudged = False  # the "empty reply" note is given once per turn
         try:
             if prepare_error is not None:
                 raise prepare_error
@@ -536,7 +680,7 @@ class Agent:
                     if window:
                         specs = tuple(self._tools.specs())
                         tokens = context_tokens(self.history, specs)
-                        if tokens >= window * TRIGGER_SHARE and (
+                        if tokens >= trigger_tokens(window, self._max_output) and (
                             tokens >= compaction_floor + window * REGROW_SHARE
                         ):
                             yield HarnessIntervened(
@@ -546,9 +690,13 @@ class Agent:
                                 summary=f"~{tokens // 1000}k token",
                                 timestamp=datetime.now(UTC),
                             )
-                            outcome = await self._compact(
-                                "auto", "", step=step, tokens_before=tokens, specs=specs
-                            )
+                            compacting = _Pumped[ContextCompacted | HarnessIntervened]()
+                            auto = partial(self._call_compact, "auto", step, tokens, specs)
+                            async with aclosing(self._pump(step, auto, compacting)) as stream:
+                                async for note in stream:
+                                    yield note
+                            outcome = compacting.value
+                            assert outcome is not None
                             yield outcome
                             if isinstance(outcome, ContextCompacted):
                                 compaction_floor = outcome.tokens_after
@@ -572,42 +720,19 @@ class Agent:
                         )
                 overflow_retried = False
                 while True:
-                    waits_seen = len(self._llm.waits) if isinstance(self._llm, RetryingLLM) else 0
                     messages = tuple(self.history)
                     specs = tuple(self._tools.specs())
                     yield ContextAssembled(
                         step=step, messages=messages, tools=specs, timestamp=datetime.now(UTC)
                     )
                     yield ModelStarted(step=step, timestamp=datetime.now(UTC))
-                    model_started = perf_counter()
-                    consumer_seconds = 0.0
+                    called = _Pumped[AssistantMessage]()
                     try:
-                        if isinstance(self._llm, StreamingLLMClient):
-                            reply: AssistantMessage | None = None
-                            async with aclosing(self._llm.stream(messages, specs)) as parts:
-                                async for part in parts:
-                                    if isinstance(part, AssistantMessage):
-                                        reply = part
-                                        break
-                                    if part.text:
-                                        paused = perf_counter()
-                                        now = datetime.now(UTC)
-                                        if isinstance(part, ReasoningDelta):
-                                            yield ModelReasoningDelta(
-                                                step=step, text=part.text, timestamp=now
-                                            )
-                                        else:
-                                            yield ModelTextDelta(
-                                                step=step, text=part.text, timestamp=now
-                                            )
-                                        consumer_seconds += perf_counter() - paused
-                            if reply is None:
-                                raise RuntimeError("Model akışı tamamlanmış yanıt vermeden bitti.")
-                        else:
-                            reply = await self._llm.complete(messages, specs)
+                        model_call = partial(self._call_model, step, messages, specs)
+                        async with aclosing(self._pump(step, model_call, called)) as stream:
+                            async for event in stream:
+                                yield event
                     except LLMError as exc:
-                        for note in self._retry_notes(step, waits_seen):
-                            yield note
                         if isinstance(exc, ContextOverflowError) or not is_context_overflow(exc):
                             raise
                         # Bağlam pencereye sığmadı: bir kez önce özetlenip, olmazsa (katman açıksa)
@@ -623,7 +748,13 @@ class Agent:
                                 summary="pencere doldu",
                                 timestamp=datetime.now(UTC),
                             )
-                            outcome = await self._compact("overflow", "", step=step, specs=specs)
+                            compacting = _Pumped[ContextCompacted | HarnessIntervened]()
+                            squeeze = partial(self._call_compact, "overflow", step, None, specs)
+                            async with aclosing(self._pump(step, squeeze, compacting)) as stream:
+                                async for event in stream:
+                                    yield event
+                            outcome = compacting.value
+                            assert outcome is not None
                             yield outcome
                             if isinstance(outcome, ContextCompacted):
                                 compaction_floor = outcome.tokens_after
@@ -642,14 +773,26 @@ class Agent:
                         )
                         continue
                     break
-                retry_notes = self._retry_notes(step, waits_seen)
-                retry_wait = self._retry_wait(waits_seen)
+                reply = called.value
+                assert reply is not None
                 # Backoff sleeps are not model time: they are reported as `retry` events.
-                model_duration = max(
-                    perf_counter() - model_started - consumer_seconds - retry_wait, 0.0
-                )
-                for note in retry_notes:
-                    yield note
+                model_duration = max(called.seconds - called.waited - called.blocked, 0.0)
+                calls = reply.tool_calls
+                recovered: tuple[ToolCall, ...] = ()
+                if not calls and self._layers.tool_call_fallback:
+                    # A fresh id prefix per recovery: ids repeating across steps or turns would
+                    # overwrite the spill file of an earlier result.
+                    recovered = recover_tool_calls(
+                        reply.text, self._tools, f"recovered_{uuid4().hex[:8]}"
+                    )
+                    if recovered:
+                        calls = recovered
+                        # Results need a preceding assistant message that names the calls. The
+                        # provider blocks are dropped: they do not hold these calls, and an
+                        # adapter that replays them verbatim would send results without a call.
+                        reply = reply.model_copy(
+                            update={"tool_calls": recovered, "provider_data": None}
+                        )
                 self.history.append(reply)
                 yield ModelReplied(
                     step=step,
@@ -662,22 +805,38 @@ class Agent:
                     cost_usd=pricing.cost_usd(self._provider, self._model_label, reply.usage),
                     timestamp=datetime.now(UTC),
                 )
+                if recovered:
+                    yield HarnessIntervened(
+                        step=step,
+                        layer="tool_call_fallback",
+                        action="recover",
+                        summary="metne yazılmış araç çağrısı yakalandı: "
+                        + ", ".join(c.name for c in recovered),
+                        timestamp=datetime.now(UTC),
+                    )
 
-                calls = reply.tool_calls
-                if not calls and self._layers.tool_call_fallback:
-                    recovered = recover_tool_calls(reply.text, self._tools)
-                    if recovered:
-                        calls = recovered
-                        # results need a preceding assistant message that names the calls
-                        self.history[-1] = reply.model_copy(update={"tool_calls": tuple(recovered)})
-                        yield HarnessIntervened(
-                            step=step,
-                            layer="tool_call_fallback",
-                            action="recover",
-                            summary="metne yazılmış araç çağrısı yakalandı: "
-                            + ", ".join(c.name for c in recovered),
+                if not calls and not reply.text.strip():
+                    # No text and no call (thinking only is empty too): not an answer. One nudge
+                    # per turn, then the turn stops instead of ending as a silent "done".
+                    if empty_nudged:
+                        yield TaskFinished(
+                            reason="error",
+                            steps=step,
+                            error="Model iki kez boş yanıt verdi; görev durduruldu.",
+                            duration_seconds=perf_counter() - started,
                             timestamp=datetime.now(UTC),
                         )
+                        return
+                    empty_nudged = True
+                    self.history.append(UserMessage(text=EMPTY_REPLY_NOTE))
+                    yield HarnessIntervened(
+                        step=step,
+                        layer="empty_reply",
+                        action="warn",
+                        summary=EMPTY_REPLY_NOTE,
+                        timestamp=datetime.now(UTC),
+                    )
+                    continue
 
                 if not calls:
                     missing = finish.check(reply.text) if finish is not None else None
@@ -716,7 +875,7 @@ class Agent:
                     category, summary = self._tools.describe(call)
                     parallel = self._runs_in_parallel(call)
                     if not parallel:
-                        async for event in self._settle(batch, step, tests, finish):
+                        async for event in self._settle(batch, step, tests, finish, guard):
                             yield event
                         batch = []
                     ticket = _Ticket(call, category, summary)
@@ -806,14 +965,16 @@ class Agent:
                             )
                             ticket.duration = perf_counter() - asked_at
                     if not parallel:
-                        async for event in self._settle(batch, step, tests, finish):
+                        async for event in self._settle(batch, step, tests, finish, guard):
                             yield event
                         batch = []
-                async for event in self._settle(batch, step, tests, finish):
+                async for event in self._settle(batch, step, tests, finish, guard):
                     yield event
 
             # Adım sınırı: tur sessizce bitmesin. Araçsız son bir çağrı kapanış raporu yazar;
             # kullanıcı "noldu" diye sormak zorunda kalmaz. Adım numarası son iş adımıdır.
+            # Son adımda bitiş kontrolü de not eklemiş olabilir: iki kullanıcı mesajı art arda
+            # gelir, sağlayıcılar bunu birleştirir ya da kabul eder.
             self.history.append(UserMessage(text=STEP_LIMIT_NOTE))
             yield HarnessIntervened(
                 step=step,
@@ -822,33 +983,63 @@ class Agent:
                 summary=STEP_LIMIT_NOTE,
                 timestamp=datetime.now(UTC),
             )
-            messages = tuple(self.history)
-            # Geçmiş araç çağrısı taşıdığı için şemalar yine gider (Anthropic `tools` ister,
-            # önbellek öneki bozulmaz); adaptör `tool_choice: none` ekler.
-            specs = tuple(self._tools.specs())
-            yield ContextAssembled(
-                step=step, messages=messages, tools=specs, timestamp=datetime.now(UTC)
-            )
-            yield ModelStarted(step=step, timestamp=datetime.now(UTC))
-            final_started = perf_counter()
-            no_tools = NO_TOOL_CALLS.set(True)
-            try:
-                closing = cast(LLMClient, self._llm)  # akış daraltmasından kurtulur
-                final = await closing.complete(messages, specs)
-            except LLMError as exc:
-                if isinstance(exc, ContextOverflowError) or not is_context_overflow(exc):
-                    raise
-                raise ContextOverflowError(exc) from exc
-            finally:
-                NO_TOOL_CALLS.reset(no_tools)
-            # Model yine de çağrı üretirse yalnız metni rapor sayılır.
-            final = final.model_copy(update={"tool_calls": ()})
+            overflow_retried = False
+            while True:
+                messages = tuple(self.history)
+                # Geçmiş araç çağrısı taşıdığı için şemalar yine gider (Anthropic `tools` ister,
+                # önbellek öneki bozulmaz); adaptör `tool_choice: none` ekler.
+                specs = tuple(self._tools.specs())
+                yield ContextAssembled(
+                    step=step, messages=messages, tools=specs, timestamp=datetime.now(UTC)
+                )
+                yield ModelStarted(step=step, timestamp=datetime.now(UTC))
+                closed = _Pumped[AssistantMessage]()
+                try:
+                    closing = partial(self._call_closing, messages, specs)
+                    async with aclosing(self._pump(step, closing, closed)) as stream:
+                        async for event in stream:
+                            yield event
+                except LLMError as exc:
+                    if isinstance(exc, ContextOverflowError) or not is_context_overflow(exc):
+                        raise
+                    if overflow_retried or not self._layers.compaction:
+                        raise ContextOverflowError(exc) from exc
+                    overflow_retried = True
+                    yield HarnessIntervened(
+                        step=step,
+                        layer="compaction",
+                        action="start",
+                        summary="pencere doldu",
+                        timestamp=datetime.now(UTC),
+                    )
+                    compacting = _Pumped[ContextCompacted | HarnessIntervened]()
+                    squeeze = partial(self._call_compact, "overflow", step, None, specs)
+                    async with aclosing(self._pump(step, squeeze, compacting)) as stream:
+                        async for event in stream:
+                            yield event
+                    outcome = compacting.value
+                    assert outcome is not None
+                    yield outcome
+                    if not isinstance(outcome, ContextCompacted):
+                        raise ContextOverflowError(exc) from exc
+                    # The rebuilt history leaves harness notes out; the report request must stay.
+                    self.history.append(UserMessage(text=STEP_LIMIT_NOTE))
+                    continue
+                break
+            final = closed.value
+            assert final is not None
+            # Model yine de çağrı üretirse yalnız metni rapor sayılır. Sağlayıcı blokları da
+            # gider: onlar aynı çağrıları taşır, sonuçsuz çağrı bir sonraki istekte 400 olur.
+            update: dict[str, Any] = {"tool_calls": ()}
+            if final.tool_calls:
+                update["provider_data"] = None
+            final = final.model_copy(update=update)
             self.history.append(final)
             yield ModelReplied(
                 step=step,
                 text=final.text,
                 usage=final.usage,
-                duration_seconds=perf_counter() - final_started,
+                duration_seconds=max(closed.seconds - closed.waited - closed.blocked, 0.0),
                 cost_usd=pricing.cost_usd(self._provider, self._model_label, final.usage),
                 timestamp=datetime.now(UTC),
             )
@@ -896,15 +1087,23 @@ class Agent:
         )
 
     def _runs_in_parallel(self, call: ToolCall) -> bool:
-        """Read-only tools (no permission ask, nothing written) can share a batch."""
+        """Read-only tools (no permission ask, nothing written) can share a batch, unless a read
+        changes state (a job's output cursor): those run one at a time, in call order."""
+        tool = self._tools.get(call.name)
         return (
-            self._tools.get(call.name) is not None
+            tool is not None
+            and tool.parallel_safe
             and self.permissions.read_only(call.name)
             and question_of(call) is None
         )
 
     async def _settle(
-        self, batch: list["_Ticket"], step: int, tests: TestGuard | None, finish: FinishCheck | None
+        self,
+        batch: list["_Ticket"],
+        step: int,
+        tests: TestGuard | None,
+        finish: FinishCheck | None,
+        guard: RepeatGuard | None,
     ) -> AsyncGenerator[Event]:
         """Runs the batch's runnable calls together, then finishes every call in call order."""
         runnable = [t for t in batch if t.result is None and t.outcome is None]
@@ -923,7 +1122,7 @@ class Agent:
                     timestamp=datetime.now(UTC),
                 )
             else:
-                async for event in self._finish_call(ticket, step, tests, finish):
+                async for event in self._finish_call(ticket, step, tests, finish, guard):
                     yield event
 
     async def _execute_all(self, tickets: list["_Ticket"]) -> None:
@@ -952,7 +1151,12 @@ class Agent:
         ticket.duration = perf_counter() - started
 
     async def _finish_call(
-        self, ticket: "_Ticket", step: int, tests: TestGuard | None, finish: FinishCheck | None
+        self,
+        ticket: "_Ticket",
+        step: int,
+        tests: TestGuard | None,
+        finish: FinishCheck | None,
+        guard: RepeatGuard | None,
     ) -> AsyncGenerator[Event]:
         """Output limit, harness notes, memory and hooks, then the result enters the history."""
         call, verdict, outcome = ticket.call, ticket.verdict, ticket.outcome
@@ -981,6 +1185,17 @@ class Agent:
                 action="truncate",
                 summary=f"{call.name} sonucu {grouped(len(full_content))} → "
                 f"{grouped(len(limited))} karakter",
+                call_id=call.id,
+                timestamp=datetime.now(UTC),
+            )
+        seen = guard.observe(call, outcome.result) if guard is not None else None
+        if verdict is None and seen is not None:  # same error again, other arguments
+            verdict = seen
+            yield HarnessIntervened(
+                step=step,
+                layer="loop_guard",
+                action="warn",
+                summary=f"{call.name} aynı hatayı art arda {seen.repeats}. kez verdi",
                 call_id=call.id,
                 timestamp=datetime.now(UTC),
             )
@@ -1064,6 +1279,28 @@ class Agent:
             full_content=full_content,
             timestamp=datetime.now(UTC),
         )
+
+
+class _WaitLog(list[Waited]):
+    """`RetryingLLM.waits` that also tells a listener the moment a wait starts, so the agent can
+    report it while the call is still waiting (the llm layer cannot import core)."""
+
+    listener: Callable[[Waited], None] | None = None
+
+    def append(self, wait: Waited) -> None:
+        super().append(wait)
+        if self.listener is not None:
+            self.listener(wait)
+
+
+@dataclass
+class _Pumped[T]:
+    """Result of a call run through `Agent._pump`."""
+
+    value: T | None = None
+    seconds: float = 0.0  # wall time of the call
+    waited: float = 0.0  # of which retry backoff sleeps
+    blocked: float = 0.0  # of which the consumer spent on the events (not the model's time)
 
 
 @dataclass

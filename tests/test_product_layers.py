@@ -32,7 +32,8 @@ pytestmark = pytest.mark.anyio
 # overhaul and the glob tool; previous af87330c519859e2. Experiments are retired: this digest is
 # now a "base must not change unnoticed" guard. Later the denial rule in the base was sharpened
 # (no other tool for the same goal); previous 1b2f68a1d08e4ece. Schemas unchanged.
-A1_BASELINE = "8fe7015e0daccedb"
+# 2026-12-07 review fixes changed the base prompt; previous 8fe7015e0daccedb.
+A1_BASELINE = "7b5fadd7ef0b695d"
 
 
 def digest(name: str, root: Path) -> str:
@@ -47,7 +48,9 @@ def test_product_default_is_bash_with_tool_guidance_and_skills() -> None:
 
     assert DEFAULT_PRESET == (
         "bash+tool_guidance+skills+context_prune+output_spill+tool_call_fallback+compaction"
+        "+loop_guard"
     )
+    assert default.loop_guard and not get_preset("bash").loop_guard
     assert default.compaction and not get_preset("bash").compaction
     assert default.skills and not get_preset("bash").skills
     assert default.tool_guidance and default.tool_call_fallback and default.output_spill

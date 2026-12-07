@@ -18,6 +18,13 @@ STEP_LIMIT_NOTE = (
 )
 
 
+# Given once per turn when the model answers with no text and no tool call: not a final answer.
+EMPTY_REPLY_NOTE = (
+    "[harness] continue: your last reply was empty (no text, no tool call). Call a tool to go "
+    "on with the task, or write the final reply to the user."
+)
+
+
 def cancelled_result(call: ToolCall) -> ToolResult:
     return ToolResult(tool_call_id=call.id, content=CANCELLED_RESULT, is_error=True)
 

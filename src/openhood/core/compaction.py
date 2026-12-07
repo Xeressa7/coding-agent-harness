@@ -11,17 +11,21 @@ Nothing earlier in the history is edited, reordered or filtered for the call. Th
 exception is a context overflow: then old tool results are stubbed first (the prefix is
 useless anyway because the request does not fit).
 
-The history after compaction is: system instruction, one summary user message, then the
-latest user messages up to a token budget. Assistant and tool messages are dropped whole, so
-a tool call is never separated from its result and no reasoning blob or provider data is
-carried into the new history.
+The history after compaction is: system instruction, one summary user message, the latest
+user messages up to a token budget, then a closing note that tells the model to continue from
+the summary's next step. The note comes last because the model acts on what it read last: the
+carried-over request would otherwise read like a fresh one and finished work would be redone.
+Assistant and tool messages are dropped whole, so a tool call is never separated from its
+result and no reasoning blob or provider data is carried into the new history.
 """
 
 import json
 from collections.abc import Sequence
 from dataclasses import dataclass
 from time import perf_counter
-from typing import Literal
+from typing import Literal, NamedTuple
+
+import httpx
 
 from openhood.core.history import STEP_LIMIT_NOTE, close_open_calls
 from openhood.core.pruning import CHARS_PER_TOKEN, estimate_tokens, prune
@@ -41,9 +45,12 @@ MIN_WINDOW_TOKENS = 16_000  # no real window is smaller: below this the window i
 KEEP_USER_TOKENS = 20_000  # recent user messages carried over (capped at 1/8 of the window)
 REGROW_SHARE = 0.10  # after a compaction, auto needs this much growth of the window to run again
 SUMMARY_HEADER = "[harness · compaction] conversation summary"
-SUMMARY_TRAILER = (
-    "[harness · compaction] The earlier messages were replaced by this summary. Continue from "
-    "the next step; do not redo finished work."
+NOTE_PREFIX = "[harness · compaction]"
+CONTINUE_NOTE = (
+    f"{NOTE_PREFIX} The earlier messages were replaced by the summary above. The user messages "
+    "above were handled up to the point the summary describes. If work was in progress, "
+    'continue from "Remaining work and next step" in the summary; do not redo finished work '
+    "or answer an old request again. A user message that comes after this note takes priority."
 )
 TRUNCATED_NOTE = "\n[harness · compaction: message truncated to fit the carried-over budget]"
 
@@ -133,16 +140,38 @@ def context_tokens(history: Sequence[Message], specs: Sequence[ToolSpec] = ()) -
     return estimate_context(history, specs)
 
 
+class ContextBudget(NamedTuple):
+    """What a model call may use: the window and the most one reply can add to it."""
+
+    window: int
+    max_output: int | None = None
+
+
+def trigger_tokens(window: int, max_output: int | None = None) -> int:
+    """Context size at which auto compaction starts.
+
+    The share of the window, but never more than `window - max_output`: a provider that
+    reserves the reply's output tokens (Anthropic `max_tokens`) rejects a context that leaves
+    less room than that. The reserve is capped at half the window so a model with an odd
+    declared output limit still compacts at a sane size."""
+    reserve = min(max_output or 0, window // 2)
+    return int(min(window * TRIGGER_SHARE, window - reserve))
+
+
 def keep_budget(window: int | None) -> int:
     return KEEP_USER_TOKENS if not window else min(KEEP_USER_TOKENS, window // 8)
 
 
+_NOTE_PREFIXES = ("[harness] ", NOTE_PREFIX)
+
+
 def _is_harness_note(message: UserMessage) -> bool:
-    return (
-        is_summary(message)
-        or message.text.startswith("[harness] ")
-        or (message.text == STEP_LIMIT_NOTE)
-    )
+    """A message made only of harness notes. A note joined to a real request (the `/undo` note
+    is put in front of the next task) is not one: dropping it would drop the request."""
+    if is_summary(message) or message.text == STEP_LIMIT_NOTE:
+        return True
+    paragraphs = [p for p in message.text.split("\n\n") if p.strip()]
+    return bool(paragraphs) and all(p.startswith(_NOTE_PREFIXES) for p in paragraphs)
 
 
 def recent_user_messages(history: Sequence[Message], keep_tokens: int) -> list[UserMessage]:
@@ -166,8 +195,9 @@ def recent_user_messages(history: Sequence[Message], keep_tokens: int) -> list[U
 
 def rebuild(history: Sequence[Message], summary: str, keep_tokens: int) -> list[Message]:
     system = [history[0]] if history and isinstance(history[0], SystemMessage) else []
-    note = UserMessage(text=f"{SUMMARY_HEADER}\n\n{summary.strip()}\n\n{SUMMARY_TRAILER}")
-    return [*system, note, *recent_user_messages(history, keep_tokens)]
+    note = UserMessage(text=f"{SUMMARY_HEADER}\n\n{summary.strip()}")
+    kept = recent_user_messages(history, keep_tokens)
+    return [*system, note, *kept, UserMessage(text=CONTINUE_NOTE)]
 
 
 async def _ask(
@@ -206,8 +236,8 @@ async def compact(
             if not count:
                 raise
             reply = await _ask(llm, shrunk, specs, focus)
-    except LLMError as exc:
-        raise CompactionFailed(" ".join(str(exc).split())[:200]) from exc
+    except (LLMError, httpx.TransportError) as exc:
+        raise CompactionFailed(" ".join((str(exc) or type(exc).__name__).split())[:200]) from exc
     return Compaction(
         history=rebuild(base, reply.text, keep_budget(window)),
         summary=reply.text.strip(),

@@ -29,6 +29,7 @@ class JobOutput(Tool[JobOutputParams]):
     )
     params_model = JobOutputParams
     category = "read"
+    parallel_safe = False  # reading advances the job's output cursor
 
     def __init__(self, jobs: JobTable) -> None:
         self._jobs = jobs

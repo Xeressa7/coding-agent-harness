@@ -304,6 +304,7 @@ LAYER_NAMES = {
     "checkpoint": "Kontrol noktası",
     "finish_check": "Bitiş kontrolü",
     "prompt_refine": "Netleştirme",
+    "empty_reply": "Boş yanıt",
 }
 ACTIONS = {
     "warn": "modele hatırlatıldı",

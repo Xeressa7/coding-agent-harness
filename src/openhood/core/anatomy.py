@@ -175,10 +175,10 @@ PRESETS: dict[str, Anatomy] = {
     ),
 }
 # Product default: `bash` plus tool guidance, skills, context pruning, output spill, the
-# tool-call fallback and compaction. Older defaults (LEGACY_DEFAULTS) are migrated to it when
-# settings are read.
+# tool-call fallback, compaction and the loop guard. Older defaults (LEGACY_DEFAULTS) are
+# migrated to it when settings are read.
 DEFAULT_PRESET = (
-    "bash+tool_guidance+skills+context_prune+output_spill+tool_call_fallback+compaction"
+    "bash+tool_guidance+skills+context_prune+output_spill+tool_call_fallback+compaction+loop_guard"
 )
 # Names that earlier versions saved as "the default": a saved one is not a deliberate choice.
 LEGACY_DEFAULTS = (
@@ -189,12 +189,14 @@ LEGACY_DEFAULTS = (
     "bash+tool_guidance+skills+timeout_hint+context_prune",
     "bash+tool_guidance+skills+timeout_hint+context_prune+output_spill",
     "bash+tool_guidance+skills+context_prune+output_spill+tool_call_fallback",
+    "bash+tool_guidance+skills+context_prune+output_spill+tool_call_fallback+compaction",
 )
 
 # Preset'in üstüne `+ad` ile açılıp `-ad` ile kapatılan katmanlar: `bash+loop_guard`.
 # Varsayılanı açık olan katman (output_limit; bash/full'da persistent_cwd) `-ad` ile kapatılır.
 LAYERS: dict[str, str] = {
-    "loop_guard": "aynı araç çağrısı art arda 3 kez gelince modeli uyarır, 5'te durdurur",
+    "loop_guard": "aynı araç çağrısı ya da aynı hata art arda 3 kez gelince modeli uyarır; "
+    "sonucu da değişmiyorsa 5'te çağrıyı çalıştırmaz",
     "output_limit": "24.000 karakteri aşan araç çıktısının ortasını keser, modele ve kayda söyler",
     "agents_md": "projedeki AGENTS.md'yi (yoksa CLAUDE.md) talimata ekler; ctx hafıza bölümü hariç",
     "memory": "agent-context hafızası: görev başında not haritası, dosya okununca ilgili notlar",

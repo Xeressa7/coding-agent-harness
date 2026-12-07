@@ -103,3 +103,16 @@ def environment_text(
         state = f"{git.changed} paths with uncommitted changes" if git.changed else "clean"
         lines.append(f"- Git repository: yes, branch {git.branch}, {state} (at session start)")
     return "\n".join(line for line in lines if line)
+
+
+def with_model(text: str, model: str | None) -> str:
+    """The section with only its model line replaced; the rest (date, git snapshot) is kept.
+
+    The section is built once per session. A model or effort switch rebuilds the agent, and
+    rebuilding it from the live repository would rewrite the system message and break the
+    prompt cache (and "at session start" would no longer be true)."""
+    lines = [line for line in text.splitlines() if not line.startswith("- Model: ")]
+    if model:
+        git = next((i for i, line in enumerate(lines) if line.startswith("- Git repository")), None)
+        lines.insert(len(lines) if git is None else git, f"- Model: {model}")
+    return "\n".join(lines)

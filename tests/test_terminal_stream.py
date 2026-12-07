@@ -15,7 +15,7 @@ from openhood.cli import app as cli
 from openhood.cli import copy
 from openhood.core import agent as agent_module
 from openhood.core.agent import Agent
-from openhood.core.events import ModelReplied, ModelTextDelta, TaskFinished
+from openhood.core.events import Event, ModelReplied, ModelTextDelta, TaskFinished
 from openhood.core.permissions import PermissionManager
 from openhood.core.session_log import SessionLogger, read_session
 from openhood.llm.responses import ResponsesError, ResponsesLLM
@@ -75,9 +75,9 @@ async def test_model_duration_excludes_time_spent_rendering_chunks(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # İki parça arasında tüketicide 10'ar saniye geçirilmiş gibi ölç.
-    clock = iter([0.0, 1.0, 2.0, 12.0, 13.0, 23.0, 30.0, 31.0])
-    monkeypatch.setattr(agent_module, "perf_counter", lambda: next(clock))
+    # The consumer spends 10 s on each text chunk; only the consumer moves this clock.
+    clock = [0.0]
+    monkeypatch.setattr(agent_module, "perf_counter", lambda: clock[0])
     upstream = GatedResponse()
     upstream.release.set()
     transport = httpx.MockTransport(lambda request: httpx.Response(200, stream=upstream))
@@ -89,10 +89,14 @@ async def test_model_duration_excludes_time_spent_rendering_chunks(
             "kural",
             permissions=PermissionManager(tmp_path, tools),
         )
-        events = [e async for e in agent.run("soru")]
+        events: list[Event] = []
+        async for event in agent.run("soru"):
+            events.append(event)
+            if isinstance(event, ModelTextDelta):
+                clock[0] += 10
     (reply,) = [e for e in events if isinstance(e, ModelReplied)]
-    assert reply.duration_seconds == 9
-    assert isinstance(events[-1], TaskFinished) and events[-1].duration_seconds == 31
+    assert reply.duration_seconds == 0  # the 20 s are the consumer's, not the model's
+    assert isinstance(events[-1], TaskFinished) and events[-1].duration_seconds == 20
 
 
 @pytest.mark.anyio

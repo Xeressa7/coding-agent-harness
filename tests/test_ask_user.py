@@ -93,7 +93,8 @@ async def test_without_an_answer_the_model_is_asked_to_assume_and_say_so(
     finished = next(e for e in events if isinstance(e, ToolFinished))
     assert finished.result.content == NO_ANSWER and not finished.result.is_error
     [reminder] = [e for e in events if isinstance(e, HarnessIntervened)]
-    assert reminder.layer == "finish_check" and '"Assumption: …" line' in reminder.summary
+    assert reminder.layer == "finish_check"
+    assert '"Assumption: …" or "Needs decision: …" line' in reminder.summary
 
 
 async def test_the_tool_is_absent_when_the_layer_is_off(tmp_path: Path) -> None:

@@ -5,11 +5,13 @@ ayrı dosyadadır (llm/credentials.py); bu dosyada sır yoktur.
 """
 
 import json
+import os
 import re
+import warnings
 from pathlib import Path
 from typing import Any, cast
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from openhood.core.anatomy import normalize_anatomy
 
@@ -21,7 +23,11 @@ DEFAULT_SETTINGS_PATH = OPENHOOD_HOME / "settings.json"
 DEFAULT_SESSIONS_HOME = OPENHOOD_HOME / "sessions"
 # Settings written before this revision may hold a former product default as `anatomy`; it is
 # read as "no choice" (see `load_settings`). Bump when `DEFAULT_PRESET` changes again.
-SETTINGS_REVISION = 1
+SETTINGS_REVISION = 2
+
+
+class SettingsWarning(UserWarning):
+    """The settings file could not be read; the defaults are used (the file is kept aside)."""
 
 
 def migrate_home(home: Path = OPENHOOD_HOME, legacy: Path = LEGACY_HOME) -> str | None:
@@ -78,9 +84,12 @@ def load_settings(path: Path = DEFAULT_SETTINGS_PATH) -> Settings:
     a deliberately chosen `bash` is kept."""
     if not path.exists():
         return Settings()
-    text = path.read_text(encoding="utf-8")
-    settings = Settings.model_validate_json(text)
-    raw = cast(dict[str, Any], json.loads(text))
+    try:
+        text = path.read_text(encoding="utf-8")
+        settings = Settings.model_validate_json(text)
+        raw = cast(dict[str, Any], json.loads(text))
+    except (ValidationError, ValueError) as exc:  # torn or hand-broken file
+        return _unreadable(path, exc)
     revision: Any = raw.get("revision", 0)
     if not isinstance(revision, int) or revision >= SETTINGS_REVISION:
         return settings
@@ -89,9 +98,34 @@ def load_settings(path: Path = DEFAULT_SETTINGS_PATH) -> Settings:
     )
 
 
+def _unreadable(path: Path, error: Exception) -> Settings:
+    """Defaults for a file that does not parse. The file moves to `<name>.corrupt` so the next
+    save does not overwrite what the user may want to repair by hand."""
+    aside = path.with_name(path.name + ".corrupt")
+    try:
+        os.replace(path, aside)
+        kept = f"; the file was kept as {aside}"
+    except OSError:
+        kept = ""
+    warnings.warn(
+        f"Settings file {path} is unreadable ({type(error).__name__}); defaults are used{kept}.",
+        SettingsWarning,
+        stacklevel=3,
+    )
+    return Settings()
+
+
 def save_settings(settings: Settings, path: Path = DEFAULT_SETTINGS_PATH) -> None:
+    """Writes to a temp file next to the target, then renames: a crash or a second process
+    never leaves a half-written file behind."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(settings.model_dump_json(indent=2), encoding="utf-8")
+    temp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    try:
+        temp.write_text(settings.model_dump_json(indent=2), encoding="utf-8")
+        os.replace(temp, path)
+    except BaseException:
+        temp.unlink(missing_ok=True)
+        raise
 
 
 def find_project_root(start: Path, home: Path | None = None) -> Path:
