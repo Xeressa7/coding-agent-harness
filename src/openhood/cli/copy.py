@@ -1,0 +1,1743 @@
+"""Every user-visible Turkish string of the terminal front ends lives here.
+
+Voice rules (tests/test_copy_guard.py keeps the code side honest):
+1. Short and verb-first: say the state, never the reason ("Durduruldu", not "Durduruldu; ...").
+2. One term per concept (glossary below); the second name of a thing is a bug.
+3. No internal names on screen: no enum values, tool ids, layer ids, raw exceptions or paths.
+4. Address the user as "sen" everywhere; at most one "·" per toast, no semicolons.
+5. A fact is shown once: errors in the card only, hints once per surface, zeros stay hidden.
+6. Internal values and identifiers stay English; only the display text is Turkish.
+
+Glossary (one word each): oturum (session), görev (one request and its answer; never "tur"),
+adım (only in detail views), katman (layer), düşünme (effort level), düşünce (reasoning block),
+izin (permission), bitti / durduruldu / reddedildi / hata (the four ways a task or call ends).
+"""
+
+import re
+from collections.abc import Iterable, Mapping, Sequence
+
+from textual.markup import escape
+
+# --- Glossary: how things end ---------------------------------------------------------------
+TASK = "Görev"
+DONE = "Bitti"
+STOPPED = "Durduruldu"
+DENIED = "Reddedildi"
+FAILED = "Hata"
+STEP_LIMIT = "Adım sınırı doldu"
+
+FINISH_LABELS = {
+    "done": DONE,
+    "step_limit": STEP_LIMIT,
+    "cancelled": STOPPED,
+    "error": FAILED,
+}
+
+# --- Permission: modes and the three answers --------------------------------------------------
+PERM_ASK = "Her yazmayı sor"
+PERM_BYPASS = "Sormadan çalış"
+# Keyed by the PermissionMode values saved in settings.
+PERM_LABELS = {"default": PERM_ASK, "bypassPermissions": PERM_BYPASS}
+PERM_DETAILS = {
+    "default": "Yazma, komut ve ağ işleri onay ister",
+    "bypassPermissions": "Hiçbir şey sorulmaz, proje dışına da erişir",
+}
+PERM_ALLOW = "İzin ver"
+PERM_ALWAYS = "Oturum boyu"
+PERM_DENY = "Reddet"
+PERM_KEYS = {"allow": "e", "always": "o", "deny": "r"}  # answer -> key
+
+
+def perm_button(answer: str) -> str:
+    """Button/prompt text with its key: "İzin ver (e)"."""
+    label = {"allow": PERM_ALLOW, "always": PERM_ALWAYS, "deny": PERM_DENY}[answer]
+    return f"{label} ({PERM_KEYS[answer]})"
+
+
+# --- Display names of internal values ---------------------------------------------------------
+PANEL_LABELS = {"summary": "Özet", "flow": "Akış", "off": "Kapalı"}
+THINKING_LABELS = {"folded": "Katlı", "open": "Açık", "hidden": "Gizli"}
+THEME_LABELS = {
+    "dark": "Koyu",
+    "light": "Açık",
+    "high-contrast": "Yüksek kontrast",
+    "colorblind": "Renk körü",
+    "night": "Gece",
+    "paper": "Kâğıt",
+    "phosphor": "Fosfor",
+    "custom": "Kişisel",
+}
+EXPLORE_LABELS = {"read": "dosya okundu", "search": "arama", "list": "klasör listelendi"}
+
+# --- Tool rows: verb first, past tense when done, present while running -----------------------
+# name -> (done, running, ask, failed). A tool without an entry shows its id, spaces for "_".
+TOOL_VERBS = {
+    "read_file": ("Okudu", "Okuyor", "Oku", "Okuyamadı"),
+    "list_dir": ("Listeledi", "Listeliyor", "Listele", "Listeleyemedi"),
+    "search": ("Aradı", "Arıyor", "Ara", "Arayamadı"),
+    "glob": ("Dosya aradı", "Dosya arıyor", "Dosya ara", "Dosya aranamadı"),
+    "edit_file": ("Düzenledi", "Düzenliyor", "Düzenle", "Düzenleyemedi"),
+    "write_file": ("Yazdı", "Yazıyor", "Yaz", "Yazamadı"),
+    "delete_file": ("Sildi", "Siliyor", "Sil", "Silemedi"),
+    "bash": ("Çalıştırdı", "Çalıştırıyor", "Çalıştır", "Çalıştıramadı"),
+    "fetch_url": ("Getirdi", "Getiriyor", "Getir", "Getiremedi"),
+    "update_plan": (
+        "Planı güncelledi",
+        "Planı güncelliyor",
+        "Planı güncelle",
+        "Plan güncellenemedi",
+    ),
+    "ask_user": ("Sordu", "Soruyor", "Sor", "Soramadı"),
+    "skill": ("Skill yükledi", "Skill yüklüyor", "Skill yükle", "Skill yüklenemedi"),
+    "agent": (
+        "Alt ajan çalıştırdı",
+        "Alt ajan çalıştırıyor",
+        "Alt ajan çalıştır",
+        "Alt ajan çalışmadı",
+    ),
+    "agent_output": (
+        "Alt ajan çıktısı aldı",
+        "Alt ajan çıktısı alıyor",
+        "Alt ajan çıktısı al",
+        "Alt ajan çıktısı alınamadı",
+    ),
+    "agent_stop": (
+        "Alt ajanı durdurdu",
+        "Alt ajanı durduruyor",
+        "Alt ajanı durdur",
+        "Alt ajan durdurulamadı",
+    ),
+    "job_output": ("İş çıktısı aldı", "İş çıktısı alıyor", "İş çıktısı al", "İş çıktısı alınamadı"),
+    "job_stop": ("İşi durdurdu", "İşi durduruyor", "İşi durdur", "İş durdurulamadı"),
+}
+_FORMS = ("done", "running", "ask", "failed")
+
+
+def tool_verb(name: str, form: str = "done") -> str:
+    """`form` is "done", "running", "ask" (permission title) or "failed"."""
+    verbs = TOOL_VERBS.get(name)
+    if verbs is None:
+        return name.replace("_", " ").capitalize()
+    return verbs[_FORMS.index(form)]
+
+
+# --- Activity (the one status vocabulary) ------------------------------------------------------
+ACTIVITY_THINKING = "Düşünüyor…"
+ACTIVITY_WRITING = "Yazıyor…"
+ACTIVITY_WAITING_PERMISSION = "İzin bekliyor"
+ACTIVITY_WAITING_ANSWER = "Cevap bekliyor"
+
+
+def activity_tool(name: str) -> str:
+    return f"{tool_verb(name, 'running')}…"
+
+
+# --- Units and hints ----------------------------------------------------------------------------
+UNIT_SECONDS = "sn"
+UNIT_MINUTES = "dk"
+HINT_PICK = "↑↓ gez · Enter seç · Esc vazgeç"  # lists you choose from
+HINT_VIEW = "↑↓ kaydır · Esc kapat"  # read-only windows
+HINT_INPUT = "Enter kaydet · Esc vazgeç"  # single-value inputs
+RETRY_HINT = "Enter: yeniden dene"
+
+# --- Outcomes the tools report (their strings are not ours; the UI says them once, shortly) ----
+_OUTCOME_RULES = (
+    (re.compile(r"^çıkış kodu 0(?: · )?"), ""),
+    (re.compile(r"^0 satır çıktı$"), ""),
+    (re.compile(r"^çıkış kodu (\d+)(?: · \d+ satır çıktı)?$"), r"çıkış \1"),
+    (re.compile(r" · bütçe doldu$"), " · kısaltıldı"),
+    (re.compile(r"^izin verilmedi$"), DENIED),
+)
+_REASON_RULES = (
+    (re.compile(r"^'[^']*' adında araç yok.*$"), "bu oturumda kapalı"),
+    (re.compile(r"^izin verilmedi$"), DENIED),
+    (re.compile(r"\bold_text\b"), "aranan metin"),
+    (re.compile(r"\bnew_text\b"), "yeni metin"),
+)
+ERROR_UNKNOWN = "Bilinmeyen hata"
+OUTPUT_EMPTY = "Çıktı yok"
+
+
+def outcome_text(outcome: str) -> str:
+    for pattern, replacement in _OUTCOME_RULES:
+        outcome = pattern.sub(replacement, outcome)
+    return outcome
+
+
+def reason_text(reason: str, action: str = "") -> str:
+    """Failure reason for a row: the action's own path is not repeated, parameter names go."""
+    head, sep, rest = reason.partition(": ")
+    if sep and head and head in action:
+        reason = rest
+    for pattern, replacement in _REASON_RULES:
+        reason = pattern.sub(replacement, reason)
+    return reason
+
+
+def more_lines(count: int) -> str:
+    return f"… +{count} satır"
+
+
+def group_title(parts: list[str], errors: int, took: str) -> str:
+    """Collapsed read-only group: "3 dosya okundu, 2 arama · 1 hata · 0.5 sn"."""
+    return " · ".join(p for p in (", ".join(parts), f"{errors} hata" if errors else "", took) if p)
+
+
+# --- Errors: one short classified line; the raw text stays in the log and the detail view ------
+_URL_HOST = re.compile(r"https?://([^/\s:?#]+)")
+_ERRNO = re.compile(r"\[Errno \d+\]\s*")
+
+
+def error_text(error: BaseException | str) -> str:
+    """Short classified message for a failed task: what did not work, with the host if known."""
+    raw = str(error)
+    name = type(error).__name__ if isinstance(error, BaseException) else ""
+    host = _host(error, raw)
+    where = f" ({host})" if host else ""
+    status = getattr(getattr(error, "response", None), "status_code", None)
+    lowered = raw.lower()
+    if isinstance(status, int):
+        if status in (401, 403):
+            return f"Yetki reddedildi ({status})"
+        if status == 404:
+            return f"Adres ya da model bulunamadı{where}"
+        if status == 429:
+            return "İstek sınırına takıldı"
+        return f"Sunucu hatası ({status})" if status >= 500 else f"İstek reddedildi ({status})"
+    if "timeout" in name.lower() or "timed out" in lowered:
+        return f"Yanıt zaman aşımına uğradı{where}"
+    if (
+        "connect" in name.lower()
+        or "connection" in lowered
+        or "getaddrinfo" in lowered
+        or "name or service" in lowered
+    ):
+        return f"Bağlantı kurulamadı{where}"
+    first = _ERRNO.sub("", next((x for x in raw.splitlines() if x.strip()), "")).strip()
+    return (first[:90].rstrip() + "…" if len(first) > 90 else first) or "Beklenmeyen hata"
+
+
+def _host(error: BaseException | str, raw: str) -> str:
+    try:  # httpx raises RuntimeError when `.request` was never set
+        host = getattr(getattr(getattr(error, "request", None), "url", None), "host", None)
+    except RuntimeError:
+        host = None
+    if isinstance(host, str) and host:
+        return host
+    found = _URL_HOST.search(raw)
+    return found.group(1) if found else ""
+
+
+def label_of(labels: Mapping[str, str], key: str) -> str:
+    """Display text for an internal value; unknown values show as they are."""
+    return labels.get(key, key)
+
+
+# --- Work summary panel ---------------------------------------------------------------------------
+SUMMARY_EMPTY = "Henüz görev yok"
+SECTION_PLAN = "Plan"
+SECTION_FILES = "Dosyalar"
+SECTION_SESSION = "Oturum"
+ROW_MODEL = "model"
+ROW_TOOLS = "araç"
+ROW_TOKENS = "token"
+ROW_CONTEXT = "bağlam"
+ROW_COST = "maliyet"
+ERRORS_UNIT = "hata"
+
+
+def summary_header(task: int, took: str, finish: str = "") -> str:
+    """ "Görev 2 · 4.2 sn" while running, "Görev 2 · Bitti · 1.5 sn" after."""
+    return " · ".join(part for part in (f"{TASK} {task}", finish, took) if part)
+
+
+def files_more(count: int) -> str:
+    return f"… +{count} dosya"
+
+
+# --- Plain flow (no full-screen UI) ---------------------------------------------------------------
+THOUGHT_PREFIX = "Düşünce · "
+AGENT_ASKS = "Ajan soruyor:"
+REFINED = "Netleştirildi:"
+STEERED = "Araya girdin:"
+OUTSIDE_MESSAGE = "Dışarıdan mesaj"
+
+
+def plain_reply_label(step: int) -> str:
+    return f"Ajan · {step}. adım"
+
+
+def plain_finished(label: str, steps: int) -> str:
+    return f"{label} · {steps} adım"
+
+
+# --- Layers, instruction sections, usage rows (shared by the TUI, plain flow and the report) -----
+LAYER_NAMES = {
+    "loop_guard": "Takılma uyarısı",
+    "output_limit": "Çıktı sınırı",
+    "agents_md": "Proje talimatı",
+    "memory": "Hafıza",
+    "test_guard": "Test koruyucusu",
+    "context_prune": "Bağlam budama",
+    "compaction": "Bağlam özeti",
+    "retry": "Yeniden deneme",
+    "checkpoint": "Kontrol noktası",
+    "finish_check": "Bitiş kontrolü",
+    "prompt_refine": "Netleştirme",
+}
+ACTIONS = {
+    "warn": "modele hatırlatıldı",
+    "block": "çağrı çalıştırılmadı",
+    "truncate": "ortası kesildi",
+    "inject": "talimata eklendi",
+    "recall": "sonuca not eklendi",
+    "skip": "bir şey eklenmedi",
+    "prune": "eski araç sonuçları çıkarıldı",
+    "start": "özetleniyor",
+    "wait": "bekleniyor",
+    "save": "alındı · /undo ile geri dönülür",
+    "rewrite": "mesaj yeniden yazıldı",
+    "keep": "mesaj aynen gitti",
+}
+# Instruction section kinds (core/instructions.py); the order is the order in the instructions.
+SECTION_KINDS = {
+    "base": "taban",
+    "layer": "katman",
+    "style": "üslup",
+    "user": "kullanıcı",
+    "project": "proje",
+    "memory": "hafıza",
+    "skills": "skill'ler",
+    "env": "ortam",
+    "language": "dil",
+}
+ITEM_STATUS = "Durum"
+ITEM_TASK_TIME = "Görev süresi"
+ITEM_MODEL_TIME = "Model süresi"
+ITEM_MODEL_CALLS = "Model çağrısı"
+ITEM_TOOL_CALLS = "Araç çağrısı / hata"
+ITEM_INPUT_TOKENS = "Girdi tokeni"
+ITEM_OUTPUT_TOKENS = "Çıktı tokeni"
+ITEM_CACHED = "Önbellekten gelen"
+ITEM_INTERVENTIONS = "Müdahale"
+ITEM_REREAD = "Yinelenen okuma"
+ITEM_FIRST_EDIT = "İlk düzenleme"
+ITEM_AFTER_LAST_EDIT = "Son düzenlemeden sonra"
+ITEM_PEAK_CONTEXT = "En yüksek bağlam"
+ITEM_SPEED = "Hız (token/sn)"
+UNFINISHED = "Yarım kaldı"
+NO_EDIT = "düzenleme yok"
+_EMPTY_VALUES = {"—", "0", "0 / 0", "%0", "0.0 sn", "0.00"}
+
+
+def is_meaningful(value: str) -> bool:
+    """False for placeholders and zeros: a live panel shows only what says something."""
+    return value not in _EMPTY_VALUES and not value.startswith("%0 (")
+
+
+def code_blocks_text(saved: Sequence[str], rejected: Sequence[str], unnamed: int) -> str:
+    parts = [f"{len(saved)} dosya yazıldı" + (f": {', '.join(saved)}" if saved else "")]
+    if rejected:
+        parts.append(f"reddedilen: {', '.join(rejected)}")
+    if unnamed:
+        parts.append(f"adsız blok: {unnamed}")
+    return " · ".join(parts)
+
+
+def chars(count: int) -> str:
+    return f"{count:,} karakter".replace(",", ".")
+
+
+def call_number(step: int) -> str:
+    return f"{step}. çağrı"
+
+
+def call_count(count: int) -> str:
+    return f"{count} çağrı"
+
+
+# ======== Full-screen TUI ========
+
+APP_NAME = "Openhood"
+
+# --- Who is speaking ---------------------------------------------------------------------------
+ROLE_USER = "Sen"
+ROLE_AGENT = "Ajan"
+ROLE_AGENT_ASKING = "Ajan soruyor"
+ROLE_AGENT_PARTIAL = "Ajan · yarım"
+ROLE_APP = APP_NAME
+
+
+def role_external(sender: str) -> str:
+    return f"Dışarıdan ({sender})"
+
+
+# --- Panes, buttons, placeholders ---------------------------------------------------------------
+PANE_CHAT = "Sohbet"
+EDITOR_PLACEHOLDER = "Mesaj yaz…"
+BUTTON_LATEST = "↓ En alta"
+FLOW_EMPTY = "Henüz görev yok"
+PICKER_SEARCH = "Ara…"
+KEY_PLACEHOLDER = "API anahtarı"
+HISTORY_TITLE = "Geçmiş"
+SHORTCUTS_TITLE = "Kısayollar"
+
+
+def welcome_markup(project: str, model: str) -> str:
+    """Two lines: where you are, and the three entry keys."""
+    return (
+        f"[b $primary]{escape(project)}[/] · {escape(model)}\n"
+        "[$text-muted][b]/[/] komutlar · [b]@[/] dosya · [b]?[/] kısayollar[/]"
+    )
+
+
+def key_dialog_title(provider: str) -> str:
+    return f"{provider} bağla"
+
+
+def keys_hint(stop_key: str) -> str:
+    """Short hint under the editor; the full list is the `?` window."""
+    return f"{stop_key} durdur · ? kısayollar "
+
+
+# --- Key bindings (names shown by Textual's key listings) ----------------------------------------
+BIND_QUIT = "Çık"
+BIND_STOP = "Durdur"
+BIND_INTERRUPT = "Kopyala ya da durdur"
+BIND_PANEL = "Panel"
+BIND_LATEST = "En alta"
+BIND_THEME = "Tema"
+BIND_PERMISSIONS = "İzin"
+BIND_OUTPUT = "Çıktı"
+BIND_HISTORY = "Geçmiş"
+BIND_EDITOR = "Düzenleyici"
+BIND_CLOSE = "Kapat"
+
+# --- Shortcut window: one short phrase per key ---------------------------------------------------
+SHORTCUTS_MESSAGE = "Mesaj"
+SHORTCUTS_SCREEN = "Ekran"
+SHORTCUTS_COMMANDS = "Komutlar"
+SHORTCUT_TEXT = {
+    "send": "gönder",
+    "newline": "yeni satır",
+    "recall": "önceki mesajlar",
+    "history": "geçmişte ara",
+    "editor": "düzenleyicide yaz",
+    "slash": "komutlar",
+    "mention": "dosya ekle",
+    "paste": "yapıştır",
+    "undo": "geri al",
+    "stop": "durdur",
+    "interrupt": "kopyala, durdur, iki kez çık",
+    "output": "çıktıyı aç ya da kapat",
+    "permissions": "izin kipi",
+    "panel": "panel görünümü",
+    "theme": "tema",
+    "scroll": "sohbeti kaydır",
+    "latest": "en alta",
+    "quit": "çık",
+    "help": "kısayollar",
+    "inspect": "HTML inceleme",
+    "commands": "komut listesi",
+}
+
+# --- Status line ---------------------------------------------------------------------------------
+COMMAND_RUNNING = "Komut çalışıyor"
+ACTIVITY_WAITING_CHOICE = "Seçim bekliyor"
+THOUGHT_DONE = "Düşünce"
+
+
+def thought_heading(done: bool, words: int) -> str:
+    label = THOUGHT_DONE if done else ACTIVITY_THINKING
+    return f"{label} · {words} kelime" if words else label
+
+
+def step_limit_status(steps: int) -> str:
+    return f"{steps} adım doldu · sürdürmek için “devam” yaz"
+
+
+# --- Session panel (before the first task) -------------------------------------------------------
+SESSION_TITLE = "Oturum"
+SESSION_MODEL = "Model"
+SESSION_EFFORT = "Düşünme"
+SESSION_PROJECT = "Proje"
+SESSION_CONTEXT = "Bağlam"
+SESSION_PERMISSION = "İzin"
+VALUE_DEFAULT = "varsayılan"
+
+# --- Transcript cards ----------------------------------------------------------------------------
+FOLD_LESS = "daralt"
+GROUP_TITLE = "Keşif"  # placeholder until tool_rows.group_title sets the real one
+
+
+def fold_more(hidden_lines: int) -> str:
+    return f"… +{hidden_lines} satır · aç"
+
+
+def queue_header(count: int) -> str:
+    return f"Sırada {count} giriş · ↑ geri al"
+
+
+def queue_more(count: int) -> str:
+    return f"… +{count}"
+
+
+ASK_ANSWER = "Cevap"
+ASK_SKIPPED = "Atlandı"
+
+
+def ask_hint(has_options: bool) -> str:
+    return f"{'Seç ya da yaz' if has_options else 'Yaz'} · boş Enter: atla"
+
+
+def attachment_bar_item(label: str, name: str, size: str) -> str:
+    return f"{label} {name} · {size}"
+
+
+# --- Right panel (flow) --------------------------------------------------------------------------
+FLOW_PLAN = "Plan"
+FLOW_INSPECT_FAILED = "İnceleme oluşturulamadı"
+
+
+def flow_task(number: int) -> str:
+    return f"{TASK} {number}"
+
+
+def flow_model(step: int) -> str:
+    return f"Model · adım {step}"
+
+
+def flow_steered(step: int) -> str:
+    return f"Araya girildi · adım {step}"
+
+
+# --- Permission window ---------------------------------------------------------------------------
+PERM_SCROLL_HINT = "↑↓ kaydır"
+
+
+def permission_title(tool: str, action: str) -> str:
+    """ "Düzenle: src/api.py": the verb of the call and what it acts on, never the tool id."""
+    verb = tool_verb(tool, "ask")
+    return f"{verb}: {action}" if action else verb
+
+
+def live_message_title(sender: str) -> str:
+    return f"Dışarıdan mesaj: {sender}"
+
+
+# --- Permission mode toast, keyed by the PermissionMode values ----------------------------------
+PERM_TOASTS = {
+    "default": "Yazma ve komutlar için sorulacak",
+    "bypassPermissions": "Sormadan çalışıyor",
+}
+
+# --- Toasts: at most about six words, one "·" at most ---------------------------------------------
+TOAST_BUSY = "Görev sürüyor"
+TOAST_STEER_SENT = "Gönderildi · geri alınamaz"
+TOAST_COMMAND_RUNNING = "Komut sürüyor · Esc: durdur"
+TOAST_COMMAND_STOPPED = "Komut durduruldu"
+TOAST_KEY_NOT_SAVED = "Anahtar kaydedilmedi"
+TOAST_LOGIN_WAITING = "Tarayıcıda ChatGPT girişi bekleniyor…"
+TOAST_HISTORY_EMPTY = "Geçmiş boş"
+TOAST_EDITOR_MISSING = "Düzenleyici açılmadı · $EDITOR tanımla"
+TOAST_NO_OUTPUT = "Açılacak çıktı yok"
+TOAST_DRAFT_CLEARED = "Taslak silindi"
+TOAST_QUIT_AGAIN = "Çıkmak için Ctrl+C'ye tekrar bas"
+TOAST_COPY_TITLE = "Kopyala"
+TOAST_CLIPBOARD_MISSING = "Panoya yazılamadı · wl-clipboard ya da xclip kur"
+TOAST_INSPECT_NONE = "Henüz inceleme yok"
+TOAST_INSPECT_BUILDING = "İnceleme hazırlanıyor…"
+
+
+def toast_no_images(model: str) -> str:
+    return f"{model} görsel almıyor. /model ile değiştir."
+
+
+def toast_queued(command: str) -> str:
+    return f"Sırada: {command}"
+
+
+def toast_command_failed(reason: str) -> str:
+    return f"Komut çalışmadı · {reason}"
+
+
+def toast_copied(characters: int) -> str:
+    return f"Kopyalandı · {characters} karakter"
+
+
+def toast_held(count: int) -> str:
+    return f"Sırada {count} giriş · yeni mesajla sürer"
+
+
+def toast_panel(label: str) -> str:
+    return f"Panel: {label}"
+
+
+def toast_live_open(live_id: str) -> str:
+    return f"Canlı kanal açık: {live_id}"
+
+
+def toast_live_queued(sender: str) -> str:
+    return f"Dışarıdan mesaj sırada · {sender}"
+
+
+def toast_inspect_ready(path: object) -> str:
+    return f"İnceleme: {path}"
+
+
+def browser_url_note(url: str) -> str:
+    return f"Tarayıcı açılmadı. Bu adresi yapıştır:\n\n{url}"
+
+
+# --- Reasons sent back to the sender of an outside message ----------------------------------------
+LIVE_BUSY = "Oturum meşgul"
+LIVE_CLOSED = "Oturum kapandı"
+
+
+# ======== Slash commands and headless output ========
+
+
+def thousands(number: int) -> str:
+    """1234567 -> "1.234.567" (Turkish grouping)."""
+    return f"{number:,}".replace(",", ".")
+
+
+# --- Not found: one pattern for every unknown name ----------------------------------------
+def not_found(kind: str, name: str, list_command: str) -> str:
+    return f"{kind} bulunamadı: `{name}` · liste: `{list_command}`"
+
+
+KIND_MODEL = "Model"
+KIND_EFFORT = "Düşünme seviyesi"
+KIND_PROVIDER = "Sağlayıcı"
+KIND_ANATOMY = "Katman paketi"
+KIND_PERMISSION = "İzin kipi"
+KIND_THEME = "Tema"
+KIND_PANEL = "Panel"
+KIND_THINKING = "Düşünce görünümü"
+KIND_STYLE = "Üslup"
+KIND_SESSION = "Oturum"
+KIND_COMMAND = "Komut"
+
+# --- Commands: summaries, groups, help ----------------------------------------
+GROUP_TITLES = {
+    "model": "Model",
+    "agent": "Ajan",
+    "session": "Oturum",
+    "info": "Bilgi",
+    "watch": "İzleme",
+    "view": "Görünüm",
+}
+COMMAND_SUMMARIES = {
+    "/model": "Modeli değiştir",
+    "/effort": "Düşünme seviyesini ayarla",
+    "/connect": "Sağlayıcı bağla",
+    "/disconnect": "Kayıtlı girişi sil",
+    "/anatomy": "Katmanları aç ya da kapat",
+    "/style": "Cevap üslubunu seç",
+    "/memory": "Hafızayı aç ya da kapat",
+    "/tools": "Açık araçları göster",
+    "/permissions": "İzin kipini seç",
+    "/skills": "Skill'leri listele",
+    "/sessions": "Geçmiş oturumları gez",
+    "/resume": "Oturuma devam et",
+    "/new": "Yeni oturum başlat",
+    "/undo": "Son görevin dosya değişikliğini geri al",
+    "/compact": "Konuşmayı özetleyip bağlamı küçült",
+    "/export": "Oturumu dışa aktar",
+    "/copy": "Son cevabı panoya kopyala",
+    "/status": "Durumu göster",
+    "/usage": "Kullanımı göster",
+    "/diff": "Değişiklikleri göster",
+    "/deps": "Bağımlılıkları denetle",
+    "/watch": "Canlı paneli tarayıcıda aç",
+    "/inspect": "Son incelemeyi aç",
+    "/theme": "Renk temasını seç",
+    "/panel": "Sağ paneli seç",
+    "/thinking": "Düşünce görünümünü seç",
+    "/help": "Komutları listele",
+    "/exit": "Çık",
+}
+HELP_HEADER = "| Komut | Açıklama |\n|---|---|\n"
+HELP_FOOTER = "Argümansız komut liste açar. `/` + Enter: tüm komutlar."
+
+# Windows that hold a command's answer.
+WINDOW_TITLES = {
+    "/help": "Komutlar",
+    "/status": "Durum",
+    "/tools": "Araçlar",
+    "/usage": "Kullanım",
+    "/diff": "Değişiklikler",
+    "/deps": "Bağımlılıklar",
+    "/watch": "Canlı panel",
+    "/export": "Dışa aktarma",
+}
+WINDOW_SKILLS = "Skill'ler"
+
+# --- Lists you pick from ----------------------------------------
+PICK_COMMANDS = "Komutlar"
+PICK_MODEL = "Model"
+PICK_EFFORT = "Düşünme seviyesi"
+PICK_CONNECT = "Sağlayıcılar"
+PICK_ANATOMY = "Katmanlar"
+PICK_SESSIONS = "Oturumlar"
+PICK_RESUME = "Devam edilecek oturum"
+PICK_PERMISSIONS = "İzin kipi"
+PICK_PANEL = "Sağ panel (Ctrl+B)"
+PICK_THINKING = "Düşünce görünümü"
+PICK_STYLE = "Cevap üslubu"
+PICK_REFINE = "Hangisi gitsin · Esc: yazdığım"
+REFINE_ENGLISH = "İngilizce"
+REFINE_REFINED = "Netleştirilmiş"
+REFINE_ORIGINAL = "Yazdığım gibi"
+
+
+def pick_provider_models(provider: str) -> str:
+    return f"{provider} modelleri"
+
+
+def pick_theme(custom_file: str) -> str:
+    return f"Tema · kişisel tema: {custom_file}"
+
+
+# --- Model and effort ----------------------------------------
+MODEL_GROUP_OFFLINE = "Bağlı değil"
+MODEL_UNREACHABLE = "ulaşılamadı"
+EFFORT_DEFAULT = "varsayılan"  # shown for "no explicit level"
+EFFORT_DEFAULT_LABEL = "Varsayılan"
+EFFORT_DEFAULT_DETAIL = "Modelin kendi seçimi"
+EFFORT_RECOMMENDED = "önerilen"
+
+
+def session_label(model: str, effort: str | None, provider: str) -> str:
+    return f"{model} · düşünme: {effort or EFFORT_DEFAULT} · {provider}"
+
+
+def effort_default_detail(default_effort: str | None) -> str:
+    return (
+        f"{EFFORT_DEFAULT_DETAIL} ({default_effort})" if default_effort else EFFORT_DEFAULT_DETAIL
+    )
+
+
+def model_set(label: str) -> str:
+    return f"Model: **{label}**"
+
+
+def effort_set(effort: str | None) -> str:
+    return f"Düşünme: **{effort or EFFORT_DEFAULT}**"
+
+
+def model_list_failed(provider: str, detail: str) -> str:
+    return f"Model listesi alınamadı ({provider}) · {detail}"
+
+
+def provider_unavailable(provider: str, detail: str) -> str:
+    return f"`{provider}` kullanılamıyor · {detail}"
+
+
+def effort_unknown(model: str) -> str:
+    return f"Düşünme seviyeleri bilinmiyor · `{model}`"
+
+
+# --- Connect, disconnect, key, login ----------------------------------------
+CONNECT_LOGGED_IN = "bağlı"
+CONNECT_LOGGED_OUT_KEY = "bağlı değil · API anahtarı"
+CONNECT_LOGGED_OUT_LOGIN = "bağlı değil · giriş"
+LOGIN_UNAVAILABLE = "Giriş bu oturumda yok · terminalde `openhood login`"
+LOGIN_OPENING = "ChatGPT girişi açılıyor…"
+KEY_EMPTY = "Anahtar girilmedi"
+DISCONNECT_USAGE = "Sağlayıcı adı ver: `/disconnect <ad>`"
+DISCONNECT_CHATGPT_NONE = "ChatGPT girişi yok"
+DISCONNECT_CHATGPT_DONE = "ChatGPT girişi silindi"
+DISCONNECT_KEY_DONE = "Anahtar silindi"
+DISCONNECT_KEY_NONE = "Kayıtlı anahtar yok"
+
+
+def connect_env_status(env: str) -> str:
+    return f"bağlı · {env}"
+
+
+def connect_local_running(provider: str) -> str:
+    return f"`{provider}` çalışıyor"
+
+
+def connect_local_down(provider: str, detail: str) -> str:
+    return f"`{provider}` sunucusu kapalı ({detail}). Başlatıp yeniden dene."
+
+
+def key_prompt(label: str, env: str) -> str:
+    return f"{label} · API anahtarı ({env}) · gizli girilir"
+
+
+def key_has_space(provider: str) -> str:
+    return f"Anahtarda boşluk var, kaydedilmedi. `/connect {provider}` ile yeniden dene."
+
+
+def key_env_wins(env: str) -> str:
+    return f"Anahtar kaydedildi · {env} ortam değişkeni önceliklidir"
+
+
+def key_rejected(provider: str, detail: str) -> str:
+    return f"`{provider}` anahtarı kabul etmedi ({detail}). Kaydedilmedi."
+
+
+def key_saved(provider: str) -> str:
+    return f"`{provider}` bağlandı"
+
+
+def login_done(email: str | None) -> str:
+    return "ChatGPT girişi yapıldı" + (f" · {email}" if email else "")
+
+
+def login_failed(detail: str) -> str:
+    return f"Giriş yapılamadı · {detail}"
+
+
+def disconnect_local(provider: str) -> str:
+    return f"`{provider}` yerel çalışır · silinecek anahtar yok"
+
+
+def disconnect_env_still_set(env: str) -> str:
+    return f" {env} hâlâ tanımlı."
+
+
+# --- Layers (the /anatomy command) ----------------------------------------
+GROUP_RECOMMENDED = "Önerilen"
+GROUP_OPEN_LAYERS = "Açık katmanlar"
+GROUP_DAILY_LAYERS = "Günlük katmanlar"
+GROUP_EXPERIMENT = "Deney"
+ANATOMY_DEFAULT_LABEL = "ürün varsayılanı"
+ANATOMY_RECOMMENDED = "Ürün varsayılanı (önerilen)"
+ANATOMY_EXPERIMENT_OPEN = "deney tabanı açık"
+LAYER_TITLES = {
+    "loop_guard": "Döngü koruması",
+    "output_limit": "Çıktı sınırı",
+    "agents_md": "AGENTS.md",
+    "memory": "Hafıza",
+    "test_guard": "Test koruması",
+    "narrow_scope": "Dar kapsam",
+    "context_prune": "Bağlam budama",
+    "compaction": "Bağlam özeti",
+    "environment": "Ortam bilgisi",
+    "persistent_cwd": "Kalıcı klasör",
+    "ask_user": "Soru sorma",
+    "finish_check": "Bitiş kontrolü",
+    "tool_call_fallback": "Metindeki araç çağrısı",
+    "tool_guidance": "Araç yönlendirme",
+    "timeout_hint": "Zaman aşımı ipucu",
+    "scope_focus": "Odak",
+    "skills": "Skill'ler",
+    "minimal_prompt": "Asgari talimat",
+    "subagents": "Alt ajanlar",
+    "prompt_refine": "İstek netleştirme",
+    "output_spill": "Uzun çıktı dosyası",
+    "hooks": "Kancalar",
+}
+LAYER_DETAILS = {
+    "loop_guard": "Aynı çağrı tekrarlanınca uyarır, sonra durdurur",
+    "output_limit": "Çok uzun araç çıktısının ortasını keser",
+    "agents_md": "Proje talimat dosyasını ekler",
+    "memory": "Hafıza notlarını göreve ekler",
+    "test_guard": "Testten doğrulama silinirse sorar",
+    "narrow_scope": "En dar yerde düzeltmeyi ister",
+    "context_prune": "Eski araç sonuçlarını bağlamdan çıkarır",
+    "compaction": "Dolan bağlamı özetleyip küçültür",
+    "environment": "Çalışma ortamını modele bildirir",
+    "persistent_cwd": "`cd` sonraki komutlara taşınır",
+    "ask_user": "Belirsiz işte sana soru sorar",
+    "finish_check": "Bitirmeden önce doğrulamayı sorar",
+    "tool_call_fallback": "Metin olarak yazılan çağrıyı çalıştırır",
+    "tool_guidance": "Araç kullanımı için ek yönlendirme",
+    "timeout_hint": "Zaman aşımında daha dar komut önerir",
+    "scope_focus": "İsteğin dışına çıkmamayı ister",
+    "skills": "Skill listesini modele verir",
+    "minimal_prompt": "Kısa deney talimatı",
+    "subagents": "Başka ajanlara iş verir",
+    "prompt_refine": "Mesajı göndermeden netleştirir",
+    "output_spill": "Uzun çıktıyı dosyaya yazar",
+    "hooks": "settings.json komutlarını çalıştırır",
+}
+PRESET_DETAILS = {
+    "raw": "Araç yok, model yalnız yazar",
+    "files": "Yalnız dosya araçları",
+    "bash": "Dosya araçları ve komut",
+    "full": "Komut, ağ ve soru sorma",
+}
+PRESET_DETAIL_FALLBACK = "Deney tabanı"
+
+
+def anatomy_set(label: str, tools: int) -> str:
+    return f"Katmanlar: **{label}** · {tools} araç"
+
+
+# --- Permission ----------------------------------------
+PERM_BYPASS_ALIAS = "bypass"  # typed shorthand next to the internal value and the label
+BYPASS_WARNING = "Sormadan çalışma açık, araçlar proje dışına erişebilir. Kapat: /permissions"
+STEP_LIMIT_HINT = f"{STEP_LIMIT} · sürdürmek için “devam” yaz"
+
+
+def permission_set(label: str) -> str:
+    return f"İzin: **{label}** · bu oturum"
+
+
+# --- Style, panel, thinking, theme ----------------------------------------
+STYLE_LABELS = {"default": "Varsayılan", "concise": "Kısa", "explanatory": "Anlatan"}
+STYLE_DETAILS = {
+    "default": "Standart kısalıkta cevap",
+    "concise": "Önce sonuç, adım anlatımı yok",
+    "explanatory": "Ne yaptığını ve nedenini anlatır",
+}
+PANEL_DETAILS = {
+    "summary": "Plan, dosyalar ve görev ölçüleri",
+    "flow": "Her olay ayrı satır",
+    "off": "Panel yok",
+}
+THINKING_DETAILS = {
+    "folded": "Tek satır, tıklayınca açılır",
+    "open": "Düşünce akarken görünür",
+    "hidden": "Gösterilmez, kayıtta kalır",
+}
+# Old Turkish values (saved settings, typed names) -> internal values.
+VIEW_ALIASES = {
+    "ozet": "summary",
+    "akis": "flow",
+    "kapali": "off",
+    "katli": "folded",
+    "acik": "open",
+    "gizli": "hidden",
+}
+ASCII_FOLD = str.maketrans("çğıöşüÇĞİÖŞÜ", "cgiosuCGIOSU")
+EFFORT_DEFAULT_ALIASES = ("varsayılan", "yok")
+
+
+def panel_set(label: str) -> str:
+    return f"Panel: **{label}**"
+
+
+def thinking_set(label: str) -> str:
+    return f"Düşünce: **{label}**"
+
+
+def style_set(label: str) -> str:
+    return f"Üslup: **{label}**"
+
+
+def theme_set(label: str) -> str:
+    return f"Tema: **{label}**"
+
+
+# --- /status ----------------------------------------
+STATUS_MODEL = "Model"
+STATUS_EFFORT = "Düşünme"
+STATUS_PERMISSION = "İzin"
+STATUS_FOLDER = "Klasör"
+STATUS_LAYERS = "Katmanlar"
+STATUS_STYLE = "Üslup"
+
+# --- /tools ----------------------------------------
+TOOLS_HEADER = "| Araç | Açıklama | İzin |\n|---|---|---|\n"
+TOOLS_ALLOWED = "sormaz"
+TOOLS_ASKS = "sorar"
+TOOLS_DENIED = "kapalı"
+TOOLS_NONE = "Açık araç yok"
+TOOLS_NONE_SAVES_CODE = "Açık araç yok · adlı kod blokları dosyaya kaydedilir"
+TOOL_DESCRIPTIONS = {
+    "read_file": "Dosya okur",
+    "list_dir": "Klasör listeler",
+    "search": "Dosyalarda arar",
+    "glob": "Dosya adı arar",
+    "edit_file": "Dosya düzenler",
+    "write_file": "Dosya yazar",
+    "delete_file": "Dosya siler",
+    "bash": "Komut çalıştırır",
+    "fetch_url": "Web sayfası getirir",
+    "update_plan": "Planı günceller",
+    "ask_user": "Sana soru sorar",
+    "skill": "Skill yükler",
+    "agent": "Alt ajan çalıştırır",
+    "agent_output": "Alt ajan çıktısını alır",
+    "agent_stop": "Alt ajanı durdurur",
+    "job_output": "Arka plan işinin çıktısını alır",
+    "job_stop": "Arka plan işini durdurur",
+}
+TOOL_DESCRIPTION_FALLBACK = "—"
+
+# --- /skills ----------------------------------------
+SKILLS_OFF = "Skill katmanı kapalı · aç: `/anatomy +skills`"
+SKILLS_OFF_HINT = " Skill katmanı kapalı: `/anatomy +skills`."
+SKILLS_NONE = (
+    "Skill bulunamadı. Her skill, şu klasörlerden birinde `SKILL.md` içerir: "
+    "`.agents/skills`, `.claude/skills`, `~/.agents/skills`, `~/.openhood/skills`."
+)
+SKILLS_HEADER = "| Skill | Kaynak | Açıklama |\n|---|---|---|\n"
+SKILLS_PROBLEMS = "**Yüklenemedi:**"
+SOURCE_LABELS = {"project": "proje", "user": "kullanıcı", "builtin": "yerleşik"}
+
+# --- /usage ----------------------------------------
+USAGE_NO_TASKS = "Henüz görev yok"
+USAGE_UNREADABLE = "Kayıt okunamadı"
+USAGE_TASKS = "Görev"
+USAGE_MODEL_CALLS = "Model çağrısı"
+USAGE_INPUT = "Girdi (token)"
+USAGE_CACHED = "  önbellekten"
+USAGE_OUTPUT = "Çıktı (token)"
+USAGE_REASONING = "  düşünme"
+USAGE_MODEL_TIME = "Model süresi"
+USAGE_TOOL_CALLS = "Araç çağrısı"
+USAGE_REREAD = "Tekrar okuma"
+USAGE_INTERVENTIONS = "Katman müdahalesi"
+USAGE_AT_LEAST = "en az"
+USAGE_HEADER = "| | |\n|---|---|\n"
+USAGE_UNKNOWN = "—"
+
+
+def usage_errors(count: int) -> str:
+    return f"{count} {FAILED.lower()}"
+
+
+# --- Sessions ----------------------------------------
+SESSION_NONE = "Kayıtlı oturum yok"
+SESSION_GROUPS = {"today": "Bugün", "yesterday": "Dün", "week": "Bu hafta", "older": "Daha eski"}
+SESSION_ACTION_RESUME = "Devam et"
+SESSION_ACTION_WATCH = "Panelde aç"
+SESSION_ACTION_EXPORT = "Dışa aktar"
+SESSION_LAST = "son"
+RESUME_NONE = "Devam edilecek oturum yok · yenisi açıldı"
+
+
+def session_detail(when: str, tasks: int, model: str | None, last: str | None) -> str:
+    parts = [when, f"{tasks} görev"]
+    if model:
+        parts.append(model)
+    if last:
+        parts.append(f"{SESSION_LAST}: {last}")
+    return " · ".join(parts)
+
+
+def new_session(label: str) -> str:
+    return f"Yeni oturum · {label}"
+
+
+def resumed(first_task: str, label: str) -> str:
+    return f"Devam: {first_task} · {label}" if first_task else f"Devam · {label}"
+
+
+def resume_unreadable(detail: str) -> str:
+    return f"Oturum okunamadı · {detail}"
+
+
+def anatomy_mismatch(was: Sequence[str], now: str) -> str:
+    return f"\n\nKatmanlar farklı: oturum `{', '.join(was)}`, şimdi `{now}`."
+
+
+# --- Copy, export, memory, undo, diff, watch, deps ----------------------------------------
+COPY_NONE = "Kopyalanacak cevap yok"
+EXPORT_NONE = "Dışa aktarılacak görev yok"
+MEMORY_OFF = "Hafıza kapalı"
+MEMORY_ON = "Hafıza açık"
+MEMORY_NO_CTX = "`ctx` yok"
+MEMORY_NO_CONFIG = "`context.yaml` yok · `ctx bootstrap --project <ad>`"
+UNDO_CHAT_ONLY = "Geri alma yalnız sohbette var"
+UNDO_NONE = "Geri alınacak değişiklik yok"
+DIFF_NO_REPO = "Git deposu değil ya da commit yok"
+DIFF_CLEAN = "Değişiklik yok"
+DIFF_NEW_FILES = "Yeni dosyalar: "
+DIFF_CUT = "\n… (kesildi)"
+DEPS_SCANNING = "Bağımlılıklar taranıyor"
+DEPS_NONE = "Bağımlılık dosyası yok"
+
+
+def copy_done(chars: int) -> str:
+    return f"Panoya kopyalandı · {chars} karakter"
+
+
+def export_done(target: object) -> str:
+    return f"Dışa aktarıldı: `{target}`"
+
+
+def write_failed(detail: str) -> str:
+    return f"Yazılamadı · {detail}"
+
+
+def memory_on(problems: Sequence[str]) -> str:
+    return MEMORY_ON + (f", ama çalışmaz: {', '.join(problems)}" if problems else "")
+
+
+def undo_disabled(reason: str) -> str:
+    return f"Geri alma kapalı · {reason}"
+
+
+def undo_failed(detail: str) -> str:
+    return f"Geri alınamadı · {detail}"
+
+
+def undo_done(files: Sequence[str], remaining: int) -> str:
+    shown = ", ".join(f"`{p}`" for p in files[:20])
+    if len(files) > 20:
+        shown += f" … +{len(files) - 20}"
+    more = f"\n\nDaha geri: `/undo` ({remaining} görev)" if remaining else ""
+    return f"Geri alındı: {shown}{more}"
+
+
+def undo_note(label: str, shown: str) -> str:
+    """Note for the model on its next turn (appended to the next task); English, keep stable."""
+    return (
+        f'[harness] The user undid the file changes made after the request "{label}" '
+        f"with /undo. These files are back to their state before that request: {shown}. "
+        "Do not assume you remember their contents; read them again if needed."
+    )
+
+
+def diff_failed(detail: str) -> str:
+    return f"git çalışmadı · {detail}"
+
+
+def deps_none(unparsed: Sequence[str]) -> str:
+    return DEPS_NONE + (f" · okunamayan: {', '.join(unparsed)}" if unparsed else "")
+
+
+def watch_open(url: str) -> str:
+    return f"Panel açık: {url}"
+
+
+def watch_failed(detail: str) -> str:
+    return f"Panel açılamadı · {detail}"
+
+
+# --- /compact (counts are formatted here) ----------------------------------------
+COMPACT_NONE = "Toplanacak eski araç sonucu yok"
+COMPACT_BUSY = "Görev sürüyor · bitmesini bekle"
+COMPACT_NO_CHAT = "Özetlenecek konuşma yok"
+COMPACT_PROGRESS = "Bağlam özetleniyor"
+COMPACT_CACHE_NOTE = "Önbellek bir sonraki çağrıda yenilenir."
+COMPACT_TRIGGERS = {"auto": "otomatik", "manual": "elle", "overflow": "pencere dolunca"}
+COMPACT_FOCUS = "Odak"
+COMPACT_CALL = "Özet çağrısı"
+
+
+def compaction_text(before: int, after: int, trigger: str) -> str:
+    """The "context summarized" line every front end prints (token counts in thousands)."""
+    return (
+        f"Bağlam özetlendi · {approx_tokens(before)} → {approx_tokens(after)} token"
+        f" · {label_of(COMPACT_TRIGGERS, trigger)}"
+    )
+
+
+def compaction_title(summary: str, step: int) -> str:
+    return f"{summary} · adım {step}"
+
+
+def compaction_history(kept_user_messages: int) -> str:
+    return f"Yeni geçmiş: özet + {kept_user_messages} kullanıcı mesajı"
+
+
+def compaction_call(input_tokens: int, output_tokens: int, duration: str) -> str:
+    return f"{COMPACT_CALL}: {input_tokens} girdi / {output_tokens} çıktı token · {duration}"
+
+
+def approx_tokens(count: int) -> str:
+    return f"~{count // 1000}k" if count >= 1000 else f"~{count}"
+
+
+def compact_done(results: int, before: int, after: int) -> str:
+    return (
+        f"{results} eski araç sonucu bağlamdan çıkarıldı "
+        f"· ~{thousands(before)} → ~{thousands(after)} token"
+    )
+
+
+def compact_log(results: int, chars: int, before: int, after: int) -> str:
+    return (
+        f"/compact · {results} sonuç · {thousands(chars)} karakter "
+        f"· ~{thousands(before)} → ~{thousands(after)} token"
+    )
+
+
+# --- Unknown command ----------------------------------------
+def unknown_command(name: str, skills_off: bool) -> str:
+    return not_found(KIND_COMMAND, name, "/help") + (SKILLS_OFF_HINT if skills_off else "")
+
+
+# --- Headless ----------------------------------------
+HEADLESS_CUT = "Görev bitiş olayı yazılmadan kesildi"
+
+
+# ======== Command line and plain flow ========
+
+# --- --help: app, options, arguments ---------------------------------------------------------
+HELP_APP = "Openhood: içi görünen kodlama ajanı"
+HELP_OPT_MODEL = "Model: sağlayıcı/ad (ör. opencode-go/glm-5.3)"
+HELP_OPT_EFFORT = "Düşünme seviyesi"
+HELP_OPT_PLAIN = "Tam ekran yerine sade akış"
+HELP_OPT_CONTINUE = "Projenin son oturumuna devam et"
+HELP_OPT_RESUME = "Geçmiş oturumlardan birini seç"
+HELP_OPT_ALLOW = "Sormadan çalışacak araç (tekrarlanabilir, all: hepsi)"
+HELP_OPT_PRINT = "Tek görev çalıştır, yalnız cevabı yaz"
+HELP_OPT_AUTO = "Düşünme seviyesini ve katman paketini görevden seç (yalnız -p)"
+HELP_OPT_OUTPUT_FORMAT_PRINT = "-p çıktı biçimi: text, json ya da stream-json"
+HELP_OPT_SESSION = "-p ile bu oturuma devam et (json çıktısındaki session_id)"
+HELP_OPT_IMAGE = "-p görevine görsel ekle (tekrarlanabilir: PNG, JPEG, GIF, WebP)"
+HELP_OPT_VERSION = "Sürümü göster"
+HELP_OPT_MAX_STEPS = "Görev başına adım sınırı"
+HELP_OPT_ONLY_LIVE = "Canlı oturumları listele"
+HELP_OPT_NO_WAIT = "Cevabı bekleme"
+HELP_OPT_OUTPUT_FORMAT_SEND = "Çıktı biçimi: text ya da json"
+HELP_OPT_SENDER = "Gönderen adı"
+HELP_OPT_DEMO_DELAY = f"Olaylar arası bekleme ({UNIT_SECONDS})"
+HELP_OPT_DEMO_TUI = "Tam ekranda çalıştır"
+HELP_OPT_EVAL_MODEL = "Model: sağlayıcı/ad (tekrarlanabilir)"
+HELP_OPT_EVAL_REPEAT = "Tekrar sayısı"
+HELP_OPT_EVAL_MAX_STEPS = "Koşu başına adım sınırı"
+HELP_OPT_EVAL_ONLY = "Yalnız adı bununla başlayan görevler"
+HELP_OPT_EVAL_REPORT = "Koşmadan var olan deneyin özetini göster"
+HELP_OPT_EVAL_WATCH = "Koşuları tarayıcıdaki panelde izle"
+HELP_OPT_WATCH_EVALS = "Deney kayıtlarını izle"
+HELP_OPT_WATCH_PORT = "Yerel port (0: otomatik)"
+HELP_OPT_WATCH_OPEN = "Tarayıcıda aç"
+HELP_OPT_HOST = "Adres"
+HELP_OPT_PORT = "Port"
+HELP_OPT_WEB_DEMO = "Sahte modelle dene (giriş gerekmez)"
+HELP_OPT_OLLAMA = "Eski ad: -m ollama/<model> ile aynı"
+HELP_OPT_TITLE = "Pencere başlığı"
+HELP_OPT_INSPECT_OUTPUT = "HTML çıktı dosyası (var olan ezilmez)"
+HELP_OPT_INSPECT_OPEN = "Tarayıcıda aç"
+HELP_ARG_PROVIDER = "Sağlayıcı (varsayılan: kayıtlı olan)"
+HELP_ARG_QUESTION = "Soru"
+HELP_ARG_LIVE_ID = "Oturum kimliği ya da öneki (sessions --live)"
+HELP_ARG_MESSAGE = "Mesaj"
+HELP_ARG_LOG = "Oturum kaydı (.jsonl)"
+HELP_ARG_TASKS_DIR = "Görev klasörü (alt klasörde task.md, repo/, tests/)"
+HELP_ARG_WATCH_FOLDER = "Kayıt klasörü ya da .jsonl kaydı (varsayılan: bu projenin oturumları)"
+
+HELP_CMD_CHAT = "Eski ad: komutsuz openhood ile aynı"
+HELP_CMD_ASK = "Eski ad: openhood -p ile aynı"
+HELP_CMD_MODELS = "Sağlayıcının modelleri ve düşünme seviyeleri"
+HELP_CMD_SESSIONS = "Bu projenin oturumlarını listele"
+HELP_CMD_SEND = "Açık oturuma mesaj yolla"
+HELP_CMD_LOGIN = "ChatGPT hesabıyla giriş yap"
+HELP_CMD_LOGOUT = "ChatGPT girişini sil"
+HELP_CMD_DEMO = "Hazır senaryoyu sahte modelle çalıştır"
+HELP_CMD_REPLAY = "Oturum kaydını yeniden oynat"
+HELP_CMD_EVAL = "Görevleri model ve katman paketi varyantlarıyla koş, gizli testlerle puanla"
+HELP_CMD_EVAL_EPILOG = (
+    "Örnek: openhood eval -m opencode-go/glm-5.3 --anatomy files --anatomy bash -n 3"
+)
+HELP_CMD_WATCH = "Oturum kayıtlarını tarayıcıda canlı izle"
+HELP_CMD_SERVE = "Sohbeti tarayıcıda aç"
+HELP_CMD_DESKTOP = "Sohbeti masaüstü penceresinde aç"
+HELP_CMD_INSPECT = "Oturum kaydından inceleme sayfası üret"
+
+
+def help_opt_anatomy(presets: Iterable[str]) -> str:
+    return f"Katman paketi: {', '.join(presets)}"
+
+
+def help_opt_eval_anatomy(presets: Iterable[str]) -> str:
+    return f"Katman paketi (tekrarlanabilir): {', '.join(presets)}"
+
+
+def help_opt_permission_mode(modes: dict[str, str]) -> str:
+    """`modes`: value -> display label, e.g. {"default": "Her yazmayı sor"}."""
+    return "İzin kipi: " + ", ".join(f"{mode} ({label.lower()})" for mode, label in modes.items())
+
+
+def help_opt_skip_permissions(mode: str) -> str:
+    return f"{PERM_BYPASS} (--permission-mode {mode})"
+
+
+# --- Invalid input (typer.BadParameter) ---------------------------------------------------------
+HINT_PROVIDER = "sağlayıcı"
+HINT_TASKS_DIR = "görev klasörü"
+HINT_LOG = "kayıt"
+ONLY_WITH_PRINT = "yalnız -p ile kullanılır"
+
+
+def choose_one(values: Iterable[str]) -> str:
+    return f"Şunlardan biri olmalı: {', '.join(values)}"
+
+
+def invalid_choice(name: str, values: Iterable[str]) -> str:
+    return f"'{name}' geçersiz. {choose_one(values)}"
+
+
+def conflicts_with(flag: str) -> str:
+    return f"{flag} ile birlikte kullanılamaz"
+
+
+def settings_file_missing(path: object) -> str:
+    return f"system_prompt_file bulunamadı: {path}"
+
+
+def tool_unknown(name: str, available: Iterable[str]) -> str:
+    return f"Araç yok: {name} · var olanlar: {', '.join(available) or '—'}"
+
+
+def session_missing(session_id: str) -> str:
+    return f"Oturum bulunamadı: {session_id}"
+
+
+def not_a_folder(path: object) -> str:
+    return f"Klasör değil: {path}"
+
+
+def no_tasks(path: object) -> str:
+    return f"Görev yok: {path} altında task.md bulunamadı"
+
+
+def not_a_log(path: object) -> str:
+    return f"Oturum kaydı (.jsonl) değil: {path}"
+
+
+# --- Lines shared by several commands ------------------------------------------------------------
+EMPTY_VALUE = "—"
+CLI_DEFAULT_VALUE = "varsayılan"
+SESSION_LOG_LABEL = "Oturum kaydı"
+REPORT_LABEL = "İnceleme"
+
+
+def failure_line(error: BaseException | str) -> str:
+    """One classified line for stderr: "Hata: Bağlantı kurulamadı (host)"."""
+    return f"{FAILED}: {error_text(error)}"
+
+
+def report_failed(error: BaseException | str) -> str:
+    return f"{REPORT_LABEL} oluşturulamadı: {error_text(error)}"
+
+
+def report_line(path: object) -> str:
+    return f"{REPORT_LABEL}: {path}"
+
+
+def session_log_line(path: object) -> str:
+    return f"{SESSION_LOG_LABEL}: {path}"
+
+
+def open_browser_failed(url: str) -> str:
+    return f"Tarayıcı açılmadı. Bu adresi yapıştır:\n{url}"
+
+
+def provider_not_ready(provider: str, why: str) -> str:
+    return f"{provider} hazır değil · {why}"
+
+
+def run_label(provider: str, model: str, effort: str | None) -> str:
+    """Header of a run: "provider · model" plus the effort only when one is set."""
+    return " · ".join(part for part in (provider, model, effort) if part)
+
+
+def start_line(label: str, root: object) -> str:
+    return f"{label} · {root}"
+
+
+def start_label_demo(label: str) -> str:
+    return f"{label} · sahte model"
+
+
+LABEL_WEB = "web"
+LABEL_DESKTOP = "masaüstü"
+VERSION_UNKNOWN = "openhood (sürüm bilinmiyor)"
+
+
+def home_move_failed(error: BaseException | str) -> str:
+    return f"Eski ayar klasörü taşınamadı · {error_text(error)}"
+
+
+COMPLEXITY_LABELS = {"simple": "basit", "medium": "orta", "complex": "karmaşık"}
+
+
+def auto_choice(complexity: str, effort: str | None, anatomy: str) -> str:
+    """--auto result on stderr: "Otomatik: karmaşık · düşünme: high · katmanlar: full+..."."""
+    return f"Otomatik: {complexity} · düşünme: {effort or CLI_DEFAULT_VALUE} · katmanlar: {anatomy}"
+
+
+# --- Plain flow ----------------------------------------------------------------------------------
+PLAIN_INTRO = "/help komutlar · /exit çıkış"
+PLAIN_SENSITIVE = "Kayıt ve rapor, istemleri ve dosya içeriğini içerir"
+PLAIN_ROLE_USER = "Sen"  # transcript roles produced by commands.py
+PLAIN_ROLE_AGENT = "Ajan"
+PLAIN_FINAL_REPLY = "Yanıtın tamamı:"
+PLAIN_PARTIAL = "yarım"
+PLAIN_PARTIAL_NOTE = "Yanıt yarım kaldı"
+PLAIN_NO_REPORT = "Henüz inceleme yok"
+PLAIN_COMMAND_RUNNING = "Komut çalışıyor…"
+PLAIN_KEY_PROMPT = "Anahtar (boş: vazgeç): "
+PLAIN_PICK_PROMPT = "Numara (boş: vazgeç): "
+PLAIN_PICK_UNKNOWN = "Numara listede yok"
+PLAIN_REFINE_HINT = "numara · Enter: 1"
+PLAIN_CLIPBOARD_FAILED = "Panoya yazılamadı · metin aşağıda:"
+PLAIN_OUTSIDE_DENIED = DENIED
+PLAIN_SESSION_CLOSED = "Oturum kapandı"
+PLAIN_NO_MODELS = "Demoda model seçilemez"
+
+
+def plain_ask_hint(has_options: bool) -> str:
+    return "seç ya da yaz · boş: atla" if has_options else "boş: atla"
+
+
+def plain_live_channel(live_id: str) -> str:
+    return f"Canlı kanal açık: {live_id}"
+
+
+def plain_outside_waiting(sender: str) -> str:
+    return f"{OUTSIDE_MESSAGE} ({sender}) · Enter: gör"
+
+
+def plain_outside_role(sender: str) -> str:
+    return f"Dışarıdan ({sender})"
+
+
+def plain_permission_denied(tool: str) -> str:
+    """-p cannot ask: the call is denied and the line says how to allow it."""
+    return f"{DENIED}: {tool_verb(tool, 'ask')} · izin ver: --allow {tool}"
+
+
+def plain_replay_partial(step: int) -> str:
+    return f"{plain_reply_label(step)} · {PLAIN_PARTIAL}"
+
+
+# --- login / logout ------------------------------------------------------------------------------
+LOGIN_BROWSER_OPENING = "Tarayıcıda ChatGPT girişi açılıyor…"
+LOGOUT_DONE = "Çıkış yapıldı"
+LOGOUT_NONE = "Giriş yok"
+
+
+def login_error(error: BaseException | str) -> str:
+    return f"Giriş yapılamadı · {error_text(error)}"
+
+
+def login_succeeded(email: str | None) -> str:
+    return f"Giriş yapıldı · {email}" if email else "Giriş yapıldı"
+
+
+# --- models / sessions / send -------------------------------------------------------------------
+MODELS_COLUMNS = ("Model", "Ad", "Düşünme")
+MODELS_NOTE_COLUMN = "Not"
+SESSIONS_LIVE_NONE = "Canlı oturum yok"
+SESSIONS_LIVE_TITLE = "Canlı oturumlar"
+SESSIONS_LIVE_COLUMNS = ("Kimlik", "Durum", "Proje", "Model", "Oturum")
+SESSIONS_LIVE_BUSY = "meşgul"
+SESSIONS_LIVE_IDLE = "boşta"
+SESSIONS_LIVE_SEND_HINT = 'Mesaj yolla: openhood send <kimlik> "mesaj"'
+SESSIONS_NONE = "Kayıtlı oturum yok"
+SESSIONS_COLUMNS = ("No", "Son kullanım", "Görev", "İlk mesaj")
+SESSIONS_HINT = "Devam: openhood -c · inceleme: openhood inspect <kayıt>"
+SEND_QUEUED = "Sıraya alındı"
+SEND_ACCEPTED = "Kabul edildi"
+
+
+def models_title(provider: str) -> str:
+    return f"{provider} modelleri"
+
+
+def sessions_live_state(busy: bool, waiting: int) -> str:
+    state = SESSIONS_LIVE_BUSY if busy else SESSIONS_LIVE_IDLE
+    return f"{state} · {waiting} sırada" if waiting else state
+
+
+def sessions_title(root: object) -> str:
+    return f"Oturumlar · {root}"
+
+
+def send_failed(label: str, detail: str) -> str:
+    return f"{label}: {detail or EMPTY_VALUE}"
+
+
+# --- demo ----------------------------------------------------------------------------------------
+DEMO_TASK = "Bu proje hangi Python sürümünü istiyor, bağımlılıkları neler?"
+DEMO_PROVIDER_LABEL = "Sahte model"
+DEMO_REPLY_FIRST = "Önce proje ayarlarına bakayım."
+DEMO_REPLY_RETRY = "Dosya yok. Python projelerinde ayar dosyası pyproject.toml olur."
+DEMO_REPLY_FINAL = (
+    'Proje Python 3.12 veya üstünü istiyor (requires-python = ">=3.12"). '
+    "Çalışma bağımlılıkları: httpx (HTTP), pydantic (veri doğrulama), "
+    "rich (terminal çıktısı) ve typer (komut satırı)."
+)
+
+
+# --- eval ----------------------------------------------------------------------------------------
+EVAL_INTERRUPTED = f"{STOPPED} · biten koşular kayıtlı"
+
+
+def eval_unreadable(error: BaseException | str) -> str:
+    return f"Deney okunamadı · {error_text(error)}"
+
+
+def eval_plan(tasks: int, variants: int, repeat: int, total: int) -> str:
+    return f"{tasks} görev × {variants} varyant × {repeat} tekrar = {total} koşu"
+
+
+def eval_results(out_dir: object) -> str:
+    return f"Sonuçlar: {out_dir} · özet: openhood eval --report <klasör>"
+
+
+# --- watch ---------------------------------------------------------------------------------------
+def panel_open_line(url: str) -> str:
+    return f"Panel açık: {url}"
+
+
+def watch_following(target: object) -> str:
+    return f"İzlenen: {target} · kapat: Ctrl+C"
+
+
+def panel_open_failed(error: BaseException | str) -> str:
+    return f"Panel açılamadı · {error_text(error)}"
+
+
+# --- serve ---------------------------------------------------------------------------------------
+def serve_open(url: str) -> str:
+    return f"Tarayıcıda aç: {url}"
+
+
+# ======== Dependencies, eval, desktop window, attachments, live channel ========
+
+# --- /deps ---------------------------------------------------------------------------------------
+# Display names keyed by the internal status / group / severity values.
+DEPS_STATUS_LABELS = {
+    "major": "büyük güncelleme",
+    "minor": "küçük güncelleme",
+    "patch": "yama",
+    "unlocked": "kurulu sürüm yok",
+    "not-found": "katalogda yok",
+    "unknown": "sorulamadı",
+    "ahead": "kurulu sürüm daha yeni",
+    "current": "güncel",
+}
+DEPS_GROUP_LABELS = {"dev": "geliştirme", "indirect": "dolaylı", "tooling": "araç"}
+DEPS_RUNTIME = "çalışma zamanı"
+DEPS_SEVERITY_LABELS = {
+    "critical": "kritik",
+    "high": "yüksek",
+    "moderate": "orta",
+    "medium": "orta",
+}
+DEPS_SEVERITY_UNKNOWN = "önem bilinmiyor"
+
+DEPS_UNKNOWN_STATUS = DEPS_STATUS_LABELS["unknown"]
+DEPS_NOT_COUNTED = "sayılmadı"
+DEPS_FOOTER_SUMMARY = "`/deps all` tüm liste · `/deps <ad>` ayrıntı · `/deps refresh` yenile"
+DEPS_FOOTER_TABLE = "Kaynak: ecosyste.ms (1 gün önbellek) · `/deps refresh` yenile"
+DEPS_UNUSED_NOTE = "Import eden dosya yok. CLI aracı ya da eklentiyse normal."
+DEPS_UNUSED_ZERO = "**0** dosya · CLI aracı ya da eklentiyse normal"
+
+DEPS_COLUMNS_RISKY = ("Paket", "Kurulu → düzeltme", "Önem", "Açık")
+DEPS_COLUMNS_MAJOR = ("Paket", "Kurulu", "Son")
+DEPS_COLUMNS_FULL = ("Paket", "Açıklama", "Kullanan dosya", "Kurulu", "Son", "Durum")
+
+DEPS_FACT_LATEST = "Son sürüm"
+DEPS_FACT_USAGE = "Kullanım"
+DEPS_FACT_STATE = "Durum"
+DEPS_FILES_TITLE = "Dosyalar"
+
+
+def deps_more(count: int) -> str:
+    return f"… +{count} daha"
+
+
+def deps_head(total: int, risky: int, updates: int, major: int) -> str:
+    """Bold first line: package count, then security and update facts (a zero says "yok")."""
+    security = f"{risky} pakette güvenlik açığı" if risky else "güvenlik açığı yok"
+    update = f"{updates} güncelleme ({major} büyük)" if updates else "güncelleme yok"
+    return f"**{total} bağımlılık** · {security} · {update}"
+
+
+def deps_head_unused(count: int) -> str:
+    return f" · {count} kullanılmıyor olabilir" if count else ""
+
+
+def deps_section_risky(count: int) -> str:
+    return f"Güvenlik açığı ({count})"
+
+
+def deps_section_major(count: int, runtime: int) -> str:
+    note = f" · {DEPS_RUNTIME} {runtime}" if 0 < runtime < count else ""
+    return f"Büyük güncelleme ({count}){note}"
+
+
+def deps_section_unused(count: int) -> str:
+    return f"Kullanılmıyor olabilir ({count})"
+
+
+def deps_advisory_count(count: int) -> str:
+    return f"{count} açık"
+
+
+def deps_advisory_more(count: int) -> str:
+    return f"+{count} açık daha"
+
+
+def deps_fixed_by(version: str) -> str:
+    return f"{version} düzeltir"
+
+
+def deps_missing(count: int, names: str) -> str:
+    return f"Katalogda yok ({count}): {names}"
+
+
+def deps_unparsed(files: str) -> str:
+    return f"Okunamayan dosyalar: {files}"
+
+
+def deps_broken(count: int, files: str) -> str:
+    return f"Bozuk dosyalar ({count}): {files}"
+
+
+def deps_counts(minor_patch: int, current: int, unlocked: int, unknown: int) -> str:
+    """Quiet-status line of the summary; zero counts are left out."""
+    parts = [
+        ("küçük/yama", minor_patch),
+        ("güncel", current),
+        (DEPS_STATUS_LABELS["unlocked"], unlocked),
+        (DEPS_UNKNOWN_STATUS, unknown),
+    ]
+    line = " · ".join(f"{label} {n}" for label, n in parts if n)
+    return line[:1].upper() + line[1:]
+
+
+def deps_not_found(query: str, close: list[str]) -> str:
+    near = f" Yakın adlar: {', '.join(f'`{n}`' for n in close)}." if close else ""
+    return f"`{query}` bulunamadı.{near} Tüm liste: `/deps all`"
+
+
+def deps_used_in(count: int) -> str:
+    return f"{count} dosya"
+
+
+def deps_declared_installed(declared: str, installed: str) -> str:
+    return f"tanımlı {declared} · kurulu {installed}"
+
+
+def deps_advisories_title(count: int) -> str:
+    return f"Güvenlik açıkları ({count})"
+
+
+def deps_notice(risky: int, major: int) -> str:
+    parts = [
+        *([f"{risky} bağımlılıkta güvenlik açığı"] if risky else []),
+        *([f"{major} büyük güncelleme"] if major else []),
+    ]
+    return f"{', '.join(parts)} · /deps"
+
+
+# --- `eval` tables -------------------------------------------------------------------------------
+EVAL_PASSED = "Geçti"
+EVAL_FAILED = "Kaldı"
+EVAL_NO_VALUE = "—"
+EVAL_SUMMARY_TITLE = "Varyant özeti"
+EVAL_TASK_TITLE = "Görev × varyant (geçen/koşu)"
+EVAL_SUMMARY_CAPTION = (
+    "Adım, süre, token: koşu başına ortalama · aralıklar örtüşüyorsa fark kanıtsız"
+)
+# Column headers of the variant summary, in order (the first is the variant, the rest are numbers).
+EVAL_COLUMNS = (
+    "Varyant",
+    EVAL_PASSED,
+    "%95 aralık",
+    DONE,
+    "Adım",
+    "Süre",
+    "Girdi",
+    "Çıktı",
+    "Önbellek",
+    "Araç hatası",
+    ITEM_INTERVENTIONS,
+    ITEM_REREAD,
+    "Soru sorulan",
+)
+EVAL_COLUMN_TASK = TASK
+
+
+def eval_run_head(task_id: str, variant: str, repeat: int) -> str:
+    return f"{task_id} · {variant} · tekrar {repeat}"
+
+
+def eval_steps(count: int) -> str:
+    return f"{count} adım"
+
+
+def eval_seconds(seconds: float) -> str:
+    return f"{seconds:.0f} {UNIT_SECONDS}"
+
+
+def eval_tokens(amount: str) -> str:
+    return f"{amount} token"
+
+
+def eval_stop_reason(reason: str) -> str:
+    """Why a run did not finish: the shared ending label, not the internal reason value."""
+    return label_of(FINISH_LABELS, reason)
+
+
+# --- Desktop window ------------------------------------------------------------------------------
+NATIVE_MISSING = (
+    "Masaüstü penceresi kurulu değil · tarayıcıda açılıyor. Kurmak için: `uv sync --extra desktop`"
+)
+NATIVE_ROLES = {"user": ROLE_USER, "agent": ROLE_AGENT, "question": ROLE_AGENT_ASKING}
+NATIVE_PLACEHOLDER = "Mesaj yaz…"
+NATIVE_SEND = "Gönder"
+NATIVE_STOP = "Durdur"
+NATIVE_PERMISSION_TITLE = "İzin"
+NATIVE_NO_ANSWER = "Atlandı"
+
+
+def native_status_idle(label: str) -> str:
+    return f"Openhood · {label}"
+
+
+def native_task_heading(number: int) -> str:
+    return f"{TASK} {number}"
+
+
+def native_intervention(layer: str, summary: str) -> str:
+    return f"{label_of(LAYER_NAMES, layer)} · {summary}"
+
+
+def native_finished_status(reason: str, error: str | None) -> str:
+    """Status line when a task ends: the shared label, or the classified error."""
+    if reason == "error":
+        return error_text(error) if error else FAILED
+    return label_of(FINISH_LABELS, reason)
+
+
+# --- Editor chips and attachments ----------------------------------------------------------------
+# One place for the chip shape: the regex matches exactly what the two functions produce.
+CHIP_IMAGE = "Görsel"
+CHIP_PASTE = "Yapıştırılan metin"
+CHIP_PATTERN = rf"\[(?:{CHIP_IMAGE} \d+|{CHIP_PASTE} #\d+ · \d+ satır)\]"
+ATTACH_FAILED_TITLE = "Görsel eklenemedi"
+
+
+def chip_image(number: int) -> str:
+    return f"[{CHIP_IMAGE} {number}]"
+
+
+def chip_paste(number: int, lines: int) -> str:
+    return f"[{CHIP_PASTE} #{number} · {lines} satır]"
+
+
+def clipboard_image_name(number: int) -> str:
+    return f"pano-{number}"
+
+
+def attach_unsupported(name: str) -> str:
+    return f"{name}: PNG, JPEG, GIF ya da WebP olmalı"
+
+
+def attach_too_big(name: str, size: str, limit: str) -> str:
+    return f"{name}: {size} · sınır {limit}"
+
+
+def attach_unreadable(name: str) -> str:
+    return f"{name}: okunamadı"
+
+
+# --- Live channel (other processes talk to this session) -----------------------------------------
+LIVE_OPEN_FAILED = "Canlı kanal açılamadı"
+LIVE_BAD_TOKEN = "Geçersiz belirteç"
+LIVE_BAD_REQUEST = "Geçersiz istek"
+LIVE_UNKNOWN_REQUEST = "Bilinmeyen istek"
+LIVE_EMPTY_MESSAGE = "Mesaj boş"
+LIVE_UNKNOWN_SENDER = "bilinmeyen"
+
+# --- Watch server (plain-text answers a browser may show) ----------------------------------------
+WATCH_NO_LOG = "Kayıt yok"
+WATCH_NOT_FOUND = "Bulunamadı"

@@ -30,11 +30,11 @@ def test_files_keep_what_was_done_and_changed_ones_come_first() -> None:
         finished("write_file", "hatali.py", error=True),
     ):
         summary.update(event)
-    assert summary.files == {"okunan.py": "O", "degisen.py": "OD"}
+    assert summary.files == {"okunan.py": "r", "degisen.py": "re"}
     assert summary.tool_calls == 4 and summary.tool_errors == 1
     shown = summary.render(30).plain
     assert shown.index("degisen.py") < shown.index("okunan.py")
-    assert "O oku · D düzen" in shown and "hatali.py" not in shown
+    assert "✎ degisen.py" in shown and "hatali.py" not in shown and "harf" not in shown
 
 
 def test_usage_and_turn_result() -> None:
@@ -45,7 +45,7 @@ def test_usage_and_turn_result() -> None:
     summary.update(ModelReplied(step=1, text="", usage=usage, timestamp=NOW))
     summary.update(TaskFinished(reason="done", steps=1, timestamp=NOW))
     shown = summary.render().plain
-    assert "Tur 1 · bitti" in shown
+    assert "Görev 1 · Bitti" in shown
     assert "↑12.3k ↓800" in shown and "bağlam  12.3k" in shown
     assert "maliyet" not in shown  # no price known: no row, no made-up number
     summary.update(ModelReplied(step=2, text="", cost_usd=0.4, timestamp=NOW))

@@ -419,7 +419,7 @@ function applyTheme(name) {
 }
 
 function themeCards() {
-  const system = matchMedia("(prefers-color-scheme: dark)").matches ? THEMES["koyu"] : THEMES["açık"];
+  const system = matchMedia("(prefers-color-scheme: dark)").matches ? THEMES["dark"] : THEMES["light"];
   $("theme-pop").replaceChildren(...Object.entries(THEMES).map(([name, t]) => {
     const c = t.bg ? t : system;
     const card = el("button", "theme-card" + (name === theme ? " on" : ""));

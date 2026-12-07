@@ -1,26 +1,29 @@
-"""`--auto`: görevi okuyup karmaşıklığına göre effort + anatomi seçer.
+"""`--auto`: reads the task and picks effort + anatomy by its complexity.
 
-Sağlayıcıların çoğunda "ucuz model" / "güçlü model" diye ayrılmış bir katalog
-yok (tek `default_model`'leri var) — bu yüzden model/sağlayıcı sabit bırakılır,
-yalnız effort (modelin ne kadar düşüneceği) ve anatomi (açık araç seti)
-karmaşıklığa göre seçilir. Karmaşıklığın kendisi, aynı modelin en düşük
-effort'uyla gönderilen tek bir sınıflandırma isteğiyle ölçülür.
+Most providers have no "cheap model" / "strong model" catalog (a single `default_model`), so
+model and provider stay fixed and only effort (how much the model thinks) and anatomy (the open
+tool set) follow the complexity. The complexity itself comes from one classification request
+sent with the same model at its lowest effort.
+
+The level names are internal values: the model answers with one of them and `_parse` matches
+it; the screen shows `copy.COMPLEXITY_LABELS` instead.
 """
 
-from typing import Literal, get_args
+from typing import Literal, cast, get_args
 
+from openhood.cli import copy
 from openhood.llm.base import LLMClient
 from openhood.llm.providers import Provider
 from openhood.messages import SystemMessage, UserMessage
 
-Complexity = Literal["basit", "orta", "karmaşık"]
+Complexity = Literal["simple", "medium", "complex"]
 _LEVELS: tuple[Complexity, ...] = get_args(Complexity)
-_DEFAULT_COMPLEXITY: Complexity = "orta"
+_DEFAULT_COMPLEXITY: Complexity = "medium"
 
 ANATOMY_BY_COMPLEXITY: dict[Complexity, str] = {
-    "basit": "files",
-    "orta": "bash+tool_guidance",
-    "karmaşık": "full+tool_guidance+memory+narrow_scope+test_guard",
+    "simple": "files",
+    "medium": "bash+tool_guidance",
+    "complex": "full+tool_guidance+memory+narrow_scope+test_guard",
 }
 
 # Sent to the model, so English; `_parse` also accepts the Turkish names.
@@ -31,32 +34,35 @@ _SYSTEM_PROMPT = (
     "medium: an ordinary task, such as reading a few files and making a small change.\n"
     "complex: a task with many steps or many files, or one that affects the architecture."
 )
-_ENGLISH: dict[str, Complexity] = {"simple": "basit", "medium": "orta", "complex": "karmaşık"}
+# The Turkish display names double as the older values and answers: still read, mapped back.
+_TURKISH: dict[str, Complexity] = {
+    label: cast(Complexity, level) for level, label in copy.COMPLEXITY_LABELS.items()
+}
 
 
 def effort_for(provider: Provider, complexity: Complexity) -> str | None:
-    """Karmaşıklığı `provider.efforts`'un konumuna çevirir; liste boşsa hep None."""
+    """Maps the complexity to a position in `provider.efforts`; always None for an empty list."""
     if not provider.efforts:
         return None
-    if complexity == "basit":
+    if complexity == "simple":
         return provider.efforts[0]
-    if complexity == "karmaşık":
+    if complexity == "complex":
         return provider.efforts[-1]
     return None
 
 
 def _parse(text: str) -> Complexity:
     normalized = text.strip().casefold()
-    for word, level in _ENGLISH.items():
-        if word in normalized:
-            return level
     for level in _LEVELS:
         if level in normalized:
+            return level
+    for word, level in _TURKISH.items():
+        if word in normalized:
             return level
     return _DEFAULT_COMPLEXITY
 
 
 async def classify_complexity(task: str, llm: LLMClient) -> Complexity:
-    """Görev metnini `llm`'e sınıflandırtır; ayrıştırılamayan cevapta "orta"ya düşer."""
+    """Has `llm` classify the task text; an unparseable answer falls back to "medium"."""
     reply = await llm.complete((SystemMessage(text=_SYSTEM_PROMPT), UserMessage(text=task)))
     return _parse(reply.text)

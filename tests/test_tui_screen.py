@@ -7,6 +7,7 @@ import pytest
 from test_tui import calls, make_app, run_turn, toasts
 from textual.widgets import Static
 
+from openhood.cli import copy
 from openhood.cli.compose import ComposeInput
 from openhood.cli.themes import PALETTES, textarea_theme
 from openhood.cli.tui import (
@@ -34,7 +35,7 @@ async def test_footer_has_model_context_cost_and_folder_only(tmp_path: Path) -> 
         text = footer(app)
         assert "test-model" in text and tmp_path.name in text
         assert "chatgpt" not in text and "openhood" not in text and "$" not in text
-        assert "izinsiz" not in text  # default mode: no badge
+        assert copy.PERM_BYPASS not in text  # default mode: no badge
         app.summary.cost = 0.1234
         app.refresh_infobar()
         assert "$0.12" in footer(app)
@@ -49,11 +50,13 @@ async def test_shift_tab_cycles_the_permission_mode_and_shows_a_badge(tmp_path: 
         await pilot.press("shift+tab")
         await pilot.pause()
         assert app.session.permissions.mode is PermissionMode.BYPASS
-        assert "izinsiz" in footer(app) and any("bypassPermissions" in m for m in toasts(app))
+        assert copy.PERM_BYPASS in footer(app)
+        assert copy.PERM_TOASTS["bypassPermissions"] in toasts(app)
+        assert not any("bypassPermissions" in m for m in toasts(app))
         await pilot.press("shift+tab")
         await pilot.pause()
         assert app.session.permissions.mode is PermissionMode.DEFAULT
-        assert "izinsiz" not in footer(app)
+        assert copy.PERM_BYPASS not in footer(app)
 
 
 async def test_welcome_is_quiet_and_the_panel_says_what_the_session_is(tmp_path: Path) -> None:
@@ -61,11 +64,12 @@ async def test_welcome_is_quiet_and_the_panel_says_what_the_session_is(tmp_path:
     async with app.run_test(size=(120, 36)) as pilot:
         await pilot.pause()
         welcome = str(app.query_one("#welcome", Static).render())
-        assert welcome.startswith("Openhood\n") and welcome.count("Openhood") == 1
-        assert "kaputu" not in welcome and "bypass" not in welcome.lower()
-        assert welcome.count("›") == 3 and "?" in welcome
+        assert welcome.startswith(f"{tmp_path.name} · test-model\n")
+        assert "bypass" not in welcome.lower() and "›" not in welcome
+        assert all(key in welcome for key in ("/", "@", "?"))
         panel = str(app.query_one("#summary", Static).render())
-        assert "Bu oturum" in panel and "test-model" in panel
+        assert copy.SESSION_TITLE in panel and "test-model" in panel
+        assert copy.PERM_BYPASS in panel and "bypass" not in panel.lower()
         assert "TUR" not in panel and "OTURUM" not in panel
 
 
@@ -185,8 +189,23 @@ async def test_chips_are_tinted_tokens_in_the_editor_theme(tmp_path: Path) -> No
         editor.paste_chip("\n".join("x" * 3 for _ in range(10)))
         await pilot.pause()
         assert any(name == "chip" for _, _, name in editor._highlights[0])  # type: ignore[attr-defined]
-        style = textarea_theme(PALETTES["koyu"]).syntax_styles["chip"]
+        style = textarea_theme(PALETTES["dark"]).syntax_styles["chip"]
         assert style.bgcolor is not None and style.color is not None
         await pilot.press("ctrl+t")  # another theme: the editor follows
         await pilot.pause()
         assert editor.theme == app.theme
+
+
+async def test_status_line_is_empty_when_idle_and_uses_one_activity_vocabulary(
+    tmp_path: Path,
+) -> None:
+    app = make_app(ScriptedLLM([]), tmp_path)
+    async with app.run_test(size=(120, 36)) as pilot:
+        await pilot.pause()
+        status = app.query_one("#status", Static)
+        assert str(status.render()) == ""
+        app.set_activity(copy.activity_tool("read_file"))
+        line = str(status.render())
+        assert copy.activity_tool("read_file") in line and "adım" not in line
+        app.set_activity(copy.ACTIVITY_WRITING)
+        assert copy.ACTIVITY_WRITING in str(status.render())

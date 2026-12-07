@@ -9,6 +9,7 @@ from test_tui import PNG_BYTES, ControlledModel, make_app, toasts
 from textual import events
 from textual.widgets import Static
 
+from openhood.cli import copy
 from openhood.cli.attachments import store
 from openhood.cli.compose import ComposeInput
 from openhood.cli.history import PromptHistory
@@ -259,7 +260,7 @@ async def test_ctrl_g_edits_the_draft_in_the_external_editor(
         await pilot.press("ctrl+g")
         await pilot.pause()
         assert editor.text == "düzenlenmiş\nmetin"
-        assert any("Düzenleyici açılamadı" in m for m in toasts(app))
+        assert copy.TOAST_EDITOR_MISSING in toasts(app)
 
 
 async def test_up_on_an_empty_editor_pulls_the_queued_message_back(tmp_path: Path) -> None:

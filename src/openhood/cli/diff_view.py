@@ -12,6 +12,8 @@ from typing import cast
 
 from textual.markup import escape
 
+from openhood.cli import copy
+from openhood.cli import glyphs as g
 from openhood.messages import ToolCall
 
 CONTEXT = 3
@@ -96,7 +98,7 @@ def diff_markup(rows: list[DiffLine], *, limit: int | None = None) -> str:
     lines: list[str] = []
     for row in shown:
         if row.kind == "gap":
-            lines.append(f"[$text-muted]{' ' * width}  ⋮[/]")
+            lines.append(f"[$text-muted]{' ' * width}  {g.GAP}[/]")
             continue
         number = f"{row.number:>{width}}"
         body = escape(row.text)
@@ -107,7 +109,7 @@ def diff_markup(rows: list[DiffLine], *, limit: int | None = None) -> str:
         else:
             lines.append(f"[$text-muted]{number}[/]   {body}")
     if limit is not None and len(rows) > limit:
-        lines.append(f"[$text-muted]… +{len(rows) - limit} satır[/]")
+        lines.append(f"[$text-muted]{copy.more_lines(len(rows) - limit)}[/]")
     return "\n".join(lines)
 
 

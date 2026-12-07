@@ -1,16 +1,13 @@
-"""Giriş noktası: komut satırı (Typer).
+"""Entry point: the command line (Typer). All user-visible text lives in copy.py.
 
-Alışılmış kodlama ajanı CLI'larının biçimi:
+    openhood                       interactive chat (full screen on a terminal, plain on a pipe)
+    openhood -p "task"             one task; only the answer is written (for scripts)
+    openhood -c                    continue the latest session of this project
+    openhood -m provider/model     another model for this run (e.g. opencode-go/glm-5.3)
+    openhood models | sessions | send | login | logout | inspect | replay | demo | eval | watch
 
-    harness                  etkileşimli sohbet (terminalde tam ekran, boruda sade)
-    harness -p "soru"        tek seferlik görev; yalnız cevap yazılır (betiklerde kullanılır)
-    harness -c               bu projenin son oturumuna devam
-    harness -m sağlayıcı/model   bu koşu için başka model (ör. opencode-go/glm-5.3)
-    harness models [sağlayıcı]   modeller ve effort seviyeleri
-    harness sessions | login | logout | inspect | replay | demo
-
-Sağlayıcı bağlama, model/effort/anatomi seçimi sohbetin içindedir (`/connect`,
-`/model`, `/effort`, `/anatomy`) ve kalıcıdır. `ask` ve `chat` eski adlarıyla da çalışır.
+Provider, model, effort and layer choices are made inside the chat (`/connect`, `/model`,
+`/effort`, `/anatomy`) and persist. `ask` and `chat` still work as old names.
 """
 
 import asyncio
@@ -36,6 +33,7 @@ from rich.table import Table
 from rich.text import Text
 from rich.theme import ThemeStackError
 
+from openhood.cli import copy
 from openhood.cli import glyphs as g
 from openhood.cli.attachments import AttachmentError, from_file
 from openhood.cli.clipboard import copy_text
@@ -59,7 +57,7 @@ from openhood.cli.inspector import (
     code_blocks_summary,
     compaction_summary,
     intervention_summary,
-    summary_items,
+    visible_items,
     write_report,
 )
 from openhood.cli.live import Incoming, LiveServer, agent_task, turn_result
@@ -144,43 +142,43 @@ from openhood.messages import AssistantMessage, ImageAttachment, ToolCall
 from openhood.tools.ask_user import pick_answer
 from openhood.tools.base import short
 
-app = typer.Typer(
-    help="Openhood: kaputu açık kodlama ajanı — içi görünen, katmanları açılıp kapanan, ölçülen.",
-    no_args_is_help=False,
-)
+app = typer.Typer(help=copy.HELP_APP, no_args_is_help=False)
 console = Console(theme=rich_theme(palette_for(None)))
 errors = Console(stderr=True, theme=rich_theme(palette_for(None)))
 
 
 def use_theme(name: str | None) -> None:
-    """Sade akışın renkleri; NO_COLOR tanımlıysa Rich zaten renksiz yazar."""
+    """Plain-flow colors; Rich is colorless by itself when NO_COLOR is set."""
     for out in (console, errors):
         with suppress(ThemeStackError):
-            out.pop_theme()  # önceki seçim; temel tema yerinde kalır
+            out.pop_theme()  # the previous choice; the base theme stays
         out.push_theme(rich_theme(palette_for(name)))
 
 
 SESSIONS_HOME = DEFAULT_SESSIONS_HOME
 EVALS_HOME = OPENHOOD_HOME / "evals"
-# Kullanıcının bütün projelerdeki talimatı (Claude Code'un ~/.claude/CLAUDE.md'si gibi).
+# The user's instructions for every project (like ~/.claude/CLAUDE.md).
 USER_INSTRUCTIONS = OPENHOOD_HOME / "AGENTS.md"
-# Ağ, giriş ya da sağlayıcı hatası: kullanıcıya gösterilir, yığın dökümü basılmaz.
+# Network, login or provider failure: shown to the user, no traceback.
 FAILURES = (AuthError, LLMError, httpx.HTTPError)
 
-DEMO_TASK = "Bu proje hangi Python sürümünü istiyor, bağımlılıkları neler?"
+DEMO_TASK = copy.DEMO_TASK
 DEMO_PROVIDER = Provider(
-    name="demo", label="Sahte model (hazır senaryo)", api="chat_completions", default_model="sahte"
+    name="demo",
+    label=copy.DEMO_PROVIDER_LABEL,
+    api="chat_completions",
+    default_model="scripted",
 )
 
-# Sahte modelin senaryosu: önce yanlış dosya adı ister, hatayı görüp düzeltir,
-# sonra okuduğu dosyaya dayanarak cevap verir.
+# Scripted scenario: asks for a wrong file name, sees the error, fixes it, then answers
+# from the file it read.
 DEMO_SCRIPT = [
     AssistantMessage(
-        text="Önce proje ayarlarına bakayım.",
+        text=copy.DEMO_REPLY_FIRST,
         tool_calls=(ToolCall(id="c1", name="read_file", arguments='{"path": "pyproject.yaml"}'),),
     ),
     AssistantMessage(
-        text="Dosya yokmuş; Python projelerinde bu dosya .toml uzantılıdır.",
+        text=copy.DEMO_REPLY_RETRY,
         tool_calls=(
             ToolCall(
                 id="c2",
@@ -189,59 +187,49 @@ DEMO_SCRIPT = [
             ),
         ),
     ),
-    AssistantMessage(
-        text=(
-            'Proje Python 3.12 veya üstünü istiyor (requires-python = ">=3.12"). '
-            "Çalışma bağımlılıkları: httpx (HTTP), pydantic (veri doğrulama), "
-            "rich (terminal çıktısı) ve typer (komut satırı)."
-        )
-    ),
+    AssistantMessage(text=copy.DEMO_REPLY_FINAL),
 ]
 
 
-# ---------------------------------------------------------------- ortak seçenekler
+# ---------------------------------------------------------------- shared options
 
 ModelOption = Annotated[
     str | None,
     typer.Option(
         "--model",
         "-m",
-        help="Bu koşunun modeli: sağlayıcı/model (ör. opencode-go/glm-5.3) ya da yalnız model",
+        help=copy.HELP_OPT_MODEL,
     ),
 ]
-EffortOption = Annotated[str | None, typer.Option("--effort", help="Bu koşunun düşünme seviyesi")]
+EffortOption = Annotated[str | None, typer.Option("--effort", help=copy.HELP_OPT_EFFORT)]
 AnatomyOption = Annotated[
-    str | None, typer.Option("--anatomy", help=f"Açık katmanlar: {', '.join(PRESETS)}")
+    str | None, typer.Option("--anatomy", help=copy.help_opt_anatomy(PRESETS))
 ]
-PlainOption = Annotated[bool, typer.Option("--plain", help="Tam ekran yerine sade çıktı")]
-ContinueOption = Annotated[
-    bool, typer.Option("--continue", "-c", help="Bu projenin son oturumuna devam et")
-]
-PickSessionOption = Annotated[
-    bool, typer.Option("--resume", "-r", help="Açılışta geçmiş oturumlardan birini seç")
-]
-AllowOption = Annotated[
-    list[str] | None,
-    typer.Option("--allow", help="Sormadan çalışacak araç (tekrarlanabilir); 'all' hepsini açar"),
-]
+PlainOption = Annotated[bool, typer.Option("--plain", help=copy.HELP_OPT_PLAIN)]
+ContinueOption = Annotated[bool, typer.Option("--continue", "-c", help=copy.HELP_OPT_CONTINUE)]
+PickSessionOption = Annotated[bool, typer.Option("--resume", "-r", help=copy.HELP_OPT_RESUME)]
+AllowOption = Annotated[list[str] | None, typer.Option("--allow", help=copy.HELP_OPT_ALLOW)]
 PermissionModeOption = Annotated[
     str | None,
     typer.Option(
         "--permission-mode",
-        help=f"İzin kipi: {', '.join(PermissionMode)}; bypassPermissions hiçbir şey sormaz",
+        help=copy.help_opt_permission_mode(
+            {str(mode): copy.label_of(copy.PERM_LABELS, str(mode)) for mode in PermissionMode}
+        ),
     ),
 ]
 SkipPermissionsOption = Annotated[
     bool,
     typer.Option(
-        "--dangerously-skip-permissions", help="--permission-mode bypassPermissions ile aynı"
+        "--dangerously-skip-permissions",
+        help=copy.help_opt_skip_permissions(PermissionMode.BYPASS),
     ),
 ]
 
 
 @dataclass(frozen=True)
 class RunConfig:
-    """Bu koşunun seçimleri: kayıtlı ayarlar + komut satırı bayrakları."""
+    """Choices of this run: saved settings plus command-line flags."""
 
     provider: Provider
     model: str
@@ -252,7 +240,7 @@ class RunConfig:
 
     @property
     def label(self) -> str:
-        return f"{self.provider.name} · {self.model} · effort: {self.effort or 'varsayılan'}"
+        return copy.run_label(self.provider.name, self.model, self.effort)
 
 
 def resolve_config(
@@ -261,10 +249,10 @@ def resolve_config(
     anatomy: str | None,
     permission_mode: str | None = None,
 ) -> RunConfig:
-    """Bayrak verilmeyen her seçim kayıttan gelir; bayraklar yalnız bu koşu içindir.
+    """Every choice without a flag comes from the saved settings; flags last for this run only.
 
-    `-m` sağlayıcı adıyla başlıyorsa (`opencode-go/glm-5.3`) sağlayıcı da değişir;
-    OpenRouter'ın kendi `/`'lu adları için tam yol yazılır: `openrouter/openai/gpt-oss-120b`.
+    `-m` starting with a provider name (`opencode-go/glm-5.3`) also switches the provider;
+    OpenRouter's own `/` names take the full path: `openrouter/openai/gpt-oss-120b`.
     """
     settings = load_settings()
     provider_name, model_name = settings.provider, settings.model
@@ -283,7 +271,7 @@ def resolve_config(
     elif (provider_name, model_name) == (settings.provider, settings.model):
         picked_effort = settings.effort
     else:
-        picked_effort = None  # başka model: kayıtlı effort onda olmayabilir
+        picked_effort = None  # another model: the saved effort may not exist there
     return RunConfig(
         provider=picked_provider,
         model=model_name,
@@ -298,8 +286,7 @@ def pick_permission_mode(name: str | None) -> PermissionMode:
         return PermissionMode(name or PermissionMode.DEFAULT)
     except ValueError as exc:
         raise typer.BadParameter(
-            f"'{name}' geçersiz; {', '.join(PermissionMode)} değerlerinden biri olmalı",
-            param_hint="--permission-mode",
+            copy.invalid_choice(str(name), PermissionMode), param_hint="--permission-mode"
         ) from exc
 
 
@@ -309,7 +296,7 @@ def permission_flag(permission_mode: str | None, skip_permissions: bool) -> str 
         return permission_mode
     if permission_mode not in (None, PermissionMode.BYPASS):
         raise typer.BadParameter(
-            "--dangerously-skip-permissions ile birlikte verilemez",
+            copy.conflicts_with("--dangerously-skip-permissions"),
             param_hint="--permission-mode",
         )
     return PermissionMode.BYPASS
@@ -323,9 +310,9 @@ def pick_anatomy(name: str) -> Anatomy:
 
 
 def start_session(label: str) -> Path:
-    """Çalışma dizinini bulur; neyle ve nerede çalışıldığını yazar."""
+    """Finds the project root and prints what runs where."""
     root = find_project_root(Path.cwd())
-    console.print(Text(f"{label} · Çalışma dizini: {root}", style="h.muted"))
+    console.print(Text(copy.start_line(label, root), style="h.muted"))
     return root
 
 
@@ -341,10 +328,10 @@ def chat_session(
     checkpoints: bool = True,
     personal: bool = True,
 ) -> ChatSession:
-    """Gerçek modelle sohbet; model listesi ve istemci aynı HTTP bağlantısını paylaşır.
+    """Chat with the real model; model list and client share one HTTP connection.
 
-    `personal=False` (-p): cevap dili ve üslup kişisel ayardan okunmaz (dil kullanıcının
-    mesajını izler); deney koşusunun talimatı makineden makineye değişmesin."""
+    `personal=False` (-p): reply language and style are not read from personal settings (the
+    language follows the user's message), so a run's instructions do not vary per machine."""
     settings = load_settings()
     return ChatSession(
         root=root,
@@ -372,12 +359,12 @@ def chat_session(
 
 
 def personal_instructions(settings: Settings) -> Callable[[Anatomy], Instructions]:
-    """Kişisel ayarlı talimat: cevap dili, kendi taban dosyası, ~/.openhood/AGENTS.md.
+    """Instructions with personal settings: reply language, own base file, ~/.openhood/AGENTS.md.
 
-    Kullanıcı dosyası oturum başında bir kez okunur (proje AGENTS.md'si gibi)."""
+    The user file is read once per session (like the project AGENTS.md)."""
     base = Path(settings.system_prompt_file).expanduser() if settings.system_prompt_file else None
     if base is not None and not base.is_file():
-        raise typer.BadParameter(f"system_prompt_file bulunamadı: {base}", param_hint="settings")
+        raise typer.BadParameter(copy.settings_file_missing(base), param_hint="settings")
     user = user_section(USER_INSTRUCTIONS)
 
     def load(anatomy: Anatomy) -> Instructions:
@@ -392,7 +379,7 @@ def open_in_browser(url: str) -> None:
 
 
 def remember(session: ChatSession) -> None:
-    """Sohbette yapılan seçim kalıcıdır: bir sonraki `harness` aynı seçimlerle açılır."""
+    """Choices made in the chat persist: the next run opens with the same ones."""
     save_settings(
         load_settings().model_copy(
             update={
@@ -411,34 +398,31 @@ def remember(session: ChatSession) -> None:
 
 
 async def chatgpt_login(on_url: Callable[[str], None]) -> str | None:
-    """Tarayıcı girişi yerel sunucuda bekler; sohbet donmasın diye ayrı iş parçacığında."""
+    """The browser login waits on a local server; a thread keeps the chat from freezing."""
     credentials = await asyncio.to_thread(login, on_url=on_url)
     return credentials.email
 
 
 def grant(session: ChatSession, allow: list[str] | None) -> None:
-    """`--allow`: verilen araçlar bu çalıştırmada sormadan çalışır (yol denetimi yine geçerli).
+    """`--allow`: the given tools run without asking in this run (path checks still apply).
 
-    Oturum kaydı devam (`-c`, `/resume`) ya da anatomi değişse de izin korunur."""
+    The grant survives resume (`-c`, `/resume`) and layer changes."""
     names = [spec.name for spec in session.tools.specs()]
     for name in allow or []:
         if name != "all" and name not in names:
-            raise typer.BadParameter(
-                f"'{name}' bu anatomide yok. Var olanlar: {', '.join(names) or '—'}",
-                param_hint="--allow",
-            )
+            raise typer.BadParameter(copy.tool_unknown(name, names), param_hint="--allow")
     session.allow(list(allow or []))
 
 
 def run_async[T](make: Callable[[], Coroutine[Any, Any, T]]) -> T:
-    """Async işi çalıştırır; bilinen hatayı tek satırla yazıp çıkış koduyla bitirir."""
+    """Runs the async job; a known failure prints one line and exits with a status code."""
     try:
         return asyncio.run(make())
     except FAILURES as exc:
-        errors.print(Text(f"Hata: {exc}", style="h.error"))
+        errors.print(Text(copy.failure_line(exc), style="h.error"))
         raise typer.Exit(1) from exc
     except KeyboardInterrupt as exc:
-        errors.print("Durduruldu.")
+        errors.print(copy.STOPPED)
         raise typer.Exit(130) from exc
 
 
@@ -447,11 +431,11 @@ def version_callback(value: bool) -> None:
         try:
             console.print(f"openhood {version('openhood')}")
         except PackageNotFoundError:
-            console.print("openhood (kurulu sürüm bilinmiyor)")
+            console.print(copy.VERSION_UNKNOWN)
         raise typer.Exit()
 
 
-# ---------------------------------------------------------------- kök: sohbet / -p
+# ---------------------------------------------------------------- root: chat / -p
 
 
 @app.callback(invoke_without_command=True)
@@ -459,7 +443,7 @@ def root_command(
     ctx: typer.Context,
     prompt: Annotated[
         str | None,
-        typer.Option("--print", "-p", help="Tek görev çalıştır, yalnız cevabı yaz ve çık"),
+        typer.Option("--print", "-p", help=copy.HELP_OPT_PRINT),
     ] = None,
     continue_: ContinueOption = False,
     pick_session: PickSessionOption = False,
@@ -468,9 +452,7 @@ def root_command(
     anatomy_name: AnatomyOption = None,
     auto: Annotated[
         bool,
-        typer.Option(
-            "--auto", help="Görev karmaşıklığına göre effort+anatomiyi otomatik seç (yalnız -p)"
-        ),
+        typer.Option("--auto", help=copy.HELP_OPT_AUTO),
     ] = False,
     allow: AllowOption = None,
     permission_mode: PermissionModeOption = None,
@@ -480,51 +462,49 @@ def root_command(
         str,
         typer.Option(
             "--output-format",
-            help="-p çıktı biçimi: text, json (tek nesne) ya da stream-json (olay satırları)",
+            help=copy.HELP_OPT_OUTPUT_FORMAT_PRINT,
         ),
     ] = "text",
     session_id: Annotated[
         str | None,
-        typer.Option(
-            "--session", help="-p ile bu kimlikli oturuma devam et (json çıktısındaki session_id)"
-        ),
+        typer.Option("--session", help=copy.HELP_OPT_SESSION),
     ] = None,
     image: Annotated[
         list[Path] | None,
         typer.Option(
             "--image",
             "-i",
-            help="-p görevine görsel ekle (tekrarlanabilir; PNG, JPEG, GIF, WebP)",
+            help=copy.HELP_OPT_IMAGE,
         ),
     ] = None,
     max_steps: Annotated[
         int,
-        typer.Option(
-            "--max-steps", min=1, help=f"Tur başı adım sınırı (varsayılan {CHAT_STEP_LIMIT})"
-        ),
+        typer.Option("--max-steps", min=1, help=copy.HELP_OPT_MAX_STEPS),
     ] = CHAT_STEP_LIMIT,
     show_version: Annotated[
         bool,
         typer.Option(
-            "--version", "-V", callback=version_callback, is_eager=True, help="Sürümü yaz"
+            "--version",
+            "-V",
+            callback=version_callback,
+            is_eager=True,
+            help=copy.HELP_OPT_VERSION,
         ),
     ] = False,
 ) -> None:
-    """Komutsuz çağrı sohbet açar; -p ile tek seferlik görev çalıştırır."""
+    """No subcommand opens the chat; -p runs one task."""
     use_theme(load_settings().theme)
     if ctx.invoked_subcommand is not None:
         return
     if auto and prompt is None:
-        raise typer.BadParameter("--auto yalnız -p ile kullanılır", param_hint="--auto")
+        raise typer.BadParameter(copy.ONLY_WITH_PRINT, param_hint="--auto")
     if output_format not in OUTPUT_FORMATS:
-        raise typer.BadParameter(
-            f"{', '.join(OUTPUT_FORMATS)} değerlerinden biri olmalı", param_hint="--output-format"
-        )
+        raise typer.BadParameter(copy.choose_one(OUTPUT_FORMATS), param_hint="--output-format")
     if prompt is None and (output_format != "text" or session_id is not None):
         hint = "--output-format" if output_format != "text" else "--session"
-        raise typer.BadParameter("yalnız -p ile verilir", param_hint=hint)
+        raise typer.BadParameter(copy.ONLY_WITH_PRINT, param_hint=hint)
     if session_id is not None and continue_:
-        raise typer.BadParameter("--continue ile birlikte verilemez", param_hint="--session")
+        raise typer.BadParameter(copy.conflicts_with("--continue"), param_hint="--session")
     config = replace(
         resolve_config(
             model, effort, anatomy_name, permission_flag(permission_mode, skip_permissions)
@@ -545,12 +525,12 @@ def root_command(
         )
     else:
         if image:
-            raise typer.BadParameter("görsel yalnız -p ile verilir", param_hint="--image")
+            raise typer.BadParameter(copy.ONLY_WITH_PRINT, param_hint="--image")
         run_chat(config, plain=plain, resume=continue_, allow=allow, pick=pick_session)
 
 
 def load_images(paths: list[Path] | None) -> tuple[ImageAttachment, ...]:
-    """`--image` dosyaları ek deposuna; okunamayan ya da görsel olmayan dosya hatadır."""
+    """`--image` files into attachments; an unreadable or non-image file is an error."""
     try:
         return tuple(from_file(path) for path in paths or [])
     except AttachmentError as exc:
@@ -569,15 +549,14 @@ def run_once(
     session_id: str | None = None,
     auto: bool = False,
 ) -> None:
-    """Tek görev. `quiet` (-p): cevap stdout'a, geri kalan her şey stderr'e.
+    """One task. `quiet` (-p): the answer goes to stdout, everything else to stderr.
 
-    `output_format` json/stream-json: stdout'a yalnız JSON (bkz. headless.py)."""
+    `output_format` json/stream-json: stdout gets JSON only (see headless.py)."""
     root = find_project_root(Path.cwd()) if quiet else start_session(config.label)
     if not quiet and config.permission_mode is PermissionMode.BYPASS:
         console.print(Text(BYPASS_WARNING, style="h.warn.strong"))
     if not quiet:
-        console.rule("[h.user]Sen", align="left")
-        console.print(Text(question))
+        console.print(Text.assemble((f"{g.PROMPT} ", "h.user"), question))
 
     machine = output_format != "text"
     events: list[Event] = []
@@ -594,7 +573,7 @@ def run_once(
         async with httpx.AsyncClient(timeout=120) as http:
             if auto:
                 classify_llm = make_llm(
-                    config.provider, config.model, effort_for(config.provider, "basit"), http
+                    config.provider, config.model, effort_for(config.provider, "simple"), http
                 )
                 complexity = await classify_complexity(question, classify_llm)
                 config = replace(
@@ -604,17 +583,18 @@ def run_once(
                 )
                 errors.print(
                     Text(
-                        f"otomatik: karmaşıklık={complexity} · "
-                        f"effort={config.effort or 'varsayılan'} · anatomi={config.anatomy.name}",
+                        copy.auto_choice(
+                            copy.COMPLEXITY_LABELS[complexity], config.effort, config.anatomy.name
+                        ),
                         style="h.muted",
                     )
                 )
-            # tek tur: /undo yok; cevap dili kişisel ayara bağlı değil (deney koşusu)
+            # single task: no /undo; reply language does not depend on personal settings
             session = chat_session(root, config, http, checkpoints=False, personal=False)
             reply = session.resume_session(session_id) if session_id is not None else None
             if session_id is not None and (reply is None or not reply.reset):
-                failure = reply.text if reply else f"'{session_id}' kimlikli oturum yok"
-                errors.print(Text(f"Hata: {failure}", style="h.error"))
+                failure = reply.text if reply else copy.session_missing(session_id)
+                errors.print(Text(copy.failure_line(failure), style="h.error"))
                 return None
             if resume:
                 session.resume_latest()
@@ -633,7 +613,7 @@ def run_once(
                 if not machine:
                     raise
                 failure = str(exc)
-                errors.print(Text(f"Hata: {exc}", style="h.error"))
+                errors.print(Text(copy.failure_line(exc), style="h.error"))
                 return None
 
     started = time.perf_counter()
@@ -655,12 +635,12 @@ def run_once(
         raise typer.Exit(1)
 
 
-# ---------------------------------------------------------------- tur
+# ---------------------------------------------------------------- task
 
 
 @dataclass(frozen=True)
 class TurnOutcome:
-    finish: TaskFinished | None  # None: tur bitiş olayı yazılmadan kesildi
+    finish: TaskFinished | None  # None: cut off before the finish event was written
     report: Path | None
 
 
@@ -674,16 +654,16 @@ async def run_turn(
     images: tuple[ImageAttachment, ...] = (),
     sink: Callable[[Event], None] | None = None,
 ) -> TurnOutcome:
-    """Bir turu çalıştırır, olayları kaydeder. Sade akışta konuşma, -p'de yalnız cevap yazar.
+    """Runs one task and logs its events. Plain flow prints the conversation, -p only the answer.
 
-    `with_report=False`: HTML inceleme tur sonunda üretilmez (sohbette `/inspect` üretir).
-    `sink`: her olay buraya da verilir; verilirse -p cevabı yazılmaz (çıktıyı sink'in sahibi yazar).
+    `with_report=False`: no HTML report after the task (the chat's `/inspect` makes it).
+    `sink`: every event is handed to it too; when set, the -p answer is not printed.
     """
     events: list[Event] = []
     report: Path | None = None
     streamed_text = ""
     stream_open = False
-    thought_open = False  # düşünce özeti akıyor; sonraki çıktı yeni satırdan başlar
+    thought_open = False  # a reasoning summary is streaming; the next output starts a new line
     thought_seen = False
     finish: TaskFinished | None = None
 
@@ -694,7 +674,7 @@ async def run_turn(
             thought_open = False
 
     try:
-        with console.status("Model bekleniyor…") as status:
+        with console.status(copy.ACTIVITY_THINKING) as status:
             if quiet:
                 status.stop()
             stream = agent.run(question, images)
@@ -718,11 +698,11 @@ async def run_turn(
                     send = _permission(agent, event, interactive=not quiet)
                 elif isinstance(event, QuestionAsked):
                     status.stop()
-                    # -p ve bypass: cevap yok, model varsayım yapar
+                    # -p and bypass: no answer, the model assumes
                     send = None if quiet or agent.permissions.bypass else _question(event)
                 elif isinstance(event, PromptRefined):
                     status.stop()
-                    # -p ve bypass: İngilizce sürüm (listedeki ilk satır)
+                    # -p and bypass: the English version (first row of the list)
                     send = None if quiet or agent.permissions.bypass else _refine(event)
                 elif quiet:
                     if (
@@ -736,24 +716,24 @@ async def run_turn(
                     streamed_text = ""
                     thought_seen = False
                     status.start()
-                    status.update("Model bekleniyor…")
+                    status.update(copy.ACTIVITY_THINKING)
                 elif isinstance(event, ToolStarted):
                     status.start()
-                    status.update(f"{event.call.name} çalışıyor…")
+                    status.update(copy.activity_tool(event.call.name))
                 elif isinstance(event, ToolFinished):
-                    # Araç çıktısı gizli kalır; ne yapıldığı ve sonucu tek satırda görünür.
+                    # Tool output stays hidden; one line shows what was done and the outcome.
                     status.stop()
                     console.print(tool_trace(event), soft_wrap=True)
                 elif isinstance(event, ModelReasoningDelta) and event.text:
                     status.stop()
                     if not thought_open:
-                        console.print(Text("düşünce · ", style="h.muted"), end="")
+                        console.print(Text(copy.THOUGHT_PREFIX, style="h.muted"), end="")
                         thought_open = thought_seen = True
                     console.print(Text(event.text, style="h.thought"), end="", soft_wrap=True)
                 elif isinstance(event, ModelTextDelta) and event.text:
                     status.stop()
                     if not stream_open:
-                        console.rule("[h.agent]Ajan", align="left")
+                        console.rule(f"[h.agent]{copy.plain_reply_label(event.step)}", align="left")
                         stream_open = True
                     console.print(Text(event.text), end="", soft_wrap=True)
                     streamed_text += event.text
@@ -767,37 +747,37 @@ async def run_turn(
                     )
                 elif isinstance(event, HarnessIntervened):
                     if event.layer == "checkpoint" and event.action == "save":
-                        continue  # her turda olur; kayıtta ve panelde görünür
+                        continue  # happens every task; visible in the log and the panel
                     status.stop()
                     console.print(
-                        Text(f"openhood · {intervention_summary(event)}", style="h.harness")
+                        Text(f"{g.INTERVENTION} {intervention_summary(event)}", style="h.harness")
                     )
                 elif isinstance(event, ModelReplied):
                     if event.reasoning and not thought_seen:
-                        # Akış vermeyen adaptör: özet tamamlanmış yanıtla gelir.
+                        # Adapter without streaming: the summary arrives with the full reply.
                         status.stop()
-                        console.print(Text("düşünce · ", style="h.muted"), end="")
+                        console.print(Text(copy.THOUGHT_PREFIX, style="h.muted"), end="")
                         console.print(Text(event.reasoning, style="h.thought"), soft_wrap=True)
                     if stream_open:
-                        # Bazı sağlayıcılar son parçayı yalnız tamamlanmış mesajda verir.
+                        # Some providers send the last chunk only in the completed message.
                         if event.text.startswith(streamed_text):
                             console.print(
                                 Text(event.text[len(streamed_text) :]), end="", soft_wrap=True
                             )
                         elif event.text:
                             console.print()
-                            console.print("[dim]Tamamlanmış yanıt:[/]")
+                            console.print(Text(copy.PLAIN_FINAL_REPLY, style="h.muted"))
                             console.print(Markdown(event.text))
                         console.print()
                         stream_open = False
                     elif not event.tool_calls and event.text:
                         status.stop()
-                        console.rule("[h.agent]Ajan", align="left")
+                        console.rule(f"[h.agent]{copy.plain_reply_label(event.step)}", align="left")
                         console.print(Markdown(event.text))
     finally:
         if stream_open:
             console.print()
-            console.print("[yellow]Yanıt tamamlanmadı.[/]")
+            console.print(Text(copy.PLAIN_PARTIAL_NOTE, style="h.warn"))
         if events:
             report = _after_turn(events, log, quiet, with_report)
     return TurnOutcome(finish, report)
@@ -809,26 +789,31 @@ def tool_trace(event: ToolFinished) -> Text:
 
 
 def _question(event: QuestionAsked) -> str | None:
-    """Modelin sorusu; numara seçeneği seçer, başka metin kendi cevabıdır, boş cevap yok."""
-    console.print(Text(f"Ajan soruyor: {event.question}", style="h.agent"))
+    """The model's question; a number picks an option, other text is the answer, empty skips."""
+    console.print(Text(f"{copy.AGENT_ASKS} {event.question}", style="h.agent"))
     for number, option in enumerate(event.options, 1):
         console.print(Text(f"  {number}. {option}", style="h.muted"))
-    hint = "numara ya da kendi cevabın; boş: cevap yok" if event.options else "boş: cevap yok"
+    hint = copy.plain_ask_hint(bool(event.options))
     try:
-        typed = console.input(f"[h.muted]({hint})[/] › ").strip()
+        typed = console.input(
+            Text.assemble((f"({hint}) ", "h.muted"), (f"{g.PROMPT} ", "h.user"))
+        ).strip()
     except (EOFError, KeyboardInterrupt):
         return None
     return pick_answer(typed, event.options)
 
 
 def _refine(event: PromptRefined) -> str:
-    """`prompt_refine` seçimi: numara ya da Enter (ilk satır); boş girdi kapanırsa yazılan metin."""
+    """`prompt_refine` choice: a number or Enter (first row); a closed input keeps the text."""
     picker = refine_picker(event)
     console.print(Text(picker.title, style="h.harness"))
     for number, choice in enumerate(picker.choices, 1):
         console.print(Text(f"  {number}. {choice.label}: ", style="h.muted"), Text(choice.detail))
     try:
-        typed = console.input("[h.muted](numara; Enter: 1)[/] › ").strip() or "1"
+        hint = Text.assemble(
+            (f"({copy.PLAIN_REFINE_HINT}) ", "h.muted"), (f"{g.PROMPT} ", "h.user")
+        )
+        typed = console.input(hint).strip() or "1"
     except (EOFError, KeyboardInterrupt):
         return event.original
     index = int(typed) - 1 if typed.isdigit() else -1
@@ -837,15 +822,9 @@ def _refine(event: PromptRefined) -> str:
 
 
 def _permission(agent: Agent, event: PermissionRequested, *, interactive: bool) -> bool:
-    """İzin sorusu. Soru sorulamayan modda (-p) güvenli taraf seçilir: reddedilir."""
+    """Permission question. Where none can be asked (-p) the safe side wins: deny."""
     if not interactive:
-        errors.print(
-            Text(
-                f"İzin gerekiyor, reddedildi: {event.call.name} "
-                f"(önceden izin için: --allow {event.call.name})",
-                style="h.warn",
-            )
-        )
+        errors.print(Text(copy.plain_permission_denied(event.call.name), style="h.warn"))
         return False
     try:
         choice = ask_permission(console, event.call)
@@ -860,7 +839,7 @@ def _after_turn(
     events: list[Event], log: SessionLogger, quiet: bool, with_report: bool = True
 ) -> Path | None:
     if not quiet:
-        items = summary_items(events)
+        items = visible_items(events)
         console.print(Text(" · ".join(f"{label}: {value}" for label, value in items)))
         if any(isinstance(e, TaskFinished) and e.reason == "step_limit" for e in events):
             console.print(Text(STEP_LIMIT_HINT, style="h.warn"))
@@ -869,15 +848,15 @@ def _after_turn(
     try:
         report = write_report(log.path)
     except (OSError, ValueError) as exc:
-        errors.print(Text(f"Rapor oluşturulamadı: {exc}", style="h.warn"))
+        errors.print(Text(copy.report_failed(exc), style="h.warn"))
         return None
     if not quiet:
-        console.print(Text(f"İnceleme: {report}"))
-        console.print(Text(f"Oturum kaydı: {log.path}"))
+        console.print(Text(copy.report_line(report)))
+        console.print(Text(copy.session_log_line(log.path)))
     return report
 
 
-# ---------------------------------------------------------------- sohbet
+# ---------------------------------------------------------------- chat
 
 
 def run_chat(
@@ -888,7 +867,7 @@ def run_chat(
     allow: list[str] | None = None,
     pick: bool = False,
 ) -> None:
-    """Terminal etkileşimliyse tam ekran; değilse (boru, --plain) sade akış."""
+    """Full screen when the terminal is interactive, plain flow otherwise (pipe, --plain)."""
     if not plain and sys.stdin.isatty() and sys.stdout.isatty():
         from openhood.cli.tui import run_tui
 
@@ -902,16 +881,16 @@ def run_chat(
         try:
             log_path = run_tui(make, resume=resume, pick=pick)
         except FAILURES as exc:
-            errors.print(Text(f"Hata: {exc}", style="h.error"))
+            errors.print(Text(copy.failure_line(exc), style="h.error"))
             raise typer.Exit(1) from exc
         if log_path.exists():
-            console.print(Text(f"Oturum kaydı: {log_path}"))
+            console.print(Text(copy.session_log_line(log_path)))
         return
     root = start_session(config.label)
     if config.permission_mode is PermissionMode.BYPASS:
         console.print(Text(BYPASS_WARNING, style="h.warn.strong"))
-    console.print("/model: model seç · /connect: sağlayıcı bağla · /help: komutlar · /exit: çıkış")
-    console.print("Kayıt ve rapor, istemler ve dosya içerikleri gibi hassas veri içerebilir.")
+    console.print(copy.PLAIN_INTRO)
+    console.print(copy.PLAIN_SENSITIVE)
 
     async def run() -> None:
         async with httpx.AsyncClient(timeout=120) as http:
@@ -937,18 +916,13 @@ async def plain_loop(session: ChatSession, live_folder: Path | None = None) -> N
 
     Outside messages that arrive at the prompt are only announced; they are asked about
     once the user presses Enter."""
-    has_turns = False  # rapor ancak bir tur kaydedildiyse üretilebilir
+    has_tasks = False  # a report needs at least one recorded task
     running = False  # reported as "busy" on the live channel
     inbox: queue.SimpleQueue[Incoming] = queue.SimpleQueue()
 
     def on_message(incoming: Incoming) -> None:  # runs in the server thread
         inbox.put(incoming)
-        console.print(
-            Text(
-                f"Dışarıdan mesaj bekliyor ({incoming.sender}) · sormak için Enter'a bas",
-                style="h.warn",
-            )
-        )
+        console.print(Text(copy.plain_outside_waiting(incoming.sender), style="h.warn"))
 
     live: LiveServer | None = None
     if live_folder is not None:
@@ -962,21 +936,21 @@ async def plain_loop(session: ChatSession, live_folder: Path | None = None) -> N
         )
         try:
             live.start()
-            console.print(Text(f"Canlı kanal: {live.live_id}", style="h.muted"))
+            console.print(Text(copy.plain_live_channel(live.live_id), style="h.muted"))
         except OSError:
             live = None
 
     async def user_turn(task: str) -> None:
-        nonlocal running, has_turns
+        nonlocal running, has_tasks
         running = True
         try:
             await run_turn(session.agent, task, session.log, with_report=False)
         finally:
             running = False
-        has_turns = True  # rapor /inspect deyince üretilir
+        has_tasks = True  # the report is built on /inspect
 
     async def external_turn(incoming: Incoming) -> None:
-        nonlocal running, has_turns
+        nonlocal running, has_tasks
         events: list[Event] = []
         started = time.monotonic()
         failure: str | None = None
@@ -1002,7 +976,7 @@ async def plain_loop(session: ChatSession, live_folder: Path | None = None) -> N
                 events, session.log.path, started, failure=failure, cancelled=cancelled
             )
             incoming.finish(result)
-        has_turns = True
+        has_tasks = True
 
     async def serve_inbox() -> None:
         """Pending outside messages in order: ask, then run the accepted ones as turns."""
@@ -1013,7 +987,7 @@ async def plain_loop(session: ChatSession, live_folder: Path | None = None) -> N
                 return
             if incoming.withdrawn:
                 continue
-            console.rule(f"[h.user]Dışarıdan ({incoming.sender})", align="left")
+            console.rule(f"[h.user]{copy.plain_outside_role(incoming.sender)}", align="left")
             console.print(Text(incoming.text))
             if not live.trusted and not session.permissions.bypass:
                 try:
@@ -1021,7 +995,7 @@ async def plain_loop(session: ChatSession, live_folder: Path | None = None) -> N
                 except EOFError:
                     choice = "deny"
                 if choice == "deny":
-                    incoming.decide(False, "Kullanıcı reddetti")
+                    incoming.decide(False, copy.PLAIN_OUTSIDE_DENIED)
                     continue
                 if choice == "always":
                     live.trusted = True
@@ -1032,41 +1006,40 @@ async def plain_loop(session: ChatSession, live_folder: Path | None = None) -> N
     try:
         try:
             notice = await session.deps_notice()
-        except Exception:  # not gösterilemezse sohbet etkilenmesin
+        except Exception:  # a failing notice must not break the chat
             notice = None
         if notice:
             console.print(Text(notice, style="h.warn"))
         while True:
             await serve_inbox()
             try:
-                console.rule("[h.user]Sen", align="left")
-                question = console.input("[h.user]> [/]").strip()
+                question = console.input(Text(f"{g.PROMPT} ", style="h.user")).strip()
             except EOFError:
                 break
             await serve_inbox()
             if not question:
                 continue
             if is_command(question):
-                with console.status("Komut çalışıyor…") as busy:
+                with console.status(copy.PLAIN_COMMAND_RUNNING) as busy:
                     reply = await session.run(
                         question, on_progress=lambda step: busy.update(f"{step}…")
                     )
                 if reply.exit:
                     break
-                if reply.task is not None:  # `/<skill>`: komut görev olarak koşar
+                if reply.task is not None:  # `/<skill>`: the command runs as a task
                     console.print()
                     await user_turn(reply.task)
                     continue
                 if reply.inspect:
-                    report = _inspect_now(session.log) if has_turns else None
+                    report = _inspect_now(session.log) if has_tasks else None
                     if report:
                         typer.launch(report.resolve().as_uri())
                     else:
-                        console.print("Henüz rapor yok.")
+                        console.print(copy.PLAIN_NO_REPORT)
                 step: CommandReply | None = reply
-                while step is not None:  # liste seçimi bir sonrakini açabilir (model → effort)
+                while step is not None:  # a choice can open the next one (model → effort)
                     if step.reset:
-                        has_turns = False
+                        has_tasks = False
                     show_reply(step)
                     step = await next_step(session, step)
                 continue
@@ -1075,7 +1048,7 @@ async def plain_loop(session: ChatSession, live_folder: Path | None = None) -> N
     finally:
         if live is not None:
             while not inbox.empty():
-                inbox.get_nowait().decide(False, "Oturum kapandı")
+                inbox.get_nowait().decide(False, copy.PLAIN_SESSION_CLOSED)
             live.close()
 
 
@@ -1083,12 +1056,12 @@ def _inspect_now(log: SessionLogger) -> Path | None:
     try:
         return write_report(log.path)
     except (OSError, ValueError) as exc:
-        errors.print(Text(f"Rapor oluşturulamadı: {exc}", style="h.warn"))
+        errors.print(Text(copy.report_failed(exc), style="h.warn"))
         return None
 
 
 async def next_step(session: ChatSession, reply: CommandReply) -> CommandReply | None:
-    """Sade akışta komutun sıradaki adımı: liste numarayla seçilir, anahtar gizli girilir."""
+    """Next step of a command in plain flow: pick from a numbered list, type a key hidden."""
     try:
         if reply.picker is not None:
             choice = pick(reply.picker)
@@ -1097,14 +1070,12 @@ async def next_step(session: ChatSession, reply: CommandReply) -> CommandReply |
             return await session.choose(choice.kind or reply.picker.kind, choice.value)
         if reply.key is not None:
             console.print(Text(reply.key.prompt, style="h.muted"))
-            # Terminalde yazılan görünmez; boruda (test, betik) zaten yankı yoktur.
-            key = console.input("Anahtar (boş: vazgeç): ", password=sys.stdin.isatty())
+            # Hidden on a terminal; a pipe (test, script) has no echo anyway.
+            key = console.input(copy.PLAIN_KEY_PROMPT, password=sys.stdin.isatty())
             return await session.save_key(reply.key.provider, key) if key.strip() else None
         if reply.login:
             return await session.login(
-                on_url=lambda url: console.print(
-                    f"Tarayıcı açılamadı; bu adresi tarayıcıya yapıştır:\n{url}"
-                )
+                on_url=lambda url: console.print(copy.open_browser_failed(url))
             )
     except EOFError:
         return None
@@ -1112,7 +1083,7 @@ async def next_step(session: ChatSession, reply: CommandReply) -> CommandReply |
 
 
 def pick(picker: Picker) -> Choice | None:
-    """Listeyi numaralı tablo olarak gösterir; seçilemeyen satırlar numarasızdır."""
+    """Shows the list as a numbered table; rows that cannot be picked have no number."""
     table = Table(title=picker.title, title_justify="left", show_header=False, box=None)
     numbered: list[Choice] = []
     group = ""
@@ -1128,30 +1099,33 @@ def pick(picker: Picker) -> Choice | None:
         table.add_row(f"{mark} {number}", Text(choice.label), Text(choice.detail, style="h.muted"))
     console.print(table)
     while True:
-        answer = console.input("Numara (boş: vazgeç): ").strip()
+        answer = console.input(copy.PLAIN_PICK_PROMPT).strip()
         if not answer:
             return None
         if answer.isdigit() and 1 <= int(answer) <= len(numbered):
             return numbered[int(answer) - 1]
-        console.print("Listede böyle bir numara yok.")
+        console.print(copy.PLAIN_PICK_UNKNOWN)
 
 
 def show_reply(reply: CommandReply) -> None:
     if reply.theme is not None:
         use_theme(reply.theme)
     if reply.clipboard is not None and not copy_text(reply.clipboard):
-        console.print(Text("Panoya kopyalanamadı; metin aşağıda:", style="h.warn"))
+        console.print(Text(copy.PLAIN_CLIPBOARD_FAILED, style="h.warn"))
         console.print(Text(reply.clipboard))
     for role, text in reply.transcript:
-        console.rule(f"[{'h.user' if role == 'Sen' else 'h.agent'}]{role}", align="left")
-        console.print(Markdown(text) if role == "Ajan" else Text(text))
+        if role == copy.PLAIN_ROLE_USER:
+            console.print(Text.assemble((f"{g.PROMPT} ", "h.user"), text))
+        else:
+            console.rule(f"[h.agent]{role}", align="left")
+            console.print(Markdown(text))
     if reply.text:
         if reply.transcript:
             console.rule(style="h.muted")
         console.print(Markdown(reply.text))
 
 
-@app.command(hidden=True)
+@app.command(hidden=True, help=copy.HELP_CMD_CHAT)
 def chat(
     model: ModelOption = None,
     effort: EffortOption = None,
@@ -1162,16 +1136,16 @@ def chat(
     plain: PlainOption = False,
     continue_: ContinueOption = False,
 ) -> None:
-    """Eski ad: `harness` ile aynı (etkileşimli sohbet)."""
+    """Old name for the bare command."""
     config = resolve_config(
         model, effort, anatomy_name, permission_flag(permission_mode, skip_permissions)
     )
     run_chat(config, plain=plain, resume=continue_, allow=allow)
 
 
-@app.command(hidden=True)
+@app.command(hidden=True, help=copy.HELP_CMD_ASK)
 def ask(
-    question: Annotated[str, typer.Argument(help="Modele sorulacak soru")],
+    question: Annotated[str, typer.Argument(help=copy.HELP_ARG_QUESTION)],
     model: ModelOption = None,
     effort: EffortOption = None,
     anatomy_name: AnatomyOption = None,
@@ -1179,14 +1153,14 @@ def ask(
     permission_mode: PermissionModeOption = None,
     skip_permissions: SkipPermissionsOption = False,
 ) -> None:
-    """Eski ad: tek görev, konuşma biçiminde (-p'nin süslü hâli)."""
+    """Old name: one task in conversation form."""
     config = resolve_config(
         model, effort, anatomy_name, permission_flag(permission_mode, skip_permissions)
     )
     run_once(question, config, quiet=False, allow=allow)
 
 
-# ---------------------------------------------------------------- bilgi
+# ---------------------------------------------------------------- info
 
 
 def fetch_models(provider: Provider) -> list[ModelInfo]:
@@ -1197,31 +1171,28 @@ def fetch_models(provider: Provider) -> list[ModelInfo]:
     return run_async(run)
 
 
-@app.command()
+@app.command(help=copy.HELP_CMD_MODELS)
 def models(
-    provider_name: Annotated[
-        str | None, typer.Argument(help="Sağlayıcı (verilmezse kayıtlı olan)")
-    ] = None,
+    provider_name: Annotated[str | None, typer.Argument(help=copy.HELP_ARG_PROVIDER)] = None,
 ) -> None:
-    """Sağlayıcının sunduğu modeller ve effort seviyeleri (betikler için; sohbette /model)."""
+    """Models and effort levels of a provider."""
     settings = load_settings()
     try:
         current = get_provider(provider_name or settings.provider)
     except ProviderError as exc:
-        raise typer.BadParameter(str(exc), param_hint="sağlayıcı") from exc
-    table = Table(title=f"{current.name} modelleri", title_justify="left")
-    table.add_column("Model")
-    table.add_column("Ad")
-    table.add_column("Effort")
+        raise typer.BadParameter(str(exc), param_hint=copy.HINT_PROVIDER) from exc
+    table = Table(title=copy.models_title(current.name), title_justify="left")
+    for column in copy.MODELS_COLUMNS:
+        table.add_column(column)
     found = fetch_models(current)
     notes = any(m.description for m in found)
     if notes:
-        table.add_column("Not")  # ör. OpenCode'da modelin API biçimi, "ücretsiz"
+        table.add_column(copy.MODELS_NOTE_COLUMN)  # e.g. an OpenCode model's API format, "free"
     for m in found:
         chosen = m.slug == settings.model and current.name == settings.provider
         mark = f"{g.SELECTED} " if chosen else ""
         row = [f"{mark}{current.name}/{m.slug}", m.display_name]
-        row.append(", ".join(e.name for e in m.efforts) or "—")
+        row.append(", ".join(e.name for e in m.efforts) or copy.EMPTY_VALUE)
         table.add_row(*row, *([short(m.description, 40)] if notes else []))
     console.print(table)
 
@@ -1229,16 +1200,13 @@ def models(
 def show_live_sessions() -> None:
     found = asyncio.run(live_sessions())
     if not found:
-        console.print("Açık (canlı) oturum yok.")
+        console.print(copy.SESSIONS_LIVE_NONE)
         return
-    table = Table(title="Canlı oturumlar", title_justify="left")
-    for column in ("Kimlik", "Durum", "Proje", "Model", "Oturum"):
+    table = Table(title=copy.SESSIONS_LIVE_TITLE, title_justify="left")
+    for column in copy.SESSIONS_LIVE_COLUMNS:
         table.add_column(column)
     for entry, status in found:
-        waiting = int(status.get("queued") or 0)
-        state = ("meşgul" if status.get("busy") else "boşta") + (
-            f" · {waiting} sırada" if waiting else ""
-        )
+        state = copy.sessions_live_state(bool(status.get("busy")), int(status.get("queued") or 0))
         table.add_row(
             entry.live_id,
             state,
@@ -1247,16 +1215,14 @@ def show_live_sessions() -> None:
             str(status.get("session_id") or ""),
         )
     console.print(table)
-    console.print(Text('Mesaj göndermek için: openhood send <kimlik> "mesaj"'))
+    console.print(Text(copy.SESSIONS_LIVE_SEND_HINT))
 
 
-@app.command()
+@app.command(help=copy.HELP_CMD_SESSIONS)
 def sessions(
-    live: Annotated[
-        bool, typer.Option("--live", help="Açık sohbetleri (mesaj alabilenleri) listele")
-    ] = False,
+    live: Annotated[bool, typer.Option("--live", help=copy.HELP_OPT_ONLY_LIVE)] = False,
 ) -> None:
-    """Bu projenin oturumları; son oturuma devam: harness -c."""
+    """Sessions of this project."""
     if live:
         show_live_sessions()
         return
@@ -1264,39 +1230,31 @@ def sessions(
     folder = sessions_dir(root)
     found = list_sessions(folder) if folder.is_dir() else []
     if not found:
-        console.print("Bu projede kayıtlı oturum yok.")
+        console.print(copy.SESSIONS_NONE)
         return
-    table = Table(title=f"Oturumlar · {root}", title_justify="left")
-    table.add_column("No")
-    table.add_column("Son kullanım")
-    table.add_column("Tur")
-    table.add_column("İlk görev")
+    table = Table(title=copy.sessions_title(root), title_justify="left")
+    for column in copy.SESSIONS_COLUMNS:
+        table.add_column(column)
     for i, s in enumerate(found[:20], start=1):
         task = s.first_task.replace("\n", " ")
         table.add_row(str(i), f"{s.updated:%d.%m %H:%M}", str(s.turns), task[:70])
     console.print(table)
-    console.print(Text("Son oturuma devam: openhood -c · ayrıntı: openhood inspect <kayıt>"))
+    console.print(Text(copy.SESSIONS_HINT))
 
 
-@app.command()
+@app.command(help=copy.HELP_CMD_SEND)
 def send(
-    live_id: Annotated[
-        str, typer.Argument(help="Canlı oturum kimliği ya da benzersiz öneki (sessions --live)")
-    ],
-    message: Annotated[str, typer.Argument(help="Açık sohbete gönderilecek mesaj")],
-    no_wait: Annotated[
-        bool, typer.Option("--no-wait", help="Cevabı bekleme; sıraya alınınca ya da kabulde dön")
-    ] = False,
+    live_id: Annotated[str, typer.Argument(help=copy.HELP_ARG_LIVE_ID)],
+    message: Annotated[str, typer.Argument(help=copy.HELP_ARG_MESSAGE)],
+    no_wait: Annotated[bool, typer.Option("--no-wait", help=copy.HELP_OPT_NO_WAIT)] = False,
     output_format: Annotated[
-        str, typer.Option("--output-format", help="text (yalnız cevap) ya da json (sonuç nesnesi)")
+        str, typer.Option("--output-format", help=copy.HELP_OPT_OUTPUT_FORMAT_SEND)
     ] = "text",
-    sender: Annotated[
-        str, typer.Option("--from", help="Mesajı alan kullanıcıya görünen gönderen adı")
-    ] = "cli",
+    sender: Annotated[str, typer.Option("--from", help=copy.HELP_OPT_SENDER)] = "cli",
 ) -> None:
-    """Açık bir openhood sohbetine mesaj yollar; kullanıcı onaylarsa tur olarak koşar."""
+    """Sends a message to an open chat; it runs as a task if the user accepts."""
     if output_format not in ("text", "json"):
-        raise typer.BadParameter("text ya da json olmalı", param_hint="--output-format")
+        raise typer.BadParameter(copy.choose_one(("text", "json")), param_hint="--output-format")
 
     async def go() -> LiveReply:
         entry = await find_live(live_id)
@@ -1305,7 +1263,7 @@ def send(
     try:
         reply = asyncio.run(go())
     except LiveError as exc:
-        errors.print(Text(f"Hata: {exc}", style="h.error"))
+        errors.print(Text(copy.failure_line(exc), style="h.error"))
         raise typer.Exit(1) from exc
     failed = reply.kind in {"rejected", "error"} or bool(reply.result and reply.result["is_error"])
     if output_format == "json":
@@ -1314,62 +1272,59 @@ def send(
     elif reply.result is not None:
         print(reply.result.get("result") or "", flush=True)
         if failed:
-            errors.print(Text(f"Hata: {reply.result.get('error') or '—'}", style="h.error"))
+            detail = str(reply.result.get("error") or "")
+            errors.print(Text(copy.send_failed(copy.FAILED, detail), style="h.error"))
     elif failed:
-        label = "Reddedildi" if reply.kind == "rejected" else "Hata"
-        errors.print(Text(f"{label}: {reply.reason or '—'}", style="h.error"))
+        label = copy.DENIED if reply.kind == "rejected" else copy.FAILED
+        errors.print(Text(copy.send_failed(label, reply.reason or ""), style="h.error"))
     else:
-        console.print("Sıraya alındı." if reply.kind == "queued" else "Kabul edildi.")
+        console.print(copy.SEND_QUEUED if reply.kind == "queued" else copy.SEND_ACCEPTED)
     if failed:
         raise typer.Exit(1)
 
 
-# ---------------------------------------------------------------- giriş
+# ---------------------------------------------------------------- login
 
 
-@app.command(name="login")
+@app.command(name="login", help=copy.HELP_CMD_LOGIN)
 def login_command() -> None:
-    """ChatGPT hesabıyla giriş: tarayıcı açılır, izin verilince belirteç kaydedilir."""
-    console.print("Tarayıcıda ChatGPT girişi açılıyor…")
+    """ChatGPT login: opens the browser, saves the token once allowed."""
+    console.print(copy.LOGIN_BROWSER_OPENING)
     try:
-        credentials = login(
-            on_url=lambda url: console.print(
-                f"Tarayıcı açılamadı; bu adresi tarayıcıya yapıştırın:\n{url}\n"
-            )
-        )
+        credentials = login(on_url=lambda url: console.print(copy.open_browser_failed(url)))
     except AuthError as e:
-        console.print(f"[red]Giriş başarısız:[/] {e}")
+        console.print(Text(copy.login_error(e), style="h.error"))
         raise typer.Exit(1) from e
-    console.print(f"[green]Giriş tamam.[/] Hesap: {credentials.email or '(e-posta yok)'}")
+    console.print(Text(copy.login_succeeded(credentials.email), style="h.ok"))
 
 
-@app.command()
+@app.command(help=copy.HELP_CMD_LOGOUT)
 def logout() -> None:
-    """ChatGPT girişini bu bilgisayardan siler."""
+    """Deletes the ChatGPT login from this machine."""
     if CHATGPT_CREDENTIALS.exists():
         CHATGPT_CREDENTIALS.unlink()
-        console.print("Çıkış yapıldı; giriş bilgisi silindi.")
+        console.print(copy.LOGOUT_DONE)
     else:
-        console.print("Zaten giriş yok.")
+        console.print(copy.LOGOUT_NONE)
 
 
-# ---------------------------------------------------------------- inceleme ve eğitim
+# ---------------------------------------------------------------- demo and replay
 
 
-@app.command()
+@app.command(help=copy.HELP_CMD_DEMO)
 def demo(
-    delay: Annotated[float, typer.Option(help="Olaylar arası bekleme (saniye)")] = 0.8,
-    tui: Annotated[bool, typer.Option("--tui", help="Hazır senaryoyu tam ekran göster")] = False,
+    delay: Annotated[float, typer.Option(help=copy.HELP_OPT_DEMO_DELAY)] = 0.8,
+    tui: Annotated[bool, typer.Option("--tui", help=copy.HELP_OPT_DEMO_TUI)] = False,
 ) -> None:
-    """Sahte modelle hazır bir görevi çalıştırır: döngü, araç, hata ve kayıt bir arada."""
+    """Runs the scripted scenario on the fake model: loop, tool, error and log together."""
     root = start_session(DEMO_PROVIDER.label)
 
     async def no_models(provider: Provider) -> list[ModelInfo]:
-        raise RuntimeError("demo sahte modelle çalışır")
+        raise RuntimeError(copy.PLAIN_NO_MODELS)
 
     session = ChatSession(
         root=root,
-        anatomy=get_preset("files"),  # senaryo read_file çağırır
+        anatomy=get_preset("files"),  # the scenario calls read_file
         provider=DEMO_PROVIDER,
         model=DEMO_PROVIDER.label,
         effort=None,
@@ -1401,13 +1356,14 @@ def demo(
             pass
 
     asyncio.run(run())
-    console.print(Text(f"\nOturum kaydı: {log.path}"))
-    console.print(Text(f"İnceleme: {write_report(log.path)}"))
+    console.print()
+    console.print(Text(copy.session_log_line(log.path)))
+    console.print(Text(copy.report_line(write_report(log.path))))
 
 
-@app.command()
-def replay(path: Annotated[Path, typer.Argument(help="Oturum kaydı (.jsonl)")]) -> None:
-    """Kaydedilmiş bir oturumu, canlıdaki aynı ekranla yeniden oynatır."""
+@app.command(help=copy.HELP_CMD_REPLAY)
+def replay(path: Annotated[Path, typer.Argument(help=copy.HELP_ARG_LOG)]) -> None:
+    """Replays a recorded session on the same screen as live."""
     events = read_session(path)
     completed_steps: set[tuple[int, int]] = set()
     turn_index = 0
@@ -1424,7 +1380,6 @@ def replay(path: Annotated[Path, typer.Argument(help="Oturum kaydı (.jsonl)")])
         nonlocal partial_step
         if partial_step is not None:
             console.print()
-            console.print(Text("Yanıt tamamlanmadı.", style="h.warn"))
             partial_step = None
 
     for event in events:
@@ -1432,7 +1387,7 @@ def replay(path: Annotated[Path, typer.Argument(help="Oturum kaydı (.jsonl)")])
             close_partial()
             turn_index += 1
         if isinstance(event, ModelReasoningDelta):
-            continue  # düşüncenin tamamı ModelReplied ile çizilir
+            continue  # the whole reasoning is drawn with ModelReplied
         if isinstance(event, ModelTextDelta):
             key = (turn_index, event.step)
             if partial_step is not None and partial_step != key:
@@ -1441,7 +1396,7 @@ def replay(path: Annotated[Path, typer.Argument(help="Oturum kaydı (.jsonl)")])
                 continue
             if partial_step is None:
                 console.rule(
-                    f"[h.warn.strong]Ajan · adım {event.step} · kısmi yanıt[/]", align="left"
+                    f"[h.warn.strong]{copy.plain_replay_partial(event.step)}[/]", align="left"
                 )
                 partial_step = key
             console.print(Text(event.text), end="", soft_wrap=True)
@@ -1451,7 +1406,7 @@ def replay(path: Annotated[Path, typer.Argument(help="Oturum kaydı (.jsonl)")])
     close_partial()
 
 
-# ---------------------------------------------------------------- deney
+# ---------------------------------------------------------------- eval
 
 
 def show_eval(results: list[TaskResult]) -> None:
@@ -1461,52 +1416,41 @@ def show_eval(results: list[TaskResult]) -> None:
         console.print(task_table(results))
 
 
-@app.command(name="eval")
+@app.command(name="eval", help=copy.HELP_CMD_EVAL, epilog=copy.HELP_CMD_EVAL_EPILOG)
 def eval_command(
-    tasks_dir: Annotated[
-        Path, typer.Argument(help="Görev klasörü (her alt klasör: task.md, repo/, tests/)")
-    ] = Path("tasks"),
+    tasks_dir: Annotated[Path, typer.Argument(help=copy.HELP_ARG_TASKS_DIR)] = Path("tasks"),
     models: Annotated[
         list[str] | None,
-        typer.Option("--model", "-m", help="Varyant modeli: sağlayıcı/model (tekrarlanabilir)"),
+        typer.Option("--model", "-m", help=copy.HELP_OPT_EVAL_MODEL),
     ] = None,
     anatomies: Annotated[
         list[str] | None,
-        typer.Option(
-            "--anatomy", help=f"Varyant anatomisi (tekrarlanabilir): {', '.join(PRESETS)}"
-        ),
+        typer.Option("--anatomy", help=copy.help_opt_eval_anatomy(PRESETS)),
     ] = None,
     effort: EffortOption = None,
-    repeat: Annotated[int, typer.Option("--repeat", "-n", min=1, help="Her koşu kaç kez")] = 1,
+    repeat: Annotated[
+        int, typer.Option("--repeat", "-n", min=1, help=copy.HELP_OPT_EVAL_REPEAT)
+    ] = 1,
     max_steps: Annotated[
-        int, typer.Option("--max-steps", min=1, help="Koşu başı adım sınırı")
+        int, typer.Option("--max-steps", min=1, help=copy.HELP_OPT_EVAL_MAX_STEPS)
     ] = 20,
-    only: Annotated[
-        list[str] | None, typer.Option("--only", help="Yalnız adı bununla başlayan görevler")
-    ] = None,
-    report: Annotated[
-        Path | None, typer.Option("--report", help="Koşmadan, var olan deneyin özetini göster")
-    ] = None,
-    watch_live: Annotated[
-        bool, typer.Option("--watch", help="Koşuları canlı panelde (tarayıcı) izle")
-    ] = False,
+    only: Annotated[list[str] | None, typer.Option("--only", help=copy.HELP_OPT_EVAL_ONLY)] = None,
+    report: Annotated[Path | None, typer.Option("--report", help=copy.HELP_OPT_EVAL_REPORT)] = None,
+    watch_live: Annotated[bool, typer.Option("--watch", help=copy.HELP_OPT_EVAL_WATCH)] = False,
 ) -> None:
-    """Deney: görevler × (model × anatomi) × tekrar; gizli testlerle puanlanır.
-
-    Örnek: harness eval -m opencode-go/glm-5.3 --anatomy files --anatomy bash -n 3
-    """
+    """Experiment: tasks × (model × layers) × repeats, scored by hidden tests."""
     if report is not None:
         try:
             show_eval(read_results(report))
         except (OSError, ValueError, TypeError) as exc:
-            console.print(Text(f"Deney okunamadı: {exc}", style="h.error"))
+            console.print(Text(copy.eval_unreadable(exc), style="h.error"))
             raise typer.Exit(1) from exc
         return
     if not tasks_dir.is_dir():
-        raise typer.BadParameter(f"{tasks_dir} klasör değil.", param_hint="görev klasörü")
+        raise typer.BadParameter(copy.not_a_folder(tasks_dir), param_hint=copy.HINT_TASKS_DIR)
     tasks = find_tasks(tasks_dir, only or ())
     if not tasks:
-        raise typer.BadParameter(f"{tasks_dir} altında task.md içeren görev yok.")
+        raise typer.BadParameter(copy.no_tasks(tasks_dir))
     configs = [
         resolve_config(model, effort, anatomy)
         for model in (models or [None])
@@ -1515,22 +1459,16 @@ def eval_command(
     for config in configs:
         ready, why = readiness(config.provider)
         if not ready:
-            console.print(Text(f"{config.provider.name} hazır değil: {why}", style="h.error"))
+            console.print(Text(copy.provider_not_ready(config.provider.name, why), style="h.error"))
             raise typer.Exit(1)
     out_dir = EVALS_HOME / f"{datetime.now():%Y%m%d-%H%M%S}-{secrets.token_hex(3)}"
     total = len(tasks) * len(configs) * repeat
-    console.print(
-        Text(
-            f"{len(tasks)} görev × {len(configs)} varyant × {repeat} tekrar = {total} koşu · "
-            f"kayıt: {out_dir}",
-            style="h.muted",
-        )
-    )
+    console.print(Text(copy.eval_plan(len(tasks), len(configs), repeat, total), style="h.muted"))
 
     panel = WatchServer(out_dir) if watch_live else None
     if panel is not None:
         url = panel.start()
-        console.print(Text(f"Canlı panel: {url}", style="h.muted"))
+        console.print(Text(copy.panel_open_line(url), style="h.muted"))
         open_in_browser(url)
 
     async def run() -> list[TaskResult]:
@@ -1559,37 +1497,29 @@ def eval_command(
     try:
         results = run_async(run)
     except KeyboardInterrupt:
-        console.print(Text("Deney yarıda kesildi; biten koşular kayıtlı.", style="h.warn"))
+        console.print(Text(copy.EVAL_INTERRUPTED, style="h.warn"))
         results = read_results(out_dir) if (out_dir / "results.jsonl").exists() else []
     if results:
         show_eval(results)
-    console.print(
-        Text(
-            f"Sonuçlar: {out_dir} · yeniden özet: openhood eval --report <klasör>", style="h.muted"
-        )
-    )
+    console.print(Text(copy.eval_results(out_dir), style="h.muted"))
 
 
-@app.command(name="watch")
+@app.command(name="watch", help=copy.HELP_CMD_WATCH)
 def watch_command(
-    folder: Annotated[
-        Path | None,
-        typer.Argument(
-            help="Kayıt klasörü ya da tek kayıt (.jsonl: o kayıt açılır); "
-            "verilmezse bu projenin oturumları"
-        ),
-    ] = None,
-    evals: Annotated[bool, typer.Option("--evals", help="Deney kayıtlarını izle")] = False,
-    port: Annotated[int, typer.Option(help="Yerel port (0: boş bir port seçilir)")] = 0,
-    open_browser: Annotated[bool, typer.Option("--open/--no-open", help="Tarayıcıda aç")] = True,
+    folder: Annotated[Path | None, typer.Argument(help=copy.HELP_ARG_WATCH_FOLDER)] = None,
+    evals: Annotated[bool, typer.Option("--evals", help=copy.HELP_OPT_WATCH_EVALS)] = False,
+    port: Annotated[int, typer.Option(help=copy.HELP_OPT_WATCH_PORT)] = 0,
+    open_browser: Annotated[
+        bool, typer.Option("--open/--no-open", help=copy.HELP_OPT_WATCH_OPEN)
+    ] = True,
 ) -> None:
-    """Canlı panel: kayıtları tarayıcıda akarken gösterir; en yeni kayda kendiliğinden geçer.
+    """Live panel: shows logs in the browser as they stream; follows the newest log.
 
-    Tek bir kayıt verilirse o kayıt açılır (Akış defteri, Dosyalar tablosu).
+    A single log opens that log (flow ledger, files table).
     """
     log = folder if folder is not None and folder.is_file() else None
     if log is not None and log.suffix != ".jsonl":
-        raise typer.BadParameter(f"{log} bir oturum kaydı (.jsonl) değil.", param_hint="kayıt")
+        raise typer.BadParameter(copy.not_a_log(log), param_hint=copy.HINT_LOG)
     target = (
         log.parent
         if log is not None
@@ -1599,10 +1529,11 @@ def watch_command(
     try:
         panel.start(port)
     except OSError as exc:
-        console.print(Text(f"Canlı panel açılamadı: {exc}", style="h.error"))
+        console.print(Text(copy.panel_open_failed(exc), style="h.error"))
         raise typer.Exit(1) from exc
     url = panel.url_for(log) if log is not None else panel.url_for(None)
-    console.print(f"Canlı panel: {url} · izlenen: {target} · kapatmak için Ctrl+C")
+    console.print(copy.panel_open_line(url))
+    console.print(Text(copy.watch_following(target), style="h.muted"))
     if open_browser:
         open_in_browser(url)
     try:
@@ -1623,7 +1554,7 @@ def _resolve_web_session(
     ollama: bool,
     label: str,
 ) -> tuple[RunConfig, Path, Instructions]:
-    """`serve`/`desktop`'ın paylaştığı kurulum: config, hazırlık kontrolü, oturum, talimat."""
+    """Setup shared by `serve` and `desktop`: config, readiness check, session, instructions."""
     if ollama and not (model or "").startswith("ollama/"):
         model = f"ollama/{model or 'llama3.2'}"
     config = resolve_config(
@@ -1632,9 +1563,11 @@ def _resolve_web_session(
     if not demo:
         ready, why = readiness(config.provider)
         if not ready:
-            console.print(Text(f"{config.provider.name} hazır değil: {why}", style="h.error"))
+            console.print(Text(copy.provider_not_ready(config.provider.name, why), style="h.error"))
             raise typer.Exit(1)
-    root = start_session(f"{label} · sahte model" if demo else f"{label} · {config.label}")
+    root = start_session(
+        copy.start_label_demo(label) if demo else copy.start_line(label, config.label)
+    )
     settings = load_settings()
     prompt = personal_instructions(settings)(config.anatomy)
     styled = style_section(settings.style)
@@ -1651,10 +1584,10 @@ def _web_app_runner(
     port: int,
     server_box: list[Any] | None = None,
 ) -> Callable[[], Coroutine[Any, Any, None]]:
-    """`serve`/`desktop`'ın paylaştığı: httpx + llm_factory + create_app + uvicorn.
+    """Shared by `serve` and `desktop`: httpx + llm_factory + create_app + uvicorn.
 
-    `server_box` verilirse kurulan `uvicorn.Server` oraya eklenir; çağıran onu
-    (ör. pencere kapanınca) `server.should_exit = True` ile durdurabilir.
+    When `server_box` is given the built `uvicorn.Server` is appended to it; the caller can stop
+    it (e.g. when the window closes) with `server.should_exit = True`.
     """
 
     async def run() -> None:
@@ -1689,59 +1622,61 @@ def _web_app_runner(
     return run
 
 
-@app.command()
+@app.command(help=copy.HELP_CMD_SERVE)
 def serve(
-    host: Annotated[str, typer.Option(help="Dinlenecek adres")] = "127.0.0.1",
-    port: Annotated[int, typer.Option(help="Dinlenecek port")] = 8765,
-    demo: Annotated[
-        bool, typer.Option("--demo", help="Sahte modelle, giriş gerektirmeden dener")
-    ] = False,
+    host: Annotated[str, typer.Option(help=copy.HELP_OPT_HOST)] = "127.0.0.1",
+    port: Annotated[int, typer.Option(help=copy.HELP_OPT_PORT)] = 8765,
+    demo: Annotated[bool, typer.Option("--demo", help=copy.HELP_OPT_WEB_DEMO)] = False,
     model: ModelOption = None,
     effort: EffortOption = None,
     anatomy_name: AnatomyOption = None,
     permission_mode: PermissionModeOption = None,
     skip_permissions: SkipPermissionsOption = False,
     ollama: Annotated[
-        bool, typer.Option("--ollama", hidden=True, help="Eski ad: -m ollama/<model> ile aynı")
+        bool, typer.Option("--ollama", hidden=True, help=copy.HELP_OPT_OLLAMA)
     ] = False,
 ) -> None:
-    """Tarayıcıda sohbet: tek sayfa + WebSocket, aynı çekirdek döngüsü üzerinden.
+    """Chat in the browser: one page + WebSocket over the same core loop.
 
-    Sağlayıcı ve model sohbetteki gibi seçilir (-m sağlayıcı/model, verilmezse kayıtlı
-    seçim). Her bağlantı bu projenin oturum kaydına yazılır: canlı panel ve harita
-    tarayıcı sohbetlerini de gösterir.
+    Provider and model are chosen as in the chat (-m provider/model, else the saved choice).
+    Every connection is written to this project's session log, so the live panel and the map
+    show browser chats too.
     """
     config, root, prompt = _resolve_web_session(
-        model, effort, anatomy_name, permission_mode, skip_permissions, demo, ollama, "web"
+        model,
+        effort,
+        anatomy_name,
+        permission_mode,
+        skip_permissions,
+        demo,
+        ollama,
+        copy.LABEL_WEB,
     )
-    console.print(Text.assemble(("Tarayıcıda aç: ", "h.ok"), f"http://{host}:{port}"))
+    console.print(Text(copy.serve_open(f"http://{host}:{port}"), style="h.ok"))
     run = _web_app_runner(config, root, prompt, demo, host, port)
     try:
         asyncio.run(run())
     except KeyboardInterrupt:
-        console.print("Durduruldu.")
+        console.print(copy.STOPPED)
 
 
-@app.command()
+@app.command(help=copy.HELP_CMD_DESKTOP)
 def desktop(
-    demo: Annotated[
-        bool, typer.Option("--demo", help="Sahte modelle, giriş gerektirmeden dener")
-    ] = False,
+    demo: Annotated[bool, typer.Option("--demo", help=copy.HELP_OPT_WEB_DEMO)] = False,
     model: ModelOption = None,
     effort: EffortOption = None,
     anatomy_name: AnatomyOption = None,
     permission_mode: PermissionModeOption = None,
     skip_permissions: SkipPermissionsOption = False,
     ollama: Annotated[
-        bool, typer.Option("--ollama", hidden=True, help="Eski ad: -m ollama/<model> ile aynı")
+        bool, typer.Option("--ollama", hidden=True, help=copy.HELP_OPT_OLLAMA)
     ] = False,
-    title: Annotated[str, typer.Option(help="Pencere başlığı")] = "Openhood",
+    title: Annotated[str, typer.Option(help=copy.HELP_OPT_TITLE)] = "Openhood",
 ) -> None:
-    """Aynı sohbeti bağımsız, native bir masaüstü penceresinde açar (sunucu/port yok).
+    """The same chat in a native desktop window (no server/port).
 
-    `chat`'le aynı çekirdek döngü ve aynı seçenekler; PySide6+qasync isteğe bağlı
-    bir bağımlılıktır (`uv sync --extra desktop`). Kurulu değilse anlaşılır bir
-    uyarı verip `serve` ile tarayıcıda açmaya döner.
+    Same core loop and options as `chat`; PySide6+qasync is an optional dependency
+    (`uv sync --extra desktop`). When missing, it warns and falls back to `serve`.
     """
     from openhood.cli import native
 
@@ -1759,15 +1694,15 @@ def desktop(
         return
 
     if demo:
-        root = start_session("masaüstü · sahte model")
+        root = start_session(copy.start_label_demo(copy.LABEL_DESKTOP))
 
         async def no_models(provider: Provider) -> list[ModelInfo]:
-            raise RuntimeError("demo sahte modelle çalışır")
+            raise RuntimeError(copy.PLAIN_NO_MODELS)
 
         def make_demo_session(http: httpx.AsyncClient) -> ChatSession:
             return ChatSession(
                 root=root,
-                anatomy=get_preset("files"),  # senaryo read_file çağırır
+                anatomy=get_preset("files"),  # the scenario calls read_file
                 provider=DEMO_PROVIDER,
                 model=DEMO_PROVIDER.label,
                 effort=None,
@@ -1781,37 +1716,44 @@ def desktop(
         return
 
     config, root, _ = _resolve_web_session(
-        model, effort, anatomy_name, permission_mode, skip_permissions, False, ollama, "masaüstü"
+        model,
+        effort,
+        anatomy_name,
+        permission_mode,
+        skip_permissions,
+        False,
+        ollama,
+        copy.LABEL_DESKTOP,
     )
     native.run_native(lambda http: chat_session(root, config, http), title=title)
 
 
-@app.command(name="inspect")
+@app.command(name="inspect", help=copy.HELP_CMD_INSPECT)
 def inspect_session(
-    path: Annotated[Path, typer.Argument(help="İncelenecek oturum kaydı (.jsonl)")],
-    output: Annotated[Path | None, typer.Option(help="Yeni HTML dosyası (var olanı ezmez)")] = None,
-    open_browser: Annotated[bool, typer.Option("--open", help="Tarayıcıda da aç")] = False,
+    path: Annotated[Path, typer.Argument(help=copy.HELP_ARG_LOG)],
+    output: Annotated[Path | None, typer.Option(help=copy.HELP_OPT_INSPECT_OUTPUT)] = None,
+    open_browser: Annotated[bool, typer.Option("--open", help=copy.HELP_OPT_INSPECT_OPEN)] = False,
 ) -> None:
-    """Eski veya yeni bir JSONL kaydından çevrimdışı inceleme ekranı üretir."""
+    """Builds the offline inspection page from a JSONL session log."""
     try:
         report = write_report(path, output)
     except (OSError, ValueError) as exc:
-        console.print(Text(f"İnceleme açılamadı: {exc}", style="h.error"))
+        console.print(Text(copy.report_failed(exc), style="h.error"))
         raise typer.Exit(1) from exc
-    console.print(Text(f"İnceleme: {report}"))
+    console.print(Text(copy.report_line(report)))
     if open_browser:
         typer.launch(report.resolve().as_uri())
 
 
 def main() -> None:
-    # Windows'ta çıktı boruya/dosyaya giderken Türkçe harfler bozulmasın.
+    # On Windows, keep Turkish letters intact when output goes to a pipe or file.
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8")  # type: ignore[union-attr]
     try:
         moved = migrate_home()
-    except OSError as exc:  # taşınamazsa eski klasör yerinde kalır, yeni boş başlar
-        moved = f"Eski ayar klasörü taşınamadı: {exc}"
+    except OSError as exc:  # when it cannot move, the old folder stays and the new one starts empty
+        moved = copy.home_move_failed(exc)
     if moved:
         errors.print(Text(moved, style="h.muted"))
     app()

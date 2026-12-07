@@ -18,7 +18,7 @@
     edit_file: "edit", delete_file: "delete", bash: "bash", fetch_url: "net", update_plan: "plan",
   };
   const STATUS = {
-    running: "Sürüyor", done: "Tamamlandı", step_limit: "Adım sınırı doldu",
+    running: "Sürüyor", done: "Bitti", step_limit: "Adım sınırı doldu",
     error: "Hata", cancelled: "Durduruldu",
   };
   const SECTION_KINDS = { base: "taban", layer: "katman", style: "üslup", user: "kullanıcı",

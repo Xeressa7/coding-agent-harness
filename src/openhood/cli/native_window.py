@@ -1,20 +1,18 @@
 # pyright: basic
-"""PySide6/qasync'e dokunan tek yer: native sohbet penceresi ve açılışı.
+"""The only place that touches PySide6/qasync: the native chat window and its startup.
 
-`run_native()`/`create_window()`'un dışında hiçbir şey PySide6'yı içe aktarmaz —
-ikisi de fonksiyon gövdesinde gecikmeli import eder, bu yüzden bu modül PySide6
-kurulu olmadan da import edilebilir (`tests/test_imports.py` bunu her modülden
-istiyor; `create_window`/`run_native`'in kendisi yalnız `cli/native.py`'deki
-`available()` zaten doğruladıktan sonra çağrılır). Dosya başındaki `basic` modu
-bilinçli: PySide6/qasync kurulu değilken bu dosyadaki Qt tipleri pyright'a göre
-zaten bilinmez (`reportMissingImports`), strict modun bundan kaskat üretdiği
-"Unknown type" uyarıları gerçek bir hata değil — saf fonksiyonlar (`cli/native.py`)
-yine strict modda kalır.
+Nothing outside `run_native()`/`create_window()` imports PySide6, and both import lazily inside
+the function body, so this module can be imported without PySide6 (`tests/test_imports.py` asks
+that of every module; `create_window`/`run_native` themselves are called only after
+`available()` in `cli/native.py` has checked). The `basic` mode at the top is deliberate: with
+PySide6/qasync missing, the Qt types here are unknown to pyright anyway (`reportMissingImports`),
+and the cascading "Unknown type" warnings strict mode would give are not real errors. The pure
+functions (`cli/native.py`) stay in strict mode.
 
-Olay sözleşmesi `cli/tui.py`'deki `HarnessApp.consume()`'un birebir aynısı: aynı
-olaylar (`core/events.py`), aynı izin/soru akışı. Tek gerçek kipsel pencere izin
-diyaloğu; `QuestionAsked` TUI'deki gibi sohbete mesaj olarak düşer, cevap bir
-sonraki gönderimdir (ayrı bir pencere açmaz).
+The event contract is the same as `HarnessApp.consume()` in `cli/tui.py`: the same events
+(`core/events.py`), the same permission/question flow. The only real modal window is the
+permission dialog; `QuestionAsked` lands in the chat as a message like in the TUI, and the answer
+is the next submit (no separate window).
 """
 
 import asyncio
@@ -26,9 +24,9 @@ from typing import Any
 
 import httpx
 
-from openhood.cli import glyphs
+from openhood.cli import copy, glyphs
 from openhood.cli.commands import ChatSession
-from openhood.cli.inspector import seconds, summary_items
+from openhood.cli.inspector import seconds, visible_items
 from openhood.cli.native import Block, render_blocks
 from openhood.cli.render import live_outcome, plan_lines
 from openhood.cli.tui import permission_text
@@ -54,7 +52,7 @@ _ICON_PATH = Path(__file__).parent / "native_assets" / "icon.ico"
 
 
 def create_window(session: ChatSession, *, title: str = "Openhood") -> Any:
-    """`NativeWindow`'u kurar ve döner; yalnız burada PySide6 içe aktarılır."""
+    """Builds and returns the `NativeWindow`; PySide6 is imported only here."""
     from PySide6.QtGui import QCloseEvent, QIcon
     from PySide6.QtWidgets import (
         QDialog,
@@ -69,16 +67,15 @@ def create_window(session: ChatSession, *, title: str = "Openhood") -> Any:
     )
 
     class PermissionDialog(QDialog):
-        """İzin isteğini gösterir; `cli/tui.py`'deki `PermissionDialog` ile aynı üç seçenek."""
+        """Shows a permission request: the same three choices as `PermissionDialog` in tui.py."""
 
         def __init__(self, call: ToolCall, summary: str, parent: QWidget | None = None) -> None:
             super().__init__(parent)
-            self.setWindowTitle("İzin isteniyor")
-            self.choice: str = "deny"  # pencere kapatılırsa (Esc/X) güvenli taraf
+            self.setWindowTitle(copy.NATIVE_PERMISSION_TITLE)
+            self.choice: str = "deny"  # closing the window (Esc/X) is the safe side
 
-            dialog_title = f"İzin isteniyor: {call.name}" + (f" · {summary}" if summary else "")
             layout = QVBoxLayout(self)
-            layout.addWidget(QLabel(dialog_title))
+            layout.addWidget(QLabel(copy.permission_title(call.name, summary)))
 
             args = QTextBrowser()
             args.setPlainText(permission_text(call.arguments))
@@ -86,14 +83,14 @@ def create_window(session: ChatSession, *, title: str = "Openhood") -> Any:
             layout.addWidget(args)
 
             buttons = QHBoxLayout()
-            deny = QPushButton("Reddet")
-            always = QPushButton("Oturum boyu izin ver")
-            allow = QPushButton("İzin ver")
+            allow = QPushButton(copy.PERM_ALLOW)
+            always = QPushButton(copy.PERM_ALWAYS)
+            deny = QPushButton(copy.PERM_DENY)
             allow.setDefault(True)
             deny.clicked.connect(lambda: self._choose("deny"))
             always.clicked.connect(lambda: self._choose("always"))
             allow.clicked.connect(lambda: self._choose("allow"))
-            for button in (deny, always, allow):
+            for button in (allow, always, deny):
                 buttons.addWidget(button)
             layout.addLayout(buttons)
             allow.setFocus()
@@ -103,7 +100,7 @@ def create_window(session: ChatSession, *, title: str = "Openhood") -> Any:
             self.accept()
 
     class NativeWindow(QMainWindow):
-        """Sohbet penceresi: `ChatSession.agent.run()`'ı doğrudan tüketir."""
+        """Chat window: consumes `ChatSession.agent.run()` directly."""
 
         def __init__(self, session: ChatSession, *, title: str = "Openhood") -> None:
             super().__init__()
@@ -118,11 +115,11 @@ def create_window(session: ChatSession, *, title: str = "Openhood") -> Any:
             self._pending_answer: asyncio.Future[str | None] | None = None
             self._pending_options: tuple[str, ...] = ()
             self._current_task: asyncio.Task[None] | None = None
-            self._turn_number = 0
+            self._task_number = 0
 
             central = QWidget()
             layout = QVBoxLayout(central)
-            self.status = QLabel(f"HARNESS · {session.label}")
+            self.status = QLabel(copy.native_status_idle(session.label))
             layout.addWidget(self.status)
 
             self.chat = QTextBrowser()
@@ -131,11 +128,11 @@ def create_window(session: ChatSession, *, title: str = "Openhood") -> Any:
 
             composer = QHBoxLayout()
             self.input = QLineEdit()
-            self.input.setPlaceholderText("Görevini yaz…")
+            self.input.setPlaceholderText(copy.NATIVE_PLACEHOLDER)
             self.input.returnPressed.connect(self._on_submit)
-            self.send_button = QPushButton("Gönder")
+            self.send_button = QPushButton(copy.NATIVE_SEND)
             self.send_button.clicked.connect(self._on_submit)
-            self.stop_button = QPushButton("Durdur")
+            self.stop_button = QPushButton(copy.NATIVE_STOP)
             self.stop_button.setEnabled(False)
             self.stop_button.clicked.connect(self._on_stop)
             composer.addWidget(self.input, stretch=1)
@@ -146,7 +143,7 @@ def create_window(session: ChatSession, *, title: str = "Openhood") -> Any:
             self.setCentralWidget(central)
             self.input.setFocus()
 
-        # -------------------------------------------------------------- günlük
+        # -------------------------------------------------------------- log
 
         def _add(self, kind: str, text: str = "") -> Block:
             block = Block(kind, text)
@@ -163,7 +160,7 @@ def create_window(session: ChatSession, *, title: str = "Openhood") -> Any:
             bar = self.chat.verticalScrollBar()
             bar.setValue(bar.maximum())
 
-        # -------------------------------------------------------------- gönderim
+        # -------------------------------------------------------------- submit
 
         def _on_submit(self) -> None:
             asyncio.ensure_future(self._submit())
@@ -175,7 +172,7 @@ def create_window(session: ChatSession, *, title: str = "Openhood") -> Any:
                 future = self._pending_answer
                 self._pending_answer = None
                 answer = pick_answer(text, self._pending_options)
-                self._add("user", answer if answer is not None else "(cevap yok)")
+                self._add("user", answer if answer is not None else copy.NATIVE_NO_ANSWER)
                 future.set_result(answer)
                 return
             if not text or self._current_task is not None:
@@ -187,15 +184,15 @@ def create_window(session: ChatSession, *, title: str = "Openhood") -> Any:
             if self._current_task is not None:
                 self._current_task.cancel()
 
-        def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802 (Qt'nin adlandırması)
+        def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802 (Qt naming)
             if self._current_task is not None:
                 self._current_task.cancel()
             super().closeEvent(event)
 
-        # -------------------------------------------------------------- tur
+        # -------------------------------------------------------------- task
 
         async def run_turn(self, task: str) -> None:
-            self._turn_number += 1
+            self._task_number += 1
             self.send_button.setEnabled(False)
             self.stop_button.setEnabled(True)
             try:
@@ -221,20 +218,20 @@ def create_window(session: ChatSession, *, title: str = "Openhood") -> Any:
                         events_seen.append(event)
                         match event:
                             case TaskStarted():
-                                self._add("turn", f"TUR {self._turn_number}")
+                                self._add("turn", copy.native_task_heading(self._task_number))
                             case ModelStarted():
                                 self._current_reply = None
                                 self._current_thought = None
-                                self.status.setText("Model bekleniyor…")
+                                self.status.setText(copy.ACTIVITY_THINKING)
                             case ModelTextDelta(text=text):
                                 if self._current_reply is None:
                                     self._current_reply = self._add("agent")
-                                self.status.setText("Yanıt geliyor…")
+                                self.status.setText(copy.ACTIVITY_WRITING)
                                 self._append(self._current_reply, text)
                             case ModelReasoningDelta(text=text):
                                 if self._current_thought is None:
                                     self._current_thought = self._add("thought")
-                                self.status.setText("Düşünüyor…")
+                                self.status.setText(copy.ACTIVITY_THINKING)
                                 self._append(self._current_thought, text)
                             case ModelReplied(text=text, reasoning=reasoning):
                                 if self._current_thought is None and reasoning:
@@ -243,12 +240,8 @@ def create_window(session: ChatSession, *, title: str = "Openhood") -> Any:
                                 if self._current_reply is None and text:
                                     self._add("agent", text)
                                 self._current_reply = None
-                                for call in event.tool_calls:
-                                    self._add(
-                                        "note", f"→ araç isteği: {call.name}({call.arguments})"
-                                    )
                             case PermissionRequested(call=call, summary=summary):
-                                self.status.setText("İzin bekleniyor…")
+                                self.status.setText(copy.ACTIVITY_WAITING_PERMISSION)
                                 choice = await self._ask_permission(call, summary)
                                 if choice == "always":
                                     self.session.agent.permissions.grant(call.name)
@@ -260,7 +253,7 @@ def create_window(session: ChatSession, *, title: str = "Openhood") -> Any:
                                         f"{i}. {o}" for i, o in enumerate(options, 1)
                                     )
                                 self._add("question", body)
-                                self.status.setText("Cevabın bekleniyor…")
+                                self.status.setText(copy.ACTIVITY_WAITING_ANSWER)
                                 future: asyncio.Future[str | None] = (
                                     asyncio.get_event_loop().create_future()
                                 )
@@ -273,8 +266,9 @@ def create_window(session: ChatSession, *, title: str = "Openhood") -> Any:
                                     self._pending_answer = None
                                     self._pending_options = ()
                             case ToolStarted(call=call):
-                                self.status.setText(f"{call.name} çalışıyor…")
-                                self._add("note", f"{glyphs.RUNNING} {call.name} çalışıyor…")
+                                running = copy.activity_tool(call.name)
+                                self.status.setText(running)
+                                self._add("note", f"{glyphs.RUNNING} {running}")
                             case (
                                 ToolFinished(duration_seconds=duration, details=details) as finished
                             ):
@@ -286,41 +280,37 @@ def create_window(session: ChatSession, *, title: str = "Openhood") -> Any:
                                     finished.call.name == "update_plan"
                                     and not finished.result.is_error
                                 ):
-                                    self._add("note", "PLAN\n" + "\n".join(plan_lines(details)))
-                            case CodeBlocksSaved():
-                                self._add("note", f"{glyphs.OK} kod blokları kaydedildi")
+                                    self._add(
+                                        "note",
+                                        copy.SECTION_PLAN + "\n" + "\n".join(plan_lines(details)),
+                                    )
+                            case CodeBlocksSaved(saved=saved, rejected=rejected, unnamed=unnamed):
+                                blocks = copy.code_blocks_text(saved, rejected, unnamed)
+                                self._add("note", f"{glyphs.OK} {blocks}")
                             case HarnessIntervened(layer=layer, summary=summary):
-                                self._add(
-                                    "note", f"{glyphs.INTERVENTION} openhood · {layer}: {summary}"
-                                )
+                                line = copy.native_intervention(layer, summary)
+                                self._add("note", f"{glyphs.INTERVENTION} {line}")
                             case TaskFinished(reason=reason, error=error):
                                 self._add(
                                     "note",
                                     "\n".join(
                                         f"{label}: {value}"
-                                        for label, value in summary_items(events_seen)
+                                        for label, value in visible_items(events_seen)
                                     ),
                                 )
-                                if reason == "error" and error:
-                                    self._add("note-error", f"Hata: {error}")
-                                self.status.setText(
-                                    {
-                                        "done": "Tamamlandı · Enter ile yeni mesaj",
-                                        "step_limit": "Adım sınırına ulaşıldı",
-                                        "cancelled": "Durduruldu",
-                                        "error": f"Hata: {error.splitlines()[0][:160]}"
-                                        if error
-                                        else "Hata · ayrıntılar kayıtta",
-                                    }[reason]
-                                )
+                                outcome = copy.native_finished_status(reason, error)
+                                if reason == "error":
+                                    self._add("note-error", outcome)
+                                self.status.setText(outcome)
                             case _:
                                 pass
             except asyncio.CancelledError:
                 self._write_cancelled(task, events_seen)
-                self.status.setText("Durduruldu")
-            except Exception as exc:  # noqa: BLE001 — pencere çökmesin, hatayı göster
-                self._add("note-error", f"Hata: {exc}")
-                self.status.setText("Hata · ayrıntılar kayıtta")
+                self.status.setText(copy.STOPPED)
+            except Exception as exc:  # noqa: BLE001 - the window must not crash; show the error
+                message = copy.error_text(exc)
+                self._add("note-error", message)
+                self.status.setText(message)
 
         def _write_cancelled(self, task: str, events_seen: list[Event]) -> None:
             if not any(isinstance(e, TaskStarted) for e in events_seen):
@@ -348,9 +338,9 @@ def run_native(
     title: str = "Openhood",
     initial_task: str | None = None,
 ) -> Path:
-    """Native pencereyi açar; kapanınca oturumun kayıt dosyasının yolunu döner.
+    """Opens the native window; returns the session log path when it closes.
 
-    `cli/native.py:run_native()` buraya yönlendirir — `available()` zaten doğruladı.
+    `cli/native.py:run_native()` forwards here; `available()` has already checked.
     """
     import sys
 
@@ -358,8 +348,10 @@ def run_native(
     from PySide6.QtGui import QIcon
     from PySide6.QtWidgets import QApplication
 
-    app: QApplication = QApplication.instance() or QApplication(sys.argv)  # pyright: ignore[reportAssignmentType] — instance() üst sınıf QCoreApplication döner
-    app.setWindowIcon(QIcon(str(_ICON_PATH)))  # görev çubuğu + izin diyaloğu gibi alt pencereler
+    app: QApplication = QApplication.instance() or QApplication(sys.argv)  # pyright: ignore[reportAssignmentType] - instance() returns the QCoreApplication base class
+    app.setWindowIcon(
+        QIcon(str(_ICON_PATH))
+    )  # taskbar + child windows such as the permission dialog
     loop = qasync.QEventLoop(app)
     asyncio.set_event_loop(loop)
 

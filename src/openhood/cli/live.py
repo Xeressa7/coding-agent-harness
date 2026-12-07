@@ -20,6 +20,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
 
+from openhood.cli import copy
 from openhood.cli.headless import result_object
 from openhood.core.events import Event, TaskFinished
 from openhood.environments.live_client import (
@@ -124,7 +125,7 @@ class LiveServer:
         self._thread.start()
         self._ready.wait(timeout=5)
         if self._entry is None:
-            raise self._failure or OSError("Canlı kanal açılamadı")
+            raise self._failure or OSError(copy.LIVE_OPEN_FAILED)
         atexit.register(self.close)
         return self._entry
 
@@ -184,11 +185,11 @@ class LiveServer:
             raw = await asyncio.wait_for(reader.readline(), REQUEST_SECONDS)
             request: object = json.loads(raw)
             if not isinstance(request, dict):
-                raise ValueError("istek bir nesne olmalı")
+                raise ValueError("request must be an object")
             fields = cast(dict[str, Any], request)
             sent = str(fields.get("token") or "")
             if not hmac.compare_digest(sent.encode("utf-8"), self._token.encode("utf-8")):
-                await reply({"type": "error", "error": "Geçersiz belirteç"})
+                await reply({"type": "error", "error": copy.LIVE_BAD_TOKEN})
                 return
             match fields.get("type"):
                 case "status":
@@ -206,10 +207,10 @@ class LiveServer:
                 case "message":
                     await self._message(fields, reader, reply)
                 case other:
-                    await reply({"type": "error", "error": f"Bilinmeyen istek: {other}"})
-        except (ValueError, TimeoutError, OSError) as exc:
+                    await reply({"type": "error", "error": f"{copy.LIVE_UNKNOWN_REQUEST}: {other}"})
+        except (ValueError, TimeoutError, OSError):
             with contextlib.suppress(OSError):
-                await reply({"type": "error", "error": f"Geçersiz istek: {exc}"})
+                await reply({"type": "error", "error": copy.LIVE_BAD_REQUEST})
         finally:
             writer.close()
             with contextlib.suppress(OSError):
@@ -223,9 +224,9 @@ class LiveServer:
     ) -> None:
         text = fields.get("text")
         if not isinstance(text, str) or not text.strip():
-            await reply({"type": "error", "error": "Mesaj metni boş"})
+            await reply({"type": "error", "error": copy.LIVE_EMPTY_MESSAGE})
             return
-        sender = str(fields.get("from") or "başka harness").strip()[:SENDER_LIMIT]
+        sender = str(fields.get("from") or copy.LIVE_UNKNOWN_SENDER).strip()[:SENDER_LIMIT]
         wait = fields.get("wait", True) is not False
         assert self._loop is not None
         incoming = Incoming(text, sender, wait, self._loop)
@@ -243,7 +244,7 @@ class LiveServer:
         try:
             allowed, reason = await self._first(incoming.verdict, gone, incoming)
             if not allowed:
-                await reply({"type": "rejected", "reason": reason or "Kullanıcı reddetti"})
+                await reply({"type": "rejected", "reason": reason or copy.DENIED})
                 return
             await reply({"type": "accepted"})
             if not wait:

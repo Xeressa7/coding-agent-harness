@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from openhood.cli import copy
 from openhood.cli.commands import ChatSession
 from openhood.core.agent import Agent
 from openhood.core.anatomy import get_preset
@@ -203,7 +204,8 @@ async def test_slash_unknown_says_how_to_enable_skills(tmp_path: Path) -> None:
     on = await chat(tmp_path, "bash+skills").run("/yok")
 
     assert off.task is None and "/anatomy +skills" in off.text
-    assert on.task is None and "Bilinmeyen komut" in on.text and "+skills" not in on.text
+    assert on.task is None and "+skills" not in on.text
+    assert on.text == copy.not_found(copy.KIND_COMMAND, "/yok", "/help")
 
 
 async def test_builtin_skill_outside_the_project_names_the_project(tmp_path: Path) -> None:

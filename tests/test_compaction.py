@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from openhood.cli import copy
 from openhood.core.agent import Agent
 from openhood.core.anatomy import DEFAULT_PRESET, get_preset
 from openhood.core.compaction import (
@@ -613,7 +614,7 @@ async def test_compact_command_is_refused_while_a_turn_runs(tmp_path: Path) -> N
     async with turn_in_progress(session.agent, model):
         reply = await session.run("/compact")
 
-    assert "Tur sürerken" in reply.text
+    assert reply.text == copy.COMPACT_BUSY
 
 
 async def test_compact_command_falls_back_to_pruning_when_the_layer_is_off(tmp_path: Path) -> None:

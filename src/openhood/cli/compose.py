@@ -8,6 +8,7 @@ from textual import events
 from textual.message import Message
 from textual.widgets import TextArea
 
+from openhood.cli import copy
 from openhood.cli.attachments import AttachmentError, dropped_paths, from_file, store
 from openhood.cli.clipboard import paste_image, paste_text
 from openhood.cli.history import PromptHistory
@@ -15,22 +16,22 @@ from openhood.messages import ImageAttachment
 
 PASTE_LINES = 5  # a paste with more lines than this becomes a placeholder
 PASTE_CHARS = 800  # ... or one with more characters
-CHIP = re.compile(r"\[(?:Görsel \d+|Yapıştırılan metin #\d+ · \d+ satır)\]")
+CHIP = re.compile(copy.CHIP_PATTERN)
 Location = tuple[int, int]
 ENTER_KEYS = {"enter", "ctrl+enter"}
 
 
 class ComposeInput(TextArea):
-    """Enter gönderir; Ctrl+J, Shift+Enter ve satır sonundaki `\\` yeni satır açar.
+    """Enter submits; Ctrl+J, Shift+Enter and a trailing `\\` open a new line.
 
-    Çoğu Linux terminali (GNOME Terminal, Konsole) Shift+Enter'ı düz Enter olarak yollar;
-    Ctrl+J ve `\\` + Enter her terminalde çalışır. Ctrl+V sistem panosunu yapıştırır
-    (Textual'ın kendi Ctrl+V'si yalnız uygulama içinde kopyalananı bilir).
+    Most Linux terminals (GNOME Terminal, Konsole) send Shift+Enter as plain Enter; Ctrl+J and
+    `\\` + Enter work everywhere. Ctrl+V pastes the system clipboard (Textual's own Ctrl+V only
+    knows what was copied inside the app).
 
-    Görsel ekleri ve uzun yapıştırmalar imlecin yerine etiket olarak girer
-    (`[Görsel N]`, `[Yapıştırılan metin #N · K satır]`). Etiket tek karakter gibi davranır:
-    ok tuşları üstünden atlar, Backspace/Delete tamamını siler; etiket silinirse eki de düşer.
-    Gönderilen metinde yapıştırma etiketleri asıl içerikle değişir (`value`).
+    Image attachments and long pastes enter at the cursor as chips (see `copy.chip_image`,
+    `copy.chip_paste`). A chip acts as one character: arrows jump over it, Backspace/Delete
+    remove it whole; a deleted chip drops its attachment. In the submitted text, paste chips
+    are replaced by the real content (`value`).
     """
 
     class Submitted(Message):
@@ -39,17 +40,17 @@ class ComposeInput(TextArea):
             self.text = text
 
     class AttachmentsChanged(Message):
-        """Ek listesi değişti: üstteki ek satırı yenilensin."""
+        """The attachment list changed: refresh the bar above."""
 
     class SuggestMove(Message):
-        """Öneri listesinde ↑/↓."""
+        """↑/↓ in the suggestion list."""
 
         def __init__(self, delta: int) -> None:
             super().__init__()
             self.delta = delta
 
     class SuggestAccept(Message):
-        """Öneri listesinde Tab (enter=False) ya da Enter (enter=True)."""
+        """Tab (enter=False) or Enter (enter=True) in the suggestion list."""
 
         def __init__(self, *, enter: bool) -> None:
             super().__init__()
@@ -59,18 +60,18 @@ class ComposeInput(TextArea):
         """`?` on an empty editor: the shortcuts overlay."""
 
     class PullQueued(Message):
-        """Boş editörde ↑: sıradaki son mesaj editöre geri alınsın."""
+        """↑ on an empty editor: pull the last queued message back."""
 
     def __init__(self, *args: Any, history: PromptHistory | None = None, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
-        self._attachments: dict[str, ImageAttachment] = {}  # etiket -> görsel
-        self._pastes: dict[str, str] = {}  # etiket -> yapıştırılan metin
+        self._attachments: dict[str, ImageAttachment] = {}  # chip -> image
+        self._pastes: dict[str, str] = {}  # chip -> pasted text
         self._next_image = 1
         self._next_paste = 1
         self.prompts = history if history is not None else PromptHistory()
-        self.popup_open = False  # app: öneri listesi görünür, ok/Tab/Enter ona gider
-        self.queue_waiting = False  # app: sırada geri alınabilir mesaj var
-        self._browsing: int | None = None  # gezilen geçmiş kaydı (entries indeksi)
+        self.popup_open = False  # app: suggestions are shown; arrows/Tab/Enter go to them
+        self.queue_waiting = False  # app: a queued message can be pulled back
+        self._browsing: int | None = None  # history entry being browsed (index into entries)
         self._draft = ""
         self._draft_chips: tuple[dict[str, ImageAttachment], dict[str, str]] | None = None
 
@@ -155,19 +156,19 @@ class ComposeInput(TextArea):
         self.move_cursor(result.end_location)
 
     def attach(self, image: ImageAttachment) -> None:
-        """Görseli imlecin yerine etiketiyle ekler."""
-        label = f"[Görsel {self._next_image}]"
+        """Inserts the image at the cursor as a chip."""
+        label = copy.chip_image(self._next_image)
         self._next_image += 1
         self._attachments[label] = image
         self._insert_chip(label)
         self.post_message(self.AttachmentsChanged())
 
     def attachments(self) -> list[tuple[str, ImageAttachment]]:
-        """Metinde etiketi duran ekler (silinen etiketin eki sayılmaz)."""
+        """Attachments whose chip is still in the text."""
         return [(label, image) for label, image in self._attachments.items() if label in self.text]
 
     def restore_attachments(self, attached: tuple[tuple[str, ImageAttachment], ...]) -> None:
-        """Geri alınan mesajın ekleri: etiketler metinde aynen durur."""
+        """Attachments of a pulled-back message: the chips are in the text unchanged."""
         for label, image in attached:
             self._attachments[label] = image
             number = int(label.strip("[]").split()[-1])
@@ -186,8 +187,8 @@ class ComposeInput(TextArea):
         self.post_message(self.AttachmentsChanged())
 
     def paste_chip(self, text: str) -> None:
-        """Uzun metin imlece etiket olarak girer; içerik gönderilirken geri konur."""
-        label = f"[Yapıştırılan metin #{self._next_paste} · {len(text.splitlines()) or 1} satır]"
+        """A long text enters at the cursor as a chip; the content returns on submit."""
+        label = copy.chip_paste(self._next_paste, len(text.splitlines()) or 1)
         self._next_paste += 1
         self._pastes[label] = text
         self._insert_chip(label)
@@ -197,7 +198,7 @@ class ComposeInput(TextArea):
 
     @property
     def value(self) -> str:
-        """Gönderilecek metin: yapıştırma etiketleri asıl içerikle değişmiş."""
+        """The text to send, paste chips replaced by their content."""
         return self.expand_pastes(self.text)
 
     def insert_pasted(self, text: str) -> None:
@@ -209,7 +210,7 @@ class ComposeInput(TextArea):
         self.move_cursor(result.end_location)
 
     async def _on_paste(self, event: events.Paste) -> None:
-        """Sürüklenen görsel dosyaları (terminal yolu yapıştırır) ek olur; gerisi metindir."""
+        """Dropped image files (pasted as paths) become attachments; the rest is text."""
         event.stop()
         event.prevent_default()
         paths = dropped_paths(event.text)
@@ -221,7 +222,7 @@ class ComposeInput(TextArea):
             try:
                 image = await asyncio.to_thread(from_file, path)
             except AttachmentError as exc:
-                self.notify(str(exc), title="Görsel eklenemedi", severity="error")
+                self.notify(str(exc), title=copy.ATTACH_FAILED_TITLE, severity="error")
                 continue
             self.attach(image)
 
@@ -336,7 +337,7 @@ class ComposeInput(TextArea):
         return self.document.get_line(row)[:column]
 
     def action_paste(self) -> None:
-        """Sistem panosundan yapıştırır; pano aracı yoksa uygulama içi panoya düşer."""
+        """Pastes the system clipboard; without a clipboard tool, the in-app one."""
         if not self.read_only:
             self.run_worker(self._paste_system(), group="paste", exclusive=True)
 
@@ -346,9 +347,11 @@ class ComposeInput(TextArea):
             data = await asyncio.to_thread(paste_image)
             if data is not None:
                 try:
-                    image = await asyncio.to_thread(store, data, f"pano-{self._next_image}")
+                    image = await asyncio.to_thread(
+                        store, data, copy.clipboard_image_name(self._next_image)
+                    )
                 except AttachmentError as exc:
-                    self.notify(str(exc), title="Görsel eklenemedi", severity="error")
+                    self.notify(str(exc), title=copy.ATTACH_FAILED_TITLE, severity="error")
                     return
                 self.attach(image)
                 return

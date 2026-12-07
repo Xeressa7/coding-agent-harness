@@ -1,14 +1,12 @@
-"""Sohbet içi /komutlar: model, effort, bağlantı, anatomi ve oturum.
+"""In-chat slash commands: model, effort, connections, layers and sessions.
 
-Tam ekran (tui.py) ve sade sohbet (app.py) aynı ChatSession'ı kullanır; komutun
-ne yaptığı burada, nasıl gösterildiği ön yüzdedir. Cevaplar Markdown metnidir.
+The full-screen TUI (tui.py) and the plain chat (app.py) share one ChatSession; this module
+decides what a command does, the front ends decide how it looks. Replies are Markdown text.
 
-Seçim isteyen komutlar (`/model`, `/effort`, `/connect`, `/anatomy`, `/resume`)
-argümansız yazılınca bir `Picker` döner: ön yüz listeyi gösterir (tam ekranda
-aranabilir pencere, sade akışta numaralı tablo) ve seçilen satırı `choose` ile
-geri verir. Bir seçim bir sonrakini açabilir: model seçilince effort sorulur,
-sağlayıcı bağlanınca o sağlayıcının modelleri gelir. Model, effort ve anatomi
-seçimleri kalıcıdır: bir sonraki `openhood` aynı seçimlerle açılır.
+Commands that need a choice (`/model`, `/effort`, `/connect`, `/anatomy`, `/resume`) return a
+`Picker` when typed without an argument: the front end shows the list and hands the chosen row
+back through `choose`. One choice can open the next (model -> effort, provider -> its models).
+Model, effort and layer choices are saved: the next `openhood` starts with them.
 """
 
 import asyncio
@@ -23,15 +21,11 @@ from datetime import datetime
 from pathlib import Path
 from typing import Literal
 
+from openhood.cli import copy
 from openhood.cli import glyphs as g
 from openhood.cli.deps_view import deps_detail, deps_notice, deps_summary, deps_table
-from openhood.cli.inspector import (
-    compaction_summary,
-    instructions_line,
-    reread_text,
-    work_rows,
-)
-from openhood.cli.themes import THEME_FILE, available, palette_for
+from openhood.cli.inspector import compaction_summary, reread_text, work_rows
+from openhood.cli.themes import THEME_FILE, available, palette_for, theme_name
 from openhood.cli.watch import WatchServer
 from openhood.core.agent import Agent
 from openhood.core.anatomy import (
@@ -79,80 +73,68 @@ from openhood.tools.skill import SkillSet, SkillTool, invocation_text
 LLMFactory = Callable[[Provider, str, str | None], LLMClient]
 ModelLoader = Callable[[Provider], Awaitable[list[ModelInfo]]]
 LimitLoader = Callable[[Provider], Awaitable[list[LimitWindow]]]
-LIMIT_REFRESH_SECONDS = 60.0  # limit uç noktası en çok dakikada bir sorulur
-PromptLoader = Callable[[Anatomy], Instructions | str]  # düz metin: tek bölüm
-# Tarayıcı girişi; adres yalnız tarayıcı açılamazsa geri çağrıyla verilir. Dönen: e-posta.
+LIMIT_REFRESH_SECONDS = 60.0  # the limits endpoint is asked at most once a minute
+PromptLoader = Callable[[Anatomy], Instructions | str]  # plain text: a single section
+# Browser login; the URL is passed to the callback only if the browser cannot be opened.
+# Returns the account e-mail.
 LoginRunner = Callable[[Callable[[str], None]], Awaitable[str | None]]
 
 
 @dataclass(frozen=True)
 class Command:
-    """Bir /komut: yardım tablosu, komut paleti ve yazarken çıkan öneriler buradan beslenir."""
+    """A slash command: the help table, the palette and the suggestions are built from these."""
 
     name: str
     summary: str
-    group: str
-    usage: str = ""  # argüman örneği: "<ad>", "[arama]"
+    group: str  # key of copy.GROUP_TITLES
+    usage: str = ""  # argument example: "<name>", "[query]"
+
+
+def _command(name: str, group: str, usage: str = "") -> Command:
+    return Command(name, copy.COMMAND_SUMMARIES[name], group, usage)
 
 
 COMMANDS: tuple[Command, ...] = (
-    Command("/model", "Model seçer; bağlı bütün sağlayıcıların modelleri tek listede", "Model"),
-    Command("/effort", "Düşünme seviyesi; `/effort varsayılan` modelin seçimine döner", "Model"),
-    Command("/connect", "Sağlayıcı bağlar: ChatGPT girişi ya da API anahtarı", "Model"),
-    Command("/disconnect", "Kayıtlı anahtarı ya da ChatGPT girişini siler", "Model", "<ad>"),
-    Command("/anatomy", "Açık katmanlar: paketler (raw, files, bash, full) ve ekler", "Openhood"),
-    Command("/style", "Cevap üslubu: varsayılan, kısa ya da anlatan", "Openhood"),
-    Command("/memory", "Hafıza katmanını (agent-context) açar ya da kapatır", "Openhood"),
-    Command("/tools", "Açık araçlar ve izin kuralları", "Openhood"),
-    Command(
-        "/permissions",
-        "İzin kipi: default ya da bypassPermissions (hiçbir şey sorulmaz)",
-        "Openhood",
-    ),
-    Command(
-        "/skills", "Skill'ler; `/<ad> [istek]` ile çağrılır, model de yükleyebilir", "Openhood"
-    ),
-    Command("/sessions", "Geçmiş oturumlar: devam et, panelde aç, dışa aktar", "Oturum"),
-    Command(
-        "/resume", "Bir oturuma kaldığı yerden devam eder; adla aranabilir", "Oturum", "[arama]"
-    ),
-    Command("/new", "Yeni oturum: geçmiş sıfırlanır, yeni kayıt (`/clear`)", "Oturum"),
-    Command("/undo", "Dosya değiştiren son turu geri alır; git geçmişine dokunmaz", "Oturum"),
-    Command(
-        "/compact", "Konuşmayı özetleyip bağlamı küçültür; odak verilebilir", "Oturum", "[odak]"
-    ),
-    Command("/export", "Bu oturumu Markdown olarak dışa aktarır", "Oturum", "[dosya]"),
-    Command("/copy", "Ajanın son cevabını panoya kopyalar", "Oturum"),
-    Command("/status", "Model, düşünme seviyesi, anatomi, proje ve kayıt", "Bilgi"),
-    Command("/usage", "Bu oturumun token, süre ve araç toplamları (`/cost`)", "Bilgi"),
-    Command("/diff", "Çalışma dizinindeki değişiklikler (git diff)", "Bilgi"),
-    Command(
-        "/deps",
-        "Bağımlılıklar: özet; `all` tam liste, `<paket>` ayrıntı, `refresh` taze, `offline` ağsız",
-        "Bilgi",
-        "[all] [paket] [refresh]",
-    ),
-    Command("/watch", "Canlı paneli tarayıcıda açar: sohbet burada, akış orada", "İzleme"),
-    Command("/inspect", "Son HTML incelemesini açar", "İzleme"),
-    Command("/theme", "Renk teması: koyu, açık, yüksek kontrast, renk körü, kişisel", "Görünüm"),
-    Command("/panel", "Sağ panel: özet, akış ya da kapalı (Ctrl+B sıradakine geçer)", "Görünüm"),
-    Command("/thinking", "Düşünce görünümü: katlı, açık ya da gizli", "Görünüm"),
-    Command("/help", "Bu liste", "Görünüm"),
-    Command("/exit", "Çıkış (`/quit`)", "Görünüm"),
+    _command("/model", "model"),
+    _command("/effort", "model"),
+    _command("/connect", "model"),
+    _command("/disconnect", "model", "<name>"),
+    _command("/anatomy", "agent"),
+    _command("/style", "agent"),
+    _command("/memory", "agent"),
+    _command("/tools", "agent"),
+    _command("/permissions", "agent"),
+    _command("/skills", "agent"),
+    _command("/sessions", "session"),
+    _command("/resume", "session", "[query]"),
+    _command("/new", "session"),
+    _command("/undo", "session"),
+    _command("/compact", "session", "[focus]"),
+    _command("/export", "session", "[file]"),
+    _command("/copy", "session"),
+    _command("/status", "info"),
+    _command("/usage", "info"),
+    _command("/diff", "info"),
+    _command("/deps", "info", "[all] [name] [refresh]"),
+    _command("/watch", "watch"),
+    _command("/inspect", "watch"),
+    _command("/theme", "view"),
+    _command("/panel", "view"),
+    _command("/thinking", "view"),
+    _command("/help", "view"),
+    _command("/exit", "view"),
 )
 
 HELP = (
-    "| Komut | Ne yapar |\n|---|---|\n"
+    copy.HELP_HEADER
     + "\n".join(f"| `{c.name}{' ' + c.usage if c.usage else ''}` | {c.summary} |" for c in COMMANDS)
-    + "\n\nArgümansız yazılan seçim komutları liste açar. Doğrudan da seçilebilir: "
-    "`/model opencode-go/glm-5.3`, `/effort high`, `/anatomy bash`. Seçimler kalıcıdır. "
-    "Tam ekranda yalnız `/` yazıp Enter'a basmak aranabilir komut listesini açar; "
-    "`/` ile başlayınca öneriler durum satırında çıkar, Tab tamamlar."
+    + "\n\n"
+    + copy.HELP_FOOTER
 )
 
 
 def matching_commands(prefix: str) -> list[Command]:
-    """Yazılmakta olan komutla başlayanlar (öneri satırı ve Tab tamamlama)."""
+    """Commands starting with what is being typed (suggestions and Tab completion)."""
     wanted = prefix.casefold()
     known = [c for c in COMMANDS if c.name.startswith(wanted)]
     aliases = [
@@ -163,18 +145,8 @@ def matching_commands(prefix: str) -> list[Command]:
     return known + [a for i, a in enumerate(aliases) if a not in aliases[:i]]
 
 
-# Cevabı tam ekranda sohbete değil, kapanan bir pencereye yazan komutlar.
-PANEL_COMMANDS = {
-    "/help": "Komutlar",
-    "/status": "Durum",
-    "/tools": "Araçlar",
-    "/usage": "Kullanım",
-    "/diff": "Çalışma dizinindeki değişiklikler",
-    "/deps": "Bağımlılıklar",
-    # Adres/yol veren komutlar: 8 sn'lik bildirimde kaybolmasın, pencerede kalsın.
-    "/watch": "Canlı panel",
-    "/export": "Dışa aktarma",
-}
+# Commands whose answer opens in a closing window instead of the chat (title from copy).
+PANEL_COMMANDS = copy.WINDOW_TITLES
 
 ALIASES = {
     "/clear": "/new",
@@ -189,20 +161,12 @@ ALIASES = {
     "/flow": "/panel",
     "/thoughts": "/thinking",
 }
-DEFAULT_EFFORT_WORDS = {"varsayılan", "default", "none", "yok"}
+DEFAULT_EFFORT_WORDS = {"default", "none", *copy.EFFORT_DEFAULT_ALIASES}
 SESSION_LIMIT = 100
-# Sohbette bir mesajın en çok kaç model adımı süreceği. Keşif görevleri 20'yi aşıyor
-# (2026-10-29 gerçek koşu: "repoyu incele" 20 adımda sonuca varmadan durdu).
-# 2026-11-18: 2. ve 3. turun gerçek görevleri 40–100+ çağrı sürdü (T4 bir koşuda 103);
-# 50 sınırı işi yarıda kesiyordu. Döngüye giren model için `+loop_guard` katmanı var.
+# Most model steps one chat message may take; a looping model is also caught by `+loop_guard`.
 CHAT_STEP_LIMIT = 150
-BYPASS_WARNING = (
-    "Dikkat: izin kipi bypassPermissions · hiçbir şey sorulmaz; araçlar çalışma dizini dışına "
-    "da erişir. Kapatmak için: /permissions default"
-)
-STEP_LIMIT_HINT = (
-    "Adım sınırı doldu; kapanış raporu yukarıda: kaldığı yerden sürmesi için “devam” yaz."
-)
+BYPASS_WARNING = copy.BYPASS_WARNING
+STEP_LIMIT_HINT = copy.STEP_LIMIT_HINT
 
 PickerKind = Literal[
     "model",
@@ -221,73 +185,37 @@ PickerKind = Literal[
     "command",
     "history",
 ]
-# Sağ panel ve düşünce görünümleri (tam ekran). Ad ASCII'dir (ayar dosyası, komut argümanı);
-# Türkçe harfli yazım da kabul edilir. Sözlük sırası Ctrl+B'nin dolaşma sırasıdır.
-PANEL_MODES = {
-    "ozet": "Özet: plan, dokunulan dosyalar ve tur ölçüleri; araçlar sohbette tek satır",
-    "akis": "Akış: her olay sağda ayrı satır (eğitim ve izleme için)",
-    "kapali": "Panel yok; araçlar sohbette tek satır",
-}
-DEFAULT_PANEL = "ozet"
-THINKING_MODES = {
-    "katli": "Tek satır başlık; tıklayınca açılır",
-    "acik": "Düşünce akarken tamamen görünür",
-    "gizli": "Gösterilmez (kayıtta ve incelemede kalır)",
-}
-DEFAULT_THINKING = "katli"
-# Cevap üslubu (/style): talimata ayrı bölüm olarak girer (core/instructions.py).
-STYLE_MODES = {
-    "default": "Taban talimatın kısa cevap kuralı",
-    "concise": "Daha da kısa: önce sonuç, adım anlatımı yok",
-    "explanatory": "Anlatarak: ne yaptığını, neden ve parçaların nasıl birleştiğini açıklar",
-}
-# Turkish names of the styles for the UI; the English keys stay the stored values.
-STYLE_LABELS = {"default": "varsayılan", "concise": "kısa", "explanatory": "anlatan"}
-_ASCII = str.maketrans("çğıöşüÇĞİÖŞÜ", "cgiosuCGIOSU")
+# Right panel and thinking views (full screen). Keys are the saved values and command
+# arguments; the dict order is Ctrl+B's cycling order. Values are the one-line details.
+PANEL_MODES = copy.PANEL_DETAILS
+DEFAULT_PANEL = "summary"
+THINKING_MODES = copy.THINKING_DETAILS
+DEFAULT_THINKING = "folded"
+# Reply style (/style): enters the instructions as its own section (core/instructions.py).
+STYLE_MODES = copy.STYLE_DETAILS
+STYLE_LABELS = copy.STYLE_LABELS
+VIEW_ALIASES = copy.VIEW_ALIASES
 
 
-def view_name(value: str | None, modes: dict[str, str], default: str) -> str:
-    """Kullanıcının yazdığı görünüm adı (ör. "Akış") -> kayıtlı ad ("akis"); bilinmeyen: default."""
-    key = (value or "").strip().translate(_ASCII).lower()
+def view_name(value: str | None, modes: Mapping[str, str], default: str) -> str:
+    """Typed or saved view name -> internal value ("akis" -> "flow"); unknown: default."""
+    key = (value or "").strip().translate(copy.ASCII_FOLD).lower()
+    key = VIEW_ALIASES.get(key, key)
     return key if key in modes else default
 
 
-# Cevabın nerede gösterileceği (tam ekranda): sohbet, kapanan pencere ya da kısa bildirim.
-# Sade akış hepsini aynı biçimde yazar.
+# Where a reply is shown (full screen): in the chat, in a closing window, or as a short note.
+# The plain chat prints all of them the same way.
 ReplyView = Literal["chat", "panel", "note"]
 
 
 def new_session_log(folder: Path) -> SessionLogger:
-    # Windows'ta saat kaba ilerler; arka arkaya iki oturum aynı ana düşebilir. Rastgele ek,
-    # /new'in eski oturumun dosyasına yazmasını önler.
+    # The clock is coarse on Windows; the random suffix keeps `/new` from reusing a file.
     return SessionLogger(folder / f"{datetime.now():%Y%m%d-%H%M%S}-{secrets.token_hex(4)}.jsonl")
 
 
-LAYER_TITLES = {
-    "loop_guard": "Döngü koruması",
-    "output_limit": "Çıktı sınırı",
-    "agents_md": "AGENTS.md",
-    "memory": "Hafıza",
-    "test_guard": "Test koruması",
-    "narrow_scope": "Dar kapsam",
-    "context_prune": "Bağlam budama",
-    "compaction": "Bağlam özeti",
-    "persistent_cwd": "Kalıcı dizin",
-    "ask_user": "Kullanıcıya sorma",
-    "finish_check": "Bitiş kontrolü",
-    "tool_call_fallback": "Araç çağrısı yakalama",
-    "environment": "Ortam bilgisi",
-    "tool_guidance": "Araç yönlendirme",
-    "timeout_hint": "Zaman aşımı ipucu",
-    "scope_focus": "Odak",
-    "skills": "Skill'ler",
-    "minimal_prompt": "Asgari talimat",
-    "subagents": "Alt ajanlar",
-    "prompt_refine": "İstek netleştirme",
-    "output_spill": "Çıktı taşırma",
-    "hooks": "Kancalar",
-}
-# Layers shown under "Günlük katmanlar"; the rest are experiment layers.
+LAYER_TITLES = copy.LAYER_TITLES
+# Layers shown under the daily group; the rest are experiment layers.
 DAILY_LAYERS = (
     "environment",
     "tool_guidance",
@@ -299,17 +227,11 @@ DAILY_LAYERS = (
     "persistent_cwd",
     "ask_user",
 )
-PRESET_NOTES = {
-    "raw": "deney tabanı: araç yok, model yalnız yazar",
-    "files": "deney tabanı: yalnız dosya araçları",
-    "bash": "deney tabanı: dosya araçları + komut",
-    "full": "deney tabanı: komut + ağ + soru sorma",
-}
 
 
 @dataclass(frozen=True)
 class Choice:
-    """Listede bir satır. `kind` verilirse satır başka bir seçim yapar (ör. bağlan)."""
+    """One list row. With `kind` the row opens another choice (e.g. connect)."""
 
     value: str
     label: str
@@ -322,7 +244,7 @@ class Choice:
 
 @dataclass(frozen=True)
 class Picker:
-    """Ön yüzün göstereceği seçim listesi; seçilen satır `ChatSession.choose`'a gider."""
+    """A choice list for the front end; the chosen row goes to `ChatSession.choose`."""
 
     kind: PickerKind
     title: str
@@ -330,24 +252,24 @@ class Picker:
 
 
 def refine_picker(event: PromptRefined) -> Picker:
-    """`prompt_refine`: ajana hangi metin gitsin. İlk satır (İngilizce) varsayılandır."""
+    """`prompt_refine`: which text goes to the agent. The first row (English) is the default."""
     english = event.english == event.refined
     choices = (
-        Choice("english", "İngilizce sürüm", event.english),
-        *(() if english else (Choice("refined", "Kendi dilinde", event.refined),)),
-        Choice("original", "Yazdığım gibi", event.original),
+        Choice("english", copy.REFINE_ENGLISH, event.english),
+        *(() if english else (Choice("refined", copy.REFINE_REFINED, event.refined),)),
+        Choice("original", copy.REFINE_ORIGINAL, event.original),
     )
-    return Picker("refine", "Mesajın netleştirildi · hangisi gitsin? (Esc: yazdığım gibi)", choices)
+    return Picker("refine", copy.PICK_REFINE, choices)
 
 
 def refine_choice(event: PromptRefined, value: str | None) -> str:
-    """Seçilen satırın metni; vazgeçilirse (Esc) yazılan metin."""
+    """Text of the chosen row; on cancel (Esc) the text as typed."""
     return {"english": event.english, "refined": event.refined}.get(value or "", event.original)
 
 
 @dataclass(frozen=True)
 class KeyRequest:
-    """Ön yüz gizli bir alan açar; girilen anahtar `ChatSession.save_key`'e gider."""
+    """The front end opens a hidden field; the entered key goes to `ChatSession.save_key`."""
 
     provider: str
     prompt: str
@@ -355,28 +277,28 @@ class KeyRequest:
 
 @dataclass(frozen=True)
 class CommandReply:
-    """Komutun sonucu; ön yüz metni gösterir, bayraklara göre ekranı günceller."""
+    """A command result: the front end shows the text and updates the screen per the flags."""
 
     text: str = ""
     exit: bool = False
     inspect: bool = False
-    # Konuşma değişti (yeni ya da devam edilen oturum): ekran temizlenip transcript çizilir.
+    # The conversation changed (new or resumed session): clear the screen, draw the transcript.
     reset: bool = False
-    transcript: tuple[tuple[str, str], ...] = ()  # (rol, metin)
-    picker: Picker | None = None  # sıradaki seçim
-    key: KeyRequest | None = None  # sıradaki adım: gizli anahtar girişi
-    login: bool = False  # sıradaki adım: tarayıcıyla ChatGPT girişi (`ChatSession.login`)
-    theme: str | None = None  # renk teması değişti: ön yüz yeni temayı uygular
-    display: bool = False  # panel ya da düşünce görünümü değişti: ön yüz yeniden düzenler
-    # Sohbeti kirletmesin: bilgi komutları pencerede, onaylar kısa bildirim olarak çıkar.
+    transcript: tuple[tuple[str, str], ...] = ()  # (role, text)
+    picker: Picker | None = None  # next choice
+    key: KeyRequest | None = None  # next step: hidden key entry
+    login: bool = False  # next step: ChatGPT browser login (`ChatSession.login`)
+    theme: str | None = None  # theme changed: the front end applies it
+    display: bool = False  # panel or thinking view changed: the front end re-lays out
+    # Keep the chat clean: info commands open a window, confirmations are short notes.
     view: ReplyView = "note"
-    title: str = ""  # pencere başlığı
-    clipboard: str | None = None  # ön yüz bu metni panoya kopyalar
-    # Ön yüz bunu görev olarak ajana verir (ekranda kullanıcının yazdığı komut görünür): `/<skill>`.
+    title: str = ""  # window title
+    clipboard: str | None = None  # the front end copies this to the clipboard
+    # The front end gives this to the agent as a task (the typed command shows): `/<skill>`.
     task: str | None = None
 
 
-SOURCE_LABELS = {"project": "proje", "user": "kullanıcı", "builtin": "yerleşik"}
+SOURCE_LABELS = copy.SOURCE_LABELS
 
 
 def is_command(text: str) -> bool:
@@ -384,13 +306,12 @@ def is_command(text: str) -> bool:
 
 
 class ChatSession:
-    """Sohbetin o anki sağlayıcısı, modeli, effort'u, anatomisi, ajanı ve kayıt dosyası.
+    """The chat's current provider, model, effort, layers, agent and log file.
 
-    Sağlayıcı, model, effort ya da anatomi değişince ajan aynı geçmişle yeniden
-    kurulur; her tur TaskStarted'a kendi sağlayıcı/modelini yazdığı için kayıt
-    hangi turun neyle koştuğunu gösterir. "Oturum boyu" izinler model ve effort
-    değişiminde korunur; /new, /resume ve anatomi değişimi (araçlar değişir)
-    izinleri sıfırlar.
+    The agent is rebuilt with the same history when provider, model, effort or layers change;
+    every task records its own provider/model in TaskStarted. Session-wide permission grants
+    survive model and effort changes; /new, /resume and a layer change (the tools change)
+    reset them.
     """
 
     def __init__(
@@ -418,11 +339,11 @@ class ChatSession:
         checkpoints: bool = True,
         subagent_args: Mapping[str, Sequence[str]] | None = None,
     ) -> None:
-        """checkpoints: her turdan önce görüntü alınır (`/undo`). Tek görevlik koşuda (-p)
-        geri alacak tur olmadığı için kapalıdır; deney süresine de görüntü maliyeti eklenmez."""
+        """checkpoints: a snapshot before every task (`/undo`). Off for single-task runs (-p):
+        nothing to undo, and the snapshot cost stays out of experiment timings."""
         self.root = root
         self._use_checkpoints = checkpoints
-        self.max_steps = max_steps  # tur başı adım sınırı (döngüye giren modele karşı bütçe)
+        self.max_steps = max_steps  # step budget per task (against a looping model)
         self.anatomy: Anatomy = anatomy
         self.provider: Provider = provider
         self.model: str = model
@@ -432,7 +353,7 @@ class ChatSession:
         self._load_prompt = load_prompt
         self._save_choice = save_choice
         self._load_limits = load_limits
-        self._limits: tuple[str, float, list[LimitWindow]] | None = None  # sağlayıcı, zaman, veri
+        self._limits: tuple[str, float, list[LimitWindow]] | None = None  # provider, time, data
         self._login = login
         self._open_url = open_url
         self.theme: str = palette_for(theme).name
@@ -446,12 +367,12 @@ class ChatSession:
         self.log = new_session_log(sessions_dir)
         self._subagent_args = subagent_args
         self.tools: ToolRegistry = anatomy.tool_registry(root, subagent_args=subagent_args)
-        # `--allow` ile açılışta verilen izinler ("all" dahil): her yeni izin yöneticisine
-        # (yeni oturum, devam, anatomi değişimi) yeniden uygulanır. Sohbet içinde verilen
-        # "hep izin ver" ise yalnız o izin yöneticisi yaşadıkça geçerlidir.
+        # Grants given at startup with `--allow` ("all" included) are applied again to every new
+        # permission manager (new session, resume, layer change). Session-wide grants given in
+        # the chat last only as long as their manager.
         self.allowed: tuple[str, ...] = ()
         self.permissions = self._new_permissions()
-        # Her turdan önce çalışma dizininin görüntüsü (core/checkpoints.py); `/undo` geri alır.
+        # Snapshot of the working folder before every task (core/checkpoints.py); `/undo` restores.
         self.checkpoints = self._new_checkpoints()
         self.agent = self._build_agent([])
 
@@ -460,7 +381,7 @@ class ChatSession:
 
     @property
     def label(self) -> str:
-        return f"{self.model} · düşünme: {self.effort or 'varsayılan'} · {self.provider.name}"
+        return copy.session_label(self.model, self.effort, self.provider.name)
 
     @property
     def instructions(self) -> Instructions:
@@ -482,8 +403,8 @@ class ChatSession:
             root=self.root,
             history=history,
             max_steps=self.max_steps,
-            # Kimlik oturum kaydına bağlı: model/katman değişince aynı kalır, /new ile yenilenir,
-            # /resume eski oturumun kimliğine döner (ctx o notları zaten verdiğini bilir).
+            # The id follows the session log: stable across model/layer changes, renewed by /new,
+            # back to the old id on /resume (ctx knows which notes it already gave).
             memory_session_id=self.log.path.stem,
             checkpoints=self.checkpoints,
             window_loader=self._context_window,
@@ -496,10 +417,10 @@ class ChatSession:
     def _rebuild(self) -> None:
         notes = self.agent.notes
         self.agent = self._build_agent(self.agent.history[1:])
-        self.agent.notes = notes  # model/katman değişse de bekleyen not modele ulaşsın
+        self.agent.notes = notes  # a pending note still reaches the model after a change
 
     def allow(self, names: list[str]) -> None:
-        """`--allow`: araçlar bu çalıştırma boyunca sormadan çalışır (yol denetimi yine geçerli)."""
+        """`--allow`: these tools run without asking for this whole run (path checks stay)."""
         self.allowed = (*self.allowed, *names)
         self._apply_allowed(self.permissions)
 
@@ -522,7 +443,7 @@ class ChatSession:
     async def run(
         self, text: str, on_progress: Callable[[str], None] | None = None
     ) -> CommandReply:
-        """on_progress: yavaş komutların adım metni (yalnız olay döngüsünden çağrılır)."""
+        """on_progress: step text of slow commands (called from the event loop only)."""
         name, _, argument = text.strip().partition(" ")
         name = ALIASES.get(name.lower(), name.lower())
         reply = await self._dispatch(name, argument.strip(), on_progress)
@@ -581,16 +502,16 @@ class ChatSession:
             case "/permissions":
                 return self._permissions(argument)
             case "/skills":
-                return CommandReply(self._skills_table(), view="panel", title="Skill'ler")
+                return CommandReply(self._skills_table(), view="panel", title=copy.WINDOW_SKILLS)
             case "/usage":
                 return CommandReply(self._usage())
             case "/new":
                 self.log = new_session_log(self.sessions_dir)
                 self.permissions = self._new_permissions()
-                # Geri alma yeni oturumun turlarıyla sınırlı.
+                # Undo covers only the new session's tasks.
                 self.checkpoints = self._new_checkpoints()
                 self.agent = self._build_agent([])
-                return CommandReply(f"Yeni oturum · {self.label}", reset=True)
+                return CommandReply(copy.new_session(self.label), reset=True)
             case "/resume":
                 return self._resume(argument)
             case "/undo":
@@ -601,50 +522,41 @@ class ChatSession:
                 return self._skill_command(name, argument)
 
     async def choose(self, kind: PickerKind, value: str) -> CommandReply:
-        """Listeden seçilen satır. Listeden seçilen model, effort sorusunu da açar."""
+        """A row chosen from a list. A model chosen from the list also opens the effort list."""
         if kind == "model":
             return await self._select_model(value, ask_effort=True)
-        if kind == "command":  # komut paletinden: komutun kendisi (argümansız) çalışır
+        if kind == "command":  # from the palette: the command itself runs (no argument)
             return await self.run(value)
-        if kind == "session":  # oturum gezgininde seçilen eylem: "resume 3", "watch 3"…
+        if kind == "session":  # action chosen in the session browser: "resume 3", "watch 3"
             return await self.run(f"/{value}")
         return await self.run(f"/{kind} {value}")
 
     def _command_palette(self) -> Picker:
         choices = tuple(
-            Choice(c.name, c.name, c.summary.replace("`", ""), group=c.group) for c in COMMANDS
+            Choice(c.name, c.name, c.summary, group=copy.GROUP_TITLES[c.group]) for c in COMMANDS
         )
-        return Picker("command", "Komutlar (yazdıkça süzülür)", choices)
+        return Picker("command", copy.PICK_COMMANDS, choices)
 
-    # ------------------------------------------------------------------ durum
+    # ------------------------------------------------------------------ status
 
     def _status(self) -> str:
-        granted = [n for n in self._tool_names() if self.permissions.policy(n) is Decision.ALLOW]
         rows = [
-            ("Sağlayıcı", f"{self.provider.name} — {self.provider.label}"),
-            ("Model", f"`{self.model}`"),
-            ("Düşünme", self.effort or "varsayılan"),
-            ("Anatomi", f"{self._anatomy_label()} ({len(self._tool_names())} araç)"),
             (
-                "Talimat",
-                instructions_line(self.agent.instructions.summary())
-                + ("" if self.agent.prepared else " · proje dosyaları ilk görevde eklenir"),
+                copy.STATUS_MODEL,
+                f"`{self.model}` · {self.provider.name}",
             ),
-            (
-                "İzin kipi",
-                "varsayılan"
-                if self.permission_mode is PermissionMode.DEFAULT
-                else f"`{self.permission_mode}`",
-            ),
-            ("Üslup", STYLE_LABELS.get(self.style, self.style)),
-            ("Sormadan çalışan", ", ".join(f"`{n}`" for n in granted) or "—"),
-            ("Proje", f"`{self.root}`"),
-            ("Kayıt", f"`{self.log.path}`"),
+            (copy.STATUS_EFFORT, self.effort or copy.EFFORT_DEFAULT),
+            (copy.STATUS_PERMISSION, copy.label_of(copy.PERM_LABELS, self.permission_mode.value)),
+            (copy.STATUS_FOLDER, f"`{self.root.name}`"),
         ]
+        if not self._is_default_anatomy(self.anatomy):
+            rows.append((copy.STATUS_LAYERS, f"`{self.anatomy.name}`"))
+        if self.style != "default":
+            rows.append((copy.STATUS_STYLE, copy.STYLE_LABELS[self.style]))
         return "\n".join(f"- **{a}:** {b}" for a, b in rows)
 
     def skills(self) -> SkillSet | None:
-        """Açık anatomide bulunan skill'ler; `skills` katmanı kapalıysa None."""
+        """Skills of the open layers; None when the `skills` layer is off."""
         tool = self.tools.get(SkillTool.name)
         return tool.skills if isinstance(tool, SkillTool) else None
 
@@ -652,27 +564,26 @@ class ChatSession:
         skills = self.skills()
         skill = skills.get(name.removeprefix("/")) if skills is not None else None
         if skill is None:
-            hint = " Skill'ler kapalı: `/anatomy +skills`." if skills is None else ""
-            return CommandReply(f"Bilinmeyen komut: `{name}`. Liste için `/help`.{hint}")
+            return CommandReply(copy.unknown_command(name, skills_off=skills is None))
         return CommandReply(task=invocation_text(skill, argument, self.root))
 
     def _skills_table(self) -> str:
         skills = self.skills()
         if skills is None:
-            return f"`{self.anatomy.name}` anatomisinde skill katmanı kapalı: `/anatomy +skills`."
+            return copy.SKILLS_OFF
         if not skills.skills and not skills.problems:
-            return (
-                "Skill bulunamadı. Arama yerleri: proje `.agents/skills`, `.claude/skills`; "
-                "kullanıcı `~/.agents/skills`, `~/.openhood/skills` "
-                "(her skill kendi klasöründe bir `SKILL.md`)."
-            )
-        rows = [f"| `/{s.name}` | {s.source} | {short(s.description, 90)} |" for s in skills.skills]
-        text = "| Skill | Yer | Ne zaman |\n|---|---|---|\n" + "\n".join(rows)
+            return copy.SKILLS_NONE
+        rows = [
+            f"| `/{s.name}` | {copy.label_of(copy.SOURCE_LABELS, s.source)} "
+            f"| {short(s.description, 90)} |"
+            for s in skills.skills
+        ]
+        text = copy.SKILLS_HEADER + "\n".join(rows)
         if skills.problems:
-            text += "\n\n**Yüklenemeyenler:**\n" + "\n".join(
+            text += f"\n\n{copy.SKILLS_PROBLEMS}\n" + "\n".join(
                 f"- `{p.path}`: {p.reason}" for p in skills.problems
             )
-        return text + "\n\nModel listeyi görür ve uygun işte skill'i kendisi yükler."
+        return text
 
     def _tool_names(self) -> list[str]:
         return [spec.name for spec in self.tools.specs()]
@@ -680,41 +591,38 @@ class ChatSession:
     def _tools_table(self) -> str:
         specs = self.tools.specs()
         if not specs:
-            return f"`{self.anatomy.name}` anatomisinde araç yok: model yalnız yazar" + (
-                ", Openhood cevaptaki adlı kod bloklarını dosyaya kaydeder."
-                if self.anatomy.save_code_blocks
-                else "."
-            )
+            return copy.TOOLS_NONE_SAVES_CODE if self.anatomy.save_code_blocks else copy.TOOLS_NONE
         rule = {
-            Decision.ALLOW: "sormadan",
-            Decision.ASK: "sorar",
-            Decision.DENY: "kapalı",
+            Decision.ALLOW: copy.TOOLS_ALLOWED,
+            Decision.ASK: copy.TOOLS_ASKS,
+            Decision.DENY: copy.TOOLS_DENIED,
         }
         rows = [
-            f"| `{s.name}` | {s.description.split('. ')[0].rstrip('.')} "
+            f"| `{s.name}` "
+            f"| {copy.TOOL_DESCRIPTIONS.get(s.name, copy.TOOL_DESCRIPTION_FALLBACK)} "
             f"| {rule[self.permissions.policy(s.name)]} |"
             for s in specs
         ]
-        return "| Araç | Ne yapar | İzin |\n|---|---|---|\n" + "\n".join(rows)
+        return copy.TOOLS_HEADER + "\n".join(rows)
 
     def _usage(self) -> str:
         try:
             events = read_session(self.log.path) if self.log.path.exists() else []
         except (OSError, ValueError) as exc:
-            return f"Kayıt okunamadı: {exc}"
+            return f"{copy.USAGE_UNREADABLE} · {copy.error_text(exc)}"
         return usage_text(events)
 
     # ------------------------------------------------------------------ model
 
     async def _models_of(self, provider: Provider) -> list[ModelInfo]:
-        # Başarılı liste oturum boyu saklanır; hata saklanmaz (sunucu sonradan açılabilir).
+        # A successful list is kept for the session; a failure is not (the server may start later).
         if provider.name not in self._models:
             self._models[provider.name] = await self._load_models(provider)
         return self._models[provider.name]
 
     async def limits(self) -> list[LimitWindow]:
-        """Kullanım limitleri: önce adaptörün son yanıttan okuduğu (ChatGPT planı), yoksa
-        sağlayıcının limit uç noktası (dakikada en çok bir istek). Bilinmiyorsa boş liste."""
+        """Usage limits: first what the adapter read from the last reply (ChatGPT plan), else the
+        provider's limits endpoint (one request a minute at most). Empty when unknown."""
         snapshot: list[LimitWindow] = getattr(self.agent.llm, "rate_limits", None) or []
         if snapshot:
             return snapshot
@@ -726,25 +634,25 @@ class ChatSession:
             return cached[2]
         try:
             found = await self._load_limits(self.provider)
-        except Exception:  # ağ ya da hesap: gösterge boş kalır, sohbet sürer
+        except Exception:  # network or account: the gauge stays empty, the chat goes on
             found = []
         self._limits = (self.provider.name, now, found)
         return found
 
     async def model_info(self) -> ModelInfo | None:
-        """Şu anki modelin bilgisi (bağlam penceresi dahil); liste alınamazsa None."""
+        """Info of the current model (context window included); None when the list is missing."""
         try:
             models = await self._models_of(self.provider)
-        except Exception:  # ağ ya da giriş yok: gösterge bilinmiyor der, sohbet sürer
+        except Exception:  # no network or login: the gauge is unknown, the chat goes on
             return None
         return next((m for m in models if m.slug == self.model), None)
 
     async def image_support(self) -> bool | None:
-        """Şu anki model görsel kabul ediyor mu; sağlayıcı bildirmiyorsa ya da liste
-        alınamıyorsa None (görsel gönderilir, sağlayıcı reddederse hata kayıtta görünür)."""
+        """Whether the current model accepts images; None when the provider does not say or the
+        list is missing (the image is sent; a rejection shows in the log)."""
         try:
             models = await self._models_of(self.provider)
-        except Exception:  # liste alınamadı: bilinmiyor, göndermeyi engelleme
+        except Exception:  # list unavailable: unknown, do not block sending
             return None
         found = next((m for m in models if m.slug == self.model), None)
         return found.images if found is not None else None
@@ -760,7 +668,7 @@ class ChatSession:
         return await self._select_model(argument, ask_effort=False)
 
     async def _model_picker(self, only: Provider | None = None) -> Picker:
-        """Bağlı sağlayıcıların modelleri (listeler aynı anda istenir), sonra bağlı olmayanlar."""
+        """Models of connected providers (lists are requested together), then the others."""
         offered = [self.provider] + [p for p in PROVIDERS.values() if p.name != self.provider.name]
         if only is not None:
             offered = [only]
@@ -771,12 +679,12 @@ class ChatSession:
         for provider, result in zip(ready, results, strict=True):
             group = f"{provider.name} · {provider.label}"
             if isinstance(result, BaseException):
-                # Uzak sağlayıcıda sorun çoğunlukla giriş/anahtar: satır yeniden bağlamaya gider.
+                # On a remote provider the problem is usually login/key: the row reconnects.
                 choices.append(
                     Choice(
                         value=provider.name,
-                        label="ulaşılamadı",
-                        detail=short(str(result), 90),
+                        label=copy.MODEL_UNREACHABLE,
+                        detail=copy.error_text(result),
                         group=group,
                         enabled=not provider.local,
                         kind="connect",
@@ -801,20 +709,20 @@ class ChatSession:
                 Choice(
                     value=provider.name,
                     label=provider.name,
-                    detail=f"{provider.label} · bağlanmak için seç",
-                    group="Bağlı değil",
+                    detail=provider.label,
+                    group=copy.MODEL_GROUP_OFFLINE,
                     kind="connect",
                 )
             )
-        title = f"{only.name} modelleri" if only else f"Model seç · şu an: {self.label}"
+        title = copy.pick_provider_models(only.name) if only else copy.PICK_MODEL
         return Picker("model", title, tuple(choices))
 
     async def _select_model(self, value: str, *, ask_effort: bool) -> CommandReply:
-        """`sağlayıcı/model` ya da bu sağlayıcıdaki model adı.
+        """`provider/model` or a model name of this provider.
 
-        OpenRouter gibi sağlayıcılarda model adının kendisi `/` içerir
-        (`openai/gpt-oss-120b`); ön ek bir sağlayıcı adı olsa da model orada yoksa
-        adın tamamı bu sağlayıcıda aranır.
+        On providers like OpenRouter the model name itself contains `/` (`openai/gpt-oss-120b`);
+        when the prefix is a provider name but the model is not there, the whole name is looked
+        up on the current provider.
         """
         candidates: list[tuple[Provider, str]] = []
         head, separator, rest = value.partition("/")
@@ -825,28 +733,28 @@ class ChatSession:
         for provider, name in candidates:
             try:
                 models = await self._models_of(provider)
-            except Exception as exc:  # ağ, giriş ya da demo: komut sohbeti düşürmemeli
-                problem = f"`{provider.name}` model listesi alınamadı: {exc}"
+            except Exception as exc:  # network, login or demo: a command must not kill the chat
+                problem = copy.model_list_failed(provider.name, copy.error_text(exc))
                 continue
             picked = _named(models, name, lambda m: (m.slug, m.display_name))
             if picked is not None:
                 return self._switch(provider, picked, ask_effort=ask_effort)
-        return CommandReply(problem or f"`{value}` adlı model yok. Liste için `/model`.")
+        return CommandReply(problem or copy.not_found(copy.KIND_MODEL, value, "/model"))
 
     def _switch(self, provider: Provider, picked: ModelInfo, *, ask_effort: bool) -> CommandReply:
         if provider.name != self.provider.name:
             try:
-                # Önce kurmayı dene: anahtar yoksa mevcut sağlayıcı bozulmasın.
+                # Build first: without a key the current provider must stay intact.
                 self._make_llm(provider, picked.slug, None)
             except LLMError as exc:
-                return CommandReply(f"`{provider.name}` kullanılamıyor: {exc}")
-        # Yeni modelde aynı effort varsa korunur; yoksa modelin varsayılanına dönülür.
+                return CommandReply(copy.provider_unavailable(provider.name, copy.error_text(exc)))
+        # The effort is kept if the new model has it; otherwise back to the model's default.
         effort = self.effort if self.effort in {e.name for e in picked.efforts} else None
         if (provider.name, picked.slug, effort) != (self.provider.name, self.model, self.effort):
             self.provider, self.model, self.effort = provider, picked.slug, effort
             self._rebuild()
         self._save()
-        text = f"Model: **{self.label}** · geçmiş korundu."
+        text = copy.model_set(self.label)
         if ask_effort and picked.efforts:
             return CommandReply(text, picker=self._effort_picker(picked))
         return CommandReply(text)
@@ -855,19 +763,18 @@ class ChatSession:
         try:
             models = await self._models_of(self.provider)
         except Exception as exc:
-            return f"Model listesi alınamadı: {exc}"
+            return copy.model_list_failed(self.provider.name, copy.error_text(exc))
         info = next((m for m in models if m.slug == self.model), None)
         if info is None or not info.efforts:
-            return f"`{self.model}` için düşünme seviyeleri bilinmiyor."
+            return copy.effort_unknown(self.model)
         return info
 
     def _effort_picker(self, info: ModelInfo) -> Picker:
-        default = f"modelin kendi seçimi ({info.default_effort})" if info.default_effort else ""
         choices = [
             Choice(
-                "varsayılan",
-                "varsayılan",
-                default or "modelin kendi seçimi",
+                "default",
+                copy.EFFORT_DEFAULT_LABEL,
+                copy.effort_default_detail(info.default_effort),
                 current=self.effort is None,
             )
         ]
@@ -875,12 +782,13 @@ class ChatSession:
             Choice(
                 e.name,
                 e.name,
-                e.description + (" · önerilen" if e.name == info.default_effort else ""),
+                e.description
+                + (f" · {copy.EFFORT_RECOMMENDED}" if e.name == info.default_effort else ""),
                 current=e.name == self.effort,
             )
             for e in info.efforts
         ]
-        return Picker("effort", f"{info.display_name} ne kadar düşünsün?", tuple(choices))
+        return Picker("effort", copy.PICK_EFFORT, tuple(choices))
 
     async def _effort(self, argument: str) -> CommandReply:
         if argument.casefold() in DEFAULT_EFFORT_WORDS:
@@ -888,7 +796,7 @@ class ChatSession:
                 self.effort = None
                 self._rebuild()
             self._save()
-            return CommandReply(f"Düşünme: **{self.label}**.")
+            return CommandReply(copy.effort_set(None))
         info = await self._current_info()
         if isinstance(info, str):
             return CommandReply(info)
@@ -896,14 +804,14 @@ class ChatSession:
             return CommandReply(picker=self._effort_picker(info))
         picked = _named(info.efforts, argument, lambda e: (e.name,))
         if picked is None:
-            return CommandReply(f"`{argument}` adlı düşünme seviyesi yok. Liste için `/effort`.")
+            return CommandReply(copy.not_found(copy.KIND_EFFORT, argument, "/effort"))
         if picked.name != self.effort:
             self.effort = picked.name
             self._rebuild()
         self._save()
-        return CommandReply(f"Düşünme: **{self.label}** · geçmiş korundu.")
+        return CommandReply(copy.effort_set(picked.name))
 
-    # --------------------------------------------------------------- bağlantı
+    # ------------------------------------------------------------ connections
 
     def _connect_picker(self) -> Picker:
         choices: list[Choice] = []
@@ -914,12 +822,12 @@ class ChatSession:
             elif provider.api_key_env:
                 source = key_source(provider.api_key_env)
                 status = {
-                    "env": f"bağlı · {provider.api_key_env} ortam değişkeninden",
-                    "file": "bağlı · anahtar kayıtlı",
-                    None: "bağlı değil · API anahtarı",
+                    "env": copy.connect_env_status(provider.api_key_env),
+                    "file": copy.CONNECT_LOGGED_IN,
+                    None: copy.CONNECT_LOGGED_OUT_KEY,
                 }[source]
             else:
-                status = "bağlı · giriş yapılmış" if ready else "bağlı değil · tarayıcıyla giriş"
+                status = copy.CONNECT_LOGGED_IN if ready else copy.CONNECT_LOGGED_OUT_LOGIN
             choices.append(
                 Choice(
                     provider.name,
@@ -928,59 +836,52 @@ class ChatSession:
                     current=provider.name == self.provider.name,
                 )
             )
-        return Picker("connect", "Sağlayıcı bağla", tuple(choices))
+        return Picker("connect", copy.PICK_CONNECT, tuple(choices))
 
     async def _connect(self, argument: str) -> CommandReply:
         if not argument:
             return CommandReply(picker=self._connect_picker())
         provider = PROVIDERS.get(argument.casefold())
         if provider is None:
-            return CommandReply(f"`{argument}` adlı sağlayıcı yok. Liste için `/connect`.")
+            return CommandReply(copy.not_found(copy.KIND_PROVIDER, argument, "/connect"))
         if provider.local:
             self._forget_models(provider)
             try:
                 await self._models_of(provider)
             except Exception:
-                return CommandReply(
-                    f"`{provider.name}` yerel sunucusu kapalı ({readiness(provider)[1]}). "
-                    "Sunucuyu başlatıp yeniden dene; anahtar gerekmez."
-                )
+                return CommandReply(copy.connect_local_down(provider.name, readiness(provider)[1]))
             return CommandReply(
-                f"`{provider.name}` çalışıyor; anahtar gerekmez.",
+                copy.connect_local_running(provider.name),
                 picker=await self._model_picker(only=provider),
             )
         if provider.api == "chatgpt":
             if self._login is None:
-                return CommandReply("Bu oturumda giriş yapılamaz; terminalde `openhood login`.")
-            return CommandReply("Tarayıcıda ChatGPT girişi açılıyor…", login=True)
+                return CommandReply(copy.LOGIN_UNAVAILABLE)
+            return CommandReply(copy.LOGIN_OPENING, login=True)
         return CommandReply(
             key=KeyRequest(
-                provider.name,
-                f"{provider.label} · API anahtarı ({provider.api_key_env}). "
-                "Ekranda görünmez, ~/.openhood/auth.json'a kaydedilir.",
+                provider.name, copy.key_prompt(provider.label, provider.api_key_env or "")
             )
         )
 
     async def save_key(self, provider_name: str, key: str) -> CommandReply:
-        """Girilen anahtarı kaydeder ve o sağlayıcının modellerini seçime açar."""
+        """Saves the entered key and opens that provider's models for choosing."""
         provider = PROVIDERS[provider_name]
         key = key.strip()
         env_name = provider.api_key_env
         if not key or env_name is None:
-            return CommandReply("Anahtar girilmedi; hiçbir şey değişmedi.")
+            return CommandReply(copy.KEY_EMPTY)
         if any(ch.isspace() for ch in key):
-            # Panoda anahtar yerine başka metin kalmış olabilir (ör. kopyalanan terminal çıktısı).
-            return CommandReply(
-                "Bu bir API anahtarına benzemiyor (içinde boşluk var); kaydedilmedi. "
-                f"Anahtarı yeniden kopyalayıp `/connect {provider.name}` ile dene."
-            )
+            # The clipboard may hold other text instead of the key (e.g. copied terminal output).
+            return CommandReply(copy.key_has_space(provider.name))
         previous = load_keys().get(env_name)
         save_key(env_name, key)
         self._forget_models(provider)
         if key_source(env_name) == "env":
-            text = f"Anahtar kaydedildi, ama {env_name} ortam değişkeni de tanımlı ve o geçerli."
-            return CommandReply(text, picker=await self._model_picker(only=provider))
-        # Model listesi anahtarla istenir: sağlayıcı reddederse anahtar hiç kaydedilmemiş olur.
+            return CommandReply(
+                copy.key_env_wins(env_name), picker=await self._model_picker(only=provider)
+            )
+        # The model list is requested with the key: if the provider rejects it, nothing is kept.
         try:
             await self._models_of(provider)
         except LLMError as exc:
@@ -990,60 +891,61 @@ class ChatSession:
                 else:
                     save_key(env_name, previous)
                 self._forget_models(provider)
-                return CommandReply(
-                    f"`{provider.name}` anahtarı reddetti ({short(str(exc), 120)}); "
-                    "kaydedilmedi. Anahtarı kontrol edip yeniden dene."
-                )
+                return CommandReply(copy.key_rejected(provider.name, short(str(exc), 120)))
         except Exception:
-            pass  # ağ sorunu anahtarın suçu değil: kayıt kalır, listede "ulaşılamadı" görünür
-        text = f"`{provider.name}` bağlandı; anahtar kaydedildi."
-        return CommandReply(text, picker=await self._model_picker(only=provider))
+            pass  # a network problem is not the key's fault: the key stays, the list shows it
+        return CommandReply(
+            copy.key_saved(provider.name), picker=await self._model_picker(only=provider)
+        )
 
     async def login(self, on_url: Callable[[str], None]) -> CommandReply:
-        """ChatGPT'ye tarayıcıyla giriş; başarılıysa ChatGPT modelleri seçime açılır."""
+        """ChatGPT browser login; on success the ChatGPT models open for choosing."""
         if self._login is None:
-            return CommandReply("Bu oturumda giriş yapılamaz; terminalde `openhood login`.")
+            return CommandReply(copy.LOGIN_UNAVAILABLE)
         try:
             email = await self._login(on_url)
-        except Exception as exc:  # zaman aşımı, iptal, ağ: sohbet sürer
-            return CommandReply(f"Giriş başarısız: {exc}")
+        except Exception as exc:  # timeout, cancel, network: the chat goes on
+            return CommandReply(copy.login_failed(copy.error_text(exc)))
         chatgpt = PROVIDERS["chatgpt"]
         self._forget_models(chatgpt)
-        text = "ChatGPT girişi tamam" + (f" ({email})." if email else ".")
-        return CommandReply(text, picker=await self._model_picker(only=chatgpt))
+        return CommandReply(copy.login_done(email), picker=await self._model_picker(only=chatgpt))
 
     def _disconnect(self, argument: str) -> CommandReply:
         provider = PROVIDERS.get(argument.casefold()) if argument else None
         if provider is None:
-            return CommandReply("Hangi sağlayıcı? `/disconnect <ad>` (liste: `/connect`).")
+            return CommandReply(copy.DISCONNECT_USAGE)
         self._forget_models(provider)
         if provider.api == "chatgpt":
             if not CHATGPT_CREDENTIALS.exists():
-                return CommandReply("ChatGPT girişi zaten yok.")
+                return CommandReply(copy.DISCONNECT_CHATGPT_NONE)
             CHATGPT_CREDENTIALS.unlink()
-            return CommandReply("ChatGPT girişi bu bilgisayardan silindi.")
+            return CommandReply(copy.DISCONNECT_CHATGPT_DONE)
         if provider.api_key_env is None:
-            return CommandReply(f"`{provider.name}` yerel çalışır; silinecek anahtar yok.")
+            return CommandReply(copy.disconnect_local(provider.name))
         removed = remove_key(provider.api_key_env)
-        text = "Kayıtlı anahtar silindi." if removed else "Kayıtlı anahtar zaten yok."
+        text = copy.DISCONNECT_KEY_DONE if removed else copy.DISCONNECT_KEY_NONE
         if os.environ.get(provider.api_key_env):
-            text += f" {provider.api_key_env} ortam değişkeni hâlâ tanımlı."
+            text += copy.disconnect_env_still_set(provider.api_key_env)
         return CommandReply(text)
 
-    # ---------------------------------------------------------------- anatomi
+    # ------------------------------------------------------------------ layers
 
     def _is_default_anatomy(self, anatomy: Anatomy) -> bool:
         """Same layers and tools as the product default, whatever the name spelling."""
         return is_product_default(anatomy)
 
     def _anatomy_label(self) -> str:
-        return "ürün varsayılanı" if self._is_default_anatomy(self.anatomy) else self.anatomy.name
+        return (
+            copy.ANATOMY_DEFAULT_LABEL
+            if self._is_default_anatomy(self.anatomy)
+            else self.anatomy.name
+        )
 
     def _anatomy(self, argument: str) -> CommandReply:
         base = self.anatomy.name.split("+")[0].split("-")[0]
         layers_on = [layer for layer in LAYERS if getattr(self.anatomy, layer)]
-        # Paket değişince kullanıcının değiştirdiği katmanlar taşınır, paketin kendi
-        # varsayılanları (ör. bash'in persistent_cwd'si) yeni paketten gelir.
+        # A pack change carries over the layers the user changed; the pack's own defaults
+        # (e.g. persistent_cwd of bash) come from the new pack.
         default = PRESETS.get(base, self.anatomy)
         changed = {
             layer for layer in LAYERS if getattr(self.anatomy, layer) != getattr(default, layer)
@@ -1056,33 +958,32 @@ class ChatSession:
             is_default = self._is_default_anatomy(self.anatomy)
             default = get_preset(DEFAULT_PRESET)
             daily_on = [
-                LAYER_TITLES[layer]
+                copy.label_of(copy.LAYER_TITLES, layer)
                 for layer in DAILY_LAYERS
                 if getattr(default, layer) and layer not in ("output_limit", "persistent_cwd")
             ]
             recommended = Choice(
                 DEFAULT_PRESET,
-                "Ürün varsayılanı (önerilen)",
+                copy.ANATOMY_RECOMMENDED,
                 "bash + " + ", ".join(daily_on),
-                group="Önerilen",
+                group=copy.GROUP_RECOMMENDED,
                 current=is_default,
             )
 
             def toggle(layer: str, group: str) -> Choice:
-                on = layer in layers_on
                 return Choice(
                     compose(base, set(layers_on) ^ {layer}),
-                    LAYER_TITLES[layer],
-                    f"{layer}  {LAYERS[layer]}",
+                    copy.label_of(copy.LAYER_TITLES, layer),
+                    copy.label_of(copy.LAYER_DETAILS, layer),
                     group=group,
-                    current=on,
+                    current=layer in layers_on,
                 )
 
             open_layers = tuple(
-                toggle(layer, "Açık katmanlar") for layer in LAYERS if layer in layers_on
+                toggle(layer, copy.GROUP_OPEN_LAYERS) for layer in LAYERS if layer in layers_on
             )
             daily = tuple(
-                toggle(layer, "Günlük katmanlar")
+                toggle(layer, copy.GROUP_DAILY_LAYERS)
                 for layer in DAILY_LAYERS
                 if layer not in layers_on
             )
@@ -1090,68 +991,61 @@ class ChatSession:
                 Choice(
                     compose(a.name, carried(a)),
                     a.name,
-                    PRESET_NOTES.get(a.name, "deney tabanı"),
-                    group="Deney",
+                    copy.PRESET_DETAILS.get(a.name, copy.PRESET_DETAIL_FALLBACK),
+                    group=copy.GROUP_EXPERIMENT,
                     current=a.name == base and not is_default,
                 )
                 for a in PRESETS.values()
             )
             experiment = tuple(
-                toggle(layer, "Deney")
+                toggle(layer, copy.GROUP_EXPERIMENT)
                 for layer in LAYERS
                 if layer not in DAILY_LAYERS and layer not in layers_on
             )
-            question = "Hangi katmanlar açık olsun?"
+            title = copy.PICK_ANATOMY
             if self.anatomy.name in PRESETS and not is_default:
-                question += (
-                    " Deney tabanı açık: ek katmanlar kapalı."
-                    " Günlük kullanım için 'Ürün varsayılanı'nı seç."
-                )
+                title += f" · {copy.ANATOMY_EXPERIMENT_OPEN}"
             return CommandReply(
                 picker=Picker(
-                    "anatomy",
-                    question,
-                    (recommended, *open_layers, *daily, *presets, *experiment),
+                    "anatomy", title, (recommended, *open_layers, *daily, *presets, *experiment)
                 )
             )
         try:
             picked = get_preset(argument.casefold())
-        except ValueError as exc:
-            return CommandReply(f"{exc} Liste için `/anatomy`.")
+        except ValueError:
+            return CommandReply(copy.not_found(copy.KIND_ANATOMY, argument, "/anatomy"))
         if picked.name != self.anatomy.name:
             self.anatomy = picked
             self.tools = picked.tool_registry(self.root, subagent_args=self._subagent_args)
-            # Araç listesi değişti: sohbet içi izinler taşınmaz, `--allow` yeniden uygulanır.
+            # The tool list changed: session grants do not carry over; `--allow` is re-applied.
             self.permissions = self._new_permissions()
             self._rebuild()
         self._save()
-        return CommandReply(
-            f"Anatomi: **{self._anatomy_label()}** · {len(self._tool_names())} araç · "
-            "geçmiş korundu."
-        )
+        return CommandReply(copy.anatomy_set(self._anatomy_label(), len(self._tool_names())))
 
     def _permissions(self, argument: str) -> CommandReply:
         """Session-only: bypass is never persisted by a command."""
-        details = {
-            PermissionMode.DEFAULT: "Yazma, komut ve ağ araçları sorar; çalışma dizini dışı kapalı",
-            PermissionMode.BYPASS: "Hiçbir şey sorulmaz: bütün araçlar, çalışma dizini dışı "
-            "yollar, ajanın soruları ve dışarıdan gelen mesajlar dahil",
-        }
         if not argument:
             choices = tuple(
-                Choice(mode.value, mode.value, detail, current=mode is self.permission_mode)
-                for mode, detail in details.items()
+                Choice(
+                    mode.value,
+                    copy.label_of(copy.PERM_LABELS, mode.value),
+                    copy.label_of(copy.PERM_DETAILS, mode.value),
+                    current=mode is self.permission_mode,
+                )
+                for mode in PermissionMode
             )
-            return CommandReply(picker=Picker("permissions", "İzin kipi (bu oturum için)", choices))
-        wanted = next(
-            (m for m in PermissionMode if m.value.casefold() == argument.casefold()), None
-        )
+            return CommandReply(picker=Picker("permissions", copy.PICK_PERMISSIONS, choices))
+        typed = argument.casefold()
+        names = {m.value.casefold(): m for m in PermissionMode}
+        names |= {label.casefold(): PermissionMode(v) for v, label in copy.PERM_LABELS.items()}
+        names[copy.PERM_BYPASS_ALIAS] = PermissionMode.BYPASS
+        wanted = names.get(typed)
         if wanted is None:
-            names = ", ".join(m.value for m in PermissionMode)
-            return CommandReply(f"`{argument}` adlı izin kipi yok: {names}.")
+            return CommandReply(copy.not_found(copy.KIND_PERMISSION, argument, "/permissions"))
         self.permission_mode = wanted
         self.permissions.mode = wanted  # the agent holds this same manager
-        return CommandReply(f"İzin kipi: **{wanted.value}** · {details[wanted]} · bu oturum için")
+        return CommandReply(copy.permission_set(copy.label_of(copy.PERM_LABELS, wanted.value)))
 
     def cycle_permissions(self) -> PermissionMode:
         """Shift+Tab: next permission mode (default <-> bypass), for this session only."""
@@ -1165,36 +1059,45 @@ class ChatSession:
         themes = available()
         if not argument:
             choices = tuple(
-                Choice(name, name, palette.description, current=name == self.theme)
-                for name, palette in themes.items()
+                Choice(name, copy.label_of(copy.THEME_LABELS, name), current=name == self.theme)
+                for name in themes
             )
             home = str(Path.home())
             where = str(THEME_FILE)
             where = "~" + where[len(home) :] if where.startswith(home) else where
-            hint = f"Renk teması · kişisel tema dosyası: {where}"
-            return CommandReply(picker=Picker("theme", hint, choices))
-        if argument not in themes:
-            return CommandReply(f"`{argument}` adlı tema yok. Liste için `/theme`.")
-        self.theme = argument
+            return CommandReply(picker=Picker("theme", copy.pick_theme(where), choices))
+        by_label = {label.casefold(): name for name, label in copy.THEME_LABELS.items()}
+        typed = argument.strip().replace(" ", "-")
+        name = theme_name(typed) or ""
+        if name not in themes:
+            name = by_label.get(argument.strip().casefold(), "")
+        if name not in themes:
+            return CommandReply(copy.not_found(copy.KIND_THEME, argument, "/theme"))
+        self.theme = name
         self._save()
-        return CommandReply(f"Tema: **{argument}**", theme=argument)
+        return CommandReply(copy.theme_set(copy.label_of(copy.THEME_LABELS, name)), theme=name)
 
     def _panel(self, argument: str) -> CommandReply:
         if not argument:
             choices = tuple(
-                Choice(name, name, detail, current=name == self.panel)
+                Choice(
+                    name,
+                    copy.label_of(copy.PANEL_LABELS, name),
+                    detail,
+                    current=name == self.panel,
+                )
                 for name, detail in PANEL_MODES.items()
             )
-            return CommandReply(picker=Picker("panel", "Sağ panel (Ctrl+B dolaşır)", choices))
+            return CommandReply(picker=Picker("panel", copy.PICK_PANEL, choices))
         name = view_name(argument, PANEL_MODES, "")
         if not name:
-            return CommandReply(f"`{argument}` adlı panel yok: {', '.join(PANEL_MODES)}.")
+            return CommandReply(copy.not_found(copy.KIND_PANEL, argument, "/panel"))
         self.panel = name
         self._save()
-        return CommandReply(f"Panel: **{name}**", display=True)
+        return CommandReply(copy.panel_set(copy.label_of(copy.PANEL_LABELS, name)), display=True)
 
     def cycle_panel(self) -> str:
-        """Sıradaki panel görünümü (tam ekranda Ctrl+B); seçim kalıcıdır."""
+        """Next panel view (Ctrl+B in full screen); the choice is saved."""
         names = list(PANEL_MODES)
         self.panel = names[(names.index(self.panel) + 1) % len(names)]
         self._save()
@@ -1203,16 +1106,23 @@ class ChatSession:
     def _thinking(self, argument: str) -> CommandReply:
         if not argument:
             choices = tuple(
-                Choice(name, name, detail, current=name == self.thinking)
+                Choice(
+                    name,
+                    copy.label_of(copy.THINKING_LABELS, name),
+                    detail,
+                    current=name == self.thinking,
+                )
                 for name, detail in THINKING_MODES.items()
             )
-            return CommandReply(picker=Picker("thinking", "Düşünce görünümü", choices))
+            return CommandReply(picker=Picker("thinking", copy.PICK_THINKING, choices))
         name = view_name(argument, THINKING_MODES, "")
         if not name:
-            return CommandReply(f"`{argument}` adlı görünüm yok: {', '.join(THINKING_MODES)}.")
+            return CommandReply(copy.not_found(copy.KIND_THINKING, argument, "/thinking"))
         self.thinking = name
         self._save()
-        return CommandReply(f"Düşünce: **{name}**", display=True)
+        return CommandReply(
+            copy.thinking_set(copy.label_of(copy.THINKING_LABELS, name)), display=True
+        )
 
     def _style(self, argument: str) -> CommandReply:
         if not argument:
@@ -1220,20 +1130,20 @@ class ChatSession:
                 Choice(name, STYLE_LABELS[name], detail, current=name == self.style)
                 for name, detail in STYLE_MODES.items()
             )
-            return CommandReply(picker=Picker("style", "Cevap üslubu", choices))
-        wanted = argument.strip().lower()
-        names = {**{n: n for n in STYLE_MODES}, **{v: k for k, v in STYLE_LABELS.items()}}
-        name = names.get(wanted, wanted)
-        if name not in STYLE_MODES:
-            return CommandReply(f"`{argument}` adlı üslup yok: {', '.join(STYLE_LABELS.values())}.")
+            return CommandReply(picker=Picker("style", copy.PICK_STYLE, choices))
+        wanted = argument.strip().casefold()
+        names = {n: n for n in STYLE_MODES} | {v.casefold(): k for k, v in STYLE_LABELS.items()}
+        name = names.get(wanted, "")
+        if not name:
+            return CommandReply(copy.not_found(copy.KIND_STYLE, argument, "/style"))
         if name != self.style:
             self.style = name
-            self._rebuild()  # talimat değişti; geçmiş korunur
+            self._rebuild()  # the instructions changed; the history stays
         self._save()
-        return CommandReply(f"Üslup: **{STYLE_LABELS[name]}** · sonraki cevaptan itibaren")
+        return CommandReply(copy.style_set(STYLE_LABELS[name]))
 
     def cycle_theme(self) -> str:
-        """Sıradaki tema (tam ekranda kısayol); seçim kalıcıdır."""
+        """Next theme (full-screen shortcut); the choice is saved."""
         names = list(available())
         self.theme = (
             names[(names.index(self.theme) + 1) % len(names)] if self.theme in names else names[0]
@@ -1242,34 +1152,29 @@ class ChatSession:
         return self.theme
 
     def _watch_panel(self, argument: str = "") -> str:
-        """Canlı panel bu projenin kayıtlarını izler; en yeni kayıt (bu sohbet) kendisi açılır.
+        """The live panel watches this project's logs; the newest one (this chat) opens itself.
 
-        `/watch <no>`: oturum listesindeki o kayıt panelde açılır (geçmişe bakmak için).
+        `/watch <no>`: that entry of the session list opens in the panel (to look at history).
         """
         log: Path | None = None
         if argument:
             sessions = self._recent_sessions()
             if not argument.isdigit() or not 1 <= int(argument) <= len(sessions):
-                return f"`{argument}` numaralı oturum yok. Liste için `/sessions`."
+                return copy.not_found(copy.KIND_SESSION, argument, "/sessions")
             log = sessions[int(argument) - 1].path
         if self._watch is None:
             self._watch = WatchServer(self.sessions_dir)
         try:
             url = self._watch.start()
         except OSError as exc:
-            return f"Canlı panel açılamadı: {exc}"
+            return copy.watch_failed(copy.error_text(exc))
         if log is not None:
             url = self._watch.url_for(log)
         if self._open_url is not None:
             self._open_url(url)
-        if log is not None:
-            return f"Panelde açıldı: {url}"
-        return (
-            f"Canlı panel: {url} · sohbet burada sürer, panel en yeni kayda (bu sohbete) "
-            "kendiliğinden geçer; onaylar burada verilir."
-        )
+        return copy.watch_open(url)
 
-    # ----------------------------------------------------------- yeni komutlar
+    # ----------------------------------------------------------------- more commands
 
     def _events(self) -> list[Event]:
         try:
@@ -1280,25 +1185,23 @@ class ChatSession:
     def _copy(self) -> CommandReply:
         answers = [e.text for e in self._events() if isinstance(e, ModelReplied) and e.text.strip()]
         if not answers:
-            return CommandReply("Kopyalanacak cevap yok: bu oturumda ajan henüz yazmadı.")
-        return CommandReply(
-            f"Son cevap panoya kopyalandı ({len(answers[-1])} karakter).", clipboard=answers[-1]
-        )
+            return CommandReply(copy.COPY_NONE)
+        return CommandReply(copy.copy_done(len(answers[-1])), clipboard=answers[-1])
 
     def _export(self, argument: str) -> CommandReply:
-        """`/export` bu oturumu, `/export <no>` listedeki oturumu, `/export <dosya>` oraya yazar."""
+        """`/export` this session, `/export <no>` a listed one, `/export <file>` writes there."""
         source = self.log.path
         if argument.isdigit():
             sessions = self._recent_sessions()
             if not 1 <= int(argument) <= len(sessions):
-                return CommandReply(f"`{argument}` numaralı oturum yok. Liste için `/sessions`.")
+                return CommandReply(copy.not_found(copy.KIND_SESSION, argument, "/sessions"))
             source, argument = sessions[int(argument) - 1].path, ""
         try:
             events = read_session(source) if source.exists() else []
         except (OSError, ValueError) as exc:
-            return CommandReply(f"Kayıt okunamadı: {exc}")
+            return CommandReply(f"{copy.USAGE_UNREADABLE} · {copy.error_text(exc)}")
         if not any(isinstance(e, TaskStarted) for e in events):
-            return CommandReply("Dışa aktarılacak tur yok.")
+            return CommandReply(copy.EXPORT_NONE)
         target = Path(argument).expanduser() if argument else source.with_suffix(".md")
         if not target.is_absolute():
             target = self.root / target
@@ -1306,8 +1209,8 @@ class ChatSession:
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(transcript_markdown(events), encoding="utf-8")
         except OSError as exc:
-            return CommandReply(f"Yazılamadı: {exc}")
-        return CommandReply(f"Dışa aktarıldı: `{target}`")
+            return CommandReply(copy.write_failed(copy.error_text(exc)))
+        return CommandReply(copy.export_done(target))
 
     def _memory(self) -> CommandReply:
         base = self.anatomy.name.split("+")[0].split("-")[0]
@@ -1315,21 +1218,18 @@ class ChatSession:
         turning_on = "memory" not in layers_on
         reply = self._anatomy(compose(base, layers_on ^ {"memory"}))
         if not turning_on:
-            return replace(reply, text="Hafıza kapandı · " + reply.text)
+            return replace(reply, text=copy.MEMORY_OFF)
         problems: list[str] = []
         if ctx_command() is None:
-            problems.append("`ctx` bulunamadı (agent-context kurulu değil)")
+            problems.append(copy.MEMORY_NO_CTX)
         if not (self.root / "context.yaml").is_file():
-            problems.append("projede `context.yaml` yok (`ctx bootstrap --project <ad>`)")
-        text = "Hafıza açıldı: görev başında not haritası, dosyaya dokununca ilgili notlar."
-        if problems:
-            text += " Ama çalışmayacak: " + "; ".join(problems) + "."
-        return replace(reply, text=f"{text} · {reply.text}")
+            problems.append(copy.MEMORY_NO_CONFIG)
+        return replace(reply, text=copy.memory_on(problems))
 
     async def _git(self, *args: str) -> subprocess.CompletedProcess[str]:
-        """git'i ayrı iş parçacığında çalıştırır (yavaş depoda arayüz donmasın).
+        """Runs git in a worker thread (a slow repo must not freeze the UI).
 
-        `core.quotepath=off`: Türkçe/boşluklu dosya adları tırnaksız ve olduğu gibi gelir."""
+        `core.quotepath=off`: non-ASCII and spaced file names come back unquoted, as they are."""
         return await asyncio.to_thread(
             subprocess.run,
             ["git", "-c", "core.quotepath=off", "-C", str(self.root), *args],
@@ -1343,91 +1243,66 @@ class ChatSession:
     async def _compact(
         self, focus: str = "", on_progress: Callable[[str], None] | None = None
     ) -> str:
-        """Özetleyen sıkıştırma (`compaction` katmanı); kapalıysa yalnız eski sonuçları budar."""
+        """Summarizing compaction (`compaction` layer); without it, only prunes old results."""
         if not self.anatomy.compaction:
             return self._prune_context()
         if self.agent.running:
-            return "Tur sürerken özetlenemez. Turun bitmesini bekle."
+            return copy.COMPACT_BUSY
         if not any(isinstance(m, UserMessage) for m in self.agent.history):
-            return "Özetlenecek konuşma yok."
+            return copy.COMPACT_NO_CHAT
         if on_progress is not None:
-            on_progress("Bağlam özetleniyor")
+            on_progress(copy.COMPACT_PROGRESS)
         outcome = await self.agent.compact(focus)
-        self.log.write(outcome)  # kayıtta görünür; devam edilen oturum özetten sürer
+        self.log.write(outcome)  # shown in the log; a resumed session continues from the summary
         if isinstance(outcome, ContextCompacted):
-            return compaction_summary(outcome) + (
-                " Sonraki çağrıda önbellek bir kez yeniden kurulur."
-            )
+            return f"{compaction_summary(outcome)}\n\n{copy.COMPACT_CACHE_NOTE}"
         return outcome.summary
 
     def _prune_context(self) -> str:
-        """Elle bağlam toplama: budama katmanının yaptığını şimdi, bir kez yapar."""
+        """Manual compaction without the layer: does what the pruning layer does, once, now."""
         history = self.agent.history
         before = estimate_tokens(history)
         pruned, results, chars = prune(history, PRUNE_KEEP_STEPS)
         if not results:
-            return (
-                f"Toplanacak eski araç sonucu yok: son {PRUNE_KEEP_STEPS} adımın sonuçları "
-                "her zaman korunur."
-            )
+            return copy.COMPACT_NONE
         history[:] = pruned
         after = estimate_tokens(pruned)
-        summary = (
-            f"/compact · {results} sonuç · {chars:,} karakter · ~{before:,} → ~{after:,} token"
-        ).replace(",", ".")
-        # Kayda girer: incelemede görünür. Devam edilen oturum yine tam geçmişle açılır.
+        summary = copy.compact_log(results, chars, before, after)
+        # Logged, so it shows in the review. A resumed session still opens with the full history.
         self.log.write(
             HarnessIntervened(step=0, layer="context_prune", action="prune", summary=summary)
         )
-        return (
-            f"{results} eski araç sonucu bağlamdan çıkarıldı "
-            f"(~{before:,} → ~{after:,} token).".replace(",", ".")
-            + " Model gerekirse dosyaları yeniden okur; bir sonraki çağrıda önbellek bir kez "
-            "yeniden kurulur."
-        )
+        return copy.compact_done(results, before, after)
 
     async def _undo(self) -> str:
-        """Son değişiklikli turu geri alır ve bir sonraki mesajda modele söyler."""
+        """Undoes the last task that changed files and tells the model on the next message."""
         if self.checkpoints is None:
-            return "Geri alma yalnız sohbette çalışır (tek görevlik koşuda görüntü alınmaz)."
+            return copy.UNDO_CHAT_ONLY
         if self.checkpoints.broken is not None:
-            return f"Geri alma bu oturumda kapalı: {self.checkpoints.broken}"
+            return copy.undo_disabled(self.checkpoints.broken)
         try:
             restored = await asyncio.to_thread(self.checkpoints.undo)
         except CheckpointUnavailable as exc:
-            return f"Geri alınamadı: {exc}"
+            return copy.undo_failed(copy.error_text(exc))
         if restored is None:
-            return "Geri alınacak değişiklik yok: bu oturumun turları dosya değiştirmedi."
+            return copy.UNDO_NONE
         files = [*restored.rewritten, *restored.removed]
         shown = ", ".join(f"`{p}`" for p in files[:20]) + (
             f" … (+{len(files) - 20})" if len(files) > 20 else ""
         )
-        self.agent.notes.append(
-            f'[harness] The user undid the file changes made after the request "{restored.label}" '
-            f"with /undo. These files are back to their state before that request: {shown}. "
-            "Do not assume you remember their contents; read them again if needed."
-        )
-        remaining = len(self.checkpoints)  # en fazla bu kadar; dosyaya dokunmayan turlar atlanır
-        more = f" Daha geriye gitmek için yine `/undo` ({remaining} tur)." if remaining else ""
-        return (
-            f'"{restored.label}" turundan önceki hâle dönüldü: {restored.summary()}.\n\n'
-            f"{shown}\n\nAjan bunu bir sonraki mesajınla öğrenecek.{more}"
-        )
+        self.agent.notes.append(copy.undo_note(restored.label, shown))
+        # At most this many more; tasks that touched no file are skipped.
+        return copy.undo_done(files, len(self.checkpoints))
 
     async def _deps(self, argument: str, on_progress: Callable[[str], None] | None = None) -> str:
         words = argument.split()
         flags = {w.lower() for w in words} & {"refresh", "offline", "all"}
         names = [w for w in words if w.lower() not in {"refresh", "offline", "all"}]
         if on_progress is not None:
-            on_progress("Bağımlılık dosyaları taranıyor")
+            on_progress(copy.DEPS_SCANNING)
         found = await asyncio.to_thread(scan_dependencies, self.root)
         if not found.dependencies:
-            extra = (
-                f" Ayrıştırılamayan dosyalar: {', '.join(found.unparsed)}."
-                if found.unparsed
-                else ""
-            )
-            return "Bağımlılık dosyası bulunamadı." + extra
+            return copy.deps_none(found.unparsed)
         reports, error = await check_dependencies(
             found,
             refresh="refresh" in flags,
@@ -1440,7 +1315,7 @@ class ChatSession:
         return view(reports, found.unparsed, found.errors, error)
 
     async def deps_notice(self) -> str | None:
-        """Açılışta durum satırı: yalnız önbellekten (ağa çıkmaz); dikkat gerektiren yoksa None."""
+        """Startup status line: from the cache only (no network); None when nothing needs care."""
         found = await asyncio.to_thread(scan_dependencies, self.root)
         if not found.dependencies:
             return None
@@ -1451,33 +1326,31 @@ class ChatSession:
         try:
             stat = await self._git("diff", "--stat", "HEAD")
             if stat.returncode != 0:
-                return "Burası bir git deposu değil ya da henüz commit yok; fark gösterilemiyor."
+                return copy.DIFF_NO_REPO
             body = (await self._git("diff", "HEAD")).stdout
             listing = await self._git("ls-files", "-z", "--others", "--exclude-standard")
             untracked = [p for p in listing.stdout.split("\0") if p]
         except (OSError, subprocess.TimeoutExpired) as exc:
-            return f"git çalıştırılamadı: {exc}"
+            return copy.diff_failed(copy.error_text(exc))
         if not stat.stdout.strip() and not untracked:
-            return "Çalışma dizini temiz: son commit'ten beri değişiklik yok."
+            return copy.DIFF_CLEAN
         parts: list[str] = []
         if stat.stdout.strip():
             parts.append(f"```\n{stat.stdout.rstrip()}\n```")
         if untracked:
-            parts.append(
-                "Yeni (izlenmeyen) dosyalar: " + ", ".join(f"`{p}`" for p in untracked[:30])
-            )
+            parts.append(copy.DIFF_NEW_FILES + ", ".join(f"`{p}`" for p in untracked[:30]))
         if body.strip():
             limit = 20_000
-            shown = body if len(body) <= limit else body[:limit] + "\n… (kalanı kesildi)"
+            shown = body if len(body) <= limit else body[:limit] + copy.DIFF_CUT
             parts.append(f"```diff\n{shown.rstrip()}\n```")
         return "\n\n".join(parts)
 
     def close(self) -> None:
-        """Ön yüz kapanırken: canlı panel sunucusu durur."""
+        """On front-end exit: the live panel server stops."""
         if self._watch is not None:
             self._watch.close()
 
-    # ----------------------------------------------------------------- oturum
+    # ---------------------------------------------------------------- sessions
 
     def _recent_sessions(self) -> list[SessionSummary]:
         if not self.sessions_dir.is_dir():
@@ -1487,37 +1360,39 @@ class ChatSession:
     def _sessions_picker(
         self, kind: PickerKind, title: str, only: list[int] | None = None
     ) -> Picker | None:
-        """Oturumlar gün gruplarıyla; satır = ilk görev (aranır), ayrıntı = saat, tur, model."""
+        """Sessions in day groups; row = first task (searchable), detail = time, tasks, model."""
         sessions = self._recent_sessions()
         if not sessions:
             return None
         today = datetime.now().date()
+        groups = copy.SESSION_GROUPS
         choices: list[Choice] = []
         for i, s in enumerate(sessions, start=1):
             if only is not None and i not in only:
                 continue
             days = (today - s.updated.date()).days
             group = (
-                "Bugün"
+                groups["today"]
                 if days == 0
-                else "Dün"
+                else groups["yesterday"]
                 if days == 1
-                else "Bu hafta"
+                else groups["week"]
                 if days < 7
-                else "Daha eski"
+                else groups["older"]
             )
-            # Grup günü söylüyor: bugün/dün için saat yeter; satır tek satıra sığsın.
+            # The group names the day: for today/yesterday the time is enough.
             when = f"{s.updated:%H:%M}" if days < 2 else f"{s.updated:%d.%m %H:%M}"
-            detail = [when, f"{s.turns} tur"]
-            if s.model and s.model != self.model:
-                detail.append(s.model)
-            if s.turns > 1 and s.last_task != s.first_task:
-                detail.append("son: " + short(s.last_task.replace("\n", " "), 30))
+            last = (
+                short(s.last_task.replace("\n", " "), 30)
+                if s.turns > 1 and s.last_task != s.first_task
+                else None
+            )
+            model = s.model if s.model and s.model != self.model else None
             choices.append(
                 Choice(
                     str(i),
                     short(s.first_task.replace("\n", " "), 55),
-                    " · ".join(detail),
+                    copy.session_detail(when, s.turns, model, last),
                     group=group,
                     current=s.path == self.log.path,
                 )
@@ -1525,32 +1400,36 @@ class ChatSession:
         return Picker(kind, title, tuple(choices))
 
     def _sessions(self, argument: str) -> CommandReply:
-        """Oturum gezgini: oturum seçilince ne yapılacağı sorulur."""
-        if argument:  # "/sessions 3": o oturumun eylemleri
+        """Session browser: choosing a session asks what to do with it."""
+        if argument:  # "/sessions 3": that session's actions
             sessions = self._recent_sessions()
             if not argument.isdigit() or not 1 <= int(argument) <= len(sessions):
-                return CommandReply(f"`{argument}` numaralı oturum yok. Liste için `/sessions`.")
+                return CommandReply(copy.not_found(copy.KIND_SESSION, argument, "/sessions"))
             s = sessions[int(argument) - 1]
             title = f"{short(s.first_task.replace(chr(10), ' '), 60)} · {s.updated:%d.%m %H:%M}"
             actions = (
-                Choice(f"resume {argument}", "Devam et", "konuşma ekrana gelir, kaldığı yerden"),
-                Choice(f"watch {argument}", "Panelde aç", "defter ve zaman çizelgesiyle incele"),
-                Choice(f"export {argument}", "Dışa aktar", f"{s.path.with_suffix('.md').name}"),
+                Choice(f"resume {argument}", copy.SESSION_ACTION_RESUME),
+                Choice(f"watch {argument}", copy.SESSION_ACTION_WATCH),
+                Choice(
+                    f"export {argument}",
+                    copy.SESSION_ACTION_EXPORT,
+                    s.path.with_suffix(".md").name,
+                ),
             )
             return CommandReply(picker=Picker("session", title, actions))
-        picker = self._sessions_picker("sessions", "Geçmiş oturumlar (yazarak ara)")
+        picker = self._sessions_picker("sessions", copy.PICK_SESSIONS)
         if picker is None:
-            return CommandReply("Bu projede kayıtlı oturum yok.")
+            return CommandReply(copy.SESSION_NONE)
         return CommandReply(picker=picker)
 
     def resume_latest(self) -> CommandReply:
-        """`harness -c`: bu projenin en son oturumuna devam."""
+        """`harness -c`: continue this project's latest session."""
         if not self._recent_sessions():
-            return CommandReply("Bu projede devam edilecek oturum yok; yeni oturum açıldı.")
+            return CommandReply(copy.RESUME_NONE)
         return self._resume("1")
 
     def resume_session(self, session_id: str) -> CommandReply | None:
-        """`-p --session`: oturum kimliği kayıt dosyasının adıdır (uzantısız); yoksa None."""
+        """`-p --session`: the session id is the log file name (no suffix); None when missing."""
         path = self.sessions_dir / f"{session_id}.jsonl"
         if Path(session_id).name != session_id or not path.is_file():
             return None
@@ -1560,7 +1439,7 @@ class ChatSession:
         sessions = self._recent_sessions()
         if not argument or not argument.isdigit():
             only = None
-            if argument:  # "/resume indirim": görevlerinde geçen oturumlar
+            if argument:  # "/resume discount": sessions whose tasks contain the words
                 words = argument.casefold().split()
                 only = [
                     i
@@ -1570,20 +1449,20 @@ class ChatSession:
                 if len(only) == 1:
                     return self._resume(str(only[0]))
                 if not only:
-                    return CommandReply(f"“{argument}” geçen oturum yok. Liste için `/resume`.")
-            picker = self._sessions_picker("resume", "Hangi oturuma devam edilsin?", only)
+                    return CommandReply(copy.not_found(copy.KIND_SESSION, argument, "/resume"))
+            picker = self._sessions_picker("resume", copy.PICK_RESUME, only)
             if picker is None:
-                return CommandReply("Bu projede kayıtlı oturum yok.")
+                return CommandReply(copy.SESSION_NONE)
             return CommandReply(picker=picker)
         if not 1 <= int(argument) <= len(sessions):
-            return CommandReply(f"`{argument}` numaralı oturum yok. Liste için `/resume`.")
+            return CommandReply(copy.not_found(copy.KIND_SESSION, argument, "/resume"))
         return self._resume_path(sessions[int(argument) - 1].path)
 
     def _resume_path(self, path: Path) -> CommandReply:
         try:
             events = read_session(path)
         except (OSError, ValueError) as exc:
-            return CommandReply(f"Oturum okunamadı: {exc}")
+            return CommandReply(copy.resume_unreadable(copy.error_text(exc)))
 
         self.log = SessionLogger(path)
         self.permissions = self._new_permissions()
@@ -1593,22 +1472,20 @@ class ChatSession:
         anatomies: set[str] = set()
         for event in events:
             if isinstance(event, TaskStarted):
-                transcript.append(("Sen", event.request or event.task))
+                transcript.append((copy.ROLE_USER, event.request or event.task))
                 if event.anatomy is not None:
                     anatomies.add(event.anatomy.name)
             elif isinstance(event, ModelReplied) and not event.tool_calls and event.text:
-                transcript.append(("Ajan", event.text))
-        text = f"Oturuma devam ediliyor: `{path.name}` · {self.label}"
+                transcript.append((copy.ROLE_AGENT, event.text))
+        first = short(transcript[0][1].replace("\n", " "), 50) if transcript else ""
+        text = copy.resumed(first, self.label)
         if anatomies - {self.anatomy.name}:
-            text += (
-                f"\n\nDikkat: bu oturum `{', '.join(sorted(anatomies))}` anatomisiyle koşmuştu;"
-                f" şimdi `{self.anatomy.name}` açık."
-            )
+            text += copy.anatomy_mismatch(sorted(anatomies), self.anatomy.name)
         return CommandReply(text, reset=True, transcript=tuple(transcript))
 
 
 def transcript_markdown(events: list[Event]) -> str:
-    """Oturumun okunur dökümü: görevler, ajanın yazdıkları ve araç çağrıları tek satırla."""
+    """A readable dump of the session: tasks, the agent's words and tool calls in one line."""
     lines: list[str] = []
     for event in events:
         if isinstance(event, TaskStarted):
@@ -1616,10 +1493,10 @@ def transcript_markdown(events: list[Event]) -> str:
             meta = " · ".join(
                 x for x in (stamp, event.model, event.anatomy and event.anatomy.name) if x
             )
-            lines += [f"## Sen{f' · {meta}' if meta else ''}", "", event.task, ""]
+            lines += [f"## {copy.ROLE_USER}{f' · {meta}' if meta else ''}", "", event.task, ""]
         elif isinstance(event, ModelReplied) and event.text.strip():
             lines += [
-                "## Ajan" if not event.tool_calls else "**Ajan:**",
+                f"## {copy.ROLE_AGENT}" if not event.tool_calls else f"**{copy.ROLE_AGENT}:**",
                 "",
                 event.text.strip(),
                 "",
@@ -1629,15 +1506,22 @@ def transcript_markdown(events: list[Event]) -> str:
             what = f"{event.call.name} · {event.summary}" if event.summary else event.call.name
             lines.append(f"- {mark} `{what}`" + (f" → {event.outcome}" if event.outcome else ""))
         elif isinstance(event, HarnessIntervened):
-            lines.append(f"- {g.INTERVENTION} openhood · {event.layer}: {event.summary}")
+            layer = copy.label_of(copy.LAYER_TITLES, event.layer)
+            lines.append(f"- {g.INTERVENTION} {layer}: {event.summary}")
     return "\n".join(lines).strip() + "\n"
 
 
+def _blank(value: str) -> bool:
+    """A usage value that carries no information: unknown, empty or zero."""
+    zero_time = {f"{zero} {copy.UNIT_SECONDS}" for zero in ("0.0", "0.00", "0.000")}
+    return value.strip() in {"", copy.USAGE_UNKNOWN, "0", "%0", *zero_time}
+
+
 def usage_text(events: list[Event]) -> str:
-    """Oturumun toplamları; sağlayıcı sayım vermediyse o alan — kalır, sıfır yazılmaz."""
+    """Session totals; a field the provider did not count is left out, never shown as zero."""
     turns = sum(isinstance(e, TaskStarted) for e in events)
     if not turns:
-        return "Bu oturumda henüz tur yok."
+        return copy.USAGE_NO_TASKS
     replies = [e for e in events if isinstance(e, ModelReplied)]
     tools = [e for e in events if isinstance(e, ToolFinished)]
 
@@ -1645,9 +1529,9 @@ def usage_text(events: list[Event]) -> str:
         values = [getattr(e.usage, field) if e.usage else None for e in replies]
         known = [v for v in values if v is not None]
         if not known:
-            return "—"
-        text = f"{sum(known):,}".replace(",", ".")
-        return text if len(known) == len(values) else f"en az {text}"
+            return copy.USAGE_UNKNOWN
+        text = copy.thousands(sum(known))
+        return text if len(known) == len(values) else f"{copy.USAGE_AT_LEAST} {text}"
 
     def cache_share() -> str:
         pairs = [
@@ -1666,32 +1550,40 @@ def usage_text(events: list[Event]) -> str:
     interventions = Counter(e.layer for e in events if isinstance(e, HarnessIntervened))
     errors = sum(e.result.is_error for e in tools)
     rows = [
-        ("Tur / model çağrısı", f"{turns} / {len(replies)}"),
-        ("Girdi tokenı", total("input_tokens")),
-        ("  önbellekten", cache_share()),
-        ("Çıktı tokenı", total("output_tokens")),
-        ("  düşünme", total("reasoning_tokens")),
-        ("Model süresi", f"{seconds:.1f} sn"),
+        (copy.USAGE_TASKS, str(turns)),
+        (copy.USAGE_MODEL_CALLS, str(len(replies))),
+        (copy.USAGE_INPUT, total("input_tokens")),
+        (copy.USAGE_CACHED, cache_share()),
+        (copy.USAGE_OUTPUT, total("output_tokens")),
+        (copy.USAGE_REASONING, total("reasoning_tokens")),
+        (copy.USAGE_MODEL_TIME, f"{seconds:.1f} {copy.UNIT_SECONDS}" if seconds else ""),
         (
-            "Araç çağrısı",
+            copy.USAGE_TOOL_CALLS,
             f"{len(tools)}"
-            + (f" ({', '.join(f'{n} ×{c}' for n, c in by_tool.most_common())})" if tools else "")
-            + (f" · {errors} hata" if errors else ""),
+            + (
+                f" ({', '.join(f'{copy.tool_verb(n)} ×{c}' for n, c in by_tool.most_common())})"
+                if tools
+                else ""
+            )
+            + (f" · {copy.usage_errors(errors)}" if errors else ""),
         ),
     ]
     reading = read_stats(events)
     if reading.lines_read:
-        rows.append(("Tekrar okunan satır", reread_text(reading)))
+        rows.append((copy.USAGE_REREAD, reread_text(reading)))
     work = work_stats(events)
     if work.steps:
         rows.extend(work_rows(work))
     if interventions:
-        listed = ", ".join(f"{n} ×{c}" for n, c in interventions.most_common())
-        rows.append(("Openhood müdahalesi", f"{interventions.total()} ({listed})"))
-    return "| | |\n|---|---|\n" + "\n".join(f"| {a} | {b} |" for a, b in rows)
+        listed = ", ".join(
+            f"{copy.label_of(copy.LAYER_TITLES, n)} ×{c}" for n, c in interventions.most_common()
+        )
+        rows.append((copy.USAGE_INTERVENTIONS, f"{interventions.total()} ({listed})"))
+    shown = [(a, b) for a, b in rows if not _blank(b)]
+    return copy.USAGE_HEADER + "\n".join(f"| {a} | {b} |" for a, b in shown)
 
 
 def _named[T](items: list[T], argument: str, names: Callable[[T], tuple[str, ...]]) -> T | None:
-    """Adla seçer, büyük/küçük harf ayırmadan."""
+    """Picks by name, case-insensitive."""
     wanted = argument.casefold()
     return next((i for i in items if wanted in (n.casefold() for n in names(i))), None)

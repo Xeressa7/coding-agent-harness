@@ -73,7 +73,9 @@ def test_fit_drops_lowest_priority_first_and_keeps_order() -> None:
         ),
         80,
     )
-    assert "izinsiz" not in plain and "izinsiz" in badge  # only when not the default mode
+    assert (
+        "Sormadan çalış" not in plain and "Sormadan çalış" in badge
+    )  # only when not the default mode
 
 
 def test_codex_headers_and_window_names() -> None:

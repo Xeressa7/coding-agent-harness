@@ -6,11 +6,13 @@ import shutil
 import subprocess
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 import pytest
 from typer.testing import CliRunner
 
 from openhood.cli import app as cli
+from openhood.cli import copy
 from openhood.cli.commands import (
     CHAT_STEP_LIMIT,
     COMMANDS,
@@ -82,7 +84,7 @@ class EchoModel:
         return AssistantMessage(text=f"{self.name}/{self.effort}")
 
 
-def make_session(tmp_path: Path) -> tuple[ChatSession, list[tuple[str, str | None]]]:
+def make_session(tmp_path: Path, **kwargs: Any) -> tuple[ChatSession, list[tuple[str, str | None]]]:
     built: list[tuple[str, str | None]] = []
     seen: list[tuple[Message, ...]] = []
 
@@ -103,6 +105,7 @@ def make_session(tmp_path: Path) -> tuple[ChatSession, list[tuple[str, str | Non
         load_models=load_models,
         load_prompt=lambda anatomy: f"talimat:{anatomy.name}",
         sessions_dir=tmp_path / "logs",
+        **kwargs,
     )
     return session, built
 
@@ -154,7 +157,7 @@ async def test_model_switch_keeps_history_and_next_turn_records_new_model(tmp_pa
     efforts = (await session.run("/effort")).picker
     assert efforts is not None and "high" in [c.value for c in efforts.choices]
     await session.run("/effort high")
-    assert session.label == "sol · düşünme: high · chatgpt"
+    assert session.label == copy.session_label("sol", "high", "chatgpt")
     assert built[-1] == ("sol", "high")
     started = [e for e in read_session(session.log.path) if isinstance(e, TaskStarted)]
     assert [(e.model, e.effort) for e in started] == [("luna", None), ("sol", None)]
@@ -162,11 +165,16 @@ async def test_model_switch_keeps_history_and_next_turn_records_new_model(tmp_pa
 
 async def test_bad_choices_change_nothing(tmp_path: Path) -> None:
     session, built = make_session(tmp_path)
-    assert "yok" in (await session.run("/model gpt-99")).text
-    assert "yok" in (await session.run("/effort high")).text  # luna'da high yok
-    assert "yok" in (await session.run("/model 9")).text
-    assert "Bilinmeyen" in (await session.run("/uçur")).text
-    assert session.label == "luna · düşünme: varsayılan · chatgpt" and len(built) == 1
+    missing = copy.not_found
+    assert (await session.run("/model gpt-99")).text == missing(copy.KIND_MODEL, "gpt-99", "/model")
+    assert (await session.run("/effort high")).text == missing(
+        copy.KIND_EFFORT, "high", "/effort"
+    )  # luna has no "high"
+    assert (await session.run("/model 9")).text == missing(copy.KIND_MODEL, "9", "/model")
+    assert (await session.run("/uçur")).text.startswith(
+        missing(copy.KIND_COMMAND, "/uçur", "/help")
+    )
+    assert session.label == copy.session_label("luna", None, "chatgpt") and len(built) == 1
 
 
 async def test_model_list_failure_is_reported_not_raised(tmp_path: Path) -> None:
@@ -245,7 +253,9 @@ async def test_resume_continues_an_old_session_in_its_own_log(tmp_path: Path) ->
     assert users == ["eski görev", "devam"]
     tasks = [e.task for e in read_session(old_log) if isinstance(e, TaskStarted)]
     assert tasks == ["eski görev", "devam"]
-    assert "yok" in (await session.run("/resume 7")).text
+    assert (await session.run("/resume 7")).text == copy.not_found(
+        copy.KIND_SESSION, "7", "/resume"
+    )
 
 
 def test_history_from_events_drops_the_unfinished_tool_step() -> None:
@@ -336,7 +346,7 @@ async def test_anatomy_switch_changes_tools_prompt_and_resets_grants(tmp_path: P
 
     assert "raw" in reply.text and session.tools.specs() == []
     assert session.agent.history[0].text == "talimat:raw"  # type: ignore[union-attr]
-    assert "araç yok" in (await session.run("/tools")).text
+    assert (await session.run("/tools")).text.startswith(copy.TOOLS_NONE)
     await session.run("/anatomy bash")
     assert "bash" in [s.name for s in session.tools.specs()]
     assert (
@@ -345,7 +355,9 @@ async def test_anatomy_switch_changes_tools_prompt_and_resets_grants(tmp_path: P
         )
         is Decision.ASK
     )
-    assert "yok" in (await session.run("/anatomy uçuş")).text
+    assert (await session.run("/anatomy uçuş")).text == copy.not_found(
+        copy.KIND_ANATOMY, "uçuş", "/anatomy"
+    )
 
 
 async def test_anatomy_picker_toggles_layers_and_keeps_them_across_presets(
@@ -354,7 +366,7 @@ async def test_anatomy_picker_toggles_layers_and_keeps_them_across_presets(
     session, _ = make_session(tmp_path)
     picker = (await session.run("/anatomy")).picker
     assert picker is not None
-    toggle = next(c for c in picker.choices if c.detail.startswith("loop_guard"))
+    toggle = next(c for c in picker.choices if c.label == copy.LAYER_TITLES["loop_guard"])
     assert not toggle.current and toggle.value == "files+loop_guard"
 
     await session.choose("anatomy", toggle.value)
@@ -363,10 +375,13 @@ async def test_anatomy_picker_toggles_layers_and_keeps_them_across_presets(
     assert picker is not None
     bash = next(c for c in picker.choices if c.label == "bash")
     assert bash.value == "bash+loop_guard"  # paket değişince açık katman korunur
-    off = next(c for c in picker.choices if c.detail.startswith("loop_guard"))
+    off = next(c for c in picker.choices if c.label == copy.LAYER_TITLES["loop_guard"])
+    assert "loop_guard" not in off.detail and "loop_guard" not in off.label
     assert off.current and off.value == "files"
 
-    assert "katman yok" in (await session.run("/anatomy files+uydurma")).text
+    assert (await session.run("/anatomy files+uydurma")).text == copy.not_found(
+        copy.KIND_ANATOMY, "files+uydurma", "/anatomy"
+    )
 
 
 async def test_anatomy_picker_offers_the_product_default_first(tmp_path: Path) -> None:
@@ -375,31 +390,36 @@ async def test_anatomy_picker_offers_the_product_default_first(tmp_path: Path) -
     picker = reply.picker
     assert picker is not None
     first = picker.choices[0]
-    assert first.group == "Önerilen" and first.value == DEFAULT_PRESET and not first.current
-    assert "Deney tabanı açık" in picker.title
+    assert first.group == copy.GROUP_RECOMMENDED and first.value == DEFAULT_PRESET
+    assert not first.current
+    assert copy.ANATOMY_EXPERIMENT_OPEN in picker.title
     bases = [c for c in picker.choices if c.value in ("raw", "files", "bash", "full")]
     assert [c.label for c in bases] == ["raw", "files", "bash", "full"]
     assert next(c for c in bases if c.label == "files").current
 
     reply = await session.choose("anatomy", DEFAULT_PRESET)
-    assert "ürün varsayılanı" in reply.text and DEFAULT_PRESET not in reply.text
-    assert "ürün varsayılanı" in (await session.run("/status")).text
+    assert copy.ANATOMY_DEFAULT_LABEL in reply.text and DEFAULT_PRESET not in reply.text
+    assert copy.STATUS_LAYERS not in (await session.run("/status")).text
     picker = (await session.run("/anatomy")).picker
     assert picker is not None
     assert picker.choices[0].current
-    assert not any(c.current for c in picker.choices if c.group == "Deney")
-    assert "Deney tabanı açık" not in picker.title
+    assert not any(c.current for c in picker.choices if c.group == copy.GROUP_EXPERIMENT)
+    assert copy.ANATOMY_EXPERIMENT_OPEN not in picker.title
     groups = list(dict.fromkeys(c.group for c in picker.choices))
-    assert groups == ["Önerilen", "Açık katmanlar", "Deney"]  # every daily layer is on
-    assert all(c.current for c in picker.choices if c.group == "Açık katmanlar")
+    assert groups == [
+        copy.GROUP_RECOMMENDED,
+        copy.GROUP_OPEN_LAYERS,
+        copy.GROUP_EXPERIMENT,
+    ]  # every daily layer is on
+    assert all(c.current for c in picker.choices if c.group == copy.GROUP_OPEN_LAYERS)
     await session.choose("anatomy", "bash")
     picker = (await session.run("/anatomy")).picker
     assert picker is not None
-    daily = [c for c in picker.choices if c.group == "Günlük katmanlar"]
+    daily = [c for c in picker.choices if c.group == copy.GROUP_DAILY_LAYERS]
     assert daily and all(not c.current for c in daily)
 
 
-async def test_anatomy_picker_has_no_instruction_rows_but_status_has_them(
+async def test_anatomy_picker_and_status_have_no_instruction_rows(
     tmp_path: Path,
 ) -> None:
     session, _ = make_session(tmp_path)
@@ -407,26 +427,28 @@ async def test_anatomy_picker_has_no_instruction_rows_but_status_has_them(
     picker = (await session.run("/anatomy")).picker
     assert picker is not None
     assert not [c for c in picker.choices if c.value.startswith("section:")]
-    assert "ilk görevde eklenir" in (await session.run("/status")).text
+    assert "Talimat" not in (await session.run("/status")).text
 
     await turn(session, "selam")
-    status = (await session.run("/status")).text
-    assert "taban" in status and "proje" in status and "ilk görevde" not in status
+    assert "Talimat" not in (await session.run("/status")).text
 
 
 async def test_tools_status_and_usage_describe_the_session(tmp_path: Path) -> None:
     session, _ = make_session(tmp_path)
-    assert "henüz tur yok" in (await session.run("/usage")).text
+    assert (await session.run("/usage")).text == copy.USAGE_NO_TASKS
 
     tools = (await session.run("/tools")).text
-    assert "| `read_file` |" in tools and "sormadan" in tools and "sorar" in tools
+    assert "| `read_file` |" in tools and copy.TOOL_DESCRIPTIONS["read_file"] in tools
+    assert copy.TOOLS_ALLOWED in tools and copy.TOOLS_ASKS in tools
     await turn(session, "selam")
     status = (await session.run("/status")).text
-    assert "chatgpt" in status and "`luna`" in status and str(tmp_path) in status
-    assert "**Talimat:** taban custom" in status
-    usage = (await session.run("/cost")).text  # takma ad
-    assert "Tur / model çağrısı | 1 / 1" in usage
-    assert "Girdi tokenı | —" in usage  # sahte model sayım vermez; 0 yazılmaz
+    assert "chatgpt" in status and "`luna`" in status and f"`{tmp_path.name}`" in status
+    assert str(tmp_path) not in status and str(session.log.path) not in status
+    assert status.count("\n") + 1 <= 5  # model, effort, permission, folder (+ layers)
+    usage = (await session.run("/cost")).text  # alias
+    assert f"| {copy.USAGE_TASKS} | 1 |" in usage
+    assert f"| {copy.USAGE_MODEL_CALLS} | 1 |" in usage
+    assert copy.USAGE_INPUT not in usage  # the fake model reports no counts; no zero shown
 
 
 async def test_aliases_and_effort_back_to_default(tmp_path: Path) -> None:
@@ -443,7 +465,7 @@ async def test_aliases_and_effort_back_to_default(tmp_path: Path) -> None:
 async def test_resume_latest_without_sessions_is_a_fresh_start(tmp_path: Path) -> None:
     session, _ = make_session(tmp_path)
     reply = session.resume_latest()
-    assert not reply.reset and "yeni oturum" in reply.text
+    assert not reply.reset and reply.text == copy.RESUME_NONE
 
 
 def test_usage_shows_the_cache_share_and_harness_interventions() -> None:
@@ -453,11 +475,13 @@ def test_usage_shows_the_cache_share_and_harness_interventions() -> None:
 
     guard = HarnessIntervened(step=2, layer="loop_guard", action="warn", summary="read_file 3. kez")
     text = usage_text([TaskStarted(task="t"), reply(1, 0), reply(2, 750), guard])
-    assert "| önbellekten | 750 (%38) |" in text.replace("  ", "")
-    assert "| Openhood müdahalesi | 1 (loop_guard ×1) |" in text
+    assert f"| {copy.USAGE_CACHED} | 750 (%38) |" in text
+    layer = copy.LAYER_TITLES["loop_guard"]
+    assert f"| {copy.USAGE_INTERVENTIONS} | 1 ({layer} ×1) |" in text
+    assert "loop_guard" not in text
     # Bir çağrı sayım vermediyse yüzde uydurulmaz.
     partial = usage_text([TaskStarted(task="t"), reply(1, None), reply(2, 750)])
-    assert "en az 750 |" in partial and "%" not in partial
+    assert f"{copy.USAGE_AT_LEAST} 750 |" in partial and "%" not in partial
 
 
 async def test_info_commands_open_a_panel_and_confirmations_are_notes(tmp_path: Path) -> None:
@@ -486,14 +510,14 @@ async def test_sessions_browser_offers_continue_panel_and_export(tmp_path: Path)
     listing = (await session.run("/sessions")).picker
     assert listing is not None and listing.kind == "sessions"
     newest = listing.choices[0]
-    assert newest.label == "kdv raporu" and newest.group == "Bugün"
-    assert "2 tur" in newest.detail and "son: kdv raporunu kısalt" in newest.detail
+    assert newest.label == "kdv raporu" and newest.group == copy.SESSION_GROUPS["today"]
+    assert newest.detail.endswith(copy.session_detail("", 2, None, "kdv raporunu kısalt"))
 
     actions = (await session.choose("sessions", "2")).picker
     assert actions is not None and [c.label for c in actions.choices] == [
-        "Devam et",
-        "Panelde aç",
-        "Dışa aktar",
+        copy.SESSION_ACTION_RESUME,
+        copy.SESSION_ACTION_WATCH,
+        copy.SESSION_ACTION_EXPORT,
     ]
     exported = await session.choose("session", actions.choices[2].value)
     target = Path(exported.text.split("`")[1])
@@ -504,7 +528,9 @@ async def test_sessions_browser_offers_continue_panel_and_export(tmp_path: Path)
 
     found = await session.run("/resume kdv")  # tek eşleşme: doğrudan devam
     assert found.reset and found.transcript[0] == ("Sen", "kdv raporu")
-    assert "geçen oturum yok" in (await session.run("/resume uçak")).text
+    assert (await session.run("/resume uçak")).text == copy.not_found(
+        copy.KIND_SESSION, "uçak", "/resume"
+    )
 
 
 async def test_copy_export_memory_and_diff(tmp_path: Path) -> None:
@@ -518,11 +544,11 @@ async def test_copy_export_memory_and_diff(tmp_path: Path) -> None:
     assert "notlar" in exported.text
 
     on = await session.run("/memory")
-    assert session.anatomy.memory and "context.yaml" in on.text  # neden çalışmayacağını söyler
+    assert session.anatomy.memory and copy.MEMORY_NO_CONFIG in on.text  # says why it won't work
     off = await session.run("/memory")
-    assert not session.anatomy.memory and off.text.startswith("Hafıza kapandı")
+    assert not session.anatomy.memory and off.text == copy.MEMORY_OFF
 
-    assert "git deposu değil" in (await session.run("/diff")).text
+    assert (await session.run("/diff")).text == copy.DIFF_NO_REPO
 
 
 async def test_diff_lists_untracked_files_with_spaces_and_turkish_letters(tmp_path: Path) -> None:
@@ -597,18 +623,20 @@ async def test_address_giving_commands_stay_in_a_window(tmp_path: Path) -> None:
 
 def test_panel_and_thinking_views_accept_turkish_spelling_and_cycle(tmp_path: Path) -> None:
     session, _ = make_session(tmp_path)
-    assert (session.panel, session.thinking) == ("ozet", "katli")
+    assert (session.panel, session.thinking) == ("summary", "folded")
     listing = asyncio.run(session.run("/panel"))
     assert listing.picker is not None and [c.value for c in listing.picker.choices] == [
-        "ozet",
-        "akis",
-        "kapali",
+        "summary",
+        "flow",
+        "off",
     ]
     reply = asyncio.run(session.run("/flow Akış"))  # takma ad + Türkçe harf
-    assert reply.display and session.panel == "akis"
-    assert "yok" in asyncio.run(session.run("/panel yan")).text and session.panel == "akis"
-    assert session.cycle_panel() == "kapali" and session.cycle_panel() == "ozet"
-    assert asyncio.run(session.run("/thinking GİZLİ")).display and session.thinking == "gizli"
+    assert reply.display and session.panel == "flow"
+    unknown = asyncio.run(session.run("/panel yan")).text
+    assert unknown == copy.not_found(copy.KIND_PANEL, "yan", "/panel")
+    assert session.panel == "flow"
+    assert session.cycle_panel() == "off" and session.cycle_panel() == "summary"
+    assert asyncio.run(session.run("/thinking GİZLİ")).display and session.thinking == "hidden"
 
 
 async def test_style_adds_its_own_section_and_keeps_the_conversation(tmp_path: Path) -> None:
@@ -622,7 +650,7 @@ async def test_style_adds_its_own_section_and_keeps_the_conversation(tmp_path: P
     ]
 
     reply = await session.run("/style concise")
-    assert "kısa" in reply.text and session.style == "concise"
+    assert copy.STYLE_LABELS["concise"] in reply.text and session.style == "concise"
     kinds = [s.kind for s in session.agent.instructions.sections]
     assert kinds == ["base", "style"]
     assert "## Response style: concise" in session.agent.instructions.text()
@@ -630,7 +658,9 @@ async def test_style_adds_its_own_section_and_keeps_the_conversation(tmp_path: P
 
     await session.run("/style default")
     assert [s.kind for s in session.agent.instructions.sections] == ["base"]
-    assert "yok" in (await session.run("/style uzun")).text
+    assert (await session.run("/style uzun")).text == copy.not_found(
+        copy.KIND_STYLE, "uzun", "/style"
+    )
 
 
 async def test_permission_mode_survives_rebuilds_and_switches_with_the_command(
@@ -645,8 +675,11 @@ async def test_permission_mode_survives_rebuilds_and_switches_with_the_command(
     reply = await session.run("/permissions")  # no argument: picker, current mode marked
     assert reply.picker is not None and reply.picker.kind == "permissions"
     assert [c.value for c in reply.picker.choices if c.current] == ["default"]
+    assert [c.label for c in reply.picker.choices] == [copy.PERM_ASK, copy.PERM_BYPASS]
+    assert [c.detail for c in reply.picker.choices] == list(copy.PERM_DETAILS.values())
 
-    assert "bypassPermissions" in (await session.run("/permissions bypassPermissions")).text
+    bypassed = (await session.run("/permissions bypassPermissions")).text
+    assert copy.PERM_BYPASS in bypassed and "bypassPermissions" not in bypassed
     assert session.permissions.decide(write) is Decision.ALLOW
     assert session.permissions.decide(outside) is Decision.ALLOW
     assert session.agent.permissions is session.permissions
@@ -654,11 +687,18 @@ async def test_permission_mode_survives_rebuilds_and_switches_with_the_command(
         await session.run(rebuild)
         assert session.permissions.bypass, rebuild
         assert session.agent.permissions.decide(outside) is Decision.ALLOW, rebuild
-    assert "bypassPermissions" in (await session.run("/status")).text
+    status = (await session.run("/status")).text
+    assert copy.PERM_BYPASS in status and "bypassPermissions" not in status
 
     await session.run("/permissions default")
     assert session.permissions.decide(write) is Decision.ASK
-    assert "adlı izin kipi yok" in (await session.run("/permissions bilinmeyen")).text
+    await session.run(f"/permissions {copy.PERM_BYPASS}")  # the label works as an argument
+    assert session.permissions.bypass
+    await session.run(f"/permissions {copy.PERM_ASK}")
+    assert not session.permissions.bypass
+    assert (await session.run("/permissions bilinmeyen")).text == copy.not_found(
+        copy.KIND_PERMISSION, "bilinmeyen", "/permissions"
+    )
     assert any(c.name == "/permissions" for c in COMMANDS)
 
 
@@ -666,14 +706,41 @@ async def test_style_accepts_turkish_names_and_cycle_permissions_toggles_bypass(
     tmp_path: Path,
 ) -> None:
     session, _ = make_session(tmp_path)
-    assert "kısa" in (await session.run("/style kısa")).text and session.style == "concise"
+    typed = copy.STYLE_LABELS["concise"].casefold()
+    assert copy.STYLE_LABELS["concise"] in (await session.run(f"/style {typed}")).text
+    assert session.style == "concise"
     picker = (await session.run("/style")).picker
-    assert picker is not None and [c.label for c in picker.choices] == [
-        "varsayılan",
-        "kısa",
-        "anlatan",
-    ]
-    assert "- **Düşünme:**" in (await session.run("/status")).text
+    assert picker is not None and [c.label for c in picker.choices] == list(
+        copy.STYLE_LABELS.values()
+    )
+    assert f"- **{copy.STATUS_EFFORT}:**" in (await session.run("/status")).text
     assert session.permissions.bypass is False
     assert session.cycle_permissions().value == "bypassPermissions" and session.permissions.bypass
     assert session.cycle_permissions().value == "default" and not session.permissions.bypass
+
+
+def test_saved_turkish_view_values_are_read_back_as_internal_values(tmp_path: Path) -> None:
+    session, _ = make_session(tmp_path, theme="Gece", panel="akis", thinking="gizli")
+    assert (session.theme, session.panel, session.thinking) == ("night", "flow", "hidden")
+
+
+async def test_picker_labels_are_display_names_and_values_stay_internal(tmp_path: Path) -> None:
+    session, _ = make_session(tmp_path)
+    for name, labels in (("panel", copy.PANEL_LABELS), ("thinking", copy.THINKING_LABELS)):
+        picker = (await session.run(f"/{name}")).picker
+        assert picker is not None
+        assert [(c.value, c.label) for c in picker.choices] == list(labels.items())
+    assert (await session.run("/panel Akış")).text == copy.panel_set(copy.PANEL_LABELS["flow"])
+    assert session.panel == "flow"
+    assert (await session.run("/thinking flow")).text == copy.not_found(
+        copy.KIND_THINKING, "flow", "/thinking"
+    )
+
+
+def test_help_is_short_and_has_no_stale_sentences() -> None:
+    from openhood.cli.commands import HELP
+
+    assert HELP.endswith(copy.HELP_FOOTER)
+    assert all(";" not in c.summary and ":" not in c.summary for c in COMMANDS)
+    assert {c.group for c in COMMANDS} <= set(copy.GROUP_TITLES)
+    assert all(len(c.summary.split()) <= 7 for c in COMMANDS)

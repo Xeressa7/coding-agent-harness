@@ -7,6 +7,7 @@ Field names mirror Claude Code's `-p --output-format json`; extras are `log_path
 from collections.abc import Sequence
 from typing import Any
 
+from openhood.cli import copy
 from openhood.core.events import Event, ModelReplied, PermissionRequested, TaskFinished
 from openhood.llm.pricing import total_cost
 
@@ -54,7 +55,7 @@ def result_object(
     denied = [e.call.name for e in events if isinstance(e, PermissionRequested)]
     error = failure or (finish.error if finish is not None else None)
     if finish is None and error is None:
-        error = "Tur bitiş olayı yazılmadan kesildi"
+        error = copy.HEADLESS_CUT
     return {
         "type": "result",
         "subtype": SUBTYPES[reason],

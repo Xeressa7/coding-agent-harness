@@ -1,23 +1,32 @@
-"""Durum simgeleri: bütün ön yüzler (TUI, sade akış, canlı panel, rapor) aynı sözlüğü kullanır.
+"""Status and UI glyphs: every front end (TUI, plain flow, live panel, report) shares one set.
 
-Bilgi yalnız renkle verilmez (WCAG 1.4.1): her durumun bir simgesi vardır ve renk körü temada
-da ayırt edilir. Simge değiştirmek = burayı değiştirmek; başka dosyada simge yazılmaz
-(tests/test_themes.py bekçisi). Web sayfalarına `glyphs_json()` ile aktarılır.
+Information is never carried by color alone (WCAG 1.4.1): each state has a glyph that also reads
+in the colorblind theme. Changing a glyph means changing it here; no other file writes one
+(tests/test_design_sources.py). `glyphs_json()` hands the set to the web pages.
 """
 
 import json
 
-OK = "✓"  # başarılı araç, tamamlanan adım
-FAIL = "✗"  # hata
-WARN = "!"  # uyarı (araç hatası değil ama dikkat)
-INTERVENTION = "⚑"  # Openhood'un modele müdahalesi (katman)
-RUNNING = "●"  # sürüyor
-STEER = "↪"  # kullanıcının tur sürerken araya girişi
-ASK = "?"  # izin ya da soru bekleniyor
-CURRENT = "▸"  # planın şu anki adımı
-PENDING = "·"  # bekleyen plan adımı
-SELECTED = "●"  # listede şu anki seçim
-SEPARATOR = "│"  # durum satırı bölüm ayracı
+OK = "✓"  # successful tool, finished step
+FAIL = "✗"  # error
+WARN = "!"  # warning (not a tool error, but needs attention)
+INTERVENTION = "⚑"  # Openhood stepped in on the model (a layer)
+RUNNING = "●"  # in progress
+STEER = "↪"  # the user steered mid-turn
+ASK = "?"  # permission or question pending
+CURRENT = "▸"  # current plan step; collapsed group marker
+PENDING = "·"  # pending plan step
+SELECTED = "●"  # current choice in a list
+SEPARATOR = "│"  # status line section divider
+PROMPT = "›"  # user prompt marker
+BRANCH = "⎇"  # git branch
+BAR_FULL = "▰"  # filled bar cell
+BAR_EMPTY = "▱"  # empty bar cell
+EXPANDED = "▾"  # expanded group marker
+IMAGE = "▣"  # attached image
+ALERT = "⚠"  # standalone caution (plain flow, dependency notes)
+GAP = "⋮"  # skipped lines in a diff
+EDITED = "✎"  # file the agent changed (side panel)
 
 ALL = {
     "ok": OK,

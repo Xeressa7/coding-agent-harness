@@ -5,6 +5,8 @@ from pathlib import Path
 
 from textual.content import Content
 
+from openhood.cli import copy
+from openhood.cli import glyphs as g
 from openhood.cli.diff_view import diff_lines, diff_markup, diff_stat, edit_diff, stat_text
 from openhood.cli.tool_rows import output_excerpt
 from openhood.messages import ToolCall
@@ -55,12 +57,14 @@ def test_markup_uses_theme_variables_and_escapes_code() -> None:
     assert "$success" in markup and "$error" in markup and "#" not in markup
     tricky = diff_markup(diff_lines("", "a = [b] + [/] [bold]x\n"))
     assert "a = [b] + [/] [bold]x" in Content.from_markup(tricky).plain  # code is never markup
-    assert "… +" in diff_markup(diff_lines("", "a\nb\nc\n"), limit=1)
+    assert copy.more_lines(2) in diff_markup(diff_lines("", "a\nb\nc\n"), limit=1)
+    gapped = diff_markup(diff_lines(OLD, OLD.replace("satır 2\n", "").replace("satır 19\n", "")))
+    assert g.GAP in gapped
 
 
 def test_output_excerpt_cuts_long_results() -> None:
     long = "\n".join(f"satır {i}" for i in range(40))
     shown = output_excerpt(long)
-    assert shown.endswith("… +28 satır") and shown.count("\n") == 12
-    assert output_excerpt("") == "(çıktı yok)"
+    assert shown.endswith(copy.more_lines(28)) and shown.count("\n") == 12
+    assert output_excerpt("") == copy.OUTPUT_EMPTY
     assert output_excerpt("/work/x/a.py: hata", Path("/work/x")) == "a.py: hata"

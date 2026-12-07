@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from openhood.cli import copy
 from openhood.cli.commands import ChatSession
 from openhood.core import checkpoints as checkpoints_module
 from openhood.core.anatomy import get_preset
@@ -139,16 +140,14 @@ async def test_chat_undo_reverts_the_turn_and_tells_the_model(tmp_path: Path) ->
     reply = await session.run("/undo")
 
     assert not (tmp_path / "proje" / "yeni.py").exists()
-    assert '"bir dosya yaz" turundan önceki hâle dönüldü: 1 yeni dosya silindi' in reply.text
+    assert reply.text == copy.undo_done(["yeni.py"], 0)
     assert reply.view == "chat"
     session._rebuild()  # model değişse de not kaybolmaz  # pyright: ignore[reportPrivateUsage]
     second = [event async for event in session.agent.run("şimdi ne var?")]
     started = next(e for e in second if isinstance(e, TaskStarted))
-    assert started.task.startswith(
-        '[harness] The user undid the file changes made after the request "bir dosya yaz"'
-    )
+    assert started.task.startswith(copy.undo_note("bir dosya yaz", "`yeni.py`"))
     assert started.task.endswith("şimdi ne var?")
-    assert "geri alınacak değişiklik yok" in (await session.run("/undo")).text.lower()
+    assert (await session.run("/undo")).text == copy.UNDO_NONE
 
 
 async def test_single_shot_sessions_take_no_snapshots(tmp_path: Path) -> None:
@@ -157,4 +156,4 @@ async def test_single_shot_sessions_take_no_snapshots(tmp_path: Path) -> None:
     events = [event async for event in session.agent.run("soru")]
 
     assert not [e for e in events if isinstance(e, HarnessIntervened)]
-    assert "yalnız sohbette" in (await session.run("/undo")).text
+    assert (await session.run("/undo")).text == copy.UNDO_CHAT_ONLY
