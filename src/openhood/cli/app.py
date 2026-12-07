@@ -57,6 +57,7 @@ from openhood.cli.eval_report import result_line, summary_table, task_table
 from openhood.cli.headless import OUTPUT_FORMATS, result_object
 from openhood.cli.inspector import (
     code_blocks_summary,
+    compaction_summary,
     intervention_summary,
     summary_items,
     write_report,
@@ -88,6 +89,7 @@ from openhood.core.evaluation import (
 from openhood.core.events import (
     CodeBlocksSaved,
     ContextAssembled,
+    ContextCompacted,
     Event,
     HarnessIntervened,
     ModelReasoningDelta,
@@ -751,6 +753,11 @@ async def run_turn(
                 elif isinstance(event, CodeBlocksSaved):
                     status.stop()
                     console.print(Text(code_blocks_summary(event), style="h.muted"))
+                elif isinstance(event, ContextCompacted):
+                    status.stop()
+                    console.print(
+                        Text(f"openhood · {compaction_summary(event)}", style="h.harness")
+                    )
                 elif isinstance(event, HarnessIntervened):
                     if event.layer == "checkpoint" and event.action == "save":
                         continue  # her turda olur; kayıtta ve panelde görünür

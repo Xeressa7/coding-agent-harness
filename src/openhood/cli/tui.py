@@ -51,6 +51,7 @@ from openhood.cli.external_editor import edit_text
 from openhood.cli.history import PromptHistory, history_file
 from openhood.cli.inspector import (
     code_blocks_summary,
+    compaction_summary,
     intervention_summary,
     seconds,
     summary_items,
@@ -85,6 +86,7 @@ from openhood.core.config import OPENHOOD_HOME
 from openhood.core.events import (
     CodeBlocksSaved,
     ContextAssembled,
+    ContextCompacted,
     Event,
     HarnessIntervened,
     ModelReasoningDelta,
@@ -149,7 +151,7 @@ READ_ONLY_COMMANDS = {
     "/thinking",
 }
 # Ağa çıkan ya da dosya tarayan komutlar: worker'da koşar, arayüz donmaz.
-SLOW_COMMANDS = {"/deps"}
+SLOW_COMMANDS = {"/deps", "/compact"}
 
 
 @dataclass
@@ -1802,6 +1804,10 @@ class HarnessApp(App[None]):
                         case HarnessIntervened():
                             note = intervention_summary(event)
                             await self.add_flow(f"{g.INTERVENTION} openhood · {note}")
+                        case ContextCompacted():
+                            await self.add_flow(
+                                f"{g.INTERVENTION} openhood · {compaction_summary(event)}"
+                            )
                         case TaskFinished(reason=reason):
                             finished = True
                             self._activity = ""

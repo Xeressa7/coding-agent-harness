@@ -23,13 +23,15 @@ ANATOMY_BY_COMPLEXITY: dict[Complexity, str] = {
     "karmaşık": "full+tool_guidance+memory+narrow_scope+test_guard",
 }
 
+# Sent to the model, so English; `_parse` also accepts the Turkish names.
 _SYSTEM_PROMPT = (
-    "Aşağıdaki görevin ne kadar karmaşık olduğunu değerlendir. Yalnız şu üç "
-    "kelimeden birini yaz, başka hiçbir şey yazma: basit, orta, karmaşık.\n\n"
-    "basit: tek bir soruya cevap, tek bir dosyayı okuma gibi küçük bir iş.\n"
-    "orta: birkaç dosyayı okuyup küçük bir değişiklik yapmak gibi sıradan bir görev.\n"
-    "karmaşık: çok adımlı, çok dosyalı ya da mimariyi etkileyen bir görev."
+    "Rate how complex the task below is. Reply with exactly one of these three words and "
+    "nothing else: simple, medium, complex.\n\n"
+    "simple: a small job, such as answering one question or reading one file.\n"
+    "medium: an ordinary task, such as reading a few files and making a small change.\n"
+    "complex: a task with many steps or many files, or one that affects the architecture."
 )
+_ENGLISH: dict[str, Complexity] = {"simple": "basit", "medium": "orta", "complex": "karmaşık"}
 
 
 def effort_for(provider: Provider, complexity: Complexity) -> str | None:
@@ -45,6 +47,9 @@ def effort_for(provider: Provider, complexity: Complexity) -> str | None:
 
 def _parse(text: str) -> Complexity:
     normalized = text.strip().casefold()
+    for word, level in _ENGLISH.items():
+        if word in normalized:
+            return level
     for level in _LEVELS:
         if level in normalized:
             return level

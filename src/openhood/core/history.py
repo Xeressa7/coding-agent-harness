@@ -11,6 +11,12 @@ from openhood.messages import AssistantMessage, Message, ToolCall, ToolResult
 
 CANCELLED_RESULT = "İptal edildi: araç çalıştırılmadı."
 
+# Adım sınırına gelince modele verilen son not: tur sessizce bitmesin, kapanış raporu yazsın.
+STEP_LIMIT_NOTE = (
+    "Adım sınırı doldu; araç çağrısı yapmadan kullanıcıya son raporu yaz: "
+    "ne yapıldı, ne kaldı, nasıl doğrulandı, ne doğrulanmadı."
+)
+
 
 def cancelled_result(call: ToolCall) -> ToolResult:
     return ToolResult(tool_call_id=call.id, content=CANCELLED_RESULT, is_error=True)

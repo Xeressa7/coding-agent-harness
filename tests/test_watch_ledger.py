@@ -292,3 +292,25 @@ def test_turn_carries_its_instruction_sections_and_old_records_have_none() -> No
 
     assert new["turns"][0]["instructions"] == sections
     assert old["turns"][0]["instructions"] == []
+
+
+def test_compaction_shows_up_as_a_harness_record_in_its_step() -> None:
+    events = [
+        ev("task_started", 0, task="oku", provider="demo", model="m", anatomy=ANATOMY),
+        ev("model_started", 0.2, step=2),
+        ev(
+            "context_compacted",
+            0.3,
+            step=2,
+            trigger="auto",
+            tokens_before=96_000,
+            tokens_after=9_000,
+            summary="özet",
+        ),
+    ]
+
+    ledger = compile_events(events)
+
+    (note,) = [r for r in ledger["records"] if r.get("layer") == "compaction"]
+    assert note["summary"] == "~96k → ~9k token · auto" and note["step"] == 2
+    assert ledger["totals"]["layers"]["compaction"] == 1

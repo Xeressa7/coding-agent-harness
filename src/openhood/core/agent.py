@@ -14,8 +14,9 @@ ve cevabı kendisi sormadan, `asend` ile geri gelecek şekilde bekler; cevapsız
 import asyncio
 import hashlib
 import json
-from collections.abc import AsyncGenerator, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
 from contextlib import aclosing
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from time import perf_counter
@@ -25,10 +26,21 @@ from uuid import uuid4
 from openhood.core.anatomy import Anatomy
 from openhood.core.checkpoints import Checkpoints, CheckpointUnavailable
 from openhood.core.code_blocks import extract_code_blocks, save_code_blocks
+from openhood.core.compaction import (
+    MIN_WINDOW_TOKENS,
+    REGROW_SHARE,
+    TRIGGER_SHARE,
+    CompactionFailed,
+    Trigger,
+    compact,
+    context_tokens,
+    estimate_context,
+)
 from openhood.core.context import grouped, limit_output, spill_output
 from openhood.core.events import (
     CodeBlocksSaved,
     ContextAssembled,
+    ContextCompacted,
     Event,
     HarnessIntervened,
     ModelReasoningDelta,
@@ -46,8 +58,13 @@ from openhood.core.events import (
 )
 from openhood.core.finish_check import FinishCheck
 from openhood.core.finish_check import note as finish_note
-from openhood.core.guards import RepeatGuard, TestGuard
-from openhood.core.history import cancelled_result, close_open_calls, open_calls
+from openhood.core.guards import GuardVerdict, RepeatGuard, TestGuard
+from openhood.core.history import (
+    STEP_LIMIT_NOTE,
+    cancelled_result,
+    close_open_calls,
+    open_calls,
+)
 from openhood.core.hooks import HookRunner, Hooks, load_hooks
 from openhood.core.instructions import Instructions, Section, project_section
 from openhood.core.permissions import Decision, PermissionManager
@@ -71,22 +88,17 @@ from openhood.messages import (
     ReasoningDelta,
     SystemMessage,
     TokenUsage,
+    ToolCall,
     ToolResult,
+    ToolSpec,
     UserMessage,
 )
 from openhood.tools.ask_user import answered, question_of
-from openhood.tools.base import OUTSIDE_ROOT_ALLOWED, ToolOutcome, ToolRegistry, short
+from openhood.tools.base import OUTSIDE_ROOT_ALLOWED, ToolCategory, ToolOutcome, ToolRegistry, short
 from openhood.tools.skill import SkillTool, skill_index
 
 # Hafızanın "dosyaya dokununca hatırlat" kancası hangi araçlarda çalışır (ctx'in araç adlarıyla).
 _RECALL_TOOLS = {"read_file": "Read", "edit_file": "Edit", "write_file": "Write"}
-
-
-# Adım sınırına gelince modele verilen son not: tur sessizce bitmesin, kapanış raporu yazsın.
-STEP_LIMIT_NOTE = (
-    "Adım sınırı doldu; araç çağrısı yapmadan kullanıcıya son raporu yaz: "
-    "ne yapıldı, ne kaldı, nasıl doğrulandı, ne doğrulanmadı."
-)
 
 
 class Agent:
@@ -114,6 +126,8 @@ class Agent:
         memory_session_id: str | None = None,
         checkpoints: Checkpoints | None = None,
         hooks: Hooks | None = None,
+        context_window: int | None = None,
+        window_loader: Callable[[], Awaitable[int | None]] | None = None,
     ) -> None:
         """root: harness'ın kendisinin dosya yazdığı çalışma dizini (seviye 0 kod blokları).
 
@@ -128,6 +142,10 @@ class Agent:
         Model bunu görmez; katman değil, kullanıcının güvenlik ağıdır.
 
         hooks: `hooks` katmanının kancaları; verilmezse ayar dosyalarından okunur.
+
+        context_window / window_loader: modelin bağlam penceresi (token) ya da onu ilk ihtiyaçta
+        bulan kanca. Bilinmiyorsa `compaction` katmanı kendiliğinden tetiklenmez; taşma
+        hatasında ve elle `compact()` ile yine çalışır.
         """
         if anatomy is not None and anatomy.save_code_blocks and root is None:
             raise ValueError("Kod bloklarını kaydeden anatomi bir çalışma dizini (root) ister.")
@@ -163,6 +181,10 @@ class Agent:
         # Proje bölümleri eklenmeden önceki metin: parmak izi depodan bağımsız kalır.
         self.fingerprint = harness_fingerprint(self.instructions.text(), tools)
         self._checkpoints = checkpoints
+        self._context_window = context_window
+        self._window_loader = window_loader
+        self._window_asked = context_window is not None
+        self._running = False
         # Bir sonraki adımın başına eklenecek araya girişler (metin, görseller). Ön yüz
         # `steer()` ile doldurur; tur biterse ön yüzün sırasına kalır (burada tutulmaz).
         self._steering: list[tuple[str, tuple[ImageAttachment, ...]]] = []
@@ -174,6 +196,11 @@ class Agent:
     def prepared(self) -> bool:
         """Proje bölümleri (AGENTS.md, hafıza, skill'ler) talimata eklendi mi (ilk görevde)."""
         return self._prepared
+
+    @property
+    def running(self) -> bool:
+        """A turn is in progress: the history must not be replaced now (`compact`)."""
+        return self._running
 
     @property
     def llm(self) -> LLMClient:
@@ -265,6 +292,66 @@ class Agent:
         if blocks and isinstance(self.history[0], SystemMessage):
             self.instructions = self.instructions.add(*blocks)
             self.history[0] = SystemMessage(text=self.instructions.text())
+
+    async def _window(self) -> int | None:
+        """Context window of the model; asked once per turn, and only for a context big enough
+        that the answer can matter (the loader may cost a network call)."""
+        if (
+            self._context_window is None
+            and self._window_loader is not None
+            and not self._window_asked
+            and estimate_context(self.history) >= MIN_WINDOW_TOKENS
+        ):
+            self._window_asked = True
+            try:
+                self._context_window = await self._window_loader()
+            except Exception:  # unknown window: no automatic trigger, the turn goes on
+                self._context_window = None
+        return self._context_window
+
+    async def compact(self, focus: str = "") -> ContextCompacted | HarnessIntervened:
+        """`/compact`: summarizes the conversation now. Not while a turn runs. The caller
+        records the returned event; on failure the history is unchanged."""
+        if self._running:
+            raise RuntimeError("compact() cannot run while a turn is in progress")
+        return await self._compact("manual", focus)
+
+    async def _compact(
+        self,
+        trigger: Trigger,
+        focus: str,
+        *,
+        step: int = 0,
+        tokens_before: int | None = None,
+        specs: Sequence[ToolSpec] | None = None,
+    ) -> ContextCompacted | HarnessIntervened:
+        specs = tuple(self._tools.specs()) if specs is None else specs
+        before = tokens_before if tokens_before is not None else context_tokens(self.history, specs)
+        window = self._context_window
+        try:
+            done = await compact(self._llm, self.history, specs, focus=focus, window=window)
+        except CompactionFailed as exc:
+            return HarnessIntervened(
+                step=step,
+                layer="compaction",
+                action="skip",
+                summary=f"özetlenemedi: {exc}",
+                timestamp=datetime.now(UTC),
+            )
+        self.history[:] = done.history
+        return ContextCompacted(
+            step=step,
+            trigger=trigger,
+            tokens_before=before,
+            tokens_after=estimate_context(done.history, specs),
+            summary=done.summary,
+            focus=focus.strip(),
+            messages=tuple(m for m in done.history if not isinstance(m, SystemMessage)),
+            duration_seconds=done.seconds,
+            usage=done.reply.usage,
+            cost_usd=pricing.cost_usd(self._provider, self._model_label, done.reply.usage),
+            timestamp=datetime.now(UTC),
+        )
 
     async def _recall(
         self, tool: str, details: dict[str, Any], is_error: bool
@@ -391,6 +478,10 @@ class Agent:
                 summary=refined[1],
                 timestamp=datetime.now(UTC),
             )
+        self._running = True
+        self._window_asked = self._context_window is not None
+        compaction_floor = 0  # context size after the last compaction of this turn
+        compaction_failed = False  # one failed attempt per turn is enough
         try:
             if prepare_error is not None:
                 raise prepare_error
@@ -403,6 +494,29 @@ class Agent:
                     text, images = self._steering.pop(0)
                     self.history.append(UserMessage(text=text, images=images))
                     yield Steered(step=step, text=text, images=images, timestamp=datetime.now(UTC))
+                if self._layers.compaction and not compaction_failed:
+                    window = await self._window()
+                    if window:
+                        specs = tuple(self._tools.specs())
+                        tokens = context_tokens(self.history, specs)
+                        if tokens >= window * TRIGGER_SHARE and (
+                            tokens >= compaction_floor + window * REGROW_SHARE
+                        ):
+                            yield HarnessIntervened(
+                                step=step,
+                                layer="compaction",
+                                action="start",
+                                summary=f"~{tokens // 1000}k token",
+                                timestamp=datetime.now(UTC),
+                            )
+                            outcome = await self._compact(
+                                "auto", "", step=step, tokens_before=tokens, specs=specs
+                            )
+                            yield outcome
+                            if isinstance(outcome, ContextCompacted):
+                                compaction_floor = outcome.tokens_after
+                            else:
+                                compaction_failed = True
                 if pruner is not None:
                     last = next(
                         (m for m in reversed(self.history) if isinstance(m, AssistantMessage)),
@@ -456,15 +570,27 @@ class Agent:
                     except LLMError as exc:
                         if isinstance(exc, ContextOverflowError) or not is_context_overflow(exc):
                             raise
-                        # Bağlam pencereye sığmadı: budama açıksa bir kez budanıp yeniden denenir.
-                        forced = (
-                            None
-                            if overflow_retried or pruner is None
-                            else pruner.force(self.history)
-                        )
-                        if forced is None:
+                        # Bağlam pencereye sığmadı: bir kez önce özetlenip, olmazsa (katman açıksa)
+                        # budanıp yeniden denenir.
+                        if overflow_retried:
                             raise ContextOverflowError(exc) from exc
                         overflow_retried = True
+                        if self._layers.compaction:
+                            yield HarnessIntervened(
+                                step=step,
+                                layer="compaction",
+                                action="start",
+                                summary="pencere doldu",
+                                timestamp=datetime.now(UTC),
+                            )
+                            outcome = await self._compact("overflow", "", step=step, specs=specs)
+                            yield outcome
+                            if isinstance(outcome, ContextCompacted):
+                                compaction_floor = outcome.tokens_after
+                                continue
+                        forced = pruner.force(self.history) if pruner is not None else None
+                        if forced is None:
+                            raise ContextOverflowError(exc) from exc
                         self.history[:], report = forced
                         yield HarnessIntervened(
                             step=step,
@@ -536,9 +662,20 @@ class Agent:
                     )
                     return
 
+                # Consecutive read-only calls run together; anything else (write, command,
+                # question, permission ask) first settles the batch, so results stay in call order.
+                batch: list[_Ticket] = []
                 for call in calls:
                     category, summary = self._tools.describe(call)
+                    parallel = self._runs_in_parallel(call)
+                    if not parallel:
+                        async for event in self._settle(batch, step, tests, finish):
+                            yield event
+                        batch = []
+                    ticket = _Ticket(call, category, summary)
+                    batch.append(ticket)
                     verdict = guard.check(call) if guard else None
+                    ticket.verdict = verdict
                     if verdict is not None:
                         yield HarnessIntervened(
                             step=step,
@@ -549,21 +686,11 @@ class Agent:
                             timestamp=datetime.now(UTC),
                         )
                     if verdict is not None and verdict.action == "block":
-                        result = ToolResult(
+                        ticket.result = ToolResult(
                             tool_call_id=call.id, content=verdict.message(call.name), is_error=True
                         )
-                        self.history.append(result)
-                        yield ToolFinished(
-                            call=call,
-                            result=result,
-                            duration_seconds=0.0,
-                            category=category,
-                            summary=summary,
-                            outcome="takılma: çalıştırılmadı",
-                            timestamp=datetime.now(UTC),
-                        )
-                        continue
-                    if self._hooks is not None:
+                        ticket.label = "takılma: çalıştırılmadı"
+                    if ticket.result is None and self._hooks is not None:
                         gate = await self._hooks.pre(call)
                         for problem in gate.problems:
                             yield HarnessIntervened(
@@ -575,12 +702,12 @@ class Agent:
                                 timestamp=datetime.now(UTC),
                             )
                         if gate.blocked:
-                            result = ToolResult(
+                            ticket.result = ToolResult(
                                 tool_call_id=call.id,
                                 content=f"Kanca çağrıyı engelledi: {gate.message}",
                                 is_error=True,
                             )
-                            self.history.append(result)
+                            ticket.label = "kanca engelledi"
                             yield HarnessIntervened(
                                 step=step,
                                 layer="hooks",
@@ -589,174 +716,54 @@ class Agent:
                                 call_id=call.id,
                                 timestamp=datetime.now(UTC),
                             )
-                            yield ToolFinished(
-                                call=call,
-                                result=result,
-                                duration_seconds=0.0,
-                                category=category,
-                                summary=summary,
-                                outcome="kanca engelledi",
-                                timestamp=datetime.now(UTC),
+                    if ticket.result is None:
+                        decision = self.permissions.decide(call)
+                        if decision is Decision.ASK:
+                            answer = yield PermissionRequested(
+                                call=call, summary=summary, timestamp=datetime.now(UTC)
                             )
-                            continue
-                    decision = self.permissions.decide(call)
-                    if decision is Decision.ASK:
-                        answer = yield PermissionRequested(
-                            call=call, summary=summary, timestamp=datetime.now(UTC)
-                        )
-                        decision = Decision.ALLOW if answer else Decision.DENY
-                    if decision is Decision.DENY:
-                        result = ToolResult(
-                            tool_call_id=call.id,
-                            content="İzin verilmedi, araç çalıştırılmadı.",
-                            is_error=True,
-                        )
-                        self.history.append(result)
-                        yield ToolFinished(
+                            decision = Decision.ALLOW if answer else Decision.DENY
+                        if decision is Decision.DENY:
+                            ticket.result = ToolResult(
+                                tool_call_id=call.id,
+                                content="İzin verilmedi, araç çalıştırılmadı.",
+                                is_error=True,
+                            )
+                            ticket.label = "izin verilmedi"
+                    if ticket.result is None:
+                        yield ToolStarted(
                             call=call,
-                            result=result,
-                            duration_seconds=0.0,
                             category=category,
                             summary=summary,
-                            outcome="izin verilmedi",
                             timestamp=datetime.now(UTC),
                         )
-                        continue
-                    yield ToolStarted(
-                        call=call, category=category, summary=summary, timestamp=datetime.now(UTC)
-                    )
-                    if tests is not None:
-                        tests.before(call)
-                    tool_started = perf_counter()
-                    asked = question_of(call) if self._tools.get(call.name) else None
-                    if asked is not None:  # soruyu ön yüz sorar, cevabı asend ile verir
-                        reply_text = yield QuestionAsked(
-                            step=step,
-                            call_id=call.id,
-                            question=asked.question,
-                            options=tuple(asked.options),
-                            timestamp=datetime.now(UTC),
-                        )
-                        given = answered(asked, reply_text if isinstance(reply_text, str) else None)
-                        outcome = ToolOutcome(
-                            result=ToolResult(tool_call_id=call.id, content=given.content),
-                            summary=given.summary,
-                            details=given.details,
-                        )
-                    else:
-                        reset = OUTSIDE_ROOT_ALLOWED.set(self.permissions.bypass)
-                        try:
-                            outcome = await self._tools.execute(call)
-                        finally:
-                            OUTSIDE_ROOT_ALLOWED.reset(reset)
-                    tool_duration = perf_counter() - tool_started
-                    result = outcome.result
-                    # Önce aracın kendi çıktısı kesilir; harness notları sonra eklenir. Böylece
-                    # `full_content` yalnız aracın tam metnidir ve notlar kesilip kaybolmaz.
-                    full_content: str | None = None
-                    limited: str | None = None
-                    layer = "output_limit"
-                    if self._layers.output_spill and self._root is not None:
-                        layer = "output_spill"
-                        try:
-                            limited = spill_output(result.content, self._root, call.id)
-                        except OSError:  # yazılamadı: ortayı kesmeye dönülür
-                            layer = "output_limit"
-                            limited = limit_output(result.content)
-                    elif self._layers.output_limit:
-                        limited = limit_output(result.content)
-                    if limited is not None:  # modele kesilmiş hâl gider, tam hâl kayıtta kalır
-                        full_content = result.content
-                        result = result.model_copy(update={"content": limited})
-                        yield HarnessIntervened(
-                            step=step,
-                            layer=layer,
-                            action="truncate",
-                            summary=f"{call.name} sonucu {grouped(len(full_content))} → "
-                            f"{grouped(len(limited))} karakter",
-                            call_id=call.id,
-                            timestamp=datetime.now(UTC),
-                        )
-                    if verdict is not None:  # uyarı: çağrı çalıştı, modele not düşülür
-                        note = verdict.message(call.name)
-                        content = f"{result.content}\n\n{note}"
-                        result = result.model_copy(update={"content": content})
-                    removed = tests.after(call) if tests is not None else None
-                    if removed is not None:  # eski testten doğrulama eksildi: modele sorulur
-                        if finish is not None:
-                            finish.guard_warned()
-                        content = f"{result.content}\n\n{removed.message()}"
-                        result = result.model_copy(update={"content": content})
-                        yield HarnessIntervened(
-                            step=step,
-                            layer="test_guard",
-                            action="warn",
-                            summary=f"{removed.path}: {len(removed.removed)} eski doğrulama",
-                            call_id=call.id,
-                            timestamp=datetime.now(UTC),
-                        )
-                    try:
-                        recalled = await self._recall(call.name, outcome.details, result.is_error)
-                    except MemoryUnavailable as exc:
-                        # Takılan/bozuk ctx her dosyada yeniden beklenmesin: katman kapanır.
-                        self._memory = None
-                        recalled = None
-                        yield HarnessIntervened(
-                            step=step,
-                            layer="memory",
-                            action="skip",
-                            summary=f"{exc} · hafıza bu oturumda kapatıldı",
-                            call_id=call.id,
-                            timestamp=datetime.now(UTC),
-                        )
-                    if recalled is not None:
-                        notes, recall_summary = recalled
-                        content = f"{result.content}\n\n{notes}"
-                        result = result.model_copy(update={"content": content})
-                        yield HarnessIntervened(
-                            step=step,
-                            layer="memory",
-                            action="recall",
-                            summary=recall_summary,
-                            call_id=call.id,
-                            timestamp=datetime.now(UTC),
-                        )
-                    if self._hooks is not None and not result.is_error:
-                        after = await self._hooks.post(call, result)
-                        for problem in after.problems:
-                            yield HarnessIntervened(
+                        if tests is not None:
+                            tests.before(call)
+                        asked = question_of(call) if self._tools.get(call.name) else None
+                        if asked is not None:  # soruyu ön yüz sorar, cevabı asend ile verir
+                            asked_at = perf_counter()
+                            reply_text = yield QuestionAsked(
                                 step=step,
-                                layer="hooks",
-                                action="skip",
-                                summary=problem,
                                 call_id=call.id,
+                                question=asked.question,
+                                options=tuple(asked.options),
                                 timestamp=datetime.now(UTC),
                             )
-                        if after.message:
-                            content = f"{result.content}\n\n[harness · kanca]\n{after.message}"
-                            result = result.model_copy(update={"content": content})
-                            yield HarnessIntervened(
-                                step=step,
-                                layer="hooks",
-                                action="warn",
-                                summary=f"{call.name}: {short(after.message, 160)}",
-                                call_id=call.id,
-                                timestamp=datetime.now(UTC),
+                            given = answered(
+                                asked, reply_text if isinstance(reply_text, str) else None
                             )
-                    self.history.append(result)
-                    if finish is not None:
-                        finish.saw(call, result, outcome.details)
-                    yield ToolFinished(
-                        call=call,
-                        result=result,
-                        duration_seconds=tool_duration,
-                        category=category,
-                        summary=summary,
-                        outcome=outcome.summary,
-                        details=outcome.details,
-                        full_content=full_content,
-                        timestamp=datetime.now(UTC),
-                    )
+                            ticket.outcome = ToolOutcome(
+                                result=ToolResult(tool_call_id=call.id, content=given.content),
+                                summary=given.summary,
+                                details=given.details,
+                            )
+                            ticket.duration = perf_counter() - asked_at
+                    if not parallel:
+                        async for event in self._settle(batch, step, tests, finish):
+                            yield event
+                        batch = []
+                async for event in self._settle(batch, step, tests, finish):
+                    yield event
 
             # Adım sınırı: tur sessizce bitmesin. Araçsız son bir çağrı kapanış raporu yazar;
             # kullanıcı "noldu" diye sormak zorunda kalmaz. Adım numarası son iş adımıdır.
@@ -830,6 +837,7 @@ class Agent:
             )
             raise
         finally:
+            self._running = False
             # Tura sığmayan araya girişler burada kalmaz: onları sıradaki tur yapar ön yüz.
             self._steering.clear()
 
@@ -839,6 +847,190 @@ class Agent:
             duration_seconds=perf_counter() - started,
             timestamp=datetime.now(UTC),
         )
+
+    def _runs_in_parallel(self, call: ToolCall) -> bool:
+        """Read-only tools (no permission ask, nothing written) can share a batch."""
+        return (
+            self._tools.get(call.name) is not None
+            and self.permissions.read_only(call.name)
+            and question_of(call) is None
+        )
+
+    async def _settle(
+        self, batch: list["_Ticket"], step: int, tests: TestGuard | None, finish: FinishCheck | None
+    ) -> AsyncGenerator[Event]:
+        """Runs the batch's runnable calls together, then finishes every call in call order."""
+        runnable = [t for t in batch if t.result is None and t.outcome is None]
+        if runnable:
+            await self._execute_all(runnable)
+        for ticket in batch:
+            if ticket.result is not None:  # settled without running: blocked or denied
+                self.history.append(ticket.result)
+                yield ToolFinished(
+                    call=ticket.call,
+                    result=ticket.result,
+                    duration_seconds=0.0,
+                    category=ticket.category,
+                    summary=ticket.summary,
+                    outcome=ticket.label,
+                    timestamp=datetime.now(UTC),
+                )
+            else:
+                async for event in self._finish_call(ticket, step, tests, finish):
+                    yield event
+
+    async def _execute_all(self, tickets: list["_Ticket"]) -> None:
+        """Runs the tools concurrently. `ToolRegistry.execute` turns a tool's own failure into
+        a result, so one failing tool never touches the others. Anything that still escapes
+        (a bug, cancellation) cancels and awaits every running tool, then propagates."""
+        reset = OUTSIDE_ROOT_ALLOWED.set(self.permissions.bypass)
+        try:
+            if len(tickets) == 1:
+                await self._execute_one(tickets[0])
+                return
+            tasks = [asyncio.ensure_future(self._execute_one(t)) for t in tickets]
+            try:
+                await asyncio.gather(*tasks)
+            except BaseException:
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+                raise
+        finally:
+            OUTSIDE_ROOT_ALLOWED.reset(reset)
+
+    async def _execute_one(self, ticket: "_Ticket") -> None:
+        started = perf_counter()
+        ticket.outcome = await self._tools.execute(ticket.call)
+        ticket.duration = perf_counter() - started
+
+    async def _finish_call(
+        self, ticket: "_Ticket", step: int, tests: TestGuard | None, finish: FinishCheck | None
+    ) -> AsyncGenerator[Event]:
+        """Output limit, harness notes, memory and hooks, then the result enters the history."""
+        call, verdict, outcome = ticket.call, ticket.verdict, ticket.outcome
+        assert outcome is not None
+        result = outcome.result
+        # Önce aracın kendi çıktısı kesilir; harness notları sonra eklenir. Böylece
+        # `full_content` yalnız aracın tam metnidir ve notlar kesilip kaybolmaz.
+        full_content: str | None = None
+        limited: str | None = None
+        layer = "output_limit"
+        if self._layers.output_spill and self._root is not None:
+            layer = "output_spill"
+            try:
+                limited = spill_output(result.content, self._root, call.id)
+            except OSError:  # yazılamadı: ortayı kesmeye dönülür
+                layer = "output_limit"
+                limited = limit_output(result.content)
+        elif self._layers.output_limit:
+            limited = limit_output(result.content)
+        if limited is not None:  # modele kesilmiş hâl gider, tam hâl kayıtta kalır
+            full_content = result.content
+            result = result.model_copy(update={"content": limited})
+            yield HarnessIntervened(
+                step=step,
+                layer=layer,
+                action="truncate",
+                summary=f"{call.name} sonucu {grouped(len(full_content))} → "
+                f"{grouped(len(limited))} karakter",
+                call_id=call.id,
+                timestamp=datetime.now(UTC),
+            )
+        if verdict is not None:  # uyarı: çağrı çalıştı, modele not düşülür
+            note = verdict.message(call.name)
+            content = f"{result.content}\n\n{note}"
+            result = result.model_copy(update={"content": content})
+        removed = tests.after(call) if tests is not None else None
+        if removed is not None:  # eski testten doğrulama eksildi: modele sorulur
+            if finish is not None:
+                finish.guard_warned()
+            content = f"{result.content}\n\n{removed.message()}"
+            result = result.model_copy(update={"content": content})
+            yield HarnessIntervened(
+                step=step,
+                layer="test_guard",
+                action="warn",
+                summary=f"{removed.path}: {len(removed.removed)} eski doğrulama",
+                call_id=call.id,
+                timestamp=datetime.now(UTC),
+            )
+        try:
+            recalled = await self._recall(call.name, outcome.details, result.is_error)
+        except MemoryUnavailable as exc:
+            # Takılan/bozuk ctx her dosyada yeniden beklenmesin: katman kapanır.
+            self._memory = None
+            recalled = None
+            yield HarnessIntervened(
+                step=step,
+                layer="memory",
+                action="skip",
+                summary=f"{exc} · hafıza bu oturumda kapatıldı",
+                call_id=call.id,
+                timestamp=datetime.now(UTC),
+            )
+        if recalled is not None:
+            notes, recall_summary = recalled
+            content = f"{result.content}\n\n{notes}"
+            result = result.model_copy(update={"content": content})
+            yield HarnessIntervened(
+                step=step,
+                layer="memory",
+                action="recall",
+                summary=recall_summary,
+                call_id=call.id,
+                timestamp=datetime.now(UTC),
+            )
+        if self._hooks is not None and not result.is_error:
+            after = await self._hooks.post(call, result)
+            for problem in after.problems:
+                yield HarnessIntervened(
+                    step=step,
+                    layer="hooks",
+                    action="skip",
+                    summary=problem,
+                    call_id=call.id,
+                    timestamp=datetime.now(UTC),
+                )
+            if after.message:
+                content = f"{result.content}\n\n[harness · kanca]\n{after.message}"
+                result = result.model_copy(update={"content": content})
+                yield HarnessIntervened(
+                    step=step,
+                    layer="hooks",
+                    action="warn",
+                    summary=f"{call.name}: {short(after.message, 160)}",
+                    call_id=call.id,
+                    timestamp=datetime.now(UTC),
+                )
+        self.history.append(result)
+        if finish is not None:
+            finish.saw(call, result, outcome.details)
+        yield ToolFinished(
+            call=call,
+            result=result,
+            duration_seconds=ticket.duration,
+            category=ticket.category,
+            summary=ticket.summary,
+            outcome=outcome.summary,
+            details=outcome.details,
+            full_content=full_content,
+            timestamp=datetime.now(UTC),
+        )
+
+
+@dataclass
+class _Ticket:
+    """One tool call of a step on its way to a result."""
+
+    call: ToolCall
+    category: ToolCategory | None
+    summary: str
+    verdict: GuardVerdict | None = None
+    result: ToolResult | None = None  # settled without running (blocked, denied)
+    label: str = ""  # ToolFinished.outcome of a settled call
+    outcome: ToolOutcome | None = None  # set once the tool ran (or the question was answered)
+    duration: float = 0.0
 
 
 def _usage_note(usage: TokenUsage | None) -> str:

@@ -62,6 +62,10 @@ class PermissionManager:
         tool = self._tools.get(name)
         return tool is not None and tool.category in _HARMLESS
 
+    def read_only(self, name: str) -> bool:
+        """Read/search/plan tool: never asks, may run in parallel with its neighbours."""
+        return self._harmless(name)
+
     def grant(self, name: str) -> None:
         """Bu araç için kalan oturum boyunca bir daha sorma; DENY yine de kazanır."""
         self._always_allowed.add(name)

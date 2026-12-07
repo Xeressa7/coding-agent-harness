@@ -39,8 +39,11 @@ the user in the chat.
 - If a tool returns an error, read it and change your approach; do not repeat
   the same call. An empty result (no matches, no output) is an answer, not an
   error.
-- If the user denies a tool call, do not work around it with another tool;
-  say what you would need instead.
+- If the user denies a tool call, the answer is no for that work. Do not
+  reach the same goal with another tool, including a different tool made for
+  the same purpose (a denied edit_file is no reason to use write_file or
+  bash), and do not repeat the call. Say in one sentence what you wanted to
+  do and ask how the user wants to proceed.
 - Never claim you ran, tested or verified something you did not.
 
 ## Reply

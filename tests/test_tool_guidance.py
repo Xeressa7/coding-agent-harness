@@ -173,7 +173,10 @@ def test_on_prompt_asks_for_independent_calls_together() -> None:
 # full 321ea9af5d4492b8).
 # Aynı gün yeni taban (bölümlü system.md) ve ask_user açıklaması geldi; ara özetler bash
 # 101911a9208f3472, files 58b347cad04063c8, full f0e02727b3dcc825. Eski taban `+minimal_prompt`.
-BASELINE = {"bash": "141ed50da1457435", "files": "3d338fbb6902471f", "full": "de1ab279c3dc9166"}
+# 2026-12-07: the "if the user denies a tool call" rule in system.md was sharpened (no other
+# tool for the same goal); previous digests bash 141ed50da1457435, files 3d338fbb6902471f,
+# full de1ab279c3dc9166. Only the prompt changed; tool schemas are byte-identical.
+BASELINE = {"bash": "39a58d3be16c6535", "files": "514e20cff9517488", "full": "672f122e30de8844"}
 
 
 @pytest.mark.parametrize("name", sorted(BASELINE))

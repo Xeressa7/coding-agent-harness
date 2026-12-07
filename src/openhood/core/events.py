@@ -52,6 +52,28 @@ class ContextAssembled(_Event):
     tools_reused: bool = False
 
 
+class ContextCompacted(_Event):
+    """Konuşma özetle değiştirildi (`compaction` katmanı); bundan sonraki geçmiş `messages`.
+
+    Özet çağrısı önceki bağlamın birebir devamıdır (önbellek öneki), bu yüzden ayrıca
+    `ContextAssembled` yazılmaz; çağrının kendisi `focus` ve önceki bağlamdan çıkar.
+    `messages` talimat hariç yeni geçmiştir: özet mesajı + korunan son kullanıcı mesajları.
+    Resume için gereklidir; sonrasında bağlam olayı yoksa geçmiş buradan kurulur.
+    """
+
+    kind: Literal["context_compacted"] = "context_compacted"
+    step: int  # 0: tur dışında (elle `/compact`)
+    trigger: Literal["auto", "manual", "overflow"]
+    tokens_before: int  # sağlayıcı sayımı varsa o, yoksa tahmin
+    tokens_after: int  # tahmin
+    summary: str
+    focus: str = ""
+    messages: tuple[Message, ...] = ()
+    duration_seconds: float | None = Field(default=None, ge=0)
+    usage: TokenUsage | None = None
+    cost_usd: float | None = Field(default=None, ge=0)
+
+
 class ModelStarted(_Event):
     kind: Literal["model_started"] = "model_started"
     step: int
@@ -211,6 +233,7 @@ class TaskFinished(_Event):
 Event = Annotated[
     TaskStarted
     | ContextAssembled
+    | ContextCompacted
     | ModelStarted
     | ModelTextDelta
     | ModelReasoningDelta

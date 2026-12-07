@@ -11,11 +11,12 @@ from rich.prompt import Prompt
 from rich.text import Text
 
 from openhood.cli import glyphs as g
-from openhood.cli.inspector import code_blocks_summary, intervention_summary
+from openhood.cli.inspector import code_blocks_summary, compaction_summary, intervention_summary
 from openhood.cli.tool_rows import row_text
 from openhood.core.events import (
     CodeBlocksSaved,
     ContextAssembled,
+    ContextCompacted,
     Event,
     HarnessIntervened,
     ModelReasoningDelta,
@@ -66,6 +67,8 @@ def render(console: Console, event: Event) -> None:
             console.print(Text(f"[openhood] {code_blocks_summary(event)}", style="h.harness"))
         case HarnessIntervened():
             console.print(Text(f"[openhood] {intervention_summary(event)}", style="h.harness"))
+        case ContextCompacted():
+            console.print(Text(f"[openhood] {compaction_summary(event)}", style="h.harness"))
         case TaskFinished(reason="done", steps=steps):
             console.print()
             console.rule(f"[h.ok.strong]Görev bitti · {steps} adım")

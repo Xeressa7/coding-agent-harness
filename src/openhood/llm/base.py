@@ -79,7 +79,7 @@ class ContextOverflowError(LLMError):
     def __init__(self, cause: BaseException) -> None:
         detail = " ".join(str(cause).split())[:200]
         super().__init__(
-            "Bağlam modelin penceresine sığmadı. `/compact` ile eski araç sonuçlarını topla "
+            "Bağlam modelin penceresine sığmadı. `/compact` ile konuşmayı özetle "
             f"ya da `/new` ile yeni oturum aç. ({detail})",
             status=cause.status if isinstance(cause, LLMError) else None,
         )

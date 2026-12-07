@@ -126,6 +126,9 @@ class Anatomy(BaseModel):
     output_spill: bool = False
     # PreToolUse/PostToolUse shell hooks from settings.json (core/hooks.py).
     hooks: bool = False
+    # Summarizing compaction (core/compaction.py): over 85% of the model window, on a context
+    # overflow, and on `/compact`, the conversation becomes a summary plus the latest user messages.
+    compaction: bool = False
 
     def tool_registry(
         self, root: Path, *, subagent_args: Mapping[str, Sequence[str]] | None = None
@@ -161,9 +164,9 @@ PRESETS: dict[str, Anatomy] = {
         ask_user=True,
     ),
 }
-# Product default: `bash` plus tool guidance, skills, timeout hint, context pruning and output
-# spill. The `bash` preset stays unchanged: it is the experiment baseline (A0).
-DEFAULT_PRESET = "bash+tool_guidance+skills+timeout_hint+context_prune+output_spill"
+# Product default: `bash` plus tool guidance, skills, timeout hint, context pruning, output
+# spill and compaction. The `bash` preset stays unchanged: it is the experiment baseline (A0).
+DEFAULT_PRESET = "bash+tool_guidance+skills+timeout_hint+context_prune+output_spill+compaction"
 
 # Preset'in üstüne `+ad` ile açılıp `-ad` ile kapatılan katmanlar: `bash+loop_guard`.
 # Varsayılanı açık olan katman (output_limit; bash/full'da persistent_cwd) `-ad` ile kapatılır.
@@ -198,6 +201,8 @@ LAYERS: dict[str, str] = {
     "altına yazılır; modele baş, son ve dosya yolu gider (ortayı kesmenin yerine geçer)",
     "hooks": "settings.json'daki PreToolUse/PostToolUse kabuk kancaları; PreToolUse çıkış kodu 2 "
     "çağrıyı engeller",
+    "compaction": "bağlam pencerenin %85'ini aşınca, pencereye sığmayınca ve `/compact` ile "
+    "konuşmayı modele özetletir; geçmiş özet + son kullanıcı mesajları olur",
 }
 
 

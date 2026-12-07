@@ -26,7 +26,7 @@
   const LAYERS = {
     loop_guard: "Takılma uyarısı", output_limit: "Çıktı sınırı",
     agents_md: "Proje talimatı", memory: "Hafıza", code_blocks: "Kod blokları",
-    test_guard: "Test koruyucusu", context_prune: "Bağlam budama",
+    test_guard: "Test koruyucusu", context_prune: "Bağlam budama", compaction: "Bağlam özeti",
     checkpoint: "Kontrol noktası", finish_check: "Bitiş kontrolü",
     prompt_refine: "Netleştirme",
     tool_call_fallback: "Araç çağrısı yakalandı",
@@ -38,6 +38,7 @@
     memory: "agent-context: görev başında not haritası, dosya okunup yazılınca o dosyayı anan notlar.",
     code_blocks: "Seviye 0: modelin cevabındaki adlı kod bloklarını Openhood dosyaya yazar.",
     test_guard: "Dosya araçlarıyla yapılan düzenleme görevden önce var olan bir test dosyasından doğrulama satırı eksiltirse Openhood bunu sonuca not olarak yazar; engellemez.",
+    compaction: "Konuşma modele özetletilir (pencerenin %85'i, pencere taşması ya da /compact); geçmiş özet + son kullanıcı mesajları olur.",
     context_prune: "Bağlam 60k token'ı aşınca son 5 adım dışındaki araç sonuçları kısa bir notla değiştirilir; seyrek ve toplu, önbellek bir kez kırılsın diye.",
     finish_check: "Model bitirmek isteyince Openhood, model çağırmadan, olaylara bakar: son düzenlemeden sonra komut çalıştı mı, planda yarım adım var mı, test koruyucusunun uyarısı özette cevaplandı mı. Eksik varsa bir kez hatırlatır.",
     checkpoint: "Sohbette her turdan önce çalışma dizininin görüntüsü ayrı bir gölge git deposuna alınır; /undo dosya değiştiren son turu geri alır. Model bunu görmez.",
@@ -46,7 +47,7 @@
   const ACTIONS = {
     warn: "modele hatırlatıldı", block: "çağrı çalıştırılmadı", truncate: "ortası kesildi",
     inject: "talimata eklendi", recall: "sonuca not eklendi", skip: "bir şey eklemedi",
-    prune: "eski sonuçlar çıkarıldı", save: "alındı", recover: "metinden araç çağrısı çıkarıldı",
+    prune: "eski sonuçlar çıkarıldı", compact: "konuşma özetlendi", save: "alındı", recover: "metinden araç çağrısı çıkarıldı",
   };
   // Eski kayıtlarda harness her araç sonucunu 2.000+2.000 karaktere sessizce kesiyordu.
   const OLD_CUT = /… \[\d+ karakter kısaltıldı\] …/;
@@ -267,6 +268,16 @@
             if (e.call_id) { rec.pending = e.call_id; } // araç satırı henüz yok (takılma uyarısı önce gelir)
             add(rec, s);
           }
+          break;
+        }
+        case "context_compacted": {
+          out.totals.layers.compaction = (out.totals.layers.compaction || 0) + 1;
+          const k = (n) => (n >= 1000 ? `~${Math.round(n / 1000)}k` : `~${n}`);
+          const rec = { id: `h:${i}`, kind: "harness", layer: "compaction", action: "compact",
+                        summary: `${k(e.tokens_before)} → ${k(e.tokens_after)} token · ${e.trigger}`,
+                        at: t, start: t, end: t };
+          if (!e.step) { const tr = ensureTurn(t); rec.turn = tr.index; rec.step = 0; tr.prep.push(rec); out.records.push(rec); }
+          else { const s = stepOf(e.step, t); rec.turn = s.turn; rec.step = e.step; add(rec, s); }
           break;
         }
         case "code_blocks_saved": {
