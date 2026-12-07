@@ -7,6 +7,11 @@ yeniden çalıştırır; sonuç değişmediği için ilerleyemez. Bu katman ard�
 çağrıları (aynı ad + aynı argümanlar) sayar: `warn_after`. tekrarda çağrı çalışır
 ama sonucuna bir hatırlatma eklenir; `block_after`. tekrarda çağrı hiç çalışmaz,
 modele hata döner. Farklı bir çağrı sayacı sıfırlar. Model çağrısı yapmaz.
+
+İki ek: (1) tekrarlanan çağrının sonucu her seferinde değişiyorsa (iş çıktısı bekleyen
+`job_output`) çağrı engellenmez, yalnız uyarılır: ilerleme var. (2) Aynı hata iletisi
+argümanlar farklı olsa da art arda gelirse (uydurma araç adı, hep aynı eksik alan) uyarılır;
+başarılı bir sonuç sayacı sıfırlar.
 """
 
 import json
@@ -16,7 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from openhood.messages import ToolCall
+from openhood.messages import ToolCall, ToolResult
 
 GuardAction = Literal["warn", "block"]
 CONTRACT_LINE = "Changed contract"  # summary line the test guard asks for (core/finish_check.py)
@@ -26,8 +31,15 @@ CONTRACT_LINE = "Changed contract"  # summary line the test guard asks for (core
 class GuardVerdict:
     action: GuardAction
     repeats: int
+    error: bool = False  # the same error message came back `repeats` times (arguments differ)
 
     def message(self, tool: str) -> str:
+        if self.error:
+            return (
+                f"[harness] `{tool}` returned the same error {self.repeats} times in a row. "
+                "Calling it again with other arguments will not help: read the error, change "
+                "your approach or finish."
+            )
         if self.action == "block":
             return (
                 f"[harness] `{tool}` was called with the same arguments {self.repeats} times in a "
@@ -48,16 +60,51 @@ class RepeatGuard:
         self._block_after = block_after
         self._last: tuple[str, str] | None = None
         self._repeats = 0
+        self._last_result: str | None = None
+        self._progress = False  # the repeated call returned something new
+        self._error_key: str | None = None
+        self._error_repeats = 0
 
     def check(self, call: ToolCall) -> GuardVerdict | None:
+        """Before the call runs: counts identical calls in a row."""
         signature = (call.name, _normalized(call.arguments))
-        self._repeats = self._repeats + 1 if signature == self._last else 1
+        if signature != self._last:
+            self._repeats = 0
+            self._last_result = None
+            self._progress = False
+        self._repeats += 1
         self._last = signature
-        if self._repeats >= self._block_after:
+        if self._repeats >= self._block_after and not self._progress:
             return GuardVerdict("block", self._repeats)
         if self._repeats >= self._warn_after:
             return GuardVerdict("warn", self._repeats)
         return None
+
+    def observe(self, call: ToolCall, result: ToolResult) -> GuardVerdict | None:
+        """After the call ran: remembers whether the result changed and counts a repeated
+        error message. Returns a warning for the error repeat (the call already ran)."""
+        if (call.name, _normalized(call.arguments)) == self._last:
+            if self._last_result is not None and result.content != self._last_result:
+                self._progress = True
+            self._last_result = result.content
+        if not result.is_error:
+            self._error_key, self._error_repeats = None, 0
+            return None
+        key = _error_key(result.content)
+        self._error_repeats = self._error_repeats + 1 if key == self._error_key else 1
+        self._error_key = key
+        # An identical call is already counted by `check`; do not say it twice.
+        if self._error_repeats >= self._warn_after and self._repeats < self._warn_after:
+            return GuardVerdict("warn", self._error_repeats, error=True)
+        return None
+
+
+_QUOTED_OR_NUMBER = re.compile(r"'[^']*'|\"[^\"]*\"|\d+")
+
+
+def _error_key(message: str) -> str:
+    """The error without the parts that vary per call: names in quotes, numbers."""
+    return _QUOTED_OR_NUMBER.sub("#", message.strip())[:200]
 
 
 def _normalized(arguments: str) -> str:

@@ -39,6 +39,7 @@ from openhood.core.anatomy import (
     is_product_default,
 )
 from openhood.core.checkpoints import Checkpoints, CheckpointUnavailable
+from openhood.core.compaction import ContextBudget
 from openhood.core.dependencies import scan as scan_dependencies
 from openhood.core.dependency_lookup import check as check_dependencies
 from openhood.core.events import (
@@ -349,6 +350,9 @@ class ChatSession:
         self._use_checkpoints = checkpoints
         self.max_steps = max_steps  # step budget per task (against a looping model)
         self.anatomy: Anatomy = anatomy
+        # True once the chat changed the layers: only then `remember` saves the anatomy (a
+        # one-run `--anatomy` flag must not become the saved choice with the next `/theme`).
+        self.anatomy_chosen = False
         self.provider: Provider = provider
         self.model: str = model
         self.effort: str | None = effort
@@ -394,7 +398,7 @@ class ChatSession:
         styled = style_section(self.style)
         return built if styled is None else built.add(styled)
 
-    def _build_agent(self, history: list[Message]) -> Agent:
+    def _build_agent(self, history: list[Message], environment: str | None = None) -> Agent:
         return Agent(
             llm=self._make_llm(self.provider, self.model, self.effort),
             tools=self.tools,
@@ -412,15 +416,20 @@ class ChatSession:
             memory_session_id=self.log.path.stem,
             checkpoints=self.checkpoints,
             window_loader=self._context_window,
+            environment=environment,
         )
 
-    async def _context_window(self) -> int | None:
+    async def _context_window(self) -> ContextBudget | None:
         info = await self.model_info()
-        return info.context_window if info else None
+        if info is None or not info.context_window:
+            return None
+        return ContextBudget(info.context_window, info.max_output)
 
     def _rebuild(self) -> None:
         notes = self.agent.notes
-        self.agent = self._build_agent(self.agent.history[1:])
+        # The environment section (git snapshot, date) is carried over: it is a session-start
+        # snapshot, and rebuilding it would rewrite the system prompt after every switch.
+        self.agent = self._build_agent(self.agent.history[1:], self.agent.environment)
         self.agent.notes = notes  # a pending note still reaches the model after a change
 
     def allow(self, names: list[str]) -> None:
@@ -1020,6 +1029,7 @@ class ChatSession:
             return CommandReply(copy.not_found(copy.KIND_ANATOMY, argument, "/anatomy"))
         if picked.name != self.anatomy.name:
             self.anatomy = picked
+            self.anatomy_chosen = True
             self.tools = picked.tool_registry(self.root, subagent_args=self._subagent_args)
             # The tool list changed: session grants do not carry over; `--allow` is re-applied.
             self.permissions = self._new_permissions()

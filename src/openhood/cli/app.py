@@ -381,14 +381,19 @@ def open_in_browser(url: str) -> None:
 
 def remember(session: ChatSession) -> None:
     """Choices made in the chat persist: the next run opens with the same ones."""
+    saved = load_settings()
+    # Only a deliberate difference is stored: the product default follows releases. An
+    # anatomy that came from a `--anatomy` flag stays this run's: the saved one is kept.
+    anatomy = saved.anatomy
+    if session.anatomy_chosen:
+        anatomy = None if is_product_default(session.anatomy) else session.anatomy.name
     save_settings(
-        load_settings().model_copy(
+        saved.model_copy(
             update={
                 "provider": session.provider.name,
                 "model": session.model,
                 "effort": session.effort,
-                # Only a deliberate difference is stored: the product default follows releases.
-                "anatomy": None if is_product_default(session.anatomy) else session.anatomy.name,
+                "anatomy": anatomy,
                 "theme": session.theme,
                 "panel": session.panel,
                 "thinking": session.thinking,

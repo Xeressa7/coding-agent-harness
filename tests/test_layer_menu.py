@@ -32,15 +32,15 @@ def test_product_default_has_no_marks_and_a_change_shows_as_different() -> None:
     assert menu.base == "bash"
     assert status_text(get_preset(DEFAULT_PRESET)) == copy.STATUS_LAYERS_DEFAULT
 
-    changed = get_preset(DEFAULT_PRESET + "+loop_guard-compaction")
+    changed = get_preset(DEFAULT_PRESET + "-loop_guard-compaction")
     menu = build_menu(changed)
     assert not menu.is_default
     assert {row.name for row in menu.rows if row.differs} == {"loop_guard", "compaction"}
     loop = next(row for row in menu.rows if row.name == "loop_guard")
-    assert loop.on and not loop.default_on and loop.group == "safety"
+    assert not loop.on and loop.default_on and loop.group == "safety"
     text = status_text(changed)
     assert text.startswith(copy.LAYER_DIFFERS)
-    assert "+Döngü koruması" in text and "−Bağlam özeti" in text
+    assert "−Döngü koruması" in text and "−Bağlam özeti" in text
 
 
 def test_a_different_pack_is_named_in_the_status_row() -> None:

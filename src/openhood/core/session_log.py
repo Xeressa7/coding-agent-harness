@@ -169,6 +169,12 @@ def history_from_events(events: Sequence[Event]) -> list[Message]:
             and event.action == "warn"
         ):
             history.append(UserMessage(text=event.summary))  # kapanış raporu çağrısının notu
+        elif (
+            isinstance(event, HarnessIntervened)
+            and event.layer == "empty_reply"
+            and event.action == "warn"
+        ):
+            history.append(UserMessage(text=event.summary))  # the "continue" note
         elif isinstance(event, Steered):
             history.append(UserMessage(text=event.text, images=event.images))
         elif isinstance(event, ToolFinished) and event.call.id in waiting:

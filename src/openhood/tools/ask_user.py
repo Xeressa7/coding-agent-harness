@@ -15,9 +15,14 @@ from openhood.tools.base import Tool, ToolOutput, short
 
 NAME = "ask_user"
 ASSUMPTION_LINE = "Assumption"
+NEEDS_DECISION_LINE = "Needs decision"
 NO_ANSWER = (
-    "The user cannot be asked right now (nobody is there to answer). Pick the most "
-    f'reasonable assumption, continue, and put an "{ASSUMPTION_LINE}: …" line in your summary.'
+    "The user cannot be asked right now (nobody is there to answer). For a step that is safe "
+    "and easy to undo, pick the most reasonable assumption and continue. Do not assume for a "
+    "step that cannot be undone or that touches the user's own work (stash, reset, clean, "
+    "checkout, deleting or overwriting files): do the safe part, leave that step undone, and "
+    f'end your summary with a "{NEEDS_DECISION_LINE}: …" line naming the choice. Put an '
+    f'"{ASSUMPTION_LINE}: …" line in your summary for each assumption you made.'
 )
 
 

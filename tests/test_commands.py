@@ -43,6 +43,7 @@ from openhood.llm.scripted import ScriptedLLM
 from openhood.messages import (
     AssistantMessage,
     Message,
+    SystemMessage,
     TokenUsage,
     ToolCall,
     ToolResult,
@@ -161,6 +162,24 @@ async def test_model_switch_keeps_history_and_next_turn_records_new_model(tmp_pa
     assert built[-1] == ("sol", "high")
     started = [e for e in read_session(session.log.path) if isinstance(e, TaskStarted)]
     assert [(e.model, e.effort) for e in started] == [("luna", None), ("sol", None)]
+
+
+async def test_switching_keeps_the_environment_section_of_the_session_start(
+    tmp_path: Path,
+) -> None:
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    session, _ = make_session(tmp_path)
+    await turn(session, "ilk")
+    before = session.agent.history[0]
+    (tmp_path / "new.py").write_text("x", encoding="utf-8")  # the agent changed files since
+
+    await session.run("/effort low")  # rebuilds the agent
+    await turn(session, "ikinci")
+    after = session.agent.history[0]
+
+    assert isinstance(before, SystemMessage) and isinstance(after, SystemMessage)
+    assert "(at session start)" in before.text and "1 paths" not in before.text
+    assert after.text == before.text  # same system message: the cache prefix stays valid
 
 
 async def test_bad_choices_change_nothing(tmp_path: Path) -> None:

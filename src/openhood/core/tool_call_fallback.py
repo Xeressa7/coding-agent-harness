@@ -23,20 +23,25 @@ from openhood.tools.base import ToolRegistry
 _FENCE = re.compile(r"^```(?:json)?\s*\n?(.*?)\n?```$", re.DOTALL)
 
 
-def recover_tool_calls(text: str, tools: ToolRegistry) -> tuple[ToolCall, ...]:
+def recover_tool_calls(
+    text: str, tools: ToolRegistry, id_prefix: str = "recovered"
+) -> tuple[ToolCall, ...]:
     """Metindeki araç çağrısı biçimli JSON'u ayıklar; yoksa boş tuple döner.
+
+    `id_prefix`: kurtarılan çağrıların kimliği `<önek>_<sıra>`. Çağıran her çağrıda başka bir
+    önek verir; kimlik tekrarlanırsa araç çıktısının spill dosyası (`<kimlik>.txt`) ezilir.
 
     Önce bütün metni (olası ```json çiti soyularak) tek çağrı olarak dener — tek
     satıra ya da güzelce biçimlenmiş çok satıra yayılmış tek bir JSON nesnesini
     kapsar. Olmazsa satır satır dener — art arda yazılmış birden çok tek satırlık
     çağrıyı kapsar.
     """
-    whole = _parse_one(_unfenced(text.strip()), tools, "recovered_0")
+    whole = _parse_one(_unfenced(text.strip()), tools, f"{id_prefix}_0")
     if whole is not None:
         return (whole,)
     calls: list[ToolCall] = []
     for i, line in enumerate(text.strip().splitlines()):
-        call = _parse_one(line.strip(), tools, f"recovered_{i}")
+        call = _parse_one(line.strip(), tools, f"{id_prefix}_{i}")
         if call is not None:
             calls.append(call)
     return tuple(calls)

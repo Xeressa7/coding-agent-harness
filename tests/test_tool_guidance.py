@@ -181,7 +181,10 @@ def test_prompt_asks_for_independent_calls_together_with_or_without_the_layer() 
 # glob tool renewed the base on purpose. Then the denial rule in the base was sharpened (no other
 # tool for the same goal); previous digests bash 06490fdc4045ea08, files 9b24b8356fa4c790, full
 # 107fac096fca6a24. Only the prompt changed; tool schemas are byte-identical.
-BASELINE = {"bash": "e3a5fd5d51f497da", "files": "e01b838142b0cd61", "full": "6a550700478fc1aa"}
+# 2026-12-07 review fixes: base prompt made binding on assumptions (first sentence), edit over
+# rewrite, nothing-to-fix is said, no stash/reset with nobody to ask ("Needs decision" line);
+# previous digests bash e3a5fd5d51f497da, files e01b838142b0cd61, full 6a550700478fc1aa.
+BASELINE = {"bash": "c6c47dd9e230b48b", "files": "7177c15d29d705bb", "full": "fac97fd5bdbf374f"}
 
 
 @pytest.mark.parametrize("name", sorted(BASELINE))

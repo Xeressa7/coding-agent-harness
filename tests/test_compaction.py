@@ -11,9 +11,9 @@ from openhood.cli import copy
 from openhood.core.agent import Agent
 from openhood.core.anatomy import DEFAULT_PRESET, get_preset
 from openhood.core.compaction import (
+    CONTINUE_NOTE,
     SUMMARY_HEADER,
     SUMMARY_INSTRUCTION,
-    SUMMARY_TRAILER,
     CompactionFailed,
     compact,
     context_tokens,
@@ -182,11 +182,12 @@ def test_rebuilt_history_is_system_summary_and_recent_user_messages_only() -> No
 
     assert new[0] == SystemMessage(text="system")
     assert isinstance(new[1], UserMessage)
-    assert new[1].text == f"{SUMMARY_HEADER}\n\nSUMMARY\n\n{SUMMARY_TRAILER}"
-    assert [m.text for m in new[2:] if isinstance(m, UserMessage)] == [
+    assert new[1].text == f"{SUMMARY_HEADER}\n\nSUMMARY"
+    assert [m.text for m in new[2:-1] if isinstance(m, UserMessage)] == [
         "fix the parser",
         "also keep the old API",
     ]
+    assert new[-1] == UserMessage(text=CONTINUE_NOTE)  # the last thing the model reads
     assert not any(isinstance(m, (AssistantMessage, ToolResult)) for m in new)  # no half pairs
 
 
@@ -305,8 +306,8 @@ async def test_auto_compaction_runs_over_85_percent_of_the_window(tmp_path: Path
     assert asked[: len(first)] == first  # the summary request extends the previous request
     assert [type(m) for m in asked[len(first) :]] == [AssistantMessage, ToolResult, UserMessage]
     assert asked[-1].text.startswith("[harness · compaction request]")  # type: ignore[union-attr]
-    assert [type(m) for m in final] == [SystemMessage, UserMessage, UserMessage]
-    assert "\nthe summary\n" in final[1].text  # type: ignore[union-attr]
+    assert [type(m) for m in final] == [SystemMessage, UserMessage, UserMessage, UserMessage]
+    assert final[1].text.endswith("\nthe summary")  # type: ignore[union-attr]
     assert final[2].text == "read a.txt"  # type: ignore[union-attr]
     last_context = [e for e in events if isinstance(e, ContextAssembled)][-1]
     assert last_context.messages == final  # the log says what the model really got
@@ -471,7 +472,8 @@ async def test_manual_compact_replaces_the_history_and_refuses_during_a_turn(
     assert isinstance(outcome, ContextCompacted) and outcome.trigger == "manual"
     assert outcome.focus == "the parser" and outcome.step == 0
     assert outcome.tokens_after < outcome.tokens_before
-    assert [type(m) for m in agent.history] == [SystemMessage, UserMessage, UserMessage]
+    assert [type(m) for m in agent.history] == [SystemMessage, UserMessage] + [UserMessage] * 2
+    assert agent.history[-1].text == CONTINUE_NOTE  # type: ignore[union-attr]
     assert outcome.messages == tuple(agent.history[1:])
 
 
@@ -511,7 +513,7 @@ async def test_resume_continues_from_the_summary_after_a_manual_compact(tmp_path
 
     history = history_from_events(read_session(log.path))
 
-    assert [type(m) for m in history] == [UserMessage, UserMessage]
+    assert [type(m) for m in history] == [UserMessage] * 3  # summary, request, continue note
     assert history == list(agent.history[1:])
     assert isinstance(history[0], UserMessage) and history[0].text.startswith(SUMMARY_HEADER)
 
@@ -530,7 +532,7 @@ async def test_resume_after_an_auto_compaction_uses_the_context_that_followed_it
 
     history = history_from_events(read_session(log.path))
 
-    assert [type(m) for m in history] == [UserMessage, UserMessage, AssistantMessage]
+    assert [type(m) for m in history] == [UserMessage] * 3 + [AssistantMessage]
     assert history[0].text.startswith(SUMMARY_HEADER)  # type: ignore[union-attr]
     assert history[-1].text == "done"  # type: ignore[union-attr]
 
@@ -601,7 +603,7 @@ async def test_compact_command_summarizes_logs_and_reports_progress(tmp_path: Pa
     assert reply.text.startswith("Bağlam özetlendi") and progress == ["Bağlam özetleniyor"]
     asked = model.received[-1][-1]
     assert isinstance(asked, UserMessage) and "Focus for this summary: the parser" in asked.text
-    assert [type(m) for m in session.agent.history] == [SystemMessage, UserMessage, UserMessage]
+    assert [type(m) for m in session.agent.history] == [SystemMessage] + [UserMessage] * 3
     logged = [e for e in read_session(session.log.path) if isinstance(e, ContextCompacted)]
     assert [(e.trigger, e.focus) for e in logged] == [("manual", "the parser")]
     assert history_from_events(read_session(session.log.path)) == list(session.agent.history[1:])

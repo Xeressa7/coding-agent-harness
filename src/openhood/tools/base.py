@@ -70,6 +70,9 @@ class Tool[P: BaseModel](ABC):
     description: str
     params_model: type[P]
     category: ToolCategory = "other"
+    # False: the tool changes state even though it only reads (a job's output cursor), so the
+    # agent never runs it in parallel with other calls.
+    parallel_safe: bool = True
 
     @abstractmethod
     async def run(self, params: P) -> str | ToolOutput:
