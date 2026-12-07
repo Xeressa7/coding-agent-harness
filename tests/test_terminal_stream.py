@@ -12,6 +12,7 @@ import pytest
 from rich.console import Console
 
 from openhood.cli import app as cli
+from openhood.cli import copy
 from openhood.core import agent as agent_module
 from openhood.core.agent import Agent
 from openhood.core.events import ModelReplied, ModelTextDelta, TaskFinished
@@ -179,7 +180,7 @@ async def test_failure_or_cancellation_after_first_chunk_closes_http_and_keeps_p
         with pytest.raises(asyncio.CancelledError if cancel else ResponsesError):
             await asyncio.wait_for(task, timeout=2)
     assert upstream.closed
-    assert "Mer" in output.getvalue() and "Yanıt tamamlanmadı." in output.getvalue()
+    assert "Mer" in output.getvalue() and copy.PLAIN_PARTIAL_NOTE in output.getvalue()
     events = read_session(log.path)
     assert isinstance(events[-1], TaskFinished)
     assert events[-1].reason == ("cancelled" if cancel else "error")
@@ -189,7 +190,7 @@ async def test_failure_or_cancellation_after_first_chunk_closes_http_and_keeps_p
     (report,) = tmp_path.glob("*.html")
     html = report.read_text(encoding="utf-8")
     assert "Kısmi model metni" in html and "<pre>Mer</pre>" in html
-    assert "Tamamlandı</dd>" not in html
+    assert "Bitti</dd>" not in html
 
 
 @pytest.mark.anyio
@@ -270,7 +271,7 @@ async def test_streamed_tool_turn_hides_raw_arguments_and_results_but_shows_thou
         assert secret not in shown
     # Düşünce özeti bir kez, "düşünce" etiketiyle ve cevaptan önce görünür (kullanıcı, 2026-10-26).
     assert shown.count("THOUGHT_SUMMARY") == 1
-    assert "düşünce · THOUGHT_SUMMARY\n" in shown
+    assert f"{copy.THOUGHT_PREFIX}THOUGHT_SUMMARY\n" in shown
     assert shown.index("THOUGHT_SUMMARY") < shown.index("Son yanıt.")
     assert shown.count("İnceliyorum.") == 1
     assert shown.count("Son yanıt.") == 1 and shown.count("Hatırlıyorum.") == 1
@@ -335,7 +336,7 @@ async def test_tool_call_is_not_executed_if_http_ends_before_completed(
             await cli.run_turn(agent, "soru", log)
     events = read_session(log.path)
     assert not any(e.kind in {"tool_started", "tool_finished", "model_replied"} for e in events)
-    assert "Kısmi yanıt" in output.getvalue() and "Yanıt tamamlanmadı." in output.getvalue()
+    assert "Kısmi yanıt" in output.getvalue() and copy.PLAIN_PARTIAL_NOTE in output.getvalue()
     assert "must-not-read" not in output.getvalue()
 
 

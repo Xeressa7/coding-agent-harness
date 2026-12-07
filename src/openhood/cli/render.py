@@ -1,6 +1,5 @@
-"""Çekirdeğin olaylarını terminale çizer: model metni, araç çağrıları, onay istemleri (Rich)."""
+"""Plain-flow rendering of core events: model text, tool calls, permission prompts (Rich)."""
 
-import json
 from pathlib import Path
 from typing import Any, Literal
 
@@ -10,9 +9,10 @@ from rich.panel import Panel
 from rich.prompt import Prompt
 from rich.text import Text
 
+from openhood.cli import copy
 from openhood.cli import glyphs as g
 from openhood.cli.inspector import code_blocks_summary, intervention_summary
-from openhood.cli.tool_rows import row_text
+from openhood.cli.tool_rows import call_target, row_text
 from openhood.core.events import (
     CodeBlocksSaved,
     ContextAssembled,
@@ -36,56 +36,57 @@ from openhood.messages import ToolCall
 _MAX_SHOWN_LINES = 12
 
 PermissionChoice = Literal["allow", "deny", "always"]
-_CHOICES: dict[str, PermissionChoice] = {"e": "allow", "h": "deny", "o": "always"}
+_CHOICES: dict[str, PermissionChoice] = {key: answer for answer, key in copy.PERM_KEYS.items()}  # type: ignore[misc]
+_ANSWERS = " / ".join(copy.perm_button(a) for a in ("allow", "always", "deny"))
 
 
 def render(console: Console, event: Event) -> None:
-    """Tek bir olayı ekrana çizer. Ön yüzün çekirdekten bildiği tek şey olaylardır."""
+    """Draws one event. Events are the only thing a front end knows about the core."""
     match event:
         case TaskStarted(task=task):
-            console.rule("[bold]Yeni görev")
-            console.print(Text.assemble(("Kullanıcı: ", "h.user"), task))
+            console.rule(f"[bold]{copy.TASK}")
+            console.print(Text.assemble((f"{g.PROMPT} ", "h.user"), task))
         case ModelReplied(step=step, text=text, tool_calls=calls, reasoning=reasoning):
             console.print()
-            console.print(Text(f"[adım {step}] Model:", style="h.agent"))
+            console.print(Text(copy.plain_reply_label(step), style="h.agent"))
             if reasoning:
-                console.print(Text(f"düşünce · {reasoning}", style="h.thought"))
+                console.print(Text(f"{copy.THOUGHT_PREFIX}{reasoning}", style="h.thought"))
             if text:
-                # Gerçek modeller cevabı Markdown ile biçimlendirir (kalın, liste, kod).
+                # Real models format replies as Markdown (bold, lists, code).
                 console.print(Markdown(text))
             for call in calls:
-                console.print(Text.assemble(("  → araç isteği: ", "h.warn"), _describe(call)))
-        case ToolFinished(call=call, result=result, summary=summary, outcome=outcome):
+                line = f"  {g.CURRENT} {copy.tool_verb(call.name, 'running')}: {call_target(call)}"
+                console.print(Text(line, style="h.warn"))
+        case ToolFinished(result=result):
             style = "h.error" if result.is_error else "h.ok"
-            kind = "araç hatası (modele geri döndü)" if result.is_error else "araç sonucu"
-            title = " · ".join(part for part in (kind, call.name, summary, outcome) if part)
-            # Text(): dosya içeriğindeki [köşeli parantez] Rich biçim komutu sanılmasın.
+            title = row_text(event, None)
+            # Text(): [brackets] in file contents must not be read as Rich markup.
             body = Text(_shorten(result.content))
             console.print(Panel(body, title=Text(title), border_style=style))
         case CodeBlocksSaved():
-            console.print(Text(f"[openhood] {code_blocks_summary(event)}", style="h.harness"))
+            console.print(Text(f"{g.INTERVENTION} {code_blocks_summary(event)}", style="h.harness"))
         case HarnessIntervened():
-            console.print(Text(f"[openhood] {intervention_summary(event)}", style="h.harness"))
+            console.print(
+                Text(f"{g.INTERVENTION} {intervention_summary(event)}", style="h.harness")
+            )
         case TaskFinished(reason="done", steps=steps):
             console.print()
-            console.rule(f"[h.ok.strong]Görev bitti · {steps} adım")
+            console.rule(f"[h.ok.strong]{copy.plain_finished(copy.DONE, steps)}")
         case TaskFinished(reason="step_limit", steps=steps):
             console.print()
-            console.rule(f"[h.warn.strong]Adım sınırı doldu · {steps} adım")
+            console.rule(f"[h.warn.strong]{copy.plain_finished(copy.STEP_LIMIT, steps)}")
         case TaskFinished(reason=reason, error=error):
-            console.print(
-                Text(f"{'Durduruldu' if reason == 'cancelled' else 'Hata'}: {error or '—'}")
-            )
+            label = copy.STOPPED if reason == "cancelled" else copy.FAILED
+            console.print(Text(f"{label}: {copy.error_text(error)}" if error else label))
         case PermissionRequested(call=call):
-            console.print(Text.assemble(("  ⚠ izin isteniyor: ", "h.warn"), _describe(call)))
+            line = f"  {g.ASK} {copy.tool_verb(call.name, 'ask')}: {call_target(call)}"
+            console.print(Text(line, style="h.warn"))
         case QuestionAsked(question=question):
-            console.print(Text.assemble(("  ? ajan soruyor: ", "h.warn"), question))
+            console.print(Text.assemble((f"  {g.ASK} {copy.AGENT_ASKS} ", "h.warn"), question))
         case PromptRefined(english=english):
-            console.print(Text.assemble(("  ? netleştirildi: ", "h.harness"), english))
-        case Steered(step=step, text=text):
-            console.print(
-                Text.assemble((f"  {g.STEER} araya girdin (adım {step}): ", "h.user"), text)
-            )
+            console.print(Text.assemble((f"  {g.ASK} {copy.REFINED} ", "h.harness"), english))
+        case Steered(text=text):
+            console.print(Text.assemble((f"  {g.STEER} {copy.STEERED} ", "h.user"), text))
         case (
             ContextAssembled()
             | ModelStarted()
@@ -93,41 +94,30 @@ def render(console: Console, event: Event) -> None:
             | ModelTextDelta()
             | ModelReasoningDelta()
         ):
-            # Ayrıntılı replay tamamlanmış ModelReplied'ı zaten çizer; bağlam HTML incelemededir.
+            # The detailed replay draws completed ModelReplied; context lives in the HTML report.
             pass
 
 
 def ask_permission(console: Console, call: ToolCall) -> PermissionChoice:
-    """PermissionRequested'ı render() yalnız gösterir; soruyu burada sorar.
+    """render() only shows PermissionRequested; the question is asked here.
 
-    (e)vet (bu kez), (h)ayır, (o)turum için her zaman (bu araç bir daha sorulmaz).
+    Allow once, allow for the session (this tool is not asked again), or deny.
     """
-    # Text.assemble: araç argümanındaki [köşeli parantez] Rich biçim komutu sanılmasın.
+    # Text.assemble: [brackets] in tool arguments must not be read as Rich markup.
     prompt = Text.assemble(
-        ("İzin ver mi? ", "h.warn"), _describe(call), "  (e)vet / (h)ayır / (o)turum boyu"
+        (f"{copy.tool_verb(call.name, 'ask')}: ", "h.warn"), call_target(call), f"  {_ANSWERS}"
     )
-    choice = Prompt.ask(prompt, choices=list(_CHOICES), default="h", console=console)
+    choice = Prompt.ask(
+        prompt, choices=list(_CHOICES), default=copy.PERM_KEYS["deny"], console=console
+    )
     return _CHOICES[choice]
 
 
 def ask_message(console: Console, sender: str) -> PermissionChoice:
     """Asks whether to accept an outside message (cli/live.py); same choices as `ask_permission`."""
-    prompt = Text.assemble(
-        ("Dışarıdan mesaj", "h.warn"),
-        f" ({sender}) kabul edilsin mi?  (e)vet / (h)ayır / (o)turum boyu",
-    )
-    return _CHOICES[Prompt.ask(prompt, choices=list(_CHOICES), default="h", console=console)]
-
-
-def _describe(call: ToolCall) -> str:
-    try:
-        args = json.loads(call.arguments)
-    except json.JSONDecodeError:
-        return f"{call.name}({call.arguments})"
-    if not isinstance(args, dict):
-        return f"{call.name}({call.arguments})"
-    shown = ", ".join(f"{key}={value!r}" for key, value in args.items())  # type: ignore[reportUnknownVariableType]
-    return f"{call.name}({shown})"
+    prompt = Text.assemble((f"{copy.OUTSIDE_MESSAGE} ", "h.warn"), f"({sender})  {_ANSWERS}")
+    default = copy.PERM_KEYS["deny"]
+    return _CHOICES[Prompt.ask(prompt, choices=list(_CHOICES), default=default, console=console)]
 
 
 _PLAN_MARK = {"completed": g.OK, "in_progress": g.CURRENT, "pending": g.PENDING}
@@ -142,15 +132,15 @@ def live_outcome(event: ToolFinished, root: Path | None = None) -> str:
 
 
 def plan_lines(details: dict[str, Any]) -> list[str]:
-    """update_plan'ın kayda geçen adımları, ekranda gösterilecek satırlar olarak."""
+    """The logged steps of update_plan, as lines to show."""
     steps: list[dict[str, Any]] = details.get("steps") or []
     return [f"{_PLAN_MARK.get(str(s.get('status')), '·')} {s.get('step', '')}" for s in steps]
 
 
 def _shorten(content: str) -> str:
-    """Uzun sonucu ekranda kısaltır. Model tam hâlini görür; bu yalnız görüntü."""
+    """Shortens a long result on screen; the model sees it whole."""
     lines = content.splitlines()
     if len(lines) <= _MAX_SHOWN_LINES:
         return content
     hidden = len(lines) - _MAX_SHOWN_LINES
-    return "\n".join([*lines[:_MAX_SHOWN_LINES], f"… (+{hidden} satır)"])
+    return "\n".join([*lines[:_MAX_SHOWN_LINES], copy.more_lines(hidden)])

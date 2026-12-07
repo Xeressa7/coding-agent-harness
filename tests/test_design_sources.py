@@ -1,8 +1,7 @@
-"""Tasarımın tek kaynağı: renkler yalnız cli/themes.py'de, durum simgeleri yalnız cli/glyphs.py'de.
+"""Design single source: colors only in cli/themes.py, status and UI glyphs only in cli/glyphs.py.
 
-Bir tasarım değişikliği tek dosyada yapılsın diye: başka bir dosyaya renk kodu ya da durum
-simgesi yazılırsa bu test kırılır. Web sayfaları (canlı panel, inceleme raporu, tarayıcı
-sohbeti) renkleri ve simgeleri sunucuda bu iki kaynaktan alır.
+So a design change is one file: a color code or glyph written anywhere else breaks this test.
+The web pages (live panel, report, browser chat) get colors and glyphs from these two sources.
 """
 
 import io
@@ -16,7 +15,22 @@ from openhood.cli.themes import PALETTES, report_css, web_css, web_themes_json
 
 PACKAGE = Path(__file__).resolve().parent.parent / "src" / "openhood"
 HEX = re.compile(r"#[0-9a-fA-F]{6}\b")
-STATUS_GLYPHS = {glyphs.OK, glyphs.FAIL, glyphs.INTERVENTION, glyphs.RUNNING, glyphs.CURRENT}
+STATUS_GLYPHS = {
+    glyphs.OK,
+    glyphs.FAIL,
+    glyphs.INTERVENTION,
+    glyphs.RUNNING,
+    glyphs.CURRENT,
+    glyphs.PROMPT,
+    glyphs.BRANCH,
+    glyphs.BAR_FULL,
+    glyphs.BAR_EMPTY,
+    glyphs.EXPANDED,
+    glyphs.IMAGE,
+    glyphs.ALERT,
+    glyphs.GAP,
+    glyphs.EDITED,
+}
 
 
 def test_no_color_code_outside_the_palette_file() -> None:
@@ -30,7 +44,7 @@ def test_no_color_code_outside_the_palette_file() -> None:
     assert not offenders, offenders
 
 
-def test_no_status_glyph_in_python_strings_outside_glyphs() -> None:
+def test_no_ui_glyph_in_python_strings_outside_glyphs() -> None:
     offenders: list[str] = []
     for path in (PACKAGE / "cli").glob("*.py"):
         if path.name == "glyphs.py":
@@ -51,9 +65,9 @@ def test_web_pages_get_the_palette_from_the_single_source() -> None:
     from openhood.cli.watch import WatchServer
 
     css, themes = web_css(), web_themes_json()
-    assert PALETTES["koyu"].primary in css and PALETTES["açık"].primary in css
+    assert PALETTES["dark"].primary in css and PALETTES["light"].primary in css
     assert all(p.primary in themes for p in PALETTES.values())
-    assert PALETTES["koyu"].error in report_css()
+    assert PALETTES["dark"].error in report_css()
 
     report = render_report([], "boş.jsonl")
     assert report_css() in report

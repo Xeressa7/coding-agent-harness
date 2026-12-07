@@ -1,10 +1,12 @@
-"""`--auto`: görevi okuyup karmaşıklığına göre effort + anatomi seçer.
+"""`--auto`: reads the task and picks effort + anatomy by its complexity.
 
-Sağlayıcıların çoğunda "ucuz model" / "güçlü model" diye ayrılmış bir katalog
-yok (tek `default_model`'leri var) — bu yüzden model/sağlayıcı sabit bırakılır,
-yalnız effort (modelin ne kadar düşüneceği) ve anatomi (açık araç seti)
-karmaşıklığa göre seçilir. Karmaşıklığın kendisi, aynı modelin en düşük
-effort'uyla gönderilen tek bir sınıflandırma isteğiyle ölçülür.
+Most providers have no "cheap model" / "strong model" catalog (a single `default_model`), so
+model and provider stay fixed and only effort (how much the model thinks) and anatomy (the open
+tool set) follow the complexity. The complexity itself comes from one classification request
+sent with the same model at its lowest effort.
+
+The level names are internal values: the model answers with one of them and `_parse` matches
+it; the screen shows `copy.COMPLEXITY_LABELS` instead.
 """
 
 from typing import Literal, get_args
@@ -13,32 +15,32 @@ from openhood.llm.base import LLMClient
 from openhood.llm.providers import Provider
 from openhood.messages import SystemMessage, UserMessage
 
-Complexity = Literal["basit", "orta", "karmaşık"]
+Complexity = Literal["simple", "medium", "complex"]
 _LEVELS: tuple[Complexity, ...] = get_args(Complexity)
-_DEFAULT_COMPLEXITY: Complexity = "orta"
+_DEFAULT_COMPLEXITY: Complexity = "medium"
 
 ANATOMY_BY_COMPLEXITY: dict[Complexity, str] = {
-    "basit": "files",
-    "orta": "bash+tool_guidance",
-    "karmaşık": "full+tool_guidance+memory+narrow_scope+test_guard",
+    "simple": "files",
+    "medium": "bash+tool_guidance",
+    "complex": "full+tool_guidance+memory+narrow_scope+test_guard",
 }
 
 _SYSTEM_PROMPT = (
-    "Aşağıdaki görevin ne kadar karmaşık olduğunu değerlendir. Yalnız şu üç "
-    "kelimeden birini yaz, başka hiçbir şey yazma: basit, orta, karmaşık.\n\n"
-    "basit: tek bir soruya cevap, tek bir dosyayı okuma gibi küçük bir iş.\n"
-    "orta: birkaç dosyayı okuyup küçük bir değişiklik yapmak gibi sıradan bir görev.\n"
-    "karmaşık: çok adımlı, çok dosyalı ya da mimariyi etkileyen bir görev."
+    "Rate how complex the following task is. Answer with exactly one of these three words and "
+    "nothing else: simple, medium, complex.\n\n"
+    "simple: a single question to answer, or reading one file.\n"
+    "medium: an ordinary task such as reading a few files and making a small change.\n"
+    "complex: a multi-step, multi-file task or one that affects the architecture."
 )
 
 
 def effort_for(provider: Provider, complexity: Complexity) -> str | None:
-    """Karmaşıklığı `provider.efforts`'un konumuna çevirir; liste boşsa hep None."""
+    """Maps the complexity to a position in `provider.efforts`; always None for an empty list."""
     if not provider.efforts:
         return None
-    if complexity == "basit":
+    if complexity == "simple":
         return provider.efforts[0]
-    if complexity == "karmaşık":
+    if complexity == "complex":
         return provider.efforts[-1]
     return None
 
@@ -52,6 +54,6 @@ def _parse(text: str) -> Complexity:
 
 
 async def classify_complexity(task: str, llm: LLMClient) -> Complexity:
-    """Görev metnini `llm`'e sınıflandırtır; ayrıştırılamayan cevapta "orta"ya düşer."""
+    """Has `llm` classify the task text; an unparseable answer falls back to "medium"."""
     reply = await llm.complete((SystemMessage(text=_SYSTEM_PROMPT), UserMessage(text=task)))
     return _parse(reply.text)

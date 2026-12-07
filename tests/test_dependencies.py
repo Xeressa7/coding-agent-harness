@@ -7,6 +7,8 @@ from typing import Any
 import httpx
 import pytest
 
+from openhood.cli import copy
+from openhood.cli import glyphs as g
 from openhood.cli.deps_view import SECTION_ROWS, deps_detail, deps_notice, deps_summary, deps_table
 from openhood.core import dependency_lookup
 from openhood.core.dependencies import (
@@ -277,13 +279,11 @@ async def test_check_reports_updates_advisories_and_uses_cache(
     assert len(calls) == 2 and {r.status for r in again} == {r.status for r in reports}
 
     table = deps_table(reports, ["setup.py"], [], None)
-    assert table.startswith("**4 bağımlılık** · 1 güvenlik açığı · 2 güncelleme (1 büyük)")
+    assert table.startswith(copy.deps_head(4, 1, 2, 1))
     assert table.index("`pyyaml`") < table.index("`python`") < table.index("`httpx`")
     assert "**1 açık** (kritik, 5.2 düzeltir)" in table and "setup.py" in table
-    assert (
-        deps_notice(reports)
-        == "1 bağımlılıkta güvenlik açığı · 1 büyük güncelleme · ayrıntı: /deps"
-    )
+    assert deps_notice(reports) == copy.deps_notice(1, 1)
+    assert deps_notice(reports) == "1 bağımlılıkta güvenlik açığı, 1 büyük güncelleme · /deps"
 
 
 async def test_offline_and_network_errors_never_invent_status(tmp_path: Path) -> None:
@@ -298,7 +298,7 @@ async def test_offline_and_network_errors_never_invent_status(tmp_path: Path) ->
 
     reports, error = await check(found, transport=httpx.MockTransport(broken))
     assert error is not None and "ulaşılamadı" in error and reports[0].status == "unknown"
-    assert "⚠" in deps_table(reports, [], [], error)
+    assert g.ALERT in deps_table(reports, [], [], error)
 
 
 async def test_chat_command_shows_the_table_offline(tmp_path: Path) -> None:
@@ -326,11 +326,13 @@ async def test_chat_command_shows_the_table_offline(tmp_path: Path) -> None:
     steps: list[str] = []
     await session.run("/deps offline", on_progress=steps.append)
 
-    assert empty.text.startswith("Bağımlılık dosyası bulunamadı")
-    assert table.view == "panel" and "`httpx`" in table.text and "sorulamadı" in table.text
+    assert empty.text.startswith("Bağımlılık dosyası")
+    assert (
+        table.view == "panel" and "`httpx`" in table.text and copy.DEPS_UNKNOWN_STATUS in table.text
+    )
     assert summary.view == "panel" and "**1 bağımlılık**" in summary.text
     assert "### `httpx`" in detail.text and "0.28.1" in detail.text
-    assert steps == ["Bağımlılık dosyaları taranıyor", "Kullanım sayılıyor"]
+    assert len(steps) == 2 and steps[1] == "Kullanım sayılıyor"  # step 1: the scan text of /deps
     assert await session.deps_notice() is None
 
 
@@ -367,11 +369,11 @@ def test_summary_is_sectioned_capped_and_grouped_per_package() -> None:
     reports = synthetic_reports()
     text = deps_summary(reports, ["x.cabal"], ["bozuk.json: ValueError"], None)
 
-    assert text.startswith(
-        "**123 bağımlılık** · 8 pakette güvenlik açığı · 108 güncelleme (70 büyük)"
-    )
-    assert "### Güvenlik açığı (8)" in text and "### Büyük güncelleme (70)" in text
-    assert "— çalışma zamanı" in text and "### Kullanılmıyor olabilir (4)" in text
+    assert text.startswith(copy.deps_head(123, 8, 108, 70))
+    assert f"### {copy.deps_section_risky(8)}" in text
+    assert f"### {copy.deps_section_major(70, 24)}" in text
+    assert f" · {copy.DEPS_RUNTIME} " in text
+    assert f"### {copy.deps_section_unused(4)}" in text
     assert (
         text.index("Güvenlik açığı (8)")
         < text.index("Büyük güncelleme")
@@ -379,18 +381,19 @@ def test_summary_is_sectioned_capped_and_grouped_per_package() -> None:
     )
     risky = text.split("### Büyük güncelleme")[0]
     rows = [line for line in risky.splitlines() if line.startswith("| `")]
-    assert len(rows) == SECTION_ROWS and f"… +{8 - SECTION_ROWS} daha" in risky
+    assert len(rows) == SECTION_ROWS and copy.deps_more(8 - SECTION_ROWS) in risky
     assert "`pkg-002`" in risky and "3 açık" in risky  # one row per package, never per advisory
     assert "kritik" in risky
     major = text.split("### Büyük güncelleme")[1].split("###")[0]
-    assert f"… +{70 - SECTION_ROWS} daha" in major
+    assert copy.deps_more(70 - SECTION_ROWS) in major
     runtime_first = [line for line in major.splitlines() if line.startswith("| `")]
     assert all(
         "_" not in row.split("|")[1] for row in runtime_first
     )  # no dev/tooling before runtime
-    assert "Küçük/yama 38 · güncel 11 · kurulu sürüm bilinmiyor 3" in text
-    assert "Katalogda yok (1)" in text and "`x.cabal`" in text and "`bozuk.json`" in text
-    assert "`/deps all`" in text and "`/deps <ad>`" in text
+    assert copy.deps_counts(38, 11, 3, 0) in text
+    assert copy.deps_missing(1, "`pkg-122`") in text
+    assert "`x.cabal`" in text and "`bozuk.json`" in text and "ValueError" not in text
+    assert copy.DEPS_FOOTER_SUMMARY in text
     assert "Ne işe yarar" not in text and "açıklaması" not in text
     assert len(text.splitlines()) < 70  # was 130+ rows plus a line per advisory
 
@@ -400,8 +403,8 @@ def test_summary_collapses_duplicates_and_stays_short_when_clean() -> None:
     two = Report(Dependency("httpx", "pypi", "", "1.0", "b.txt", "runtime"), status="current")
     text = deps_summary([one, two], [], [], "ağ yok")
 
-    assert text.startswith("**1 bağımlılık** · güvenlik açığı yok · 0 güncelleme (0 büyük)")
-    assert "###" not in text and "Güncel 1" in text and "⚠ ağ yok" in text
+    assert text.startswith("**1 bağımlılık** · güvenlik açığı yok · güncelleme yok")
+    assert "###" not in text and "Güncel 1" in text and f"{g.ALERT} ağ yok" in text
 
 
 def test_full_table_lists_every_package_and_one_advisory_line_per_package() -> None:
@@ -424,7 +427,7 @@ def test_detail_shows_one_package_with_every_advisory_or_close_names() -> None:
     assert detail.count("- **") == 3 and "CVE-2-0" in detail and "CVE-2-2" in detail
     assert "Güvenlik açıkları (3)" in detail
     missing = deps_detail(reports, "pkg-0022")
-    assert "adlı bağımlılık yok" in missing and "`pkg-002`" in missing
+    assert "bulunamadı" in missing and "Yakın adlar" in missing and "`pkg-002`" in missing
     assert "Yakın adlar" not in deps_detail(reports, "zzzz")
 
 

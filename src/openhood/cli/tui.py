@@ -1,4 +1,4 @@
-"""Tam ekran terminal ön yüzü: sohbet, bağımsız akış, sabit editör ve seçim pencereleri."""
+"""Full-screen terminal front end: chat, independent flow panel, fixed editor, pickers."""
 
 import asyncio
 import json
@@ -28,12 +28,12 @@ from textual.widgets.markdown import MarkdownStream
 from textual.widgets.option_list import Option
 from textual.worker import Worker, WorkerCancelled
 
+from openhood.cli import copy
 from openhood.cli import glyphs as g
 from openhood.cli.attachments import human_size
 from openhood.cli.clipboard import copy_text
 from openhood.cli.commands import (
     PANEL_MODES,
-    STEP_LIMIT_HINT,
     THINKING_MODES,
     ChatSession,
     Choice,
@@ -53,7 +53,7 @@ from openhood.cli.inspector import (
     code_blocks_summary,
     intervention_summary,
     seconds,
-    summary_items,
+    visible_items,
     write_report,
 )
 from openhood.cli.live import Incoming, LiveServer, agent_task, turn_result
@@ -71,6 +71,7 @@ from openhood.cli.statusline import (
 from openhood.cli.summary import WorkSummary, elapsed
 from openhood.cli.themes import available, textarea_theme, textual_theme
 from openhood.cli.tool_rows import (
+    action_text,
     error_summary,
     exploration_kind,
     group_title,
@@ -107,16 +108,16 @@ from openhood.llm.limits import LimitWindow
 from openhood.messages import ImageAttachment, ToolCall
 from openhood.tools.ask_user import pick_answer
 
-STOPPED_NOTE = f"{g.WARN} Durduruldu · yeni mesajla devam edebilirsin"
+STOPPED_NOTE = f"{g.WARN} {copy.STOPPED}"
 DETAIL_DIFF_LINES = 80  # diff rows kept in an expanded transcript row
-NARROW_WIDTH = 100  # bundan dar terminalde sağ panel gizlenir (sohbet okunur kalsın)
+NARROW_WIDTH = 100  # below this width the side panel hides so the chat stays readable
 KEYMAP_FILE = OPENHOOD_HOME / "keybindings.json"
 
 
 def load_keymap(path: Path = KEYMAP_FILE) -> dict[str, str]:
-    """Kişisel kısayollar: {"panel": "f2", "quit": "ctrl+q,ctrl+d"}; bozuk dosya yok sayılır.
+    """Personal shortcuts: {"panel": "f2", "quit": "ctrl+q,ctrl+d"}; a broken file is ignored.
 
-    Anahtarlar HarnessApp.BINDINGS kimlikleridir; değer Textual tuş adıdır (virgül: birden çok).
+    Keys are HarnessApp.BINDINGS ids; values are Textual key names (comma: several).
     """
     try:
         data: object = json.loads(path.read_text(encoding="utf-8"))
@@ -128,7 +129,7 @@ def load_keymap(path: Path = KEYMAP_FILE) -> dict[str, str]:
     return {str(k): v for k, v in items if isinstance(v, str) and v.strip()}
 
 
-# İş sürerken de çalışabilen, yalnız bilgi veren komutlar.
+# Informational commands that also run while a task is running.
 READ_ONLY_COMMANDS = {
     "/help",
     "/inspect",
@@ -139,26 +140,26 @@ READ_ONLY_COMMANDS = {
     "/tools",
     "/usage",
     "/cost",
-    "/diff",  # git diff okur; çalışan turun dosyalarını görmek için
-    "/skills",  # listeyi okur
-    "/copy",  # son cevabı panoya yazar
-    "/export",  # kaydı Markdown'a yazar
-    "/watch",  # panel kaydı okur; koşu sürerken açmak asıl kullanımıdır
+    "/diff",  # reads git diff; shows the files of the running task
+    "/skills",  # reads the list
+    "/copy",  # writes the last reply to the clipboard
+    "/export",  # writes the log as Markdown
+    "/watch",  # reads the panel log; meant to be opened while a run is going
     "/theme",
-    "/panel",  # görünüm değişir, koşu etkilenmez
+    "/panel",  # changes the view only
     "/thinking",
 }
-# Ağa çıkan ya da dosya tarayan komutlar: worker'da koşar, arayüz donmaz.
+# Commands that hit the network or scan files: they run in a worker so the UI stays live.
 SLOW_COMMANDS = {"/deps"}
 
 
 @dataclass
 class PendingInput:
-    """Sırada bekleyen giriş: tur sürerken yazılan mesaj ya da tur bitince çalışacak komut.
+    """Queued input: a message typed during a task, or a command that runs after it.
 
-    steered: mesaj ajana araya giriş olarak verildi; ajan alınca (Steered) sohbete düşer, tur
-    onu almadan biterse aynı metin sıradaki tur olur. note: sohbet kartının ek listesi.
-    attached: etiketiyle ekler, geri alınınca editöre yeniden konur.
+    steered: sent to the agent as a mid-task steer; it joins the chat when the agent takes it
+    (Steered), or becomes the next task if the task ends first. note: attachment list of the card.
+    attached: attachments with their labels; put back into the editor when pulled back.
     """
 
     text: str
@@ -173,7 +174,7 @@ USER_FOLD_LINES = 8  # longer user messages start folded
 
 class ChatMessage(Vertical):
     def __init__(self, role: str, source: str = "", *, kind: str = "agent") -> None:
-        """kind: user (kullanıcı), agent (model) ya da command (/komut cevabı)."""
+        """kind: user, agent (model) or command (a /command reply)."""
         super().__init__(classes=f"message {kind}-message")
         self.role = role
         self.source = source
@@ -191,11 +192,11 @@ class ChatMessage(Vertical):
 
     def _more_hint(self) -> Text:
         if not self._folded:
-            return Text("(daralt: tıkla)")
-        return Text(f"… +{len(self.source.splitlines()) - USER_FOLD_LINES} satır (tıkla)")
+            return Text(copy.FOLD_LESS)
+        return Text(copy.fold_more(len(self.source.splitlines()) - USER_FOLD_LINES))
 
     def compose(self) -> ComposeResult:
-        if self.role:  # boş rol: aynı turda ajanın devam cevabı, başlık tekrarlanmaz
+        if self.role:  # empty role: continuation of the agent's reply, no repeated heading
             yield Static(Text(self.role), classes="message-role")
         yield self.markdown
         if self._foldable:
@@ -240,17 +241,17 @@ class ErrorCard(Vertical):
         self.body = body
 
     def compose(self) -> ComposeResult:
-        yield Static(Text("Hata"), classes="message-role")
+        yield Static(Text(copy.FAILED), classes="message-role")
         yield Static(Text(self.body), classes="error-body")
-        yield Static(Text("Tekrar denemek için Enter · ya da yeni mesaj yaz"), classes="error-hint")
+        yield Static(Text(copy.RETRY_HINT), classes="error-hint")
 
 
 class ThoughtBlock(Collapsible):
-    """Sağlayıcının gösterdiği düşünce (özet ya da açık düşünce); cevabın üstünde, soluk.
+    """Reasoning the provider shows (summary or open); dim, above the reply.
 
-    Görünüm `/thinking` ile seçilir: katlı (tek satır başlık, tıklayınca açılır), açık
-    (akarken tamamen görünür) ya da gizli (hiç çizilmez; kayıtta kalır). Başlık akarken
-    "Düşünüyor…", bitince "Düşünce" der ve kaç kelime olduğunu gösterir.
+    The view is chosen with `/thinking`: folded (one heading line, click to open), open
+    (fully visible while streaming) or hidden (never drawn; stays in the log). The heading
+    shows the thinking activity while streaming, then a label and the word count.
     """
 
     def __init__(self, text: str = "", *, collapsed: bool = False, done: bool = False) -> None:
@@ -260,9 +261,7 @@ class ThoughtBlock(Collapsible):
         super().__init__(self._body, title=self._heading(), collapsed=collapsed, classes="thought")
 
     def _heading(self) -> str:
-        words = len(self.source.split())
-        label = "Düşünce" if self.done else "Düşünüyor…"
-        return f"{label} · {words} kelime" if words else label
+        return copy.thought_heading(self.done, len(self.source.split()))
 
     def append(self, text: str) -> None:
         self.source += text
@@ -306,7 +305,7 @@ class ToolRow(Collapsible):
             title=escape(text.plain),
             collapsed=True,
             collapsed_symbol=g.CURRENT if thought else " ",
-            expanded_symbol="▾",
+            expanded_symbol=g.EXPANDED,
             classes="tool-line tool-thought" + ("" if thought else " tool-plain"),
         )
         if detail:
@@ -332,14 +331,14 @@ class LoneRow:
 
 
 class ToolGroup(Collapsible):
-    """Consecutive read-only steps in one collapsed row: `Keşif · 9 okuma, 6 arama · 41 sn`."""
+    """Consecutive read-only steps in one collapsed row (title from tool_rows.group_title)."""
 
     def __init__(self, started: float) -> None:
         super().__init__(
-            title="Keşif",
+            title=copy.GROUP_TITLE,
             collapsed=True,
             collapsed_symbol=g.CURRENT,
-            expanded_symbol="▾",
+            expanded_symbol=g.EXPANDED,
             classes="tool-group",
         )
         self.counts: Counter[str] = Counter()
@@ -368,7 +367,7 @@ def alert_sequence(text: str, env: Mapping[str, str] | None = None) -> str:
 
 
 def permission_text(arguments: str) -> str:
-    """Argümanı okunur kıl: JSON nesnesiyse "anahtar: değer", metinler gerçek satırlarıyla."""
+    """Readable arguments: a JSON object becomes "key: value", strings keep real newlines."""
     try:
         data: object = json.loads(arguments)
     except ValueError:
@@ -384,16 +383,16 @@ def permission_text(arguments: str) -> str:
 
 
 class PermissionDialog(ModalScreen[PermissionChoice]):
-    """İzin katmanının "sor" dediği araç çağrısını gösterir; sonuç izin ver/reddet/oturum boyu.
+    """Shows a tool call the permission layer wants to ask about: allow, deny or session-wide.
 
-    Uzun argüman kendi kutusunda kayar, düğmeler hep görünür kalır; klavye: Enter/e izin ver,
-    o oturum boyu, Esc/r reddet.
+    Long arguments scroll in their own box and the buttons stay visible; keys: Enter/e allow,
+    o always, Esc/r deny.
     """
 
     BINDINGS = [
-        Binding("e", "choose('allow')", "İzin ver"),
-        Binding("o", "choose('always')", "Oturum boyu"),
-        Binding("r", "choose('deny')", "Reddet"),
+        Binding("e", "choose('allow')", copy.PERM_ALLOW),
+        Binding("o", "choose('always')", copy.PERM_ALWAYS),
+        Binding("r", "choose('deny')", copy.PERM_DENY),
     ]
 
     def __init__(
@@ -404,6 +403,7 @@ class PermissionDialog(ModalScreen[PermissionChoice]):
         title: str | None = None,
         body: str | None = None,
         diff: str | None = None,
+        root: Path | None = None,
     ) -> None:
         """title/body: shown instead of the ones derived from the call (outside messages).
 
@@ -414,22 +414,20 @@ class PermissionDialog(ModalScreen[PermissionChoice]):
         self._title = title
         self._body = body
         self._diff = diff
+        self._root = root
 
     def compose(self) -> ComposeResult:
-        title = self._title or f"İzin isteniyor: {self._call.name}" + (
-            f" · {self._summary}" if self._summary else ""
+        title = self._title or copy.permission_title(
+            self._call.name, action_text(self._call, self._summary, self._root)
         )
         body = self._body if self._body is not None else permission_text(self._call.arguments)
         with Vertical(id="permission-dialog"):
             yield Static(Text(title), id="permission-title")
             with Horizontal(id="permission-actions"):
-                yield Button("Reddet (r)", id="deny")
-                yield Button("Oturum boyu izin ver (o)", id="always")
-                yield Button("İzin ver (e)", id="allow", variant="primary")
-            yield Static(
-                "Enter: odaktaki düğme · ↑↓ / PgUp PgDn: içeriği kaydır · Esc: reddet",
-                id="permission-keys",
-            )
+                yield Button(copy.perm_button("allow"), id="allow", variant="primary")
+                yield Button(copy.perm_button("always"), id="always")
+                yield Button(copy.perm_button("deny"), id="deny")
+            yield Static(copy.PERM_SCROLL_HINT, id="permission-keys")
             with VerticalScroll(id="permission-scroll"):
                 if self._diff is not None:
                     yield Static(self._diff, id="permission-args", classes="diff")
@@ -438,23 +436,28 @@ class PermissionDialog(ModalScreen[PermissionChoice]):
 
     def on_mount(self) -> None:
         self.query_one("#allow", Button).focus()
+        self.query_one("#permission-keys", Static).display = False
         self.call_after_refresh(self.fit_content)
 
     def on_resize(self) -> None:
         self.call_after_refresh(self.fit_content)
 
     def fit_content(self) -> None:
-        """İçerik kutusu, pencere ekranın %90'ını aşmayacak kadar yükseklik alır."""
+        """The content box is as tall as fits, keeping the window within 90% of the screen."""
         title = self.query_one("#permission-title", Static).outer_size.height
-        rest = sum(
-            self.query_one(f"#{name}").outer_size.height
-            for name in ("permission-actions", "permission-keys")
-        )
-        room = int(self.size.height * 0.9) - 2 - title - rest  # 2: pencere çerçevesi
-        self.query_one("#permission-scroll", VerticalScroll).styles.max_height = max(1, room)
+        rest = self.query_one("#permission-actions").outer_size.height + 1  # 1: scroll hint
+        room = int(self.size.height * 0.9) - 2 - title - rest  # 2: window frame
+        scroll = self.query_one("#permission-scroll", VerticalScroll)
+        scroll.styles.max_height = max(1, room)
+        self.call_after_refresh(self.show_scroll_hint)
+
+    def show_scroll_hint(self) -> None:
+        """The scroll hint appears only when the content does not fit."""
+        scroll = self.query_one("#permission-scroll", VerticalScroll)
+        self.query_one("#permission-keys", Static).display = scroll.max_scroll_y > 0
 
     def on_key(self, event: events.Key) -> None:
-        # Odak düğmedeyken de oklar içeriği kaydırır (PgUp/PgDn ve Esc uygulama bağlarından gelir).
+        # Arrows scroll the content even while a button has focus.
         scroll = self.query_one("#permission-scroll", VerticalScroll)
         moves = {"up": scroll.scroll_up, "down": scroll.scroll_down}
         if event.key in moves:
@@ -475,19 +478,19 @@ class PermissionDialog(ModalScreen[PermissionChoice]):
 
 
 class PickerScreen(ModalScreen[Choice | None]):
-    """Aranabilir seçim listesi: yazdıkça süzülür, ↑/↓ gezer, Enter seçer, Esc vazgeçer."""
+    """Searchable list: filters as you type, arrows move, Enter picks, Esc cancels."""
 
     def __init__(self, picker: Picker) -> None:
         super().__init__()
         self.picker = picker
-        self.shown: list[Choice | None] = []  # listedeki sıraya göre satır; None = grup başlığı
+        self.shown: list[Choice | None] = []  # rows in list order; None = group heading
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="dialog"):
             yield Static(Text(self.picker.title), classes="dialog-title")
-            yield Input(placeholder="Ara…", id="picker-search")
+            yield Input(placeholder=copy.PICKER_SEARCH, id="picker-search")
             yield OptionList(id="picker-options")
-            yield Static("↑↓ gez · Enter seç · Esc vazgeç", classes="dialog-keys")
+            yield Static(copy.HINT_PICK, classes="dialog-keys")
 
     def on_mount(self) -> None:
         self.refill("")
@@ -524,7 +527,7 @@ class PickerScreen(ModalScreen[Choice | None]):
         listing.add_options(options)
         selectable = [i for i, c in enumerate(self.shown) if c is not None and c.enabled]
         if selectable:
-            # Arama yokken imleç şu anki seçimde; arama varsa ilk eşleşmede.
+            # Without a query the cursor sits on the current choice; with one, on the first match.
             listing.highlighted = current if current in selectable and not words else selectable[0]
 
     def on_input_changed(self, event: Input.Changed) -> None:
@@ -534,7 +537,7 @@ class PickerScreen(ModalScreen[Choice | None]):
         self.refill(self.query_one(Input).value)
 
     def on_key(self, event: events.Key) -> None:
-        # Odak arama kutusundayken de ok tuşları listeyi gezer.
+        # Arrow keys move the list while the search box has focus.
         listing = self.query_one(OptionList)
         if event.key == "down":
             listing.action_cursor_down()
@@ -558,9 +561,12 @@ class PickerScreen(ModalScreen[Choice | None]):
 
 
 class InfoScreen(ModalScreen[None]):
-    """Bilgi komutlarının (/help, /status, /usage, /diff…) penceresi: sohbete yazılmaz."""
+    """Window for info commands (/help, /status, /usage, /diff…); nothing goes to the chat."""
 
-    BINDINGS = [Binding("escape", "dismiss", "Kapat"), Binding("q", "dismiss", show=False)]
+    BINDINGS = [
+        Binding("escape", "dismiss", copy.BIND_CLOSE),
+        Binding("q", "dismiss", show=False),
+    ]
 
     def __init__(self, title: str, text: str) -> None:
         super().__init__()
@@ -572,7 +578,7 @@ class InfoScreen(ModalScreen[None]):
             yield Static(Text(self.title_text), classes="dialog-title")
             with VerticalScroll(id="info-body"):
                 yield Markdown(self.text, open_links=False)
-            yield Static("Esc: kapat · ↑↓ / PgUp PgDn: kaydır", classes="dialog-keys")
+            yield Static(copy.HINT_VIEW, classes="dialog-keys")
 
     def on_mount(self) -> None:
         self.query_one("#info-body", VerticalScroll).focus()
@@ -582,7 +588,7 @@ class InfoScreen(ModalScreen[None]):
 
 
 def attachment_note(attached: list[tuple[str, ImageAttachment]]) -> str:
-    """Sohbetteki kullanıcı mesajının altına eklerin listesi (Markdown)."""
+    """Attachment list under the user message in the chat (Markdown)."""
     if not attached:
         return ""
     lines = [f"- {label} {image.name} · {human_size(image.size)}" for label, image in attached]
@@ -590,12 +596,12 @@ def attachment_note(attached: list[tuple[str, ImageAttachment]]) -> str:
 
 
 def note_text(markdown: str) -> str:
-    """Bildirim için düz metin: Markdown işaretleri atılır (bildirim Markdown çizmez)."""
+    """Plain text for a toast: Markdown marks are dropped (toasts do not render Markdown)."""
     return markdown.replace("**", "").replace("`", "")
 
 
 class KeyScreen(ModalScreen[str | None]):
-    """API anahtarı için gizli alan; yazılan ekranda görünmez."""
+    """Hidden field for an API key; typed text is not shown."""
 
     def __init__(self, request: KeyRequest) -> None:
         super().__init__()
@@ -603,10 +609,10 @@ class KeyScreen(ModalScreen[str | None]):
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="dialog"):
-            yield Static(Text(f"{self.request.provider} bağla"), classes="dialog-title")
+            yield Static(Text(copy.key_dialog_title(self.request.provider)), classes="dialog-title")
             yield Static(Text(self.request.prompt), classes="dialog-text")
-            yield Input(placeholder="API anahtarı", password=True, id="key-input")
-            yield Static("Enter kaydet · Esc vazgeç", classes="dialog-keys")
+            yield Input(placeholder=copy.KEY_PLACEHOLDER, password=True, id="key-input")
+            yield Static(copy.HINT_INPUT, classes="dialog-keys")
 
     def on_mount(self) -> None:
         self.query_one(Input).focus()
@@ -617,24 +623,30 @@ class KeyScreen(ModalScreen[str | None]):
 
 
 class HarnessApp(App[None]):
-    TITLE = "Openhood"
+    TITLE = copy.APP_NAME
     CSS_PATH = "tui.tcss"
-    # Kimlikler (`id`) ~/.openhood/keybindings.json'daki adlardır: {"panel": "f2"} gibi.
+    # Binding ids are the names in ~/.openhood/keybindings.json, e.g. {"panel": "f2"}.
     BINDINGS = [
-        Binding("ctrl+q", "quit", "Çıkış", priority=True, id="quit"),
-        Binding("escape", "stop", "Durdur", priority=True, id="stop"),
-        Binding("ctrl+c", "interrupt", "Durdur/kopyala", priority=True, id="interrupt"),
-        Binding("ctrl+b", "cycle_panel", "Panel", priority=True, id="panel"),
-        Binding("ctrl+end", "latest", "En alta", priority=True, id="latest"),
+        Binding("ctrl+q", "quit", copy.BIND_QUIT, priority=True, id="quit"),
+        Binding("escape", "stop", copy.BIND_STOP, priority=True, id="stop"),
+        Binding("ctrl+c", "interrupt", copy.BIND_INTERRUPT, priority=True, id="interrupt"),
+        Binding("ctrl+b", "cycle_panel", copy.BIND_PANEL, priority=True, id="panel"),
+        Binding("ctrl+end", "latest", copy.BIND_LATEST, priority=True, id="latest"),
         Binding("pageup", "page_up", show=False, priority=True, id="page_up"),
         Binding("pagedown", "page_down", show=False, priority=True, id="page_down"),
-        Binding("ctrl+t", "toggle_theme", "Tema", priority=True, id="theme"),
-        Binding("shift+tab", "cycle_permissions", "İzin kipi", priority=True, id="permissions"),
-        Binding("ctrl+o", "toggle_output", "Çıktı", id="output"),
-        Binding("ctrl+r", "history_search", "Geçmiş", id="history"),
-        Binding("ctrl+g", "external_edit", "Düzenleyici", id="editor"),
+        Binding("ctrl+t", "toggle_theme", copy.BIND_THEME, priority=True, id="theme"),
+        Binding(
+            "shift+tab",
+            "cycle_permissions",
+            copy.BIND_PERMISSIONS,
+            priority=True,
+            id="permissions",
+        ),
+        Binding("ctrl+o", "toggle_output", copy.BIND_OUTPUT, id="output"),
+        Binding("ctrl+r", "history_search", copy.BIND_HISTORY, id="history"),
+        Binding("ctrl+g", "external_edit", copy.BIND_EDITOR, id="editor"),
     ]
-    QUIT_WINDOW_SECONDS = 2.0  # boştayken iki Ctrl+C arasındaki süre: çıkış
+    QUIT_WINDOW_SECONDS = 2.0  # two Ctrl+C presses within this window quit (when idle)
 
     def __init__(
         self,
@@ -645,7 +657,7 @@ class HarnessApp(App[None]):
         keymap: dict[str, str] | None = None,
         live_folder: Path | None = None,
     ) -> None:
-        """keymap: kısayol kimliği -> tuş (`load_keymap`; testlerde boş, varsayılan tuşlar).
+        """keymap: binding id -> key (`load_keymap`; empty in tests, default keys).
 
         live_folder: registry folder of the live channel (cli/live.py); None: no channel."""
         super().__init__()
@@ -657,7 +669,7 @@ class HarnessApp(App[None]):
         self._last_result = ""  # outcome of the last turn, the status line baseline until the next
         self._retry: tuple[str, str | None, tuple[ImageAttachment, ...]] | None = None
         self._turn_input: tuple[str, str | None, tuple[ImageAttachment, ...]] | None = None
-        self._turn_error: str | None = None  # error text of the running turn, shown as a card
+        self._turn_error: str | BaseException | None = None  # error of the running turn
         self._hold_pending = False  # queued inputs wait after a stop until the user sends again
         self._files: list[str] = []  # project files for `@` mentions (loaded in a worker)
         self._suggest_kind = ""  # "command" or "file" while the suggestion list is open
@@ -669,7 +681,7 @@ class HarnessApp(App[None]):
         self._replied_this_turn = False
         self._model_info: ModelInfo | None = None
         self._limit_windows: list[LimitWindow] = []
-        self._activity = ""  # tur sürerken durum satırının konusu ("Yanıt geliyor"…)
+        self._activity = ""  # subject of the status line while a task runs
         self._turn_started = 0.0
         self.job: Worker[None] | None = None  # running slow command (/deps)
         self._job_step = ""
@@ -680,22 +692,22 @@ class HarnessApp(App[None]):
         self._turn_number = 0
         self._active_question: str | None = None
         self._active_events: list[Event] = []
-        self._ask_options: tuple[str, ...] = ()  # bekleyen ask_user sorusunun seçenekleri
+        self._ask_options: tuple[str, ...] = ()  # options of the pending ask_user question
         self._ask_answer: asyncio.Future[str | None] | None = None
         self.summary = WorkSummary()
-        # çağrı -> (akış, sohbet satırı, keşif grubu)
+        # call -> (flow entry, chat row, exploration group)
         self._tool_entries: dict[str, tuple[Static, ToolLine | ToolRow, ToolGroup | None]] = {}
-        self._group: ToolGroup | None = None  # açık keşif grubu; başka bir olay kapatır
-        self._lone: LoneRow | None = None  # grup olmayı bekleyen tek salt okuma satırı
-        # bu adımın düşüncesi; araç satırına ya da gruba geçebilir
+        self._group: ToolGroup | None = None  # open exploration group; any other event closes it
+        self._lone: LoneRow | None = None  # single read-only row that may become a group
+        # this step's thinking; it may move into a tool row or a group
         self._last_thought: ThoughtBlock | None = None
         self._model_entry: Static | None = None
         self._last_interrupt = 0.0
         self._keymap = dict(keymap or {})
         self._live_queue: deque[Incoming] = deque()  # outside messages waiting for approval
         self._live_current: Incoming | None = None  # message being approved, not started yet
-        self._pending: deque[PendingInput] = deque()  # tur sürerken yazılan mesaj/komutlar
-        self._idle_pumping = False  # boşta bekleme kuyruğunu işleyen tek worker
+        self._pending: deque[PendingInput] = deque()  # messages/commands typed during a task
+        self._idle_pumping = False  # the one worker that drains the idle queue
         self._external: Incoming | None = None  # outside message that owns the running turn
         self._external_started = 0.0
         self._ui_loop: asyncio.AbstractEventLoop | None = None
@@ -724,9 +736,9 @@ class HarnessApp(App[None]):
         self._busy = value
         self.update_window_title()
 
-    # ---- terminal pencere başlığı: "Openhood · proje", çalışırken başında ●. OSC 2 ile yazılır;
-    # açılışta eski başlık terminalin yığınına itilir (XTWINOPS 22), çıkışta geri alınır (23).
-    # Desteklemeyen terminal dizileri yok sayar. OPENHOOD_NO_TITLE tanımlıysa hiç dokunulmaz.
+    # ---- terminal window title: "Openhood · project", a mark while running (OSC 2);
+    # the old title is pushed on the terminal stack at start (XTWINOPS 22) and popped on exit (23).
+    # unsupported terminals ignore it. OPENHOOD_NO_TITLE disables it.
 
     def _write_terminal(self, sequence: str) -> None:
         if os.environ.get("OPENHOOD_NO_TITLE") or self.is_headless:
@@ -737,7 +749,7 @@ class HarnessApp(App[None]):
 
     def window_title(self) -> str:
         mark = f"{g.RUNNING} " if self._busy else ""
-        return f"{mark}Openhood · {self.session.root.name}"
+        return f"{mark}{copy.APP_NAME} · {self.session.root.name}"
 
     def update_window_title(self) -> None:
         if not self._title_pushed:
@@ -754,7 +766,7 @@ class HarnessApp(App[None]):
             self._write_terminal("\x1b[23;0t")
             self._title_pushed = False
 
-    # Model, ajan ve kayıt /komutlarla değişebilir; her seferinde oturumdan okunur.
+    # Model, agent and log can change through /commands; always read from the session.
     @property
     def agent(self) -> Agent:
         return self.session.agent
@@ -769,18 +781,18 @@ class HarnessApp(App[None]):
 
     @property
     def workdir(self) -> Path:
-        """Komutların başladığı klasör: kök + bash'in kalıcı `cd`'si (kökteyse kökün kendisi).
+        """Folder commands start in: root plus bash's persistent `cd` (the root itself if none).
 
-        Proje kökü sabittir (dosya araçları, oturum kaydı oraya göredir); bash'in `cd`'si
-        yalnız komutların nerede koştuğunu değiştirir. Üst bar ikisini tek yolda gösterir.
-        Araç yeniden kurulunca (anatomi/model değişimi) bash kökten başlar, yol da köke döner.
+        The project root is fixed (file tools and the session log are relative to it); bash's `cd`
+        only changes where commands run. The info bar shows both as one path.
+        When tools are rebuilt (anatomy/model change) bash restarts at the root.
         """
         bash = self.session.tools.get("bash")
         cwd = getattr(bash, "cwd", ".")
         return self.session.root if cwd in ("", ".") else self.session.root / cwd
 
     def footer_segments(self) -> list[Segment]:
-        """Alt bilgi satırının bölümleri (cli/statusline.py): model, bağlam, maliyet, proje."""
+        """Sections of the info bar (cli/statusline.py): model, context, cost, project."""
         folder = self.session.root.name
         work = self.workdir
         if work != self.session.root:
@@ -804,37 +816,38 @@ class HarnessApp(App[None]):
         return names.get(chosen) or "+".join(p.capitalize() for p in chosen.split("+"))
 
     def keys_hint(self) -> str:
-        """Alt satırdaki kısa ipucu; tamamı `?` penceresinde."""
-        return f"{self.key_label('stop', 'escape')} durdur · ? kısayollar "
+        """Short hint under the editor; everything else is in the `?` window."""
+        return copy.keys_hint(self.key_label("stop", "escape"))
 
     def shortcuts_text(self) -> str:
-        """The `?` overlay: every key, with the user's own bindings in place of the defaults."""
+        """The `?` window: every key, with the user's own bindings in place of the defaults."""
         k = self.key_label
+        t = copy.SHORTCUT_TEXT
         rows = [
-            ("Mesaj", ""),
-            ("Enter", "gönder (tur sürerken: araya gir)"),
-            ("Ctrl+J · Shift+Enter", "yeni satır (satır sonunda ters bölü + Enter de olur)"),
-            ("↑ · ↓", "önceki mesajlar; boş editörde ↑ sıradakini geri alır"),
-            (k("history", "ctrl+r"), "geçmişte ara"),
-            (k("editor", "ctrl+g"), "mesajı düzenleyicide yaz ($VISUAL, $EDITOR)"),
-            ("/", "komutlar (yazdıkça süzülür; Tab ya da Enter seçer)"),
-            ("@", "proje dosyası ekle"),
-            ("Ctrl+V", "yapıştır; panoda görsel varsa ek olur"),
-            ("Ctrl+Z", "geri al"),
-            ("Ekran", ""),
-            (k("stop", "escape"), "turu durdur; pencereyi kapat"),
-            (k("interrupt", "ctrl+c"), "seçiliyi kopyala, işi durdur, taslağı sil; iki kez: çık"),
-            (k("output", "ctrl+o"), "son aracın çıktısını aç/kapat"),
-            (k("permissions", "shift+tab"), "izin kipi: varsayılan ↔ izinsiz"),
-            (k("panel", "ctrl+b"), "sağ panel: özet, akış, kapalı"),
-            (k("theme", "ctrl+t"), "tema değiştir"),
-            ("PgUp · PgDn", "sohbeti kaydır"),
-            (k("latest", "ctrl+end"), "en alta git"),
-            (k("quit", "ctrl+q"), "çık"),
-            ("?", "bu liste (boş editörde)"),
-            ("Komutlar", ""),
-            ("/inspect", "HTML incelemeyi aç"),
-            ("/help", "bütün komutlar"),
+            (copy.SHORTCUTS_MESSAGE, ""),
+            ("Enter", t["send"]),
+            ("Ctrl+J · Shift+Enter", t["newline"]),
+            ("↑ · ↓", t["recall"]),
+            (k("history", "ctrl+r"), t["history"]),
+            (k("editor", "ctrl+g"), t["editor"]),
+            ("/", t["slash"]),
+            ("@", t["mention"]),
+            ("Ctrl+V", t["paste"]),
+            ("Ctrl+Z", t["undo"]),
+            (copy.SHORTCUTS_SCREEN, ""),
+            (k("stop", "escape"), t["stop"]),
+            (k("interrupt", "ctrl+c"), t["interrupt"]),
+            (k("output", "ctrl+o"), t["output"]),
+            (k("permissions", "shift+tab"), t["permissions"]),
+            (k("panel", "ctrl+b"), t["panel"]),
+            (k("theme", "ctrl+t"), t["theme"]),
+            ("PgUp · PgDn", t["scroll"]),
+            (k("latest", "ctrl+end"), t["latest"]),
+            (k("quit", "ctrl+q"), t["quit"]),
+            ("?", t["help"]),
+            (copy.SHORTCUTS_COMMANDS, ""),
+            ("/inspect", t["inspect"]),
+            ("/help", t["commands"]),
         ]
         lines: list[str] = []
         for key, what in rows:
@@ -845,18 +858,22 @@ class HarnessApp(App[None]):
         return "\n".join(lines)
 
     def apply_display(self) -> None:
-        """Panel ve düşünce görünümü sınıf olarak uygulanır; CSS neyin görüneceğine karar verir.
+        """Panel and thinking views are applied as classes; CSS decides what shows.
 
-        Araç satırları hem akışa hem sohbete yazılır; hangisinin görüneceği yalnız CSS'tir,
-        böylece görünüm değişince geçmiş turlar da yeni görünüme uyar.
+        Tool rows are written to both flow and chat; only CSS decides which one shows,
+        so earlier tasks follow a view change too.
         """
         for mode in PANEL_MODES:
             self.set_class(self.session.panel == mode, f"panel-{mode}")
         for mode in THINKING_MODES:
             self.set_class(self.session.thinking == mode, f"thinking-{mode}")
-        title = {"ozet": "Özet", "akis": "Akış"}.get(self.session.panel, "")
+        title = (
+            ""
+            if self.session.panel == "off"
+            else copy.label_of(copy.PANEL_LABELS, self.session.panel)
+        )
         self.query_one("#flow-pane").border_title = title
-        collapsed = self.session.thinking == "katli"
+        collapsed = self.session.thinking == "folded"
         for thought in self.query(ThoughtBlock):
             thought.collapsed = collapsed
         self.refresh_summary()
@@ -871,31 +888,25 @@ class HarnessApp(App[None]):
         session = self.session
         window = self._model_info.context_window if self._model_info else None
         items = [
-            ("Model", session.model),
-            ("Düşünme", session.effort or "varsayılan"),
-            ("Proje", session.root.name),
-            ("Bağlam", f"{window // 1000}k" if window else "—"),
-            ("İzin kipi", "varsayılan" if not session.permissions.bypass else "izinsiz"),
+            (copy.SESSION_MODEL, session.model),
+            (copy.SESSION_EFFORT, session.effort or copy.VALUE_DEFAULT),
+            (copy.SESSION_PROJECT, session.root.name),
+            *([(copy.SESSION_CONTEXT, f"{window // 1000}k")] if window else []),
+            (
+                copy.SESSION_PERMISSION,
+                copy.label_of(copy.PERM_LABELS, session.permissions.mode),
+            ),
         ]
-        text = Text("Bu oturum\n", style="bold")
+        text = Text(f"{copy.SESSION_TITLE}\n", style="bold")
         for label, value in items:
             text.append(f"{label:<10}", style="dim")
             text.append(f"{value}\n")
-        text.append("\nİlk görevden sonra burada özet çıkar.", style="dim")
+        text.rstrip()
         summary.update(text)
 
     def welcome_text(self) -> str:
-        """Açılış: sessiz karşılama, üç örnek istek ve birkaç tuş ipucu."""
-        return (
-            "[b $primary]Openhood[/]\n"
-            f"[$text-muted]{escape(self.session.root.name)}  ·  {escape(self.session.model)}[/]\n\n"
-            "Bir şey sor ya da bir iş ver. Örneğin:\n"
-            "[$text-muted]› Bu projenin yapısını kısaca özetle\n"
-            "› README'deki kurulum adımlarını doğrula\n"
-            "› src/ altındaki TODO'ları listele[/]\n\n"
-            "[$text-muted][b]/[/] komutlar  ·  [b]@[/] dosya ekle  ·  [b]?[/] kısayollar  ·  "
-            "[b]Ctrl+G[/] düzenleyicide yaz[/]"
-        )
+        """Opening screen: project and model, then the three entry keys."""
+        return copy.welcome_markup(self.session.root.name, self.session.model)
 
     def compose(self) -> ComposeResult:
         with Horizontal(id="body"):
@@ -906,7 +917,7 @@ class HarnessApp(App[None]):
                 yield Static(self.welcome_text(), id="welcome")
             with Vertical(id="flow-pane"):
                 with VerticalScroll(id="flow", can_focus=True):
-                    yield Static(Text("Hazır.\nAkış ilk görevle başlar."), id="flow-empty")
+                    yield Static(Text(copy.FLOW_EMPTY), id="flow-empty")
                 with VerticalScroll(id="summary-scroll", can_focus=True):
                     yield Static(id="summary")
         with Vertical(id="composer"):
@@ -916,21 +927,21 @@ class HarnessApp(App[None]):
             yield ComposeInput(
                 history=PromptHistory(history_file(self.session.root)),
                 id="message-input",
-                placeholder="Mesajını yaz…   Enter gönder · Ctrl+J yeni satır",
+                placeholder=copy.EDITOR_PLACEHOLDER,
                 soft_wrap=True,
                 show_line_numbers=False,
                 highlight_cursor_line=False,
             )
             with Horizontal(id="actions"):
-                yield Static("Hazır", id="status")
-                # Yalnız sohbet yukarı kaydırılmışken görünür (`show_latest`); yer kaplamaz.
-                yield Button("↓ En alta", id="latest", compact=True)
+                yield Static("", id="status")
+                # Visible only while the chat is scrolled up (`show_latest`).
+                yield Button(copy.BUTTON_LATEST, id="latest", compact=True)
         with Horizontal(id="footer"):
             yield Static("", id="infobar")
             yield Static(self.keys_hint(), id="keys")
 
     async def on_mount(self) -> None:
-        self.query_one("#chat-pane").border_title = "Sohbet"
+        self.query_one("#chat-pane").border_title = copy.PANE_CHAT
         self.push_window_title()
         self.set_interval(1.0, self.tick)
         if self._keymap:
@@ -948,7 +959,7 @@ class HarnessApp(App[None]):
         self.watch(conversation, "max_scroll_y", self.show_latest, init=False)
         self.query_one("#flow", VerticalScroll).anchor()
         self.query_one(ComposeInput).focus()
-        if self.initial_reply is not None:  # harness -c / -r: önceki oturum ya da seçim listesi
+        if self.initial_reply is not None:  # -c / -r: previous session or a picker
             await self.handle_reply(self.initial_reply)
         if self.initial_task:
             await self.submit(self.initial_task)
@@ -961,31 +972,34 @@ class HarnessApp(App[None]):
         self._files = await asyncio.to_thread(project_files, self.session.root)
 
     async def show_deps_notice(self) -> None:
-        """Önbellekteki bağımlılık bilgisinde açık ya da büyük güncelleme varsa tek satır not."""
+        """One-line note when cached dependency info has a vulnerability or a major update."""
         try:
             notice = await self.session.deps_notice()
-        except Exception:  # not gösterilemezse sohbet etkilenmesin
+        except Exception:  # a missing note must not affect the chat
             return
         if notice and not self.busy:
             self.notice(notice, timeout=8)
 
     def on_resize(self, event: events.Resize) -> None:
         self.set_class(event.size.height < 25, "compact")
-        # Dar terminalde panel sohbeti ezer: görünüm ayarı korunur, panel yalnız gizlenir.
+        # On a narrow terminal the panel would crush the chat: the setting stays, the panel hides.
         self.set_class(event.size.width < NARROW_WIDTH, "narrow")
         self.refresh_infobar()
         self.call_after_refresh(self.fit_editor)
         self.call_after_refresh(self.refresh_summary)
 
     def set_activity(self, text: str) -> None:
-        """Tur sürerken durum satırı: çalışıyor simgesi, konu, adım, süre (tick yeniler)."""
+        """Status line while a task runs: running glyph, activity, elapsed time (tick refreshes)."""
         self._activity = text
         self.render_activity()
 
-    def render_activity(self) -> None:
+    def activity_line(self) -> str:
         took = elapsed(time.monotonic() - self._turn_started) if self._turn_started else ""
-        parts = [f"{g.RUNNING} {self._activity}", f"adım {self.summary.step}"]
-        self.set_status(" · ".join([*parts, took] if took else parts))
+        parts = [f"{g.RUNNING} {self._activity or copy.ACTIVITY_THINKING}"]
+        return " · ".join([*parts, took] if took else parts)
+
+    def render_activity(self) -> None:
+        self.set_status(self.activity_line())
 
     def set_job(self, step: str) -> None:
         """Slow command progress in the status line: step text and elapsed time."""
@@ -1011,8 +1025,8 @@ class HarnessApp(App[None]):
     def idle_status(self) -> str:
         """The status line when nothing transient owns it."""
         if self.busy:
-            return "Görev sürüyor…"
-        return self._last_result or "Hazır · Enter gönder"
+            return self.activity_line()
+        return self._last_result
 
     async def add_flow(self, text: str) -> Static:
         entry = Static(Text(text), classes="flow-entry")
@@ -1020,12 +1034,12 @@ class HarnessApp(App[None]):
         return entry
 
     def show_latest(self, _: float = 0) -> None:
-        """ "En alta" düğmesi yalnız okuyucu sohbetin sonunda değilken görünür."""
+        """The "latest" button shows only while the reader is not at the end of the chat."""
         chat = self.query_one("#conversation", VerticalScroll)
         self.query_one("#latest", Button).display = chat.scroll_y < chat.max_scroll_y - 1
 
     def refresh_infobar(self) -> None:
-        """Bölümler genişliğe sığdırılır; kısayollar ancak her şey sığdıktan sonra yer kalırsa."""
+        """Sections are fitted to the width; the key hint shows only if room is left."""
         keys = self.keys_hint()
         markup, used = fit(self.footer_segments(), self.size.width)
         self.query_one("#infobar", Static).update(markup)
@@ -1035,26 +1049,26 @@ class HarnessApp(App[None]):
         self.refresh_infobar()
 
     async def refresh_status_info(self) -> None:
-        """Modelin bağlam penceresi ve hesabın limitleri (ağ isteği olabilir; arka planda)."""
+        """Context window and account limits (may hit the network, so it runs in the background)."""
         try:
             self._model_info = await self.session.model_info()
             self._limit_windows = await self.session.limits()
-        except Exception:  # bilgi gelmezse bölüm görünmez; sohbet etkilenmez
+        except Exception:  # without the info the section stays hidden; the chat is unaffected
             return
         self.refresh_infobar()
 
     def new_reply(self) -> ChatMessage:
-        """Turun ilk cevabı "Ajan" başlığıyla; araçlardan sonra gelen devamı başlıksız."""
-        message = ChatMessage("" if self._replied_this_turn else "Ajan")
+        """First reply of a task carries the role heading; a continuation after tools does not."""
+        message = ChatMessage("" if self._replied_this_turn else copy.ROLE_AGENT)
         if self._replied_this_turn:
             message.add_class("continued")
         self._replied_this_turn = True
         return message
 
     def pairs_text(self, items: list[tuple[str, str]]) -> Text:
-        """Etiket: değer listesi panel genişliğine göre: sığarsa yan yana hizalı, sığmazsa
-        etiket bir satırda, değer altında girintili. Etiketler soluk."""
-        # çerçeve (2) + iç boşluk (2) + kaydırma çubuğu (1)
+        """Label/value list fitted to the panel: aligned side by side if it fits, otherwise
+        the label on one line and the value indented below. Labels are dim."""
+        # frame (2) + padding (2) + scrollbar (1)
         width = max(self.query_one("#flow-pane").size.width - 5, 16)
         fitting = [len(label) for label, value in items if len(label) + 2 + len(value) <= width]
         column = max(fitting, default=0) + 2
@@ -1073,30 +1087,30 @@ class HarnessApp(App[None]):
         return text
 
     async def add_tool_line(self, text: str) -> ToolLine:
-        """Sohbette tek satırlık araç izi (akış paneli görünmüyorken ne olduğunu söyler)."""
+        """One-line tool trace in the chat (says what happened while the flow panel is hidden)."""
         line = ToolLine(Text(text, no_wrap=True, overflow="ellipsis"))
         await self.query_one("#conversation", VerticalScroll).mount(line)
         return line
 
     def close_group(self) -> None:
-        """Salt okuma serisi bitti: sonraki okuma yeni bir seri başlatır."""
+        """The read-only series ended: the next read starts a new one."""
         self._group = None
         self._lone = None
 
     async def add_tool_row(
         self, call: ToolCall, summary: str
     ) -> tuple[ToolLine | ToolRow, ToolGroup | None]:
-        """Sohbette çağrının satırı. Art arda ikinci salt okuma çağrısı bir "Keşif" grubu açar.
+        """The call's row in the chat; a second read-only call in a row opens a group.
 
-        Katlı düşünce kipinde adımın düşüncesi (cevap metni yoksa) satırın içine ya da grubun
-        içine taşınır; ayrı satır olarak kalmaz.
+        In folded thinking mode the step's thinking (when there is no reply text) moves into the
+        the group instead of staying a separate row.
         """
         text = Text(
             running_text(call, summary, self.session.root), no_wrap=True, overflow="ellipsis"
         )
         kind = exploration_kind(call, summary)
         thought, self._last_thought = self._last_thought, None
-        if self._reply is not None or self.session.thinking != "katli":
+        if self._reply is not None or self.session.thinking != "folded":
             thought = None
         source = thought.source if thought is not None else ""
         if thought is not None:
@@ -1134,7 +1148,7 @@ class HarnessApp(App[None]):
         return f"[$text-muted]{stat_text(rows)}[/]\n" + diff_markup(rows, limit=DETAIL_DIFF_LINES)
 
     async def promote_lone(self) -> ToolGroup:
-        """İkinci salt okuma geldi: bekleyen tek satır yeni bir grubun ilk üyesi olur."""
+        """A second read-only call arrived: the waiting row becomes the group's first member."""
         lone = self._lone
         assert lone is not None
         group = self._group = ToolGroup(lone.started)
@@ -1167,7 +1181,7 @@ class HarnessApp(App[None]):
                 pass
 
     def answer_question(self, typed: str) -> None:
-        """Bekleyen ask_user sorusunu çözer: boş cevap yok, seçenek numarası o seçenek."""
+        """Resolves the pending ask_user question: empty is no answer, a number picks an option."""
         future = self._ask_answer
         if future is None or future.done():
             return
@@ -1175,35 +1189,35 @@ class HarnessApp(App[None]):
         future.set_result(pick_answer(typed, self._ask_options))
 
     async def ask_inline(self, question: str, options: tuple[str, ...]) -> str | None:
-        """Soru konuşmaya mesaj olarak düşer; cevap alt editörden gelir (ayrı pencere yok).
+        """The question lands in the chat; the answer comes from the editor (no window).
 
-        Soru beklenirken Enter/Gönder cevabı yollar, bilgi komutları çalışır, Esc turu
-        durdurur. Cevap soru mesajının altına işlenir; sohbet bütünsel kalır.
+        While waiting, Enter sends the answer, info commands work and Esc stops the task.
+        The answer is appended under the question so the chat reads as one piece.
         """
-        hint = (
-            "Numara ya da kendi cevabın · boş Enter: cevap yok"
-            if options
-            else "Cevabın · boş Enter: cevap yok"
-        )
+        hint = copy.ask_hint(bool(options))
         body = question
         if options:
             body += "\n\n" + "\n".join(f"{i}. {option}" for i, option in enumerate(options, 1))
         body += f"\n\n*{hint}*"
-        message = ChatMessage("Ajan soruyor", body, kind="agent")
+        message = ChatMessage(copy.ROLE_AGENT_ASKING, body, kind="agent")
         self.close_group()
         await self.query_one("#conversation", VerticalScroll).mount(message)
         answer_future: asyncio.Future[str | None] = asyncio.get_running_loop().create_future()
         self._ask_options = options
         self._ask_answer = answer_future
         self.query_one(ComposeInput).focus()
-        # Durum ancak cevap yolu hazırken "bekleniyor" der; önce yazılırsa erken Enter boşa gider.
-        self.set_status("Cevabın bekleniyor… · boş Enter: cevap yok")
+        # Status says waiting only once the answer path is ready, else an early Enter is lost.
+        self.set_status(f"{g.ASK} {copy.ACTIVITY_WAITING_ANSWER}")
         try:
             answer = await answer_future
         finally:
             self._ask_answer = None
             self._ask_options = ()
-        suffix = f"\n\n**Cevap:** {answer}" if answer is not None else "\n\n*Cevap yok*"
+        suffix = (
+            f"\n\n**{copy.ASK_ANSWER}:** {answer}"
+            if answer is not None
+            else f"\n\n*{copy.ASK_SKIPPED}*"
+        )
         await message.finish(body + suffix)
         return answer
 
@@ -1211,7 +1225,7 @@ class HarnessApp(App[None]):
         if self._ask_answer is not None:
             typed = text.strip()
             if is_command(typed):
-                # Soru beklerken de bilgi komutları çalışır; öbürleri busy korumasına takılır.
+                # Info commands also work while a question waits; the rest hit the busy guard.
                 await self.run_command(typed)
                 return
             self.answer_question(text)
@@ -1244,24 +1258,20 @@ class HarnessApp(App[None]):
         self._hold_pending = False
 
     async def steer(self, text: str) -> None:
-        """Tur sürerken araya giren mesaj: editörün üstünde "Sırada" olarak durur, ajan bir
-        sonraki adımda alınca sohbete düşer (Steered).
+        """A message sent mid-task waits above the editor as queued; it joins the chat once the
+        agent takes it at its next step (Steered).
 
-        Tur mesajı almadan biterse aynı metin sıradaki tur olur; kullanıcı hiçbir şeyi
-        yeniden yazmaz. Görseller de mesajla birlikte sıraya girer. Boş editörde ↑ mesajı
-        ajan almadan geri alır.
+        If the task ends without taking it, the same text becomes the next task; nothing is retyped.
+        Images queue with the message. In an empty editor, Up takes the message back before the
+        agent has it.
         """
         editor = self.query_one(ComposeInput)
         attached = editor.attachments()
         images = tuple(image for _, image in attached)
         if images and await self.session.image_support() is False:
-            self.notice(
-                f"{self.session.model} görsel kabul etmiyor · mesaj taslakta kaldı · "
-                "/model ile görsel destekli bir model seç",
-                severity="warning",
-            )
+            self.notice(copy.toast_no_images(self.session.model), severity="warning")
             return
-        if not self.busy:  # görsel desteği sorulurken tur bitti: normal tur olsun
+        if not self.busy:  # the task ended while image support was checked: run it normally
             await self.start_turn(text)
             return
         editor.clear()
@@ -1274,7 +1284,7 @@ class HarnessApp(App[None]):
         self.refresh_queue()
 
     async def acknowledge_steer(self, text: str) -> None:
-        """Ajan araya giren mesajı aldı: sırada olmaktan çıkar, sohbete düşer."""
+        """The agent took the steer: it leaves the queue and joins the chat."""
         note = ""
         for index, item in enumerate(self._pending):
             if item.steered and item.text == text:
@@ -1282,11 +1292,11 @@ class HarnessApp(App[None]):
                 del self._pending[index]
                 break
         self.refresh_queue()
-        message = ChatMessage("Sen", text + note, kind="user")
+        message = ChatMessage(copy.ROLE_USER, text + note, kind="user")
         await self.query_one("#conversation", VerticalScroll).mount(message)
 
     def refresh_queue(self) -> None:
-        """Editörün üstündeki gri "Sırada" önizlemesi; ↑ son mesajı geri alır."""
+        """Dim queue preview above the editor; Up takes the last message back."""
         bar = self.query_one("#queue", Static)
         editor = self.query_one(ComposeInput)
         items = list(self._pending)
@@ -1295,12 +1305,12 @@ class HarnessApp(App[None]):
         if not items:
             return
         text = Text(no_wrap=True, overflow="ellipsis")
-        text.append(f"Sırada · {len(items)} giriş · ↑ ile geri al")
+        text.append(copy.queue_header(len(items)))
         for item in items[-3:]:
             first = " ".join(item.text.split())
             text.append(f"\n  {g.STEER if item.steered else g.PENDING} {first}")
         if len(items) > 3:
-            text.append(f"\n  … +{len(items) - 3}")
+            text.append(f"\n  {copy.queue_more(len(items) - 3)}")
         bar.update(text)
 
     @on(ComposeInput.PullQueued)
@@ -1309,7 +1319,7 @@ class HarnessApp(App[None]):
             return
         item = self._pending[-1]
         if item.steered and not self.agent.unsteer(item.text, item.images):
-            self.notice("Mesaj ajana iletildi, geri alınamaz", severity="warning", timeout=3)
+            self.notice(copy.TOAST_STEER_SENT, severity="warning", timeout=3)
             return
         self._pending.pop()
         editor = self.query_one(ComposeInput)
@@ -1327,30 +1337,26 @@ class HarnessApp(App[None]):
         show: bool = True,
         incoming: Incoming | None = None,
     ) -> bool:
-        """Görevi başlatır; ekranda `question`, ajana `task` (verilmezse aynısı) gider.
+        """Starts a task; the screen shows `question`, the agent gets `task` (same if omitted).
 
         incoming: turn of an outside message; the draft is left alone and the sender gets the
         result when the turn ends. It is approved here once the turn can start, else rejected.
 
-        images/note: sıradaki tura dönüşen araya giriş için (note: kartın ek listesi); taslak ve
-        ekler korunur, editöre dokunulmaz. Hata sonrası yeniden denemede kart zaten sohbettedir
-        (`retry_last`): yeniden yazılmaz."""
+        images/note: for a steer that became the next task (note: the card's attachment list);
+        the draft and attachments are kept, the editor is untouched. On a retry the card is already
+        in the chat (`retry_last`): it is not drawn again."""
         editor = self.query_one(ComposeInput)
         if self.busy:
             if incoming is not None:
-                incoming.decide(False, "Oturum meşgul")
-            self.notice("Görev sürüyor.", timeout=2)
+                incoming.decide(False, copy.LIVE_BUSY)
+            self.notice(copy.TOAST_BUSY, timeout=2)
             return False
         queued = note is not None
         attached = editor.attachments() if incoming is None and show and not queued else []
         if images is None:
             images = tuple(image for _, image in attached)
         if images and await self.session.image_support() is False:
-            self.notice(
-                f"{self.session.model} görsel kabul etmiyor · taslak korundu · "
-                "/model ile görsel destekli bir model seç ya da etiketi sil",
-                severity="warning",
-            )
+            self.notice(copy.toast_no_images(self.session.model), severity="warning")
             return False
         if incoming is not None:
             incoming.decide(True)
@@ -1372,8 +1378,8 @@ class HarnessApp(App[None]):
             self._external_started = time.monotonic()
         self.query_one("#welcome").display = False
         self.query_one("#flow-empty").display = False
-        # Çizimi beklemeden worker'ı kaydet; durdurma önceki turu hedeflemesin.
-        role = "Sen" if incoming is None else f"Dışarıdan ({incoming.sender})"
+        # Register the worker without waiting for the draw; a stop must not hit the previous task.
+        role = copy.ROLE_USER if incoming is None else copy.role_external(incoming.sender)
         user_mounted = (
             self.query_one("#conversation", VerticalScroll).mount(
                 ChatMessage(role, question + (note or attachment_note(attached)), kind="user")
@@ -1398,38 +1404,38 @@ class HarnessApp(App[None]):
     async def run_command(self, text: str, *, clear_editor: bool = True) -> None:
         name = text.split()[0].lower()
         if self.busy and name not in READ_ONLY_COMMANDS:
-            # Ayarları değiştiren komut çalışan ajanı altından çekemez: tur bitince çalışır.
+            # A settings command cannot run under the agent: it runs after the task.
             self._pending.append(PendingInput(text))
             self.refresh_queue()
             if clear_editor:
                 self.query_one(ComposeInput).clear()
-            self.notice(f"{g.PENDING} Komut sıraya alındı · tur bitince çalışacak", timeout=3)
+            self.notice(copy.toast_queued(name), timeout=3)
             return
         if name in SLOW_COMMANDS:
             if self.job is not None and self.job.is_running:
-                if not clear_editor:  # sıradan gelen komut kaybolmasın
+                if not clear_editor:  # a command from the queue must not get lost
                     self._pending.appendleft(PendingInput(text))
                     self.refresh_queue()
-                self.notify("Bir komut zaten çalışıyor · Esc: durdur", timeout=3)
+                self.notice(copy.TOAST_COMMAND_RUNNING, timeout=3)
                 return
             if clear_editor:
                 self.query_one(ComposeInput).clear()
             self._job_started = time.monotonic()
-            self.set_job("Komut çalışıyor")
+            self.set_job(copy.COMMAND_RUNNING)
             self.job = self.run_worker(
                 self.run_slow_command(text), name="command", group="command", exit_on_error=False
             )
             return
         if clear_editor:
             self.query_one(ComposeInput).clear()
-        self.set_status("Komut çalışıyor…")
+        self.set_status(f"{g.RUNNING} {copy.COMMAND_RUNNING}…")
         await self.finish_command(text, await self.session.run(text))
 
     async def run_slow_command(self, text: str) -> None:
         try:
             reply = await self.session.run(text, on_progress=self.set_job)
         except Exception as exc:
-            self.notice(f"Komut hatası: {type(exc).__name__}", severity="error")
+            self.notice(copy.toast_command_failed(copy.error_text(exc)), severity="error")
             return
         finally:
             self._job_started = 0.0
@@ -1442,14 +1448,16 @@ class HarnessApp(App[None]):
         if reply.inspect:
             await self.action_inspect()
             return
-        if reply.task is not None:  # `/<skill>`: ekranda yazılan komut, ajana skill'li görev
+        if (
+            reply.task is not None
+        ):  # `/<skill>`: the screen shows the command, the agent gets the skill task
             self.set_status("")
             await self.start_turn(text, task=reply.task)
             return
         await self.handle_reply(reply)
 
     async def handle_reply(self, reply: CommandReply) -> None:
-        """Cevabı gösterir; sıradaki adım varsa (liste, anahtar, giriş) onu açar."""
+        """Shows the reply; opens the next step if there is one (list, key, login)."""
         if reply.theme is not None:
             self.theme = f"harness-{reply.theme}"
         if reply.display:
@@ -1469,20 +1477,19 @@ class HarnessApp(App[None]):
 
             async def entered(key: str | None) -> None:
                 if key is None:
-                    self.notice("Vazgeçildi · anahtar kaydedilmedi", timeout=3)
+                    self.notice(copy.TOAST_KEY_NOT_SAVED, timeout=3)
                 else:
                     await self.handle_reply(await self.session.save_key(request.provider, key))
 
             await self.push_screen(KeyScreen(request), entered)
         elif reply.login:
-            self.notice("Tarayıcıda ChatGPT girişi bekleniyor…", timeout=8)
+            self.notice(copy.TOAST_LOGIN_WAITING, timeout=8)
             self.run_worker(self.login(), group="login", exclusive=True, exit_on_error=False)
 
     async def login(self) -> None:
         def show_url(url: str) -> None:
-            text = f"Tarayıcı açılamadı; bu adresi tarayıcıya yapıştır:\n\n{url}"
-            message = ChatMessage("Openhood", text, kind="command")
-            try:  # giriş ayrı iş parçacığında bekler
+            message = ChatMessage(copy.ROLE_APP, copy.browser_url_note(url), kind="command")
+            try:  # the login waits in its own thread
                 self.call_from_thread(self.query_one("#conversation").mount, message)
             except RuntimeError:
                 self.query_one("#conversation").mount(message)
@@ -1490,7 +1497,7 @@ class HarnessApp(App[None]):
         await self.handle_reply(await self.session.login(show_url))
 
     async def show_reply(self, reply: CommandReply) -> None:
-        """Komut cevabı sohbeti kirletmez: bilgi pencerede, onay kısa bildirimde çıkar."""
+        """A command reply stays out of the chat: info in a window, confirmation in a toast."""
         if reply.reset:
             await self.reset_conversation(reply.transcript)
         if reply.clipboard is not None:
@@ -1499,12 +1506,12 @@ class HarnessApp(App[None]):
             if reply.view == "chat":
                 self.query_one("#welcome").display = False
                 await self.query_one("#conversation", VerticalScroll).mount(
-                    ChatMessage("Openhood", reply.text, kind="command")
+                    ChatMessage(copy.ROLE_APP, reply.text, kind="command")
                 )
             elif reply.view == "panel":
-                await self.push_screen(InfoScreen(reply.title or "Openhood", reply.text))
+                await self.push_screen(InfoScreen(reply.title or copy.APP_NAME, reply.text))
             else:
-                self.notify(note_text(reply.text), title="Openhood", timeout=8, markup=False)
+                self.notify(note_text(reply.text), title=copy.APP_NAME, timeout=8, markup=False)
         self.refresh_infobar()
         self.set_status(self.idle_status())
         self.pump_idle()
@@ -1512,19 +1519,20 @@ class HarnessApp(App[None]):
     @on(ComposeInput.AttachmentsChanged)
     @on(TextArea.Changed, "#message-input")
     def show_attachments(self) -> None:
-        """Mesaj kutusunun üstünde ekli görseller; etiketi silinen görsel listeden düşer."""
+        """Attached images above the message box; an image whose label was deleted drops out."""
         attached = self.query_one(ComposeInput).attachments()
         bar = self.query_one("#attachments", Static)
         bar.display = bool(attached)
         if attached:
             shown = "   ".join(
-                f"▣ {label} {image.name} · {human_size(image.size)}" for label, image in attached
+                f"{g.IMAGE} {copy.attachment_bar_item(label, image.name, human_size(image.size))}"
+                for label, image in attached
             )
-            bar.update(Text(f"{shown}   (etiketi silince ek düşer)", no_wrap=True))
+            bar.update(Text(shown, no_wrap=True))
 
     @on(TextArea.Changed, "#message-input")
     def update_suggestions(self, event: TextArea.Changed) -> None:
-        """`/xx` komut, `@xx` dosya önerileri editörün üstünde; Tab/Enter kabul eder."""
+        """`/xx` command and `@xx` file suggestions above the editor; Tab/Enter accepts."""
         self.fit_editor()
         editor = event.text_area
         text = editor.text
@@ -1612,7 +1620,7 @@ class HarnessApp(App[None]):
         editor.load_value(value + " ")
 
     async def reset_conversation(self, transcript: tuple[tuple[str, str], ...]) -> None:
-        """Yeni ya da devam edilen oturum: ekran o oturumun konuşmasını gösterir."""
+        """New or resumed session: the screen shows that session's conversation."""
         await self.query(ChatMessage).remove()
         await self.query(".flow-entry").remove()
         await self.query(".tool-line").remove()
@@ -1624,11 +1632,12 @@ class HarnessApp(App[None]):
         self.refresh_summary()
         conversation = self.query_one("#conversation", VerticalScroll)
         for role, text in transcript:
-            kind = "user" if role == "Sen" else "agent"
-            await conversation.mount(ChatMessage(role, text, kind=kind))
+            kind = "user" if role in ("user", copy.ROLE_USER) else "agent"
+            label = {"user": copy.ROLE_USER, "agent": copy.ROLE_AGENT}.get(role, role)
+            await conversation.mount(ChatMessage(label, text, kind=kind))
         self.query_one("#welcome").display = not transcript
         self.query_one("#flow-empty").display = True
-        self._turn_number = sum(role == "Sen" for role, _ in transcript)
+        self._turn_number = sum(role in ("user", copy.ROLE_USER) for role, _ in transcript)
         self.turn_failed = False
         self._last_result = ""
         self._retry = None
@@ -1656,13 +1665,13 @@ class HarnessApp(App[None]):
                             self.close_group()
                             self._replied_this_turn = False
                             self._turn_started = time.monotonic()
-                            await self.add_flow(f"Tur {self._turn_number}")
+                            await self.add_flow(copy.flow_task(self._turn_number))
                         case ModelStarted(step=step):
                             self._reply = None
                             self._thought = None
                             self._last_thought = None
-                            self.set_activity("Model bekleniyor")
-                            running = f"{g.RUNNING} Model · adım {step}"
+                            self.set_activity(copy.ACTIVITY_THINKING)
+                            running = f"{g.RUNNING} {copy.flow_model(step)}"
                             self._model_entry = await self.add_flow(running)
                         case ModelTextDelta(text=text):
                             if self._reply is None:
@@ -1671,25 +1680,25 @@ class HarnessApp(App[None]):
                                 await self.query_one("#conversation", VerticalScroll).mount(
                                     self._reply
                                 )
-                            self.set_activity("Yanıt geliyor")
+                            self.set_activity(copy.ACTIVITY_WRITING)
                             await self._reply.append_delta(text)
                         case ModelReasoningDelta(text=text):
                             if self._thought is None:
-                                if self.session.thinking == "acik":
+                                if self.session.thinking == "open":
                                     self.close_group()  # open thinking reads inline, in order
                                 self._thought = self.new_thought()
                                 await self.query_one("#conversation", VerticalScroll).mount(
                                     self._thought, before=self._reply
                                 )
-                            self.set_activity("Düşünüyor")
+                            self.set_activity(copy.ACTIVITY_THINKING)
                             self._thought.append(text)
                         case ModelReplied(
                             step=step, text=text, duration_seconds=duration, reasoning=reasoning
                         ):
                             if self._thought is None and reasoning:
-                                # Akış vermeyen adaptör: özet tamamlanmış yanıtla gelir.
+                                # No streaming: the summary comes with the reply.
                                 self._thought = self.new_thought(reasoning, done=True)
-                                if self.session.thinking == "acik":
+                                if self.session.thinking == "open":
                                     self.close_group()
                                 await self.query_one("#conversation", VerticalScroll).mount(
                                     self._thought, before=self._reply
@@ -1706,7 +1715,9 @@ class HarnessApp(App[None]):
                                 )
                             if self._reply is not None:
                                 await self._reply.finish(text)
-                            done = f"{g.OK} Model · adım {step} · {seconds(duration)}"
+                            done = f"{g.OK} {copy.flow_model(step)}" + (
+                                f" · {seconds(duration)}" if duration and duration >= 0.1 else ""
+                            )
                             self.refresh_infobar()  # cost grows with every reply
                             if self._model_entry is not None:
                                 self._model_entry.update(Text(done))
@@ -1714,10 +1725,10 @@ class HarnessApp(App[None]):
                             else:
                                 await self.add_flow(done)
                         case PermissionRequested(call=call, summary=summary):
-                            self.set_status(f"{g.ASK} İzin bekleniyor")
-                            await self.add_flow(f"? izin isteniyor · {call.name}")
-                            self.alert(f"İzin bekleniyor: {call.name}")
-                            # Karar argümana göre verilir; ayrıntı yalnız pencerede görünür.
+                            self.set_status(f"{g.ASK} {copy.ACTIVITY_WAITING_PERMISSION}")
+                            await self.add_flow(f"{g.ASK} {copy.tool_verb(call.name, 'ask')}")
+                            self.alert(copy.ACTIVITY_WAITING_PERMISSION)
+                            # Detail shows only in the window.
                             rows = edit_diff(call, self.session.root)
                             diff = (
                                 f"[$text-muted]{stat_text(rows)}[/]\n" + diff_markup(rows)
@@ -1725,7 +1736,7 @@ class HarnessApp(App[None]):
                                 else None
                             )
                             choice = await self.push_screen_wait(
-                                PermissionDialog(call, summary, diff=diff)
+                                PermissionDialog(call, summary, diff=diff, root=self.session.root)
                             )
                             if choice == "always":
                                 self.agent.permissions.grant(call.name)
@@ -1733,20 +1744,22 @@ class HarnessApp(App[None]):
                         case PromptRefined() if self.session.permissions.bypass:
                             send = None  # no picker: the English version, the first choice
                         case PromptRefined():
-                            self.set_status(f"{g.ASK} Mesaj netleştirildi · seçim bekleniyor")
+                            self.set_status(f"{g.ASK} {copy.ACTIVITY_WAITING_CHOICE}")
                             picked = await self.push_screen_wait(PickerScreen(refine_picker(event)))
                             send = refine_choice(event, picked.value if picked else None)
                         case QuestionAsked() if self.session.permissions.bypass:
                             send = None  # no answer: the model states its own assumption
                         case QuestionAsked(question=question, options=options):
-                            await self.add_flow(f"? ajan soruyor · {question}")
-                            self.alert("Ajan bir soru sordu")
+                            await self.add_flow(f"{g.ASK} {question}")
+                            self.alert(copy.ACTIVITY_WAITING_ANSWER)
                             send = await self.ask_inline(question, options)
                         case ToolStarted(call=call, summary=summary):
-                            self.set_activity(f"{call.name} çalışıyor")
+                            self.set_activity(copy.activity_tool(call.name))
                             line, group = await self.add_tool_row(call, summary)
                             self._tool_entries[call.id] = (
-                                await self.add_flow(f"{g.RUNNING} {call.name}"),
+                                await self.add_flow(
+                                    f"{g.RUNNING} {copy.tool_verb(call.name, 'running')}"
+                                ),
                                 line,
                                 group,
                             )
@@ -1758,11 +1771,16 @@ class HarnessApp(App[None]):
                         ):
                             root = self.session.root
                             entry, line, group = self._tool_entries.pop(call.id, (None, None, None))
-                            # Akış paneli dar: komut/yol yalnız sohbet satırında, orada göreli.
+                            # The flow panel is narrow: command/path show only in the chat row.
                             flow_text = Text(
-                                f"{row_text(event, root, with_action=False)}\n  {seconds(duration)}"
+                                row_text(event, root, with_action=False)
+                                + (
+                                    f"\n  {seconds(duration)}"
+                                    if duration and duration >= 0.1
+                                    else ""
+                                )
                             )
-                            # Kısa sürenin sohbette anlamı yok; yarım saniyeyi aşınca yazılır.
+                            # Shown only above half a second; shorter means nothing in the chat.
                             took = (
                                 f" · {elapsed(duration)}"
                                 if duration is not None and duration >= 0.5
@@ -1789,25 +1807,25 @@ class HarnessApp(App[None]):
                                 group.last = time.monotonic()
                                 group.refresh_title()
                             if call.name == "bash":
-                                # Kalıcı `cd` komutun bittiği klasörü değiştirir; üst barı tazele.
+                                # A persistent `cd` moves the folder: refresh the info bar.
                                 self.refresh_infobar()
                             if call.name == "update_plan" and not result.is_error:
-                                await self.add_flow("Plan\n" + "\n".join(plan_lines(details)))
+                                await self.add_flow(
+                                    copy.FLOW_PLAN + "\n" + "\n".join(plan_lines(details))
+                                )
                         case Steered(step=step, text=text):
                             self.close_group()
                             await self.acknowledge_steer(text)
-                            await self.add_flow(f"{g.STEER} araya girildi · adım {step}")
+                            await self.add_flow(f"{g.STEER} {copy.flow_steered(step)}")
                         case CodeBlocksSaved():
                             await self.add_flow(f"{g.OK} {code_blocks_summary(event)}")
                         case HarnessIntervened():
                             note = intervention_summary(event)
-                            await self.add_flow(f"{g.INTERVENTION} openhood · {note}")
+                            await self.add_flow(f"{g.INTERVENTION} {copy.APP_NAME} · {note}")
                         case TaskFinished(reason=reason):
                             finished = True
                             self._activity = ""
-                            self.alert(
-                                "Görev bitti" if reason == "done" else f"Görev sona erdi · {reason}"
-                            )
+                            self.alert(copy.label_of(copy.FINISH_LABELS, reason))
                             self.run_worker(
                                 self.refresh_status_info(), group="status-info", exit_on_error=False
                             )
@@ -1817,21 +1835,21 @@ class HarnessApp(App[None]):
                                 self._turn_error = event.error or ""
                             entry = Static(
                                 self.pairs_text(
-                                    [(str(k), str(v)) for k, v in summary_items(events_seen)]
+                                    [(str(k), str(v)) for k, v in visible_items(events_seen)]
                                 ),
                                 classes="flow-entry",
                             )
                             await self.query_one("#flow", VerticalScroll).mount(entry)
+                            took = elapsed(time.monotonic() - self._turn_started)
                             self._last_result = {
-                                "done": f"{g.OK} Tamamlandı · {self.summary.step} adım · "
-                                f"{elapsed(time.monotonic() - self._turn_started)}",
-                                "step_limit": STEP_LIMIT_HINT,
+                                "done": f"{g.OK} {copy.DONE} · {took}",
+                                "step_limit": f"{g.WARN} {copy.step_limit_status(event.steps)}",
                                 "cancelled": STOPPED_NOTE,
-                                "error": f"{g.FAIL} Hata · Enter: tekrar dene",
+                                "error": "",  # the error card says it, once
                             }[reason]
                             self.set_status(self._last_result)
                         case ContextAssembled():
-                            pass  # Bağlam terminale sığmaz; kayıtta ve HTML incelemede durur.
+                            pass  # too big for a terminal; stays in the log and the HTML inspection
         except asyncio.CancelledError:
             if not finished:
                 self._record_cancelled_turn(question, events_seen)
@@ -1842,9 +1860,9 @@ class HarnessApp(App[None]):
         except Exception as exc:
             self.turn_failed = True
             if not finished:
-                self._turn_error = str(exc) or type(exc).__name__
-                self._last_result = f"{g.FAIL} Hata · Enter: tekrar dene"
-                self.set_status(self._last_result)
+                self._turn_error = exc
+                self._last_result = ""
+                self.set_status("")
         finally:
             await self.end_turn(question)
 
@@ -1853,9 +1871,7 @@ class HarnessApp(App[None]):
         if self._reply is not None:
             await self._reply.close_stream()
             if self.turn_failed:
-                self._reply.query_one(".message-role", Static).update(
-                    Text("Ajan · yanıt tamamlanmadı")
-                )
+                self._reply.query_one(".message-role", Static).update(Text(copy.ROLE_AGENT_PARTIAL))
         if self._turn_error is not None:
             self._retry = self._turn_input
             await self.show_turn_error(self._turn_error)
@@ -1868,18 +1884,14 @@ class HarnessApp(App[None]):
             self._active_events = []
         if self.turn_failed and self._pending:
             self._hold_pending = True
-            self.notice(
-                f"{len(self._pending)} giriş sırada · yeni bir mesaj gönderince devam eder",
-                severity="warning",
-            )
+            self.notice(copy.toast_held(len(self._pending)), severity="warning")
         self.pump_idle()
 
-    async def show_turn_error(self, error: str) -> None:
-        """Error card in the chat: the message (short, paths relative) and how to go on."""
+    async def show_turn_error(self, error: str | BaseException) -> None:
+        """Error card: one classified line (the raw text stays in the log) and the way on."""
         self.close_group()
-        await self.query_one("#conversation", VerticalScroll).mount(
-            ErrorCard(error_summary(error, self.session.root))
-        )
+        body = error_summary(copy.error_text(error), self.session.root)
+        await self.query_one("#conversation", VerticalScroll).mount(ErrorCard(body))
 
     async def show_turn_note(self, text: str) -> None:
         self.close_group()
@@ -1922,16 +1934,13 @@ class HarnessApp(App[None]):
         except OSError:
             self.live = None
             return
-        self.notify(
-            f"Canlı kanal açık: {self.live.live_id}",
-            timeout=5,
-        )
+        self.notify(copy.toast_live_open(self.live.live_id), timeout=5)
 
     def close_live(self) -> None:
         if self.live is None:
             return
         for incoming in [*self._live_queue, *([self._live_current] if self._live_current else [])]:
-            incoming.decide(False, "Oturum kapandı")
+            incoming.decide(False, copy.LIVE_CLOSED)
         self.live.close()
 
     def live_state(self) -> tuple[bool, int]:
@@ -1947,14 +1956,14 @@ class HarnessApp(App[None]):
     def enqueue_live(self, incoming: Incoming) -> None:
         self._live_queue.append(incoming)
         if self.busy:
-            self.notice(f"{g.ASK} Dışarıdan mesaj sırada · {incoming.sender}", timeout=3)
+            self.notice(f"{g.ASK} {copy.toast_live_queued(incoming.sender)}", timeout=3)
         self.pump_idle()
 
-    # ---- boşta bekleme kuyruğu: tur bitince önce yerel sıra (araya giren mesaj, komut),
-    # sonra dışarıdan gelen mesajlar. Tek worker, tek sıra.
+    # ---- idle queue: when a task ends, the local queue first (steers, commands),
+    # then outside messages. One worker, one queue.
 
     def pump_idle(self) -> None:
-        """Boştayken bekleyen ilk girişi başlatır; her tur/komut bitince yeniden çağrılır."""
+        """Starts the first waiting input when idle; called again after every task/command."""
         if self._idle_pumping or self.busy:
             return
         first = self._pending[0] if self._pending and not self._hold_pending else None
@@ -1964,14 +1973,14 @@ class HarnessApp(App[None]):
             and self.job is not None
             and self.job.is_running
         ):
-            return  # yavaş komut bitince finish_command yeniden çağırır
+            return  # finish_command calls again when the slow command ends
         if first is None and not self._live_queue:
             return
         self._idle_pumping = True
         self.run_worker(self.drain_idle(), name="idle-queue", group="idle", exit_on_error=False)
 
     async def drain_idle(self) -> None:
-        """Sıradaki tek girişi başlatır: araya giren mesaj tur, komut komut, dışarıdan onay."""
+        """Starts one queued input: steer -> task, command -> run, outside message -> approval."""
         try:
             if self._pending and not self._hold_pending:
                 item = self._pending.popleft()
@@ -1981,7 +1990,9 @@ class HarnessApp(App[None]):
                 else:
                     started = await self.start_turn(item.text, images=item.images, note=item.note)
                     if not started and self.busy:
-                        self._pending.appendleft(item)  # yer kapılmış: kaybetme, sonra dene
+                        self._pending.appendleft(
+                            item
+                        )  # the slot was taken: keep it and retry later
                         self.refresh_queue()
                 return
             await self.drain_live()
@@ -2002,13 +2013,13 @@ class HarnessApp(App[None]):
                 if not self.live.trusted and not self.session.permissions.bypass:
                     choice = await self.push_screen_wait(
                         PermissionDialog(
-                            ToolCall(id="live", name="mesaj", arguments=""),
-                            title=f"Dışarıdan mesaj: {incoming.sender}",
+                            ToolCall(id="live", name="message", arguments=""),
+                            title=copy.live_message_title(incoming.sender),
                             body=incoming.text,
                         )
                     )
                     if choice == "deny":
-                        incoming.decide(False, "Kullanıcı reddetti")
+                        incoming.decide(False, copy.DENIED)
                         continue
                     if choice == "always":
                         self.live.trusted = True
@@ -2036,26 +2047,25 @@ class HarnessApp(App[None]):
                 await self._turn.wait()
 
     def new_thought(self, text: str = "", *, done: bool = False) -> ThoughtBlock:
-        return ThoughtBlock(text, collapsed=self.session.thinking == "katli", done=done)
+        return ThoughtBlock(text, collapsed=self.session.thinking == "folded", done=done)
 
     def copy_to_clipboard(self, text: str) -> None:
-        """OSC 52'ye ek olarak sistem pano aracıyla da yazar (VTE OSC 52'yi yok sayar)."""
+        """Besides OSC 52, also writes with the system clipboard tool (VTE ignores OSC 52)."""
         super().copy_to_clipboard(text)
 
-        async def copy() -> None:
+        async def write() -> None:
             if not await asyncio.to_thread(copy_text, text):
                 self.notify(
-                    "Pano aracı bulunamadı (wl-clipboard ya da xclip kurun); "
-                    "terminal destekliyorsa OSC 52 ile kopyalandı.",
-                    title="Kopyala",
+                    copy.TOAST_CLIPBOARD_MISSING,
+                    title=copy.TOAST_COPY_TITLE,
                     severity="warning",
                 )
 
-        self.run_worker(copy(), group="clipboard", exit_on_error=False)
+        self.run_worker(write(), group="clipboard", exit_on_error=False)
 
     async def action_interrupt(self) -> None:
-        """Ctrl+C, Linux alışkanlığıyla: önce seçili metni kopyalar, sonra işi durdurur,
-        sonra taslağı siler; boştayken art arda iki kez basılırsa çıkar."""
+        """Ctrl+C, Linux style: copies the selection first, then stops the task,
+        then clears the draft; pressed twice in a row while idle it quits."""
         focused = self.focused
         selected = (
             focused.selected_text if isinstance(focused, TextArea) else None
@@ -2063,7 +2073,7 @@ class HarnessApp(App[None]):
         if selected:
             self.copy_to_clipboard(selected)
             self.screen.clear_selection()
-            self.notify(f"Kopyalandı ({len(selected)} karakter)", timeout=2)
+            self.notify(copy.toast_copied(len(selected)), timeout=2)
             return
         if self.screen is not self.screen_stack[0] or self.busy:
             await self.action_stop()
@@ -2071,14 +2081,14 @@ class HarnessApp(App[None]):
         editor = self.query_one(ComposeInput)
         if editor.text:
             editor.clear()
-            self.notice("Taslak silindi · çıkmak için Ctrl+C'ye iki kez bas", timeout=3)
+            self.notice(copy.TOAST_DRAFT_CLEARED, timeout=3)
             return
         now = time.monotonic()
         if now - self._last_interrupt < self.QUIT_WINDOW_SECONDS:
             await self.action_quit()
             return
         self._last_interrupt = now
-        self.notice("Çıkmak için Ctrl+C'ye tekrar bas", timeout=2)
+        self.notice(copy.TOAST_QUIT_AGAIN, timeout=2)
 
     def fit_editor(self) -> None:
         """The editor grows with its text: 3 lines at least, about 12 at most (less on a short
@@ -2098,7 +2108,7 @@ class HarnessApp(App[None]):
         editor = self.query_one(ComposeInput)
         entries = editor.prompts.search("")
         if not entries:
-            self.notice("Geçmiş boş · gönderdiğin mesajlar burada birikir", timeout=3)
+            self.notice(copy.TOAST_HISTORY_EMPTY, timeout=3)
             return
         choices = tuple(Choice(value=e, label=shorten(e, 300)) for e in entries[:300])
 
@@ -2107,7 +2117,7 @@ class HarnessApp(App[None]):
                 editor.load_value(choice.value)
             editor.focus()
 
-        await self.push_screen(PickerScreen(Picker("history", "Geçmişte ara", choices)), picked)
+        await self.push_screen(PickerScreen(Picker("history", copy.HISTORY_TITLE, choices)), picked)
 
     def action_external_edit(self) -> None:
         """Ctrl+G: the draft opens in $VISUAL/$EDITOR (nano or vi if unset); the result returns."""
@@ -2120,10 +2130,7 @@ class HarnessApp(App[None]):
         except SuspendNotSupported:
             result = edit_text(editor.value)
         if result is None:
-            self.notice(
-                "Düzenleyici açılamadı · EDITOR tanımla (nano ya da vi kuruluysa o kullanılır)",
-                severity="warning",
-            )
+            self.notice(copy.TOAST_EDITOR_MISSING, severity="warning")
             return
         editor.load_value(result)
         editor.focus()
@@ -2132,7 +2139,7 @@ class HarnessApp(App[None]):
     @on(events.Click, "#keys")
     async def action_shortcuts(self) -> None:
         if self.screen is self.screen_stack[0]:
-            await self.push_screen(InfoScreen("Kısayollar", self.shortcuts_text()))
+            await self.push_screen(InfoScreen(copy.SHORTCUTS_TITLE, self.shortcuts_text()))
 
     def action_cycle_permissions(self) -> None:
         """Shift+Tab: permission mode default <-> bypass, for this session only."""
@@ -2142,14 +2149,12 @@ class HarnessApp(App[None]):
         self.session.cycle_permissions()
         self.refresh_infobar()
         self.refresh_summary()
-        if self.session.permissions.bypass:
-            self.notice(
-                "İzin kipi: bypassPermissions · hiçbir şey sorulmaz",
-                severity="warning",
-                timeout=5,
-            )
-        else:
-            self.notice("İzin kipi: varsayılan · yazma, komut ve ağ araçları sorulur", timeout=4)
+        bypass = self.session.permissions.bypass
+        self.notice(
+            copy.label_of(copy.PERM_TOASTS, self.session.permissions.mode),
+            severity="warning" if bypass else "information",
+            timeout=5 if bypass else 4,
+        )
 
     def action_toggle_output(self) -> None:
         """Ctrl+O: the last tool row or group opens (its output, diff or thinking) or closes."""
@@ -2161,7 +2166,7 @@ class HarnessApp(App[None]):
             ):
                 widget.collapsed = not widget.collapsed
                 return
-        self.notice("Açılacak araç çıktısı yok", timeout=2)
+        self.notice(copy.TOAST_NO_OUTPUT, timeout=2)
 
     def alert(self, text: str) -> None:
         """A finished turn or a waiting prompt reaches the user even when the terminal is in
@@ -2181,10 +2186,10 @@ class HarnessApp(App[None]):
     def action_cycle_panel(self) -> None:
         name = self.session.cycle_panel()
         self.apply_display()
-        self.notify(f"Panel: {name}", timeout=2)
+        self.notice(copy.toast_panel(copy.label_of(copy.PANEL_LABELS, name)), timeout=2)
 
     def tick(self) -> None:
-        """Tur sürerken özet panelindeki sayaç ve durum satırındaki süre saniyede bir ilerlesin."""
+        """While a task runs, the summary counters and status time advance every second."""
         if self.busy:
             self.refresh_summary()
             if self._activity:
@@ -2206,12 +2211,12 @@ class HarnessApp(App[None]):
         if not self.busy and self.job is not None and self.job.is_running:
             self.job.cancel()
             self._job_started = 0.0
-            self.notice("Komut durduruldu", timeout=3)
+            self.notice(copy.TOAST_COMMAND_STOPPED, timeout=3)
             return
         if self.busy and self._turn is not None:
             self._turn.cancel()
             await self.wait_turn()
-            # Başlamadan iptal edilen coroutine consume() finally bloğuna giremez.
+            # A coroutine cancelled before it starts never enters consume()'s finally block.
             if self.busy:
                 question = self._active_question or ""
                 if self._active_question is not None:
@@ -2252,18 +2257,18 @@ class HarnessApp(App[None]):
         self.theme = f"harness-{self.session.cycle_theme()}"
 
     async def build_report(self) -> Path | None:
-        """Kayıttan HTML incelemeyi o an üretir (arayüzü dondurmamak için ayrı iş parçacığında)."""
+        """Builds the HTML inspection from the log now (in a thread so the UI does not freeze)."""
         path = self.session_log.path
         if not path.is_file() or path.stat().st_size == 0:
-            self.notice("Henüz inceleme raporu yok.", timeout=3)
+            self.notice(copy.TOAST_INSPECT_NONE, timeout=3)
             return None
-        self.notice("İnceleme hazırlanıyor…", timeout=3)
+        self.notice(copy.TOAST_INSPECT_BUILDING, timeout=3)
         try:
             self.report = await asyncio.to_thread(write_report, path)
         except (OSError, ValueError):
-            await self.add_flow("! Rapor oluşturulamadı; JSONL kaydına bak.")
+            await self.add_flow(f"{g.WARN} {copy.FLOW_INSPECT_FAILED}")
             return None
-        self.notice(f"İnceleme: {self.report}", timeout=8)
+        self.notice(copy.toast_inspect_ready(self.report), timeout=8)
         return self.report
 
     async def action_inspect(self) -> None:
@@ -2278,7 +2283,7 @@ def run_tui(
     resume: bool = False,
     pick: bool = False,
 ) -> Path:
-    """Tam ekran sohbeti açar; kapanınca son kullanılan kayıt dosyasının yolunu döner."""
+    """Opens the full-screen chat; on exit returns the path of the last used log file."""
 
     async def run() -> Path:
         async with httpx.AsyncClient(timeout=120) as http:

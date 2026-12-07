@@ -1,13 +1,13 @@
-"""Canlı panel: oturum kayıtlarını (JSONL) tarayıcıda akarken gösteren yerel sunucu.
+"""Live panel: a local server that shows session logs (JSONL) in the browser as they grow.
 
-Ana sohbet TUI'de ya da sade akışta yürür; panel yalnız kaydı okur. Ön yüzler her
-olayı (akan metin parçaları dahil) anında kayda yazdığı için hiçbir şey kaybolmaz:
-sayfa açıldığında kaydı baştan oynatır, sonra yeni satırları izler. Bağlantı koparsa
-tarayıcı kaldığı satırdan devam eder (SSE `Last-Event-ID` = satır numarası).
+The chat itself runs in the TUI or the plain flow; the panel only reads the log. Front ends
+write every event (streamed text chunks included) to the log at once, so nothing is lost: a
+page replays the log from the start, then follows new lines. After a dropped connection the
+browser resumes at its last line (SSE `Last-Event-ID` = line number).
 
-Çekirdeğe ve ön yüze dokunmaz, salt-okurdur (onaylar TUI'de verilir). Kendi iş
-parçacığında çalışır: ön yüz kullanıcıyı beklerken de akış sürer. Yalnız
-127.0.0.1'e bağlanır ve yalnız verilen klasörün altındaki .jsonl dosyalarını açar.
+It never touches the core or the front end and is read-only (approvals happen in the TUI). It
+runs in its own thread, so the stream continues while the front end waits for the user. It binds
+to 127.0.0.1 only and opens only .jsonl files under the given folder.
 """
 
 import json
@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, quote, urlparse
 
+from openhood.cli import copy
 from openhood.cli.glyphs import glyphs_json
 from openhood.cli.themes import web_css, web_themes_json
 
@@ -31,10 +32,10 @@ _STATIC = {
 
 
 def list_logs(folder: Path) -> list[dict[str, Any]]:
-    """Klasör altındaki kayıtlar, en yenisi önce; ilk görev metni listede ad olarak görünür."""
+    """Logs under the folder, newest first; the first task text is the display name."""
     found: list[dict[str, Any]] = []
     for path in folder.rglob("*.jsonl"):
-        if path.name == "results.jsonl":  # deney özeti, oturum kaydı değil
+        if path.name == "results.jsonl":  # eval summary, not a session log
             continue
         try:
             stat = path.stat()
@@ -55,7 +56,7 @@ def list_logs(folder: Path) -> list[dict[str, Any]]:
 
 
 class WatchServer:
-    """`start()` adresi döner; sunucu arka plan iş parçacığında, `close()` ile kapanır."""
+    """`start()` returns the address; the server runs in a background thread until `close()`."""
 
     def __init__(self, folder: Path) -> None:
         self.folder = folder.resolve()
@@ -77,7 +78,7 @@ class WatchServer:
         return f"http://127.0.0.1:{self._server.server_address[1]}/"
 
     def url_for(self, log: Path | None) -> str:
-        """Sayfa adresi; kayıt verilirse o kayıt açılır, verilmezse en yenisi izlenir."""
+        """Page address: opens the given log, or follows the newest when none is given."""
         base = self.start()
         if log is None:
             return base
@@ -106,7 +107,7 @@ def _handler(folder: Path) -> type[BaseHTTPRequestHandler]:
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:
-            pass  # istek satırları sohbet ekranına basılmasın
+            pass  # request lines must not reach the chat screen
 
         def do_GET(self) -> None:
             url = urlparse(self.path)
@@ -124,12 +125,12 @@ def _handler(folder: Path) -> type[BaseHTTPRequestHandler]:
                 case "/api/stream":
                     log = _inside(folder, (query.get("path") or [""])[0])
                     if log is None:
-                        self._send(404, "text/plain; charset=utf-8", "kayıt yok".encode())
+                        self._send(404, "text/plain; charset=utf-8", copy.WATCH_NO_LOG.encode())
                         return
                     after = self.headers.get("Last-Event-ID") or (query.get("after") or ["0"])[0]
                     self._stream(log, int(after) if after.isdigit() else 0)
                 case _:
-                    self._send(404, "text/plain; charset=utf-8", b"bulunamadi")
+                    self._send(404, "text/plain; charset=utf-8", copy.WATCH_NOT_FOUND.encode())
 
         def _send(self, status: int, content_type: str, body: bytes) -> None:
             self.send_response(status)
@@ -140,7 +141,7 @@ def _handler(folder: Path) -> type[BaseHTTPRequestHandler]:
             self.wfile.write(body)
 
         def _stream(self, log: Path, after: int) -> None:
-            """Kaydın `after`. satırından sonrasını gönderir, sonra yeni satırları bekler."""
+            """Sends the log after line `after`, then waits for new lines."""
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream; charset=utf-8")
             self.send_header("Cache-Control", "no-store")
@@ -159,20 +160,20 @@ def _handler(folder: Path) -> type[BaseHTTPRequestHandler]:
                                 self.wfile.write(message.encode())
                                 self.wfile.flush()
                             continue
-                        f.seek(position)  # yarım satır: yazan bitirene kadar bekle
+                        f.seek(position)  # half a line: wait until the writer finishes it
                         if time.monotonic() - last_beat > _HEARTBEAT_SECONDS:
-                            self.wfile.write(b": canli\n\n")
+                            self.wfile.write(b": keepalive\n\n")
                             self.wfile.flush()
                             last_beat = time.monotonic()
                         time.sleep(_POLL_SECONDS)
             except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
-                return  # sekme kapandı
+                return  # the tab closed
 
     return Handler
 
 
 def _inside(folder: Path, relative: str) -> Path | None:
-    """Klasörün dışına çıkan ya da .jsonl olmayan yol reddedilir."""
+    """A path outside the folder, or not a .jsonl file, is rejected."""
     if not relative:
         return None
     path = (folder / relative).resolve()

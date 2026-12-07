@@ -1,14 +1,14 @@
-"""Alt bilgi satırı: bölümler, renkler ve sığmazsa hangisinin düşeceği.
+"""Footer line: its sections, their colors, and which drops first when it does not fit.
 
-Saf fonksiyonlar (TUI'den bağımsız test edilir). Çıktı Textual içerik işaretlemesidir:
-renkler tema değişkenleriyle (`$success`, `$warning`, `$error`, `$text-muted`) yazılır, bu
-yüzden her temada doğru renge döner; burada renk kodu yoktur.
+Pure functions (tested without the TUI). Output is Textual content markup: colors are theme
+variables (`$success`, `$warning`, `$error`, `$text-muted`), so every theme maps them; no
+color code here.
 
-    deepseek-v4.1-flash · max │ bağlam ▰▰▱▱▱▱▱▱ %24 │ $0.42 │ 5 saat %12 │ proje ⎇ dal
+    model · effort | context bar %24 | $0.42 | limit %12 | folder branch
 
-Bilgisi olmayan bölüm hiç görünmez ("—" yer tutucu yok). İzin kipi yalnız varsayılandan
-farklıysa rozet olarak çıkar. Dar terminalde düşme sırası: limit, proje/dal, maliyet; model,
-bağlam ve rozet en son gider.
+A section without data is not shown (no "—" placeholder). The permission mode shows as a badge
+only when it is not the default. Drop order on narrow terminals: limit, project/branch, cost;
+model, context and badge go last.
 """
 
 from dataclasses import dataclass
@@ -17,6 +17,7 @@ from pathlib import Path
 
 from textual.markup import escape
 
+from openhood.cli import copy
 from openhood.cli import glyphs as g
 from openhood.llm.limits import LimitWindow
 
@@ -62,7 +63,7 @@ def compact(tokens: int) -> str:
 
 def bar(percent: float) -> str:
     filled = min(BAR_CELLS, max(0, round(percent / 100 * BAR_CELLS)))
-    return "▰" * filled + "▱" * (BAR_CELLS - filled)
+    return g.BAR_FULL * filled + g.BAR_EMPTY * (BAR_CELLS - filled)
 
 
 def context_segment(used: int | None, window: int | None) -> Segment | None:
@@ -70,13 +71,13 @@ def context_segment(used: int | None, window: int | None) -> Segment | None:
     if not used:
         return None
     if not window:
-        text = f"bağlam {compact(used)}"
-        return Segment(80, f"[$text-muted]bağlam[/] {compact(used)}", len(text))
+        text = f"{copy.ROW_CONTEXT} {compact(used)}"
+        return Segment(80, f"[$text-muted]{copy.ROW_CONTEXT}[/] {compact(used)}", len(text))
     percent = 100 * used / window
     shown = f"%{percent:.0f}" if percent >= 1 else "%<1"
     color = context_level(percent)
-    text = f"bağlam {bar(percent)} {shown}"
-    markup = f"[$text-muted]bağlam[/] [{color}]{bar(percent)}[/] [{color}]{shown}[/]"
+    text = f"{copy.ROW_CONTEXT} {bar(percent)} {shown}"
+    markup = f"[$text-muted]{copy.ROW_CONTEXT}[/] [{color}]{bar(percent)}[/] [{color}]{shown}[/]"
     return Segment(80, markup, len(text))
 
 
@@ -140,7 +141,11 @@ def segments(
     model_text = model + (f" · {effort}" if effort else "")
     found: list[Segment] = []
     if bypass:  # a badge, only when the mode is not the default; it must stay visible
-        found.append(Segment(95, "[b $background on $warning] izinsiz [/]", 9))
+        found.append(
+            Segment(
+                95, f"[b $background on $warning] {copy.PERM_BYPASS} [/]", len(copy.PERM_BYPASS) + 2
+            )
+        )
     found.append(Segment(90, escape(model_text), len(model_text)))
     if context is not None:
         found.append(context)
@@ -148,11 +153,12 @@ def segments(
         found.append(cost)
     if limits is not None:
         found.append(limits)
-    place = folder + (f" ⎇ {branch}" if branch else "")
+    place = folder + (f" {g.BRANCH} {branch}" if branch else "")
     found.append(
         Segment(
             40,
-            f"{escape(folder)}" + (f" [$text-muted]⎇ {escape(branch)}[/]" if branch else ""),
+            f"{escape(folder)}"
+            + (f" [$text-muted]{g.BRANCH} {escape(branch)}[/]" if branch else ""),
             len(place),
         )
     )

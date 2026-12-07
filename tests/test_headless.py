@@ -8,6 +8,8 @@ import typer
 from typer.testing import CliRunner
 
 from openhood.cli import app as cli
+from openhood.cli import copy
+from openhood.cli.headless import result_object
 from openhood.llm.responses import ResponsesError
 from openhood.llm.scripted import ScriptedLLM
 from openhood.messages import AssistantMessage, ToolCall, UserMessage
@@ -209,3 +211,9 @@ def test_permission_mode_flag_precedence_validation_and_alias(
 
     bad = run("-p", "x", "--permission-mode", "yolo")
     assert bad.exit_code == 2 and "bypassPermissions" in bad.output
+
+
+def test_a_run_cut_before_its_finish_event_says_so() -> None:
+    result = result_object([], session_id=None, log_path=None, duration_ms=0)
+    assert result["is_error"] and result["error"] == copy.HEADLESS_CUT
+    assert result["subtype"] == "error" and result["num_turns"] == 0

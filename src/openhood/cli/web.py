@@ -1,15 +1,14 @@
-"""Web ön yüzü: tek sayfa + WebSocket. CLI/TUI'nin yaptığını tarayıcıda yapar.
+"""Web front end: one page plus a WebSocket; does in the browser what the CLI/TUI does.
 
-Çekirdek hiçbir şey bilmez: Agent.run() aynı olayları (events.py) üretir, biz
-onları JSON'a çevirip soket üzerinden akıtırız. "Sor" kararında aynı asend
-protokolü kullanılır — PermissionRequested gönderilir, tarayıcıdan gelen
-cevap (allow/deny/always) agent'a asend ile geri verilir; ask_user aracının
-QuestionAsked'ı da aynı şekilde, tarayıcının gönderdiği serbest metin
-cevapla (ya da boşsa "kimse yok" varsayımıyla) geri verilir. Her WebSocket
-bağlantısı kendi Agent'ını (ve izin hafızasını) alır; LLM istemcisi paylaşılır.
+The core knows nothing about it: Agent.run() produces the same events (events.py), which are
+turned into JSON and streamed over the socket. An "ask" decision uses the same asend protocol:
+PermissionRequested is sent, the browser's answer (allow/deny/always) goes back to the agent
+with asend; the ask_user tool's QuestionAsked works the same way, answered with the free text
+the browser sends (or, when empty, with the "nobody is there" assumption). Every WebSocket
+connection gets its own Agent (and permission memory); the LLM client is shared.
 
-`log_dir` verilirse her bağlantı kendi oturum kaydını yazar (TUI ve sade akışla
-aynı biçim): canlı panel, harita, `openhood inspect` ve `-c` tarayıcı sohbetlerini de görür.
+With `log_dir` each connection writes its own session log (same format as the TUI and the plain
+flow): the live panel, the map, `openhood inspect` and `-c` see browser chats too.
 """
 
 from collections.abc import Callable
@@ -47,8 +46,8 @@ def create_app(
     effort: str | None = None,
     permission_mode: PermissionMode = PermissionMode.DEFAULT,
 ) -> FastAPI:
-    """`llm_factory` her WebSocket bağlantısında bir kez çağrılır (ScriptedLLM'in
-    tükenebilir olması gibi durumlar için taze bir istemci üretir)."""
+    """`llm_factory` is called once per WebSocket connection (it yields a fresh client, e.g.
+    for a ScriptedLLM that can run out)."""
     app = FastAPI()
 
     @app.get("/")
@@ -68,7 +67,7 @@ def create_app(
             permissions=permissions,
             anatomy=anatomy,
             max_steps=max_steps,
-            root=root,  # seviye 0 kod bloklarını buraya yazar; kayda da girer
+            root=root,  # level-0 code blocks are written here; they enter the log too
             provider=provider,
             model_label=model,
             effort=effort,

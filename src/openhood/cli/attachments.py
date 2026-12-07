@@ -1,8 +1,8 @@
-"""Görsel ekleri: panodan, sürükle-bırak yoldan ya da `--image` ile gelen görseller.
+"""Image attachments: from the clipboard, a dropped path or `--image`.
 
-Her görsel içeriğinin özetiyle (`sha256`) `~/.openhood/attachments/` altına yazılır;
-mesaj yalnız bu yolu taşır. Aynı görsel iki kez eklense de tek dosyadır. Türü dosya
-adından değil ilk baytlardan anlaşılır (uzantısı yanlış dosya da doğru gider).
+Each image is written under `~/.openhood/attachments/` named by its content hash (`sha256`);
+the message carries only that path, and the same image added twice is one file. The type comes
+from the first bytes, not the file name (a wrongly named file still goes through).
 """
 
 import hashlib
@@ -11,21 +11,22 @@ import shlex
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
+from openhood.cli import copy
 from openhood.core.config import OPENHOOD_HOME
 from openhood.messages import ImageAttachment
 
 ATTACHMENTS_HOME = OPENHOOD_HOME / "attachments"
-# Anthropic API görsel başına 5 MB kabul eder; sağlayıcıdan bağımsız güvenli sınır.
+# The Anthropic API accepts 5 MB per image: a safe limit for every provider.
 MAX_BYTES = 5 * 1024 * 1024
 _EXTENSIONS = {"image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp"}
 
 
 class AttachmentError(ValueError):
-    """Görsel eklenemedi; mesaj kullanıcıya olduğu gibi gösterilir."""
+    """An image could not be added; the message is shown to the user as it is."""
 
 
 def sniff(data: bytes) -> str | None:
-    """İlk baytlardan görsel türü; tanınmayan biçim None."""
+    """Image type from the first bytes; None for an unknown format."""
     if data.startswith(b"\x89PNG\r\n\x1a\n"):
         return "image/png"
     if data.startswith(b"\xff\xd8\xff"):
@@ -44,17 +45,16 @@ def human_size(size: int) -> str:
 
 
 def store(data: bytes, name: str, folder: Path | None = None) -> ImageAttachment:
-    """Baytları ek deposuna yazar; tür tanınmazsa ya da sınır aşılırsa AttachmentError."""
+    """Writes the bytes to the store; AttachmentError for an unknown type or too large a file."""
     media_type = sniff(data)
     if media_type is None:
-        raise AttachmentError(f"{name}: desteklenen bir görsel değil (PNG, JPEG, GIF, WebP).")
+        raise AttachmentError(copy.attach_unsupported(name))
     if len(data) > MAX_BYTES:
         raise AttachmentError(
-            f"{name}: {human_size(len(data))}; sınır {human_size(MAX_BYTES)}. "
-            "Görseli küçültüp ya da JPEG olarak kaydedip yeniden ekle."
+            copy.attach_too_big(name, human_size(len(data)), human_size(MAX_BYTES))
         )
     digest = hashlib.sha256(data).hexdigest()[:24]
-    folder = folder or ATTACHMENTS_HOME  # çağrı anında okunur (testler başka klasör verir)
+    folder = folder or ATTACHMENTS_HOME  # read at call time (tests pass another folder)
     path = folder / f"{digest}.{_EXTENSIONS[media_type]}"
     if not path.exists():
         folder.mkdir(parents=True, exist_ok=True)
@@ -66,12 +66,12 @@ def from_file(path: Path, folder: Path | None = None) -> ImageAttachment:
     try:
         data = path.read_bytes()
     except OSError as exc:
-        raise AttachmentError(f"{path}: okunamadı ({exc.strerror or exc}).") from exc
+        raise AttachmentError(copy.attach_unreadable(path.name)) from exc
     return store(data, path.name, folder)
 
 
 def _uri_path(uri: str) -> str:
-    """file: URI → yol. Windows'ta /C:/… → C:/… (url2pathname 3.14'te kullanımdan kalkıyor)."""
+    """file: URI to path. On Windows /C:/... becomes C:/... (url2pathname is deprecated in 3.14)."""
     path = unquote(urlparse(uri).path)
     if os.name == "nt" and len(path) > 2 and path[0] == "/" and path[2] == ":":
         path = path[1:]
@@ -79,8 +79,8 @@ def _uri_path(uri: str) -> str:
 
 
 def split_pasted_paths(text: str, *, windows: bool) -> list[str]:
-    """Yapıştırılan metni yollara böler. POSIX kipi `\\` işaretini kaçış sayar; Windows
-    yolları (`C:\\Users\\…`) bozulmasın diye Windows'ta tırnaklar elle soyulur."""
+    """Splits pasted text into paths. POSIX mode treats `\\` as an escape; on Windows the
+    quotes are stripped by hand so paths (`C:\\Users\\...`) stay intact."""
     if not windows:
         return shlex.split(text)
     parts = shlex.split(text, posix=False)
@@ -88,9 +88,9 @@ def split_pasted_paths(text: str, *, windows: bool) -> list[str]:
 
 
 def dropped_paths(text: str) -> list[Path] | None:
-    """Terminale sürüklenen dosyalar yol olarak yapıştırılır ('…' tırnaklı, file:// ya da
-    kaçışlı boşluklu). Yapıştırılanın tamamı var olan görsel dosyalarıysa onların yolları;
-    değilse None (metin metin olarak yapıştırılır)."""
+    """Files dragged onto the terminal arrive as pasted paths (quoted, file:// or with escaped
+    spaces). Returns the paths when everything pasted is an existing image file; otherwise None
+    (the text is pasted as text)."""
     text = text.strip()
     if not text:
         return None

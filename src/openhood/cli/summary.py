@@ -1,8 +1,8 @@
-"""Çalışma özeti: tam ekranın sağ panelindeki "Özet" görünümü.
+"""Work summary: the "summary" view of the full-screen side panel.
 
-Akış günlüğü her olayı sırayla yazar (eğitim için); özet ise "şu an ne durumda?"
-sorusunu cevaplar: hangi turdayız, ne çalışıyor, plan nerede, hangi dosyalara
-dokunuldu, ne kadar token gitti. Olayları okur, kendisi hiçbir şey yürütmez.
+The flow log writes every event in order (for teaching); the summary answers "where are we?":
+which task, plan progress, files touched, tokens spent. It reads events and runs nothing.
+What is happening right now is the status line's job, not the panel's.
 """
 
 import json
@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 
 from rich.text import Text
 
+from openhood.cli import copy
 from openhood.cli import glyphs as g
 from openhood.cli.render import plan_lines
 from openhood.core.events import (
@@ -23,27 +24,21 @@ from openhood.core.events import (
     ToolStarted,
 )
 
-# Dosyaya ne yapıldı: harf ve sıralama önceliği (değiştirilenler üstte).
-FILE_MARKS = {"read_file": "O", "edit_file": "D", "write_file": "Y", "delete_file": "S"}
-_CHANGED = {"D", "Y", "S"}
+# What was done to a file: one code per action; changed files sort first.
+FILE_MARKS = {"read_file": "r", "edit_file": "e", "write_file": "w", "delete_file": "d"}
+_CHANGED = {"e", "w", "d"}
 MAX_FILES = 12
-LEGEND = {"O": "oku", "D": "düzen", "Y": "yaz", "S": "sil"}
-FINISH_LABELS = {
-    "done": "bitti",
-    "step_limit": "adım sınırı",
-    "cancelled": "durduruldu",
-    "error": "hata",
-}
 
 
 def elapsed(value: float) -> str:
-    """Canlı sayaç için kısa süre: 4.2 sn, 37 sn, 2 dk 05 sn."""
+    """Short duration for live counters: 4.2 sn, 37 sn, 2 dk 05 sn."""
+    sec, minute = copy.UNIT_SECONDS, copy.UNIT_MINUTES
     if value < 10:
-        return f"{value:.1f} sn"
+        return f"{value:.1f} {sec}"
     if value < 60:
-        return f"{value:.0f} sn"
+        return f"{value:.0f} {sec}"
     minutes, rest = divmod(int(value), 60)
-    return f"{minutes} dk {rest:02d} sn"
+    return f"{minutes} {minute} {rest:02d} {sec}"
 
 
 def cost_text(cost: float) -> str:
@@ -79,12 +74,11 @@ def fit_path(path: str, width: int) -> str:
 class WorkSummary:
     turn: int = 0
     step: int = 0
-    activity: str = "Hazır"
     started: float | None = None  # sürmekte olan turun başlangıcı (monotonic)
     last_duration: float | None = None
     last_finish: str = ""
     plan: list[str] = field(default_factory=lambda: [])
-    files: dict[str, str] = field(default_factory=lambda: {})  # yol -> harfler ("OD")
+    files: dict[str, str] = field(default_factory=lambda: {})  # path -> action codes ("re")
     model_calls: int = 0
     tool_calls: int = 0
     tool_errors: int = 0
@@ -104,10 +98,8 @@ class WorkSummary:
                 self.turn += 1
                 self.step = 0
                 self.started = time.monotonic()
-                self.activity = "Başladı"
             case ModelStarted(step=step):
                 self.step = step
-                self.activity = "Model düşünüyor"
             case ModelReplied(usage=usage, cost_usd=cost):
                 self.model_calls += 1
                 if cost is not None:
@@ -119,11 +111,10 @@ class WorkSummary:
                     if usage.input_tokens is not None:
                         self.last_context = usage.input_tokens
                         self.last_output = usage.output_tokens
-            case ToolStarted(call=call):
-                self.activity = f"{call.name} çalışıyor"
+            case ToolStarted():
+                pass
             case ToolFinished(call=call, result=result, details=details):
                 self.tool_calls += 1
-                self.activity = "Model bekleniyor"
                 if result.is_error:
                     self.tool_errors += 1
                     return
@@ -138,8 +129,7 @@ class WorkSummary:
                 if self.started is not None:
                     self.last_duration = time.monotonic() - self.started
                 self.started = None
-                self.last_finish = FINISH_LABELS.get(reason, reason)
-                self.activity = "Hazır"
+                self.last_finish = copy.label_of(copy.FINISH_LABELS, reason)
             case _:
                 pass
 
@@ -154,46 +144,46 @@ class WorkSummary:
     def render(self, width: int = 30) -> Text:
         text = Text()
         if self.turn == 0:
-            text.append("Henüz görev yok.\n", style="dim")
-            text.append("Ctrl+B: panel görünümü", style="dim")
+            text.append(copy.SUMMARY_EMPTY, style="dim")
             return text
         if self.started is not None:
-            took = elapsed(time.monotonic() - self.started)
-            text.append(f"Tur {self.turn} · adım {self.step} · {took}\n", style="bold")
-            text.append(f"{g.RUNNING} {self.activity}\n")
+            header = copy.summary_header(self.turn, elapsed(time.monotonic() - self.started))
         else:
-            took = f" · {elapsed(self.last_duration)}" if self.last_duration is not None else ""
-            text.append(f"Tur {self.turn} · {self.last_finish}{took}\n", style="bold")
+            took = (
+                elapsed(self.last_duration)
+                if self.last_duration and self.last_duration >= 0.1
+                else ""
+            )
+            header = copy.summary_header(self.turn, took, self.last_finish)
+        text.append(header + "\n", style="bold")
         if self.plan:
-            text.append("\nPlan\n", style="bold")
+            text.append(f"\n{copy.SECTION_PLAN}\n", style="bold")
             for line in self.plan:
                 text.append(fit_path(line, width) + "\n")
         if self.files:
-            text.append("\nDosyalar\n", style="bold")
+            text.append(f"\n{copy.SECTION_FILES}\n", style="bold")
             ordered = sorted(self.files.items(), key=lambda item: not (_CHANGED & set(item[1])))
             for path, marks in ordered[:MAX_FILES]:
-                style = "" if _CHANGED & set(marks) else "dim"
-                text.append(f"{marks:<2} {fit_path(path, width - 3)}\n", style=style)
+                changed = bool(_CHANGED & set(marks))
+                mark = g.EDITED if changed else " "
+                text.append(f"{mark} {fit_path(path, width - 2)}\n", style="" if changed else "dim")
             if len(ordered) > MAX_FILES:
-                text.append(f"… +{len(ordered) - MAX_FILES} dosya\n", style="dim")
-            present = set("".join(self.files.values()))
-            legend = [f"{m} {w}" for m, w in LEGEND.items() if m in present]
-            text.append("harf: " + " · ".join(legend) + "\n", style="dim")
+                text.append(copy.files_more(len(ordered) - MAX_FILES) + "\n", style="dim")
         rows: list[tuple[str, str]] = []
         if self.model_calls:
-            rows.append(("model", str(self.model_calls)))
+            rows.append((copy.ROW_MODEL, str(self.model_calls)))
         if self.tool_calls:
-            errors = f" · {self.tool_errors} hata" if self.tool_errors else ""
-            rows.append(("araç", f"{self.tool_calls}{errors}"))
-        if self.usage_seen:
+            errors = f" · {self.tool_errors} {copy.ERRORS_UNIT}" if self.tool_errors else ""
+            rows.append((copy.ROW_TOOLS, f"{self.tool_calls}{errors}"))
+        if self.usage_seen and (self.input_tokens or self.output_tokens):
             tokens = f"↑{_compact(self.input_tokens)} ↓{_compact(self.output_tokens)}"
-            rows.append(("token", tokens))
-        if self.last_context is not None:
-            rows.append(("bağlam", _compact(self.last_context)))
-        if self.cost is not None:
-            rows.append(("maliyet", cost_text(self.cost)))
+            rows.append((copy.ROW_TOKENS, tokens))
+        if self.last_context:
+            rows.append((copy.ROW_CONTEXT, _compact(self.last_context)))
+        if self.cost is not None and self.cost > 0:
+            rows.append((copy.ROW_COST, cost_text(self.cost)))
         if rows:
-            text.append("\nOturum\n", style="bold")
+            text.append(f"\n{copy.SECTION_SESSION}\n", style="bold")
         for label, value in rows:
             text.append(f"{label:<8}", style="dim")
             text.append(f"{value}\n")

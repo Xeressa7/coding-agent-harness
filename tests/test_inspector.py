@@ -28,12 +28,12 @@ def turn(usage: TokenUsage | None = None) -> list[Event]:
 
 def test_unknown_usage_is_not_zero_and_zero_is_not_missing() -> None:
     missing = dict(summary_items(turn()))
-    assert missing["Girdi tokenı"] == "—"
-    assert missing["Çıktı tokenı"] == "—"
-    assert missing["Ortalama token/sn"] == "—"
+    assert missing["Girdi tokeni"] == "—"
+    assert missing["Çıktı tokeni"] == "—"
+    assert missing["Hız (token/sn)"] == "—"
     zero = dict(summary_items(turn(TokenUsage(input_tokens=0, output_tokens=0))))
-    assert zero["Girdi tokenı"] == "0" and zero["Çıktı tokenı"] == "0"
-    assert zero["Ortalama token/sn"] == "0.00"
+    assert zero["Girdi tokeni"] == "0" and zero["Çıktı tokeni"] == "0"
+    assert zero["Hız (token/sn)"] == "0.00"
 
 
 def test_totals_and_rate_do_not_add_subsets_and_reject_partial_counts() -> None:
@@ -41,24 +41,25 @@ def test_totals_and_rate_do_not_add_subsets_and_reject_partial_counts() -> None:
         TokenUsage(input_tokens=100, output_tokens=20, cached_tokens=80, reasoning_tokens=5)
     )
     totals = dict(summary_items(events))
-    assert totals["Girdi tokenı"] == "100"
-    assert totals["Çıktı tokenı"] == "20"
-    assert totals["Ortalama token/sn"] == "10.00"
+    assert totals["Girdi tokeni"] == "100"
+    assert totals["Çıktı tokeni"] == "20"
+    assert totals["Hız (token/sn)"] == "10.00"
     events.insert(2, ModelReplied(step=2, text="Kullanım yok", duration_seconds=1))
-    assert dict(summary_items(events))["Çıktı tokenı"] == "—"
-    assert dict(summary_items(events))["Ortalama token/sn"] == "—"
+    assert dict(summary_items(events))["Çıktı tokeni"] == "—"
+    assert dict(summary_items(events))["Hız (token/sn)"] == "—"
 
 
 def test_missing_finish_is_not_success_or_a_complete_total() -> None:
     events = turn(TokenUsage(input_tokens=5, output_tokens=2))[:-1]
     totals = dict(summary_items(events))
     assert totals["Durum"] == "Yarım kaldı"
-    assert totals["Çıktı tokenı"] == "—"
+    assert totals["Çıktı tokeni"] == "—"
     assert "Yarım kaldı" in render_report(events, "old.jsonl")
 
 
 @pytest.mark.parametrize(
-    "reason,label", [("error", "Hata"), ("cancelled", "Durduruldu"), ("step_limit", "Adım sınırı")]
+    "reason,label",
+    [("error", "Hata"), ("cancelled", "Durduruldu"), ("step_limit", "Adım sınırı doldu")],
 )
 def test_non_success_states_are_distinct(reason: str, label: str) -> None:
     finish = TaskFinished.model_validate({"reason": reason, "steps": 1, "error": "Örnek hata"})

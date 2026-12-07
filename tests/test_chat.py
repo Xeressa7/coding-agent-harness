@@ -7,6 +7,8 @@ import pytest
 from typer.testing import CliRunner
 
 from openhood.cli import app as cli
+from openhood.cli import copy
+from openhood.cli import glyphs as g
 from openhood.core.events import ModelReplied, TaskFinished, TaskStarted, ToolFinished
 from openhood.core.session_log import read_session
 from openhood.llm.responses import ResponsesError
@@ -50,14 +52,16 @@ def test_chat_preserves_history_and_hides_tool_details(
     assert "\nAjan " in result.output
     assert "> Ajan" not in result.output
     assert (
-        result.output.index("Sen") < result.output.index("Ajan") < result.output.index("İlk cevap")
+        result.output.index(g.PROMPT)
+        < result.output.index("Ajan")
+        < result.output.index("İlk cevap")
     )
     assert "TOOL_RESULT_SECRET" not in result.output
     assert "INTERMEDIATE_EXPLANATION" not in result.output
     # Araçla ne yapıldığı tek satırda görünür; yol ve içerik görünmez.
-    assert "✓ read_file · 1 satır" in result.output
+    assert "✓ Okudu · 1 satır" in result.output
     assert "a.txt" not in result.output
-    assert "Henüz rapor yok" in result.output
+    assert copy.PLAIN_NO_REPORT in result.output
     assert len(opened) == 1 and opened[0].startswith("file:")
     assert [m.text for m in model.received[-1] if isinstance(m, UserMessage)] == [
         "oku",
@@ -125,7 +129,7 @@ def test_ask_success_is_quiet_and_inspect_accepts_existing_log(
     result = runner.invoke(cli.app, ["ask", "soru", "--model", "test-model"])
     assert result.exit_code == 0, result.output
     assert "Yanıt" in result.output
-    assert result.output.index("Sen") < result.output.index("soru")
+    assert f"{g.PROMPT} soru" in result.output
     assert result.output.index("soru") < result.output.index("Ajan") < result.output.index("Yanıt")
     assert result.output.count("Yanıt") == 1
     (source,) = (tmp_path / "harness-sessions").rglob("*.jsonl")
@@ -236,15 +240,15 @@ def test_print_mode_sends_images_given_with_image_option(
     assert isinstance(sent, UserMessage) and [i.name for i in sent.images] == ["ekran.png"]
 
     bad = CliRunner().invoke(cli.app, ["-p", "bu ne?", "--image", "not.txt"])
-    assert bad.exit_code != 0 and "desteklenen bir görsel değil" in bad.output
+    assert bad.exit_code != 0 and "WebP" in bad.output
     chat = CliRunner().invoke(cli.app, ["--plain", "--image", "ekran.png"], input="/exit\n")
-    assert chat.exit_code != 0 and "yalnız -p ile" in chat.output
+    assert chat.exit_code != 0 and copy.ONLY_WITH_PRINT in chat.output
 
 
 def test_auto_flag_requires_print_mode(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.chdir(tmp_path)
     result = CliRunner().invoke(cli.app, ["--plain", "--auto"], input="/exit\n")
-    assert result.exit_code != 0 and "yalnız -p ile" in result.output
+    assert result.exit_code != 0 and copy.ONLY_WITH_PRINT in result.output
 
 
 def test_print_mode_auto_classifies_and_adjusts_effort_and_anatomy(
@@ -254,14 +258,14 @@ def test_print_mode_auto_classifies_and_adjusts_effort_and_anatomy(
     monkeypatch.chdir(tmp_path)
     # make_llm hem sınıflandırma çağrısı hem de gerçek görev için aynı sahte modele gider;
     # senaryonun ilk cevabı etiket, ikincisi görevin gerçek cevabıdır.
-    model = ScriptedLLM([AssistantMessage(text="karmaşık"), AssistantMessage(text="cevap")])
+    model = ScriptedLLM([AssistantMessage(text="complex"), AssistantMessage(text="cevap")])
     install_model(monkeypatch, model)
 
     result = CliRunner().invoke(cli.app, ["-p", "çok adımlı bir görev", "--auto"])
 
     assert result.exit_code == 0, result.output
     assert result.stdout.strip() == "cevap"
-    assert "otomatik: karmaşıklık=karmaşık" in result.stderr
-    assert "anatomi=full+tool_guidance+memory+narrow_scope+test_guard" in result.stderr
+    assert "Otomatik: karmaşık" in result.stderr
+    assert "full+tool_guidance+memory+narrow_scope+test_guard" in result.stderr
     # Sınıflandırma isteği de modele gitti: iki çağrı yapıldı.
     assert len(model.received) == 2

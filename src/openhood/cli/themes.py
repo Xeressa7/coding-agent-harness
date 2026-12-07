@@ -4,7 +4,7 @@
 değil; tema değişince her yer birlikte değişir. Hazır paletlerin yanında
 `~/.openhood/theme.toml` ile kişisel tema yazılabilir:
 
-    base = "koyu"          # üstüne yazılacak hazır palet
+    base = "dark"          # üstüne yazılacak hazır palet
     [colors]
     primary = "#ff8a3d"    # yalnız değişmesi istenen renkler
 
@@ -21,10 +21,11 @@ from rich.theme import Theme as RichTheme
 from textual.theme import Theme as TextualTheme
 from textual.widgets.text_area import TextAreaTheme
 
+from openhood.cli import copy
 from openhood.core.config import OPENHOOD_HOME
 
 THEME_FILE = OPENHOOD_HOME / "theme.toml"
-CUSTOM = "özel"
+CUSTOM = "custom"
 
 
 @dataclass(frozen=True)
@@ -51,7 +52,7 @@ PALETTES: dict[str, Palette] = {
         Palette(
             # Openhood varsayılanı (palet C, 2026-11-29): Okabe-Ito tabanlı, renk körlüğüne güvenli;
             # her metin rengi zemin ve yüzey üstünde ≥ 4.5:1 (WCAG).
-            name="koyu",
+            name="dark",
             description="varsayılan koyu tema (Openhood, Okabe-Ito tabanlı)",
             dark=True,
             primary="#56b4e9",
@@ -67,7 +68,7 @@ PALETTES: dict[str, Palette] = {
             agent="#f0e442",
         ),
         Palette(
-            name="açık",
+            name="light",
             description="aydınlık ortam için (Openhood, Okabe-Ito tabanlı)",
             dark=False,
             primary="#005a8c",
@@ -83,7 +84,7 @@ PALETTES: dict[str, Palette] = {
             agent="#4b3fa6",
         ),
         Palette(
-            name="yüksek-kontrast",
+            name="high-contrast",
             description="siyah zemin, en yüksek okunurluk",
             dark=True,
             primary="#ffd400",
@@ -100,7 +101,7 @@ PALETTES: dict[str, Palette] = {
         ),
         Palette(
             # Okabe-Ito: kırmızı-yeşil ayrımı yapamayanlar için seçilmiş renkler.
-            name="renk-körü",
+            name="colorblind",
             description="kırmızı/yeşil yerine mavi/turuncu ayrımı (Okabe-Ito)",
             dark=True,
             primary="#56b4e9",
@@ -117,7 +118,7 @@ PALETTES: dict[str, Palette] = {
         ),
         # Önceden yalnız canlı panelde tanımlı üç tema; artık her ön yüzde aynı.
         Palette(
-            name="gece",
+            name="night",
             description="derin lacivert, camgöbeği vurgu",
             dark=True,
             primary="#5ad1ff",
@@ -133,7 +134,7 @@ PALETTES: dict[str, Palette] = {
             agent="#ffd479",
         ),
         Palette(
-            name="kâğıt",
+            name="paper",
             description="sıcak, basılı sayfa gibi",
             dark=False,
             primary="#9a4520",
@@ -149,7 +150,7 @@ PALETTES: dict[str, Palette] = {
             agent="#7a3f6e",
         ),
         Palette(
-            name="fosfor",
+            name="phosphor",
             description="eski terminal ekranı",
             dark=True,
             primary="#39ff14",
@@ -166,9 +167,9 @@ PALETTES: dict[str, Palette] = {
         ),
     )
 }
-DEFAULT_THEME = "koyu"
+DEFAULT_THEME = "dark"
 # Açık/koyu sistem tercihinde kullanılan iki palet (web sayfalarının varsayılanı).
-LIGHT_THEME = "açık"
+LIGHT_THEME = "light"
 
 # Kategori renkleri (inceleme raporunun zaman çizelgesi: model, okuma, arama, yazma, komut, ağ,
 # plan): renk körlüğü denetiminden geçmiş sabit sıra; her şeridin yanında yazılı etiket var.
@@ -197,6 +198,30 @@ CATEGORY_COLORS: dict[bool, dict[str, str]] = {
 _COLOR_FIELDS = [f.name for f in fields(Palette) if f.name not in {"name", "description", "dark"}]
 
 
+# Turkish names saved by older versions or typed by users -> internal names.
+THEME_ALIASES = {
+    "koyu": "dark",
+    "açık": "light",
+    "acik": "light",
+    "yüksek-kontrast": "high-contrast",
+    "yuksek-kontrast": "high-contrast",
+    "renk-körü": "colorblind",
+    "renk-koru": "colorblind",
+    "gece": "night",
+    "kâğıt": "paper",
+    "kagit": "paper",
+    "fosfor": "phosphor",
+    "özel": "custom",
+    "ozel": "custom",
+}
+
+
+def theme_name(name: str | None) -> str | None:
+    """Internal theme name for a saved or typed one (older Turkish names still work)."""
+    key = (name or "").strip().lower()
+    return THEME_ALIASES.get(key, key) or None
+
+
 def load_custom(path: Path | None = None) -> Palette | None:
     """theme.toml varsa kişisel palet; yoksa ya da bozuksa None (hata sohbeti düşürmez)."""
     path = path or THEME_FILE
@@ -206,7 +231,7 @@ def load_custom(path: Path | None = None) -> Palette | None:
         data = tomllib.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    base = PALETTES.get(str(data.get("base", DEFAULT_THEME)), PALETTES[DEFAULT_THEME])
+    base = PALETTES.get(theme_name(str(data.get("base", ""))) or "", PALETTES[DEFAULT_THEME])
     raw_colors = data.get("colors")
     colors = cast(dict[str, object], raw_colors) if isinstance(raw_colors, dict) else {}
     changes = {k: str(v) for k, v in colors.items() if k in _COLOR_FIELDS and _is_hex(str(v))}
@@ -219,7 +244,7 @@ def available(path: Path | None = None) -> dict[str, Palette]:
 
 
 def palette_for(name: str | None, path: Path | None = None) -> Palette:
-    return available(path).get(name or DEFAULT_THEME, PALETTES[DEFAULT_THEME])
+    return available(path).get(theme_name(name) or DEFAULT_THEME, PALETTES[DEFAULT_THEME])
 
 
 def _mix(base: str, top: str, amount: float) -> str:
@@ -287,7 +312,7 @@ def _is_hex(value: str) -> bool:
 
 
 def label(palette: Palette) -> str:
-    return palette.name.replace("-", " ").capitalize()
+    return copy.label_of(copy.THEME_LABELS, palette.name)
 
 
 def web_vars(palette: Palette) -> dict[str, str]:

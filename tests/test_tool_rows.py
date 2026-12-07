@@ -49,7 +49,7 @@ def test_bash_row_drops_cd_and_root_and_the_zero_exit_text() -> None:
 
 def test_nonzero_exit_gets_a_warning_glyph_and_keeps_the_code() -> None:
     event = finished(bash("false"), outcome="çıkış kodu 1 · 5 satır çıktı", exit_code=1)
-    assert row_text(event, ROOT) == "! false · çıkış kodu 1 · 5 satır çıktı"
+    assert row_text(event, ROOT) == "! false · çıkış 1"
 
 
 def test_failed_call_shows_the_first_line_of_the_reason() -> None:
@@ -60,14 +60,14 @@ def test_failed_call_shows_the_first_line_of_the_reason() -> None:
     event = finished(call, content="/work/proj/x.py: yok\nikinci satır", is_error=True)
     assert row_text(event, ROOT) == "✗ sleep 99 · x.py: yok"
     refused = finished(call, outcome="izin verilmedi", is_error=True)
-    assert row_text(refused, ROOT) == "✗ sleep 99 · izin verilmedi"
+    assert row_text(refused, ROOT) == "✗ sleep 99 · Reddedildi"
 
 
 def test_file_tool_rows_show_the_relative_path_and_range() -> None:
     call = ToolCall(id="c", name="read_file", arguments="{}")
     event = finished(call, outcome="40 satır", summary="/work/proj/a/b.py · satır 1–40")
-    assert row_text(event, ROOT) == "✓ read_file a/b.py · satır 1–40 · 40 satır"
-    assert row_text(event, ROOT, with_action=False) == "✓ read_file · 40 satır"
+    assert row_text(event, ROOT) == "✓ Okudu a/b.py · satır 1–40 · 40 satır"
+    assert row_text(event, ROOT, with_action=False) == "✓ Okudu · 40 satır"
 
 
 def test_long_command_is_cut_with_an_ellipsis_and_background_is_marked() -> None:
@@ -90,15 +90,15 @@ def test_paths_outside_the_root_never_show_the_home_directory() -> None:
 @pytest.mark.parametrize(
     ("command", "kind"),
     [
-        ("grep -rn foo app/", "arama"),
-        ('cd app && rg "x" | head -5', "arama"),
-        ("ls -la", "listeleme"),
-        ("cat a.py", "okuma"),
-        ("sed -n '1,40p' a.py", "okuma"),
-        ("git log --oneline -5", "okuma"),
-        ("git diff && git status", "okuma"),
-        ("cd x && ls && echo ---", "listeleme"),
-        ("wc -l a.py 2>&1", "okuma"),
+        ("grep -rn foo app/", "search"),
+        ('cd app && rg "x" | head -5', "search"),
+        ("ls -la", "list"),
+        ("cat a.py", "read"),
+        ("sed -n '1,40p' a.py", "read"),
+        ("git log --oneline -5", "read"),
+        ("git diff && git status", "read"),
+        ("cd x && ls && echo ---", "list"),
+        ("wc -l a.py 2>&1", "read"),
         ("sed -i s/a/b/ a.py", None),
         ("git commit -m x", None),
         ("find . -name '*.pyc' -delete", None),
@@ -112,16 +112,16 @@ def test_paths_outside_the_root_never_show_the_home_directory() -> None:
         ("sort -o out.txt in.txt", None),
         ("tee out.txt", None),
         ("git branch -D x", None),
-        ("git branch", "okuma"),
-        ("git branch --show-current", "okuma"),
-        ("git ls-files | head -3", "listeleme"),
-        ("git grep -n foo", "arama"),
-        ("git blame a.py && git rev-parse HEAD", "okuma"),
-        ('sed -n \'1,80p\' x.py && echo "===" && grep -n "a\\|b" y.py', "okuma"),
-        ('ls tests/ | grep -i "a\\|b"; echo "---"', "listeleme"),
-        ('grep -rn "->" app/ | sort | uniq -c', "arama"),
-        ("which python; pwd; stat a.py; du -sh .", "okuma"),
-        ("jq . a.json | column -t", "okuma"),
+        ("git branch", "read"),
+        ("git branch --show-current", "read"),
+        ("git ls-files | head -3", "list"),
+        ("git grep -n foo", "search"),
+        ("git blame a.py && git rev-parse HEAD", "read"),
+        ('sed -n \'1,80p\' x.py && echo "===" && grep -n "a\\|b" y.py', "read"),
+        ('ls tests/ | grep -i "a\\|b"; echo "---"', "list"),
+        ('grep -rn "->" app/ | sort | uniq -c', "search"),
+        ("which python; pwd; stat a.py; du -sh .", "read"),
+        ("jq . a.json | column -t", "read"),
         ("printf x", None),
     ],
 )
@@ -134,24 +134,24 @@ def test_file_tools_classify_by_name() -> None:
         return exploration_kind(ToolCall(id="c", name=name, arguments="{}"))
 
     assert [kind(n) for n in ("read_file", "search", "list_dir", "write_file", "edit_file")] == [
-        "okuma",
-        "arama",
-        "listeleme",
+        "read",
+        "search",
+        "list",
         None,
         None,
     ]
 
 
 def test_group_title_counts_kinds_errors_and_time() -> None:
-    assert group_title({"okuma": 9, "arama": 6}, 0, "41 sn") == "Keşif · 9 okuma, 6 arama · 41 sn"
-    assert group_title({"listeleme": 1}, 2, "1.0 sn") == "Keşif · 1 listeleme · 2 hata · 1.0 sn"
+    assert group_title({"read": 9, "search": 6}, 0, "41 sn") == "9 dosya okundu, 6 arama · 41 sn"
+    assert group_title({"list": 1}, 2, "1.0 sn") == "1 klasör listelendi · 2 hata · 1.0 sn"
 
 
 def test_plan_row_does_not_repeat_its_summary() -> None:
     call = ToolCall(id="c", name="update_plan", arguments="{}")
     event = finished(call, outcome="1/3 tamam · şimdi: Düzelt", summary="1/3 adım tamam")
     event = event.model_copy(update={"category": "plan"})
-    assert row_text(event, ROOT) == "✓ update_plan · 1/3 tamam · şimdi: Düzelt"
+    assert row_text(event, ROOT) == "✓ Planı güncelledi · 1/3 tamam · şimdi: Düzelt"
 
 
 def test_plain_stream_line_uses_the_same_glyph_and_reason_rules() -> None:
@@ -159,11 +159,11 @@ def test_plain_stream_line_uses_the_same_glyph_and_reason_rules() -> None:
 
     call = bash("make")
     bad_exit = finished(call, outcome="çıkış kodu 2 · 3 satır çıktı", exit_code=2)
-    assert live_outcome(bad_exit) == "! bash · çıkış kodu 2 · 3 satır çıktı"
+    assert live_outcome(bad_exit) == "! Çalıştırdı · çıkış 2"
     ok = finished(call, outcome="çıkış kodu 0 · 3 satır çıktı", exit_code=0)
-    assert live_outcome(ok) == "✓ bash · 3 satır çıktı"
+    assert live_outcome(ok) == "✓ Çalıştırdı · 3 satır çıktı"
     failed = finished(call, content="/work/proj/a.py: yok", is_error=True)
-    assert live_outcome(failed, ROOT) == "✗ bash · a.py: yok"
+    assert live_outcome(failed, ROOT) == "✗ Çalıştıramadı · a.py: yok"
 
 
 def test_error_summary_relativizes_paths_and_limits_size() -> None:

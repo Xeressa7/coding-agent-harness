@@ -17,6 +17,7 @@ import pytest
 from typer.testing import CliRunner
 
 from openhood.cli import app as cli
+from openhood.cli import copy
 from openhood.cli.live import Incoming, LiveServer, agent_task, turn_result
 from openhood.core.anatomy import get_preset
 from openhood.core.events import ModelReplied, TaskFinished, TaskStarted
@@ -95,7 +96,7 @@ def approve(result: dict[str, Any] | None = None, seen: list[Incoming] | None = 
 
 
 def reject(incoming: Incoming) -> None:
-    incoming.decide(False, "Kullanıcı reddetti")
+    incoming.decide(False, copy.DENIED)
 
 
 def accept_only(incoming: Incoming) -> None:
@@ -200,7 +201,7 @@ async def test_status_needs_the_token(servers: Callable[..., LiveServer], run_ho
         "label": "model-x",
     }
     replies = [r async for r in exchange(replace(entry, token="yanlış"), {"type": "status"})]
-    assert replies == [{"type": "error", "error": "Geçersiz belirteç"}]
+    assert replies == [{"type": "error", "error": copy.LIVE_BAD_TOKEN}]
     assert await fetch_status(replace(entry, token="yanlış")) is None
 
 
@@ -235,9 +236,22 @@ async def test_denied_message_is_rejected_with_the_reason(
 
     reply = await send_message(entry_of(server, run_home), "selam")
 
-    assert (reply.kind, reply.reason) == ("rejected", "Kullanıcı reddetti")
+    assert (reply.kind, reply.reason) == ("rejected", copy.DENIED)
     result = await deliver(entry_of(server, run_home), "selam", sender="x")
     assert result["subtype"] == "rejected" and result["is_error"] is True
+
+
+async def test_rejection_without_a_reason_uses_the_default_text(
+    servers: Callable[..., LiveServer], run_home: Path
+) -> None:
+    def silent_reject(incoming: Incoming) -> None:
+        incoming.decide(False)
+
+    server = servers(silent_reject)
+
+    reply = await send_message(entry_of(server, run_home), "selam")
+
+    assert (reply.kind, reply.reason) == ("rejected", copy.DENIED)
 
 
 async def test_no_wait_returns_at_acceptance(
@@ -412,9 +426,9 @@ def test_send_reports_a_rejection_with_exit_one(
         cli.app, ["send", server.live_id, "selam", "--output-format", "json"]
     )
 
-    assert text.exit_code == 1 and "Reddedildi: Kullanıcı reddetti" in text.output
+    assert text.exit_code == 1 and copy.DENIED in text.output
     assert machine.exit_code == 1
-    assert json.loads(machine.stdout) == {"type": "rejected", "reason": "Kullanıcı reddetti"}
+    assert json.loads(machine.stdout) == {"type": "rejected", "reason": copy.DENIED}
 
 
 def test_send_exits_one_when_the_turn_failed(
@@ -460,7 +474,7 @@ def test_sessions_live_lists_open_chats_and_skips_stale_ones(
 
 def test_sessions_live_when_nothing_is_open() -> None:
     result = CliRunner().invoke(cli.app, ["sessions", "--live"])
-    assert result.exit_code == 0 and "Açık (canlı) oturum yok" in result.output
+    assert result.exit_code == 0 and "oturum yok" in result.output
 
 
 # ---------------------------------------------------------------- plain chat
@@ -582,7 +596,7 @@ async def test_agent_live_rejection_is_reported(
     )
 
     assert "rejected" in outcome.result.content.splitlines()[0]
-    assert "error: Kullanıcı reddetti" in outcome.result.content
+    assert f"error: {copy.DENIED}" in outcome.result.content
 
 
 async def test_agent_live_background_is_read_with_agent_output(

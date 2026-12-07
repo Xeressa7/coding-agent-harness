@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
+from openhood.cli import copy
 from openhood.cli.app import app
 from openhood.core.agent import STEP_LIMIT_NOTE
 from openhood.core.events import (
@@ -64,13 +65,13 @@ def test_demo_runs_end_to_end_and_can_be_replayed(
     result = runner.invoke(app, ["demo", "--delay", "0"])
 
     assert result.exit_code == 0, result.output
-    assert "Görev bitti" in result.output
+    assert copy.DONE in result.output
     assert "böyle bir dosya yok" in result.output
 
     (log_path,) = (tmp_path / "harness-sessions").rglob("*.jsonl")
     replayed = runner.invoke(app, ["replay", str(log_path)])
     assert replayed.exit_code == 0
-    assert "Görev bitti" in replayed.output
+    assert copy.DONE in replayed.output
 
 
 def test_replay_shows_unfinished_stream_text_without_duplicating_completed_text(
@@ -89,7 +90,7 @@ def test_replay_shows_unfinished_stream_text_without_duplicating_completed_text(
     partial = runner.invoke(app, ["replay", str(partial_log.path)])
     assert partial.exit_code == 0, partial.output
     assert "kısmi yanıt" in partial.output
-    assert "Yanıt tamamlanmadı." in partial.output
+    assert copy.plain_replay_partial(1) in partial.output
 
     complete_log = SessionLogger(tmp_path / "complete.jsonl")
     for event in (
@@ -104,7 +105,7 @@ def test_replay_shows_unfinished_stream_text_without_duplicating_completed_text(
     complete = runner.invoke(app, ["replay", str(complete_log.path)])
     assert complete.exit_code == 0, complete.output
     assert complete.output.count("tam yanıt") == 1
-    assert "Yanıt tamamlanmadı." not in complete.output
+    assert copy.PLAIN_PARTIAL not in complete.output
 
 
 def growing_contexts() -> list[ContextAssembled]:
