@@ -49,14 +49,14 @@ class FetchUrl(Tool[FetchUrlParams]):
     async def run(self, params: FetchUrlParams) -> ToolOutput:
         parsed = urlparse(params.url)
         if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-            raise ToolError(f"{params.url}: yalnız http/https adresleri okunabilir.")
+            raise ToolError(f"{params.url}: only http/https URLs can be fetched.")
         try:
             async with httpx.AsyncClient(
                 transport=self._transport, timeout=20, follow_redirects=True
             ) as http:
                 response = await http.get(params.url, headers={"User-Agent": "openhood/0.1"})
         except httpx.HTTPError as e:
-            raise ToolError(f"{params.url}: indirilemedi ({type(e).__name__}: {e}).") from e
+            raise ToolError(f"{params.url}: download failed ({type(e).__name__}: {e}).") from e
         raw = response.content[:_MAX_BYTES]
         kind = response.headers.get("content-type", "").split(";")[0].strip() or "?"
         text = raw.decode(response.encoding or "utf-8", errors="replace")
@@ -64,8 +64,8 @@ class FetchUrl(Tool[FetchUrlParams]):
             text = html_to_text(text)
         cut = len(text) > params.max_chars
         body = text[: params.max_chars]
-        header = f"URL: {response.url}\nDurum: {response.status_code} · {kind} · {len(raw)} bayt"
-        note = f"\n\n… (+{len(text) - params.max_chars} karakter kesildi)" if cut else ""
+        header = f"URL: {response.url}\nStatus: {response.status_code} · {kind} · {len(raw)} bytes"
+        note = f"\n\n… (+{len(text) - params.max_chars} characters cut)" if cut else ""
         if response.status_code >= 400:
             raise ToolError(f"{header}\n\n{body}{note}")
         return ToolOutput(

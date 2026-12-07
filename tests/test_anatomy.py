@@ -145,5 +145,5 @@ async def test_bash_level_lets_the_model_see_its_error_and_fix_it(tmp_path: Path
     events = await collect_approving(agent, "gemiyi çalıştır")
 
     outputs = [e.result.content for e in events if isinstance(e, ToolFinished)]
-    assert "NameError" in outputs[1] and outputs[1].startswith("çıkış kodu: 1")
-    assert outputs[3] == "çıkış kodu: 0\n--- stdout ---\n42"
+    assert "NameError" in outputs[1] and outputs[1].startswith("exit code: 1")
+    assert outputs[3] == "exit code: 0\n--- stdout ---\n42"

@@ -210,7 +210,7 @@ async def test_nonzero_exit_gives_error_result_with_stderr_tail(fakes: Path, pro
     outcome = await registry(project).execute(call("agent", harness="claude", prompt="fail"))
 
     assert "claude · error" in outcome.result.content
-    assert "3 koduyla bitti" in outcome.result.content
+    assert "exited with code 3" in outcome.result.content
     assert "boom: model unreachable" in outcome.result.content
     assert outcome.details["subtype"] == "error" and outcome.details["exit_code"] == 3
 
@@ -219,7 +219,7 @@ async def test_unparsable_output_gives_error_result(fakes: Path, project: Path) 
     outcome = await registry(project).execute(call("agent", harness="openhood", prompt="garbage"))
 
     assert "openhood · error" in outcome.result.content
-    assert "çıktı ayrıştırılamadı" in outcome.result.content
+    assert "could not be parsed" in outcome.result.content
 
 
 async def test_missing_executable_is_a_tool_error(
@@ -229,7 +229,7 @@ async def test_missing_executable_is_a_tool_error(
 
     result = await registry(project).call(call("agent", harness="claude", prompt="x"))
 
-    assert result.is_error and "`claude` komutu bulunamadı" in result.content
+    assert result.is_error and "`claude` command not found" in result.content
 
 
 async def test_unknown_harness_lists_the_known_ones(fakes: Path, project: Path) -> None:
@@ -332,7 +332,7 @@ async def test_concurrent_sub_agents_are_capped(fakes: Path, project: Path) -> N
 
     over = await tools.call(call("agent", harness="claude", prompt="x", background=True))
 
-    assert over.is_error and f"En fazla {MAX_SUBAGENTS} alt ajan" in over.content
+    assert over.is_error and f"At most {MAX_SUBAGENTS} sub-agents" in over.content
     for n in range(1, MAX_SUBAGENTS + 1):
         await tools.call(call("agent_stop", agent_id=f"a{n}"))
     after = await tools.call(call("agent", harness="claude", prompt="x"))
@@ -380,5 +380,5 @@ async def test_the_tool_itself_refuses_at_depth_one(
 
     result = await tools.call(call("agent", harness="claude", prompt="x"))
 
-    assert result.is_error and "başka alt ajan başlatamaz" in result.content
+    assert result.is_error and "cannot start another sub-agent" in result.content
     assert not fakes.exists()

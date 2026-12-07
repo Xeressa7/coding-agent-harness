@@ -38,29 +38,29 @@ def registry(tmp_path: Path) -> ToolRegistry:
 async def test_background_job_streams_only_new_output_and_stops(registry: ToolRegistry) -> None:
     started = await registry.call(call("bash", command=SERVER, background=True))
     assert not started.is_error
-    assert started.content.startswith("Arka plan işi j1 başladı, çalışıyor.")
+    assert started.content.startswith("Background job j1 started and is running.")
     assert "hazır" in started.content and "job_output (j1)" in started.content
 
     first = await registry.call(call("job_output", job_id="j1", wait_seconds=2))
     second = await registry.call(call("job_output", job_id="j1", wait_seconds=2))
-    assert first.content.startswith("j1 · çalışıyor") and "satır" in first.content
+    assert first.content.startswith("j1 · running") and "satır" in first.content
     assert "hazır" not in first.content  # okunmuş çıktı tekrar gelmez
     last_first = [line for line in first.content.splitlines() if line.startswith("satır")][-1]
     assert last_first not in second.content.splitlines()
 
     listing = await registry.call(call("job_output"))
-    assert listing.content.startswith("j1 · çalışıyor · echo hazır")
+    assert listing.content.startswith("j1 · running · echo hazır")
 
     stopped = await registry.call(call("job_stop", job_id="j1"))
-    assert stopped.content.startswith("j1 durduruldu.")
+    assert stopped.content.startswith("j1 stopped.")
     after = await registry.call(call("job_output", job_id="j1"))
-    assert "bitti" in after.content.splitlines()[0]
+    assert "finished" in after.content.splitlines()[0]
 
 
 async def test_short_background_command_reports_its_exit(registry: ToolRegistry) -> None:
     result = await registry.call(call("bash", command="echo bitti; exit 4", background=True))
 
-    assert "3 sn içinde bitti, çıkış kodu 4" in result.content and "bitti" in result.content
+    assert "finished within 3s, exit code 4" in result.content and "bitti" in result.content
 
 
 async def test_background_job_starts_in_the_persistent_folder(registry: ToolRegistry) -> None:
@@ -78,8 +78,8 @@ async def test_job_limit_and_unknown_ids(registry: ToolRegistry) -> None:
     refused = await registry.call(call("bash", command="sleep 30", background=True))
     unknown = await registry.call(call("job_output", job_id="j99"))
 
-    assert refused.is_error and f"En fazla {MAX_JOBS}" in refused.content
-    assert unknown.is_error and "böyle bir iş yok" in unknown.content
+    assert refused.is_error and f"At most {MAX_JOBS}" in refused.content
+    assert unknown.is_error and "no such job" in unknown.content
     for number in range(1, MAX_JOBS + 1):
         await registry.call(call("job_stop", job_id=f"j{number}"))
 

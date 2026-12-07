@@ -16,13 +16,19 @@ dosyasına yazar, modele baş + son + dosya yolu verir; model gerekirse dosyayı
 import re
 from pathlib import Path
 
-OUTPUT_LIMIT_CHARS = 40_000
+# ~7k tokens. read_file's budget (tools/read_file.py) stays below it: a read is never cut.
+OUTPUT_LIMIT_CHARS = 24_000
 SPILL_KEEP_CHARS = 6_000  # `output_spill`: modele giden baş ve son parçanın her biri
 SPILL_DIR = Path(".openhood") / "tool-output"
 
 
 def grouped(number: int) -> str:
     return f"{number:,}".replace(",", ".")
+
+
+def count(number: int) -> str:
+    """Number for text the model reads: 24,000."""
+    return f"{number:,}"
 
 
 def limit_output(text: str, limit: int = OUTPUT_LIMIT_CHARS) -> str | None:
@@ -36,8 +42,8 @@ def limit_output(text: str, limit: int = OUTPUT_LIMIT_CHARS) -> str | None:
     tail = text[-(limit // 2) :]
     omitted = len(text) - len(head) - len(tail)
     note = (
-        f"[harness: çıktı {grouped(len(text))} karakterdi; ortadaki {grouped(omitted)} karakter "
-        "atıldı. Gerekirse daha dar bir aralık ya da filtreyle yeniden iste.]"
+        f"[harness: output was {count(len(text))} characters; the middle {count(omitted)} "
+        "characters were dropped. Ask again with a narrower range or filter if you need them.]"
     )
     return f"{head}\n\n{note}\n\n{tail}"
 
@@ -63,9 +69,9 @@ def spill_output(
     head, tail = text[:SPILL_KEEP_CHARS], text[-SPILL_KEEP_CHARS:]
     omitted = len(text) - len(head) - len(tail)
     note = (
-        f"[harness: çıktı {grouped(len(text))} karakterdi; baş ve son {grouped(SPILL_KEEP_CHARS)}"
-        f" karakter burada, ortadaki {grouped(omitted)} karakter atlandı. Tamamı `{shown}` "
-        "dosyasında: read_file ile start_line/end_line vererek aralık oku, ya da search/grep ile "
-        "ara.]"
+        f"[harness: output was {count(len(text))} characters; the first and last "
+        f"{count(SPILL_KEEP_CHARS)} are shown, the middle {count(omitted)} were skipped. The "
+        f"whole output is in `{shown}`: read a range with read_file (start_line/end_line) or "
+        "grep it with bash.]"
     )
     return f"{head}\n\n{note}\n\n{tail}"

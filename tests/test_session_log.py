@@ -65,7 +65,7 @@ def test_demo_runs_end_to_end_and_can_be_replayed(
 
     assert result.exit_code == 0, result.output
     assert "Görev bitti" in result.output
-    assert "böyle bir dosya yok" in result.output
+    assert "no such file" in result.output
 
     (log_path,) = (tmp_path / "harness-sessions").rglob("*.jsonl")
     replayed = runner.invoke(app, ["replay", str(log_path)])
@@ -252,7 +252,7 @@ def test_resume_restores_provider_data_reasoning_and_pruning_stubs(tmp_path: Pat
     assert history == [task, asked, pruned, AssistantMessage(text="bitti", reasoning="son düşünce")]
     sent = build_request("m", [system, *history], source=source)["messages"]
     assert sent[2]["reasoning_content"] == "önce dosyayı okurum"  # DeepSeek geri ister
-    assert "bağlamdan çıkarıldı" in sent[3]["content"]  # budama notu tam metne dönmedi
+    assert "removed from the context" in sent[3]["content"]  # budama notu tam metne dönmedi
 
 
 def test_resume_closes_calls_a_cancelled_turn_left_open() -> None:

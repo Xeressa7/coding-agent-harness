@@ -1111,7 +1111,8 @@ class ChatSession:
             self._rebuild()
         self._save()
         return CommandReply(
-            f"Anatomi: **{self._anatomy_label()}** · {len(self._tool_names())} araç · geçmiş korundu."
+            f"Anatomi: **{self._anatomy_label()}** · {len(self._tool_names())} araç · "
+            "geçmiş korundu."
         )
 
     def _permissions(self, argument: str) -> CommandReply:
@@ -1364,12 +1365,12 @@ class ChatSession:
             return "Geri alınacak değişiklik yok: bu oturumun turları dosya değiştirmedi."
         files = [*restored.rewritten, *restored.removed]
         shown = ", ".join(f"`{p}`" for p in files[:20]) + (
-            f" … ve {len(files) - 20} dosya daha" if len(files) > 20 else ""
+            f" … (+{len(files) - 20})" if len(files) > 20 else ""
         )
         self.agent.notes.append(
-            f'[harness] Kullanıcı /undo ile "{restored.label}" isteğinden sonraki dosya '
-            f"değişikliklerini geri aldı. Şu dosyalar o istekten önceki hâlinde: {shown}. "
-            "Bu dosyaların içeriğini hatırladığın gibi varsayma; gerekirse yeniden oku."
+            f'[harness] The user undid the file changes made after the request "{restored.label}" '
+            f"with /undo. These files are back to their state before that request: {shown}. "
+            "Do not assume you remember their contents; read them again if needed."
         )
         remaining = len(self.checkpoints)  # en fazla bu kadar; dosyaya dokunmayan turlar atlanır
         more = f" Daha geriye gitmek için yine `/undo` ({remaining} tur)." if remaining else ""

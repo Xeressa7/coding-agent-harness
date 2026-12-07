@@ -548,7 +548,7 @@ async def test_agent_with_live_id_talks_to_the_live_session(
     outcome_self = await agent_tools.execute(
         call("agent", harness="openhood", prompt="merhaba", live_id=server.live_id)
     )
-    assert outcome_self.result.is_error and "Kendi oturumuna" in outcome_self.result.content
+    assert outcome_self.result.is_error and "your own session" in outcome_self.result.content
     assert seen == []
 
 
@@ -637,8 +637,8 @@ async def test_agent_live_argument_errors(
         call("agent", harness="openhood", prompt="x", live_id="yok-0000")
     )
 
-    assert "yalnız openhood" in wrong_harness.result.content
-    assert "birlikte verilemez" in with_session.result.content
+    assert "only with the openhood" in wrong_harness.result.content
+    assert "cannot be combined" in with_session.result.content
     assert "yok" in unknown.result.content
     for outcome in (wrong_harness, with_session, unknown):
         assert outcome.result.is_error
@@ -654,4 +654,4 @@ async def test_a_sub_agent_cannot_use_live_sessions(
         call("agent", harness="openhood", prompt="x", live_id=server.live_id)
     )
 
-    assert outcome.result.is_error and "alt ajan" in outcome.result.content.lower()
+    assert outcome.result.is_error and "sub-agent" in outcome.result.content.lower()

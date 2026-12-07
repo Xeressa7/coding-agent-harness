@@ -2,7 +2,7 @@
 
 Modelin projeyi tanırken ilk yaptığı iş budur; `search` ile dosya listesi
 almaktan daha az yer kaplar çünkü yapıyı gösterir, her yolu tekrar yazmaz.
-Sanal ortam, git ve önbellek klasörlerine girmez (search ile aynı liste).
+Skip list and root .gitignore are the same as search and glob (tools/paths.py).
 """
 
 from pathlib import Path
@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 
 from openhood.tools.base import Tool, ToolError, ToolOutput, resolve_inside
 from openhood.tools.hints import missing_path
-from openhood.tools.search import SKIPPED_DIRS
+from openhood.tools.paths import GitIgnore, skipped_dir
 
 _MAX_ENTRIES = 300
 
@@ -32,6 +32,7 @@ class ListDir(Tool[ListDirParams]):
 
     def __init__(self, root: Path) -> None:
         self._root = root.resolve()
+        self._ignore = GitIgnore(self._root)
 
     def describe(self, params: ListDirParams) -> str:
         return f"{params.path} · derinlik {params.depth}"
@@ -44,13 +45,21 @@ class ListDir(Tool[ListDirParams]):
         counts = {"dirs": 0, "files": 0}
         total = self._walk(folder, params.depth, 0, lines, counts)
         if total > len(lines):
-            lines.append(f"… (+{total - len(lines)} girdi daha; daha dar bir klasör seç)")
-        content = "\n".join(lines) if lines else "(boş klasör)"
+            lines.append(f"… (+{total - len(lines)} more entries; pick a narrower folder)")
+        content = "\n".join(lines) if lines else "(empty folder)"
         return ToolOutput(
             content,
             summary=f"{counts['dirs']} klasör · {counts['files']} dosya",
             details={**counts, "truncated": total > _MAX_ENTRIES},
         )
+
+    def _skipped(self, entry: Path) -> bool:
+        try:
+            rel = entry.relative_to(self._root).as_posix()
+        except ValueError:
+            return False  # outside the root (bypass mode): nothing to match against
+        is_dir = entry.is_dir()
+        return (is_dir and skipped_dir(rel)) or self._ignore.ignored(rel, is_dir=is_dir)
 
     def _walk(
         self, folder: Path, depth: int, level: int, lines: list[str], counts: dict[str, int]
@@ -62,7 +71,7 @@ class ListDir(Tool[ListDirParams]):
             return 0
         total = 0
         for entry in entries:
-            if entry.is_dir() and entry.name in SKIPPED_DIRS:
+            if self._skipped(entry):
                 continue
             total += 1
             indent = "  " * level

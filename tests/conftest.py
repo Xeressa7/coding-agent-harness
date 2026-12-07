@@ -1,5 +1,6 @@
 """Ortak test ayarı: hiçbir test gerçek ~/.harness klasörüne kayıt ya da ayar yazmaz/okumaz."""
 
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
@@ -104,3 +105,22 @@ def run_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     path = tmp_path / "run"
     monkeypatch.setattr(live_client, "RUN_DIR", path)
     return path
+
+
+@pytest.fixture
+def mark_read(tmp_path: Path) -> Iterator[Callable[..., None]]:
+    """Pretends the model already read files, so edit_file accepts them.
+
+    The trackers are shared weakly per root; the fixture keeps them alive for the test."""
+    from openhood.tools.file_state import FileTracker
+
+    held: list[FileTracker] = []
+
+    def mark(*names: str, root: Path | None = None) -> None:
+        base = root or tmp_path
+        tracker = FileTracker.for_root(base)
+        held.append(tracker)
+        for name in names:
+            tracker.record((base / name).resolve())
+
+    yield mark

@@ -123,7 +123,7 @@ class JobTable:
         if len(running) >= MAX_JOBS:
             names = ", ".join(job.job_id for job in running)
             raise RuntimeError(
-                f"En fazla {MAX_JOBS} arka plan işi çalışabilir ({names}); önce birini durdur."
+                f"At most {MAX_JOBS} background jobs can run at once ({names}); stop one first."
             )
         if not self._registered:
             atexit.register(self.stop_all)

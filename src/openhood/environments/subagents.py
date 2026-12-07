@@ -178,8 +178,8 @@ class SubagentTable:
         if len(running) >= MAX_SUBAGENTS:
             names = ", ".join(agent.agent_id for agent in running)
             raise RuntimeError(
-                f"En fazla {MAX_SUBAGENTS} alt ajan aynı anda çalışabilir ({names}); "
-                "önce birini bekle ya da durdur."
+                f"At most {MAX_SUBAGENTS} sub-agents can run at once ({names}); "
+                "wait for one or stop one first."
             )
 
     def start(

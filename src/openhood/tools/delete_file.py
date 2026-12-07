@@ -31,13 +31,13 @@ class DeleteFile(Tool[DeleteFileParams]):
     async def run(self, params: DeleteFileParams) -> ToolOutput:
         path = resolve_inside(self._root, params.path)
         if path.is_dir():
-            raise ToolError(f"{params.path}: bir klasör; delete_file yalnız dosya siler.")
+            raise ToolError(f"{params.path}: is a directory; delete_file removes files only.")
         if not path.is_file():
             raise ToolError(missing_path(self._root, params.path))
         size = path.stat().st_size
         path.unlink()
         return ToolOutput(
-            f"{params.path}: silindi.",
+            f"{params.path}: deleted.",
             summary=f"silindi · {size} bayt",
             details={"path": params.path, "bytes": size},
         )

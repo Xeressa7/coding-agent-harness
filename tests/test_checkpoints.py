@@ -144,7 +144,9 @@ async def test_chat_undo_reverts_the_turn_and_tells_the_model(tmp_path: Path) ->
     session._rebuild()  # model değişse de not kaybolmaz  # pyright: ignore[reportPrivateUsage]
     second = [event async for event in session.agent.run("şimdi ne var?")]
     started = next(e for e in second if isinstance(e, TaskStarted))
-    assert started.task.startswith('[harness] Kullanıcı /undo ile "bir dosya yaz"')
+    assert started.task.startswith(
+        '[harness] The user undid the file changes made after the request "bir dosya yaz"'
+    )
     assert started.task.endswith("şimdi ne var?")
     assert "geri alınacak değişiklik yok" in (await session.run("/undo")).text.lower()
 

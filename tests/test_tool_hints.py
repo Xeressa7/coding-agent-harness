@@ -1,6 +1,7 @@
 """Küçük araç iyileştirmeleri: replace_all, yol gösteren hatalar, elle bağlam toplama."""
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -32,8 +33,11 @@ def registry(tmp_path: Path) -> ToolRegistry:
     return get_preset("files").tool_registry(tmp_path)
 
 
-async def test_replace_all_changes_every_occurrence(registry: ToolRegistry, tmp_path: Path) -> None:
+async def test_replace_all_changes_every_occurrence(
+    registry: ToolRegistry, tmp_path: Path, mark_read: Callable[..., None]
+) -> None:
     path = "frontend/src/sayac.js"
+    mark_read(path)
     refused = await registry.call(call("edit_file", path=path, old_text="eski", new_text="yeni"))
     assert refused.is_error and "replace_all: true" in refused.content
 
@@ -41,7 +45,7 @@ async def test_replace_all_changes_every_occurrence(registry: ToolRegistry, tmp_
         call("edit_file", path=path, old_text="eski", new_text="yeni", replace_all=True)
     )
 
-    assert not done.is_error and done.content == f"{path}: 2 yerde metin değiştirildi."
+    assert not done.is_error and done.content == f"{path}: replaced text at 2 places."
     text = (tmp_path / path).read_text(encoding="utf-8")
     assert "eski" not in text and text.count("yeni") == 2
 
@@ -54,9 +58,9 @@ async def test_missing_paths_suggest_close_names_and_same_named_files(
     nothing = await registry.call(call("read_file", path="yok/hic.txt"))
     folder = await registry.call(call("list_dir", path="frontent"))
 
-    assert "Bunu mu demek istedin: `frontend/src/sayac.js`" in typo.content
-    assert "`frontend/src/sayac.js`" in elsewhere.content and "köküne göredir" in elsewhere.content
-    assert "list_dir ya da search ile bul" in nothing.content
+    assert "Did you mean: `frontend/src/sayac.js`" in typo.content
+    assert "`frontend/src/sayac.js`" in elsewhere.content and "root" in elsewhere.content
+    assert "Find the path with list_dir or search" in nothing.content
     assert "`frontend`" in folder.content
 
 
@@ -64,17 +68,20 @@ def test_closest_line_points_at_whitespace_differences() -> None:
     text = "def f():\n\treturn eski + 1\n"
 
     assert closest_line(text, "    return eski + 1") == (
-        "En yakın satır 2 (içerik aynı, girinti ya da boşluk farklı): \treturn eski + 1"
+        "Closest line 2 (same content, different indentation or whitespace): \treturn eski + 1"
     )
     assert closest_line(text, "tamamen başka bir şey") is None
 
 
-async def test_unmatched_old_text_shows_the_nearest_line(registry: ToolRegistry) -> None:
+async def test_unmatched_old_text_shows_the_nearest_line(
+    registry: ToolRegistry, mark_read: Callable[..., None]
+) -> None:
+    mark_read("frontend/src/sayac.js")
     result = await registry.call(
         call("edit_file", path="frontend/src/sayac.js", old_text="return eski+1;", new_text="x")
     )
 
-    assert result.is_error and "En yakın satır 3: " in result.content
+    assert result.is_error and "Nearest match at line 3:" in result.content
 
 
 async def test_compact_turns_old_results_into_notes(tmp_path: Path) -> None:

@@ -127,7 +127,7 @@ async def test_tool_returns_body_files_and_pages(tmp_path: Path) -> None:
     unknown = await registry.execute(
         ToolCall(id="2", name="skill", arguments=json.dumps({"name": "yok"}))
     )
-    assert escape.result.is_error and "klasöründe" in escape.result.content
+    assert escape.result.is_error and "not a file in this skill" in escape.result.content
     assert unknown.result.is_error and "doc" in unknown.result.content
 
 
@@ -193,7 +193,7 @@ async def test_slash_skill_becomes_a_task_with_the_body(tmp_path: Path) -> None:
 
     assert reply.task is not None
     assert "`/uml`" in reply.task and "Önce tara." in reply.task
-    assert reply.task.endswith("Kullanıcının isteği: yalnız core katmanı")
+    assert reply.task.endswith("User request: yalnız core katmanı")
     assert "`/uml`" in listing.text and listing.view == "panel"
 
 
@@ -218,10 +218,13 @@ async def test_builtin_skill_outside_the_project_names_the_project(tmp_path: Pat
     assert not isinstance(found, SkillProblem)
     tool = SkillTool(type(skills)((found,)), project)
     text = (await tool.run(tool.params_model(name="doc"))).content
-    assert f"Proje (çalışma dizini): {project}" in text and "cd` etme" in text
+    assert f"Project (working directory): {project}" in text and "cd` there" in text
 
     inside = write_skill(project / ".agents/skills", "yerel", "description: d")
     local = parse(inside, "project")
     assert not isinstance(local, SkillProblem)
     tool = SkillTool(type(skills)((local,)), project)
-    assert "Proje (çalışma dizini)" not in (await tool.run(tool.params_model(name="yerel"))).content
+    assert (
+        "Project (working directory)"
+        not in (await tool.run(tool.params_model(name="yerel"))).content
+    )
