@@ -4,19 +4,18 @@ Every search test runs on both backends; the ripgrep one is skipped when `rg` is
 """
 
 import os
-import shutil
 from pathlib import Path
 
 import pytest
 
 from openhood.tools.base import ToolError
 from openhood.tools.glob import Glob, GlobParams
-from openhood.tools.paths import GitIgnore, GlobMatcher, expand_braces, skipped_dir
+from openhood.tools.paths import GitIgnore, GlobMatcher, expand_braces, find_rg, skipped_dir
 from openhood.tools.search import Search, SearchParams
 
 pytestmark = pytest.mark.anyio
 
-RG = shutil.which("rg")
+RG = find_rg()
 BACKENDS = [
     pytest.param("python", id="python"),
     pytest.param(
@@ -302,6 +301,31 @@ def test_search_falls_back_to_python_without_ripgrep(
 
     assert Search(tmp_path)._rg is None  # pyright: ignore[reportPrivateUsage]
     assert Glob(tmp_path)._rg is None  # pyright: ignore[reportPrivateUsage]
+
+
+def test_find_rg_prefers_path_then_bundled_script(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    name = "rg.exe" if os.name == "nt" else "rg"
+    bundled = tmp_path / "scripts"
+    bundled.mkdir()
+    (bundled / name).write_text("")
+    (bundled / name).chmod(0o755)
+    other = tmp_path / "onpath"
+    other.mkdir()
+    monkeypatch.setattr("sysconfig.get_path", lambda key: str(bundled))
+
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    assert find_rg() == str(bundled / name)  # bundled wheel script
+
+    (other / name).write_text("")
+    (other / name).chmod(0o755)
+    monkeypatch.setenv("PATH", str(other))
+    assert find_rg() == str(other / name)  # PATH wins
+
+    (bundled / name).unlink()
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    assert find_rg() is None  # neither: Python walk
 
 
 # --- glob -------------------------------------------------------------------------------------

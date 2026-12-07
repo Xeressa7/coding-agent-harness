@@ -8,6 +8,7 @@ import asyncio
 import os
 import re
 import shutil
+import sysconfig
 from collections.abc import AsyncGenerator, Iterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -53,7 +54,11 @@ def inside_skipped(rel: str) -> bool:
 
 
 def find_rg() -> str | None:
-    return shutil.which("rg")
+    """ripgrep: PATH first, then the `ripgrep-bin` wheel's script next to this interpreter."""
+    found = shutil.which("rg")
+    if found:
+        return found
+    return shutil.which("rg", path=sysconfig.get_path("scripts"))
 
 
 # ---------------------------------------------------------------------------- glob dialect
