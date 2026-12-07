@@ -5,12 +5,16 @@ from pathlib import Path
 
 import pytest
 
+from openhood.cli import copy
+from openhood.cli import glyphs as g
 from openhood.cli.tool_rows import (
     action_text,
     exploration_kind,
+    finished_view,
     group_title,
     relativize,
     row_text,
+    running_view,
 )
 from openhood.core.events import ToolFinished
 from openhood.messages import ToolCall, ToolResult
@@ -44,23 +48,26 @@ def finished(
 def test_bash_row_drops_cd_and_root_and_the_zero_exit_text() -> None:
     call = bash('cd /work/proj/app && grep -rn "Path(" /work/proj/app/api/')
     event = finished(call, outcome="çıkış kodu 0 · 17 satır çıktı", exit_code=0)
-    assert row_text(event, ROOT) == '✓ grep -rn "Path(" app/api/ · 17 satır çıktı'
+    assert row_text(event, ROOT) == '✓ Çalıştırdı grep -rn "Path(" app/api/ · 17 satır çıktı'
 
 
 def test_nonzero_exit_gets_a_warning_glyph_and_keeps_the_code() -> None:
     event = finished(bash("false"), outcome="çıkış kodu 1 · 5 satır çıktı", exit_code=1)
-    assert row_text(event, ROOT) == "! false · çıkış 1"
+    assert row_text(event, ROOT) == "! Çalıştırdı false · çıkış 1"
 
 
 def test_failed_call_shows_the_first_line_of_the_reason() -> None:
     call = bash("sleep 99")
     event = finished(call, outcome="Komut 60 sn içinde bitmedi, durduruldu.", is_error=True)
-    assert row_text(event, ROOT) == "✗ sleep 99 · Komut 60 sn içinde bitmedi, durduruldu."
+    assert (
+        row_text(event, ROOT)
+        == "✗ Çalıştıramadı sleep 99 · Komut 60 sn içinde bitmedi, durduruldu."
+    )
     # No outcome: the first line of the result content, with the project path made relative.
     event = finished(call, content="/work/proj/x.py: yok\nikinci satır", is_error=True)
-    assert row_text(event, ROOT) == "✗ sleep 99 · x.py: yok"
+    assert row_text(event, ROOT) == "✗ Çalıştıramadı sleep 99 · x.py: yok"
     refused = finished(call, outcome="izin verilmedi", is_error=True)
-    assert row_text(refused, ROOT) == "✗ sleep 99 · Reddedildi"
+    assert row_text(refused, ROOT) == "✗ Çalıştıramadı sleep 99 · Reddedildi"
 
 
 def test_file_tool_rows_show_the_relative_path_and_range() -> None:
@@ -175,3 +182,58 @@ def test_error_summary_relativizes_paths_and_limits_size() -> None:
     shown = error_summary(long, ROOT)
     assert shown.count("\n") < 6 and shown.endswith("…")
     assert len(error_summary("x" * 2000, ROOT)) <= 501
+
+
+def test_row_view_is_verb_first_with_the_outcome_dim_beside_it() -> None:
+    event = finished(
+        ToolCall(id="c", name="read_file", arguments="{}"),
+        outcome="40 satır",
+        summary="/work/proj/a/b.py",
+    )
+    view = finished_view(event, ROOT)
+    assert (view.state, view.verb, view.target, view.note) == (
+        "done",
+        "Okudu",
+        "a/b.py",
+        "40 satır",
+    )
+    assert view.result == "" and view.plain() == f"{g.DOT} Okudu a/b.py  40 satır"
+    assert "[$success]" in view.markup() and "[$text-muted]40 satır[/]" in view.markup()
+    timed = finished_view(event, ROOT, "1,2 sn")
+    assert timed.note == "40 satır · 1,2 sn"
+
+
+def test_row_view_puts_warnings_and_failures_on_a_result_line_not_in_the_row_color() -> None:
+    warn = finished_view(finished(bash("false"), outcome="çıkış kodu 1", exit_code=1), ROOT)
+    assert warn.state == "warn" and warn.result == f"{g.WARN} çıkış 1" and warn.note == ""
+    assert warn.plain() == f"{g.DOT} Çalıştırdı false\n   {g.CHILD} {g.WARN} çıkış 1"
+    assert warn.markup().count("[$warning]") == 1  # the bullet only, never the whole row
+
+    bad = finished_view(finished(bash("x"), content="x: yok", is_error=True), ROOT)
+    assert bad.state == "error" and bad.verb == "Çalıştıramadı"
+    assert bad.result.startswith(f"{g.FAIL} ") and "[$error]" in bad.markup()
+
+    edit = ToolCall(id="c", name="edit_file", arguments="{}")
+    edited = finished_view(finished(edit, outcome="satır 13 · −1 +1", summary="a.py"), ROOT)
+    assert edited.note == "+1 −1"  # the edit says how much changed, not where
+
+
+def test_failure_reasons_are_turkish_and_free_of_tool_ids() -> None:
+    read = ToolCall(id="c", name="read_file", arguments="{}")
+    message = "yok.txt: no such file. Find the path with list_dir or search."
+    view = finished_view(finished(read, content=message, is_error=True, summary="yok.txt"), ROOT)
+    assert view.result == f"{g.FAIL} dosya yok"
+    edit = ToolCall(id="c", name="edit_file", arguments="{}")
+    gone = "a.py: old_text not found. Read the file again if it may have changed."
+    view = finished_view(finished(edit, content=gone, is_error=True, summary="a.py"), ROOT)
+    assert (
+        view.result
+        == f"{g.FAIL} {copy.reason_text(gone, 'a.py')}"
+        == f"{g.FAIL} aranan metin dosyada yok"
+    )
+
+
+def test_running_row_says_what_is_running_with_a_trailing_mark() -> None:
+    view = running_view(bash("pytest -q"), "", ROOT)
+    assert view.state == "running" and view.verb == "Çalıştırıyor"
+    assert view.plain() == f"{g.DOT} Çalıştırıyor pytest -q  {copy.RUNNING_MARK}"

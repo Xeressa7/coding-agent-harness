@@ -7,14 +7,15 @@ import httpx
 import pytest
 
 from openhood.cli.statusline import (
+    badge_segment,
     context_level,
     context_segment,
     cost_segment,
-    fit,
+    footer_line,
     git_branch,
     level,
     limit_segment,
-    segments,
+    top_line,
 )
 from openhood.llm.limits import LimitWindow, codex_limits, fetch_limits, window_label
 from openhood.llm.providers import get_provider
@@ -28,7 +29,9 @@ def test_context_percent_bar_and_colors() -> None:
     assert context_level(90) == "$warning" and context_level(91) == "$error"
     half = context_segment(500_000, 1_000_000)
     assert half is not None and "▰▰▰▰▱▱▱▱" in half.markup and "%50" in half.markup
-    assert "$success" in half.markup
+    assert "$success" not in half.markup  # quiet until the context fills up
+    hot = context_segment(950_000, 1_000_000)
+    assert hot is not None and "$error" in hot.markup
     tiny = context_segment(3_000, 1_000_000)
     assert tiny is not None and "%<1" in tiny.markup
     unknown = context_segment(76_000, None)
@@ -47,35 +50,40 @@ def test_limits_show_reset_time_only_when_close() -> None:
     assert limit_segment([]) is None
 
 
-def test_fit_drops_lowest_priority_first_and_keeps_order() -> None:
-    found = segments(
-        model="deepseek-v4.1-flash",
-        effort="max",
-        folder="coding_harness",
-        branch="feat/skills",
-        context=context_segment(240_000, 1_000_000),
-        limits=limit_segment([LimitWindow("5 saat", 12)]),
-        cost=cost_segment(0.4213),
+def test_top_line_puts_project_left_and_model_right_and_drops_the_branch_first() -> None:
+    wide = top_line(
+        folder="coding_harness", branch="feat/rotalar", model="sol", effort="high", width=80
     )
-    wide, _ = fit(found, 200)
-    narrow, width = fit(found, 70)
-    assert wide.index("deepseek") < wide.index("bağlam") < wide.index("5 saat")
-    assert "$0.42" in wide and "opencode-go" not in wide  # no provider name any more
-    assert "5 saat" not in narrow and "bağlam" in narrow and "deepseek" in narrow  # limit first
-    assert width <= 70
+    assert wide.index("coding_harness") < wide.index("feat/rotalar") < wide.index("sol")
+    assert "sol · high" in wide and len(wide.replace("[$text-muted]", "").replace("[/]", "")) <= 80
+    narrow = top_line(
+        folder="coding_harness", branch="feat/rotalar", model="sol", effort="high", width=34
+    )
+    assert "feat/rotalar" not in narrow and "sol · high" in narrow
+    tight = top_line(folder="coding_harness", branch=None, model="sol", effort="high", width=24)
+    assert "high" not in tight and "sol" in tight
+    assert "sol" not in top_line(folder="p", branch=None, model="sol", effort=None, width=4)
+
+
+def test_footer_drops_limit_then_cost_then_the_hint_and_keeps_the_context() -> None:
+    context = context_segment(240_000, 1_000_000)
+    assert context is not None
+    left = [
+        context,
+        cost_segment(0.4213),
+        limit_segment([LimitWindow("5 saat", 12)]),
+    ]
+    found = [s for s in left if s is not None]
+    wide, hint = footer_line(found, 21, 120)
+    assert hint and wide.index("bağlam") < wide.index("$0.42") < wide.index("5 saat")
+    mid, hint = footer_line(found, 21, 50)
+    assert "5 saat" not in mid and "bağlam" in mid  # the limit goes first
+    narrow, hint = footer_line(found, 21, 30)
+    assert "$0.42" not in narrow and "bağlam" in narrow and not hint  # then cost, then the hint
     assert cost_segment(None) is None  # unknown price: hidden, never a made-up number
-    plain, _ = fit(
-        segments(model="m", effort=None, folder="p", branch=None, context=None, limits=None), 80
-    )
-    badge, _ = fit(
-        segments(
-            model="m", effort=None, folder="p", branch=None, context=None, limits=None, bypass=True
-        ),
-        80,
-    )
-    assert (
-        "Sormadan çalış" not in plain and "Sormadan çalış" in badge
-    )  # only when not the default mode
+    plain, _ = footer_line([context], 21, 80)
+    badge, _ = footer_line([badge_segment(), context], 21, 80)
+    assert "Sormadan çalış" not in plain and "Sormadan çalış" in badge  # only when not default
 
 
 def test_codex_headers_and_window_names() -> None:

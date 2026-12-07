@@ -16,7 +16,7 @@ izin (permission), bitti / durduruldu / reddedildi / hata (the four ways a task 
 import re
 from collections.abc import Iterable, Mapping, Sequence
 
-from textual.markup import escape
+from openhood.cli import glyphs as g
 
 # --- Glossary: how things end ---------------------------------------------------------------
 TASK = "Görev"
@@ -124,12 +124,20 @@ def tool_verb(name: str, form: str = "done") -> str:
 # --- Activity (the one status vocabulary) ------------------------------------------------------
 ACTIVITY_THINKING = "Düşünüyor…"
 ACTIVITY_WRITING = "Yazıyor…"
+ACTIVITY_WORKING = "Çalışıyor"
 ACTIVITY_WAITING_PERMISSION = "İzin bekliyor"
 ACTIVITY_WAITING_ANSWER = "Cevap bekliyor"
+RUNNING_MARK = "…"  # trailing mark of a row whose tool is still running
 
 
-def activity_tool(name: str) -> str:
-    return f"{tool_verb(name, 'running')}…"
+def activity_tool(target: str = "") -> str:
+    """ "Çalışıyor: pytest -q": what the running tool acts on, never its id."""
+    return f"{ACTIVITY_WORKING}: {target}" if target else f"{ACTIVITY_WORKING}…"
+
+
+def activity_line(activity: str, took: str, stop_key: str) -> str:
+    """The one line above the editor while a task runs: activity, time, how to stop."""
+    return " ".join(p for p in (activity, took) if p) + f" · {stop_key}"
 
 
 # --- Units and hints ----------------------------------------------------------------------------
@@ -147,12 +155,24 @@ _OUTCOME_RULES = (
     (re.compile(r"^çıkış kodu (\d+)(?: · \d+ satır çıktı)?$"), r"çıkış \1"),
     (re.compile(r" · bütçe doldu$"), " · kısaltıldı"),
     (re.compile(r"^izin verilmedi$"), DENIED),
+    (re.compile(r"^satır \d+(?: \(\+\d+ yer\))? · −(\d+) \+(\d+)$"), r"+\2 −\1"),
 )
 _REASON_RULES = (
     (re.compile(r"^'[^']*' adında araç yok.*$"), "bu oturumda kapalı"),
     (re.compile(r"^izin verilmedi$"), DENIED),
+    (re.compile(r"^old_text not found\b.*$", re.S), "aranan metin dosyada yok"),
+    (re.compile(r"^old_text matches (\d+) places\b.*$", re.S), r"aranan metin \1 yerde geçiyor"),
     (re.compile(r"\bold_text\b"), "aranan metin"),
     (re.compile(r"\bnew_text\b"), "yeni metin"),
+    (re.compile(r"^no such file or folder\b.*$", re.S), "dosya ya da klasör yok"),
+    (re.compile(r"^no such file\b.*$", re.S), "dosya yok"),
+    (re.compile(r"^no such folder\b.*$", re.S), "klasör yok"),
+    (re.compile(r"^outside the working directory\b.*$", re.S), "proje dışında"),
+    (re.compile(r"^is a directory\b.*$", re.S), "klasör, dosya değil"),
+    (re.compile(r"^not a UTF-8 text file\b.*$", re.S), "metin dosyası değil"),
+    (re.compile(r"^read it with \w+ before editing it\b.*$", re.S), "düzenlemeden önce okunmalı"),
+    (re.compile(r"^changed on disk since you last read it\b.*$", re.S), "okunduktan sonra değişti"),
+    (re.compile(r"^(?:search|glob) timed out\b.*$", re.S), "zaman aşımı"),
 )
 ERROR_UNKNOWN = "Bilinmeyen hata"
 OUTPUT_EMPTY = "Çıktı yok"
@@ -364,7 +384,6 @@ APP_NAME = "Openhood"
 ROLE_USER = "Sen"
 ROLE_AGENT = "Ajan"
 ROLE_AGENT_ASKING = "Ajan soruyor"
-ROLE_AGENT_PARTIAL = "Ajan · yarım"
 ROLE_APP = APP_NAME
 
 
@@ -373,7 +392,6 @@ def role_external(sender: str) -> str:
 
 
 # --- Panes, buttons, placeholders ---------------------------------------------------------------
-PANE_CHAT = "Sohbet"
 EDITOR_PLACEHOLDER = "Mesaj yaz…"
 BUTTON_LATEST = "↓ En alta"
 FLOW_EMPTY = "Henüz görev yok"
@@ -383,21 +401,16 @@ HISTORY_TITLE = "Geçmiş"
 SHORTCUTS_TITLE = "Kısayollar"
 
 
-def welcome_markup(project: str, model: str) -> str:
-    """Two lines: where you are, and the three entry keys."""
-    return (
-        f"[b $primary]{escape(project)}[/] · {escape(model)}\n"
-        "[$text-muted][b]/[/] komutlar · [b]@[/] dosya · [b]?[/] kısayollar[/]"
-    )
+def welcome_markup() -> str:
+    """Opening screen: the name and the keys the footer does not show."""
+    return f"[b]{APP_NAME}[/]\n[$text-muted]@ dosya · Ctrl+J yeni satır · Shift+Tab izin kipi[/]"
 
 
 def key_dialog_title(provider: str) -> str:
     return f"{provider} bağla"
 
 
-def keys_hint(stop_key: str) -> str:
-    """Short hint under the editor; the full list is the `?` window."""
-    return f"{stop_key} durdur · ? kısayollar "
+FOOTER_HINT = "/ komutlar · ? yardım"  # right side of the footer; the full list is the `?` window
 
 
 # --- Key bindings (names shown by Textual's key listings) ----------------------------------------
@@ -512,7 +525,6 @@ def flow_steered(step: int) -> str:
 
 
 # --- Permission window ---------------------------------------------------------------------------
-PERM_SCROLL_HINT = "↑↓ kaydır"
 
 
 def permission_title(tool: str, action: str) -> str:
@@ -833,29 +845,71 @@ LAYER_TITLES = {
     "output_spill": "Uzun çıktı dosyası",
     "hooks": "Kancalar",
 }
+# One sentence per layer: what it does. Menu rows show this; the long text is under the list.
 LAYER_DETAILS = {
-    "loop_guard": "Aynı çağrı tekrarlanınca uyarır, sonra durdurur",
+    "loop_guard": "Tekrarlanan çağrıda uyarır, sonra durdurur",
     "output_limit": "Çok uzun araç çıktısının ortasını keser",
     "agents_md": "Proje talimat dosyasını ekler",
     "memory": "Hafıza notlarını göreve ekler",
-    "test_guard": "Testten doğrulama silinirse sorar",
+    "test_guard": "Testten doğrulama silinirse uyarır",
     "narrow_scope": "En dar yerde düzeltmeyi ister",
-    "context_prune": "Eski araç sonuçlarını bağlamdan çıkarır",
+    "context_prune": "Eski araç sonuçlarını nota çevirir",
     "compaction": "Dolan bağlamı özetleyip küçültür",
-    "environment": "Çalışma ortamını modele bildirir",
-    "persistent_cwd": "`cd` sonraki komutlara taşınır",
+    "environment": "Klasör, sistem ve git durumunu bildirir",
+    "persistent_cwd": "Komutlar arasında `cd` hatırlanır",
     "ask_user": "Belirsiz işte sana soru sorar",
     "finish_check": "Bitirmeden önce doğrulamayı sorar",
-    "tool_call_fallback": "Metin olarak yazılan çağrıyı çalıştırır",
-    "tool_guidance": "Araç kullanımı için ek yönlendirme",
+    "tool_call_fallback": "Metne yazılan araç çağrısını çalıştırır",
+    "tool_guidance": "Okuma ve düzenleme sonucunu netleştirir",
     "timeout_hint": "Zaman aşımında daha dar komut önerir",
     "scope_focus": "İsteğin dışına çıkmamayı ister",
     "skills": "Skill listesini modele verir",
-    "minimal_prompt": "Kısa deney talimatı",
+    "minimal_prompt": "Kısa deney talimatı kullanır",
     "subagents": "Başka ajanlara iş verir",
     "prompt_refine": "Mesajı göndermeden netleştirir",
     "output_spill": "Uzun çıktıyı dosyaya yazar",
-    "hooks": "settings.json komutlarını çalıştırır",
+    "hooks": "Çağrı öncesi ve sonrası komut çalıştırır",
+}
+LAYER_LONG = {
+    "loop_guard": "Aynı araç çağrısı art arda 3 kez gelince model uyarılır, 5'te durdurulur.",
+    "output_limit": "24.000 karakteri aşan araç çıktısının ortası kesilir. Kesildiği modele ve "
+    "kayda yazılır.",
+    "agents_md": "Projedeki AGENTS.md (yoksa CLAUDE.md) talimata eklenir.",
+    "memory": "Görev başında hafıza notlarının haritası, dosyaya dokunulunca ilgili notlar "
+    "talimata girer. Hafıza kuruluysa çalışır.",
+    "test_guard": "Bir düzenleme görevden önce var olan bir testten doğrulama silerse model "
+    "uyarılır.",
+    "narrow_scope": "Talimata eklenir: en dar yerde düzelt, mevcut testler ve belgeler "
+    "sözleşmedir.",
+    "context_prune": "Bağlam 60 bin token'ı aşınca son 5 adım dışındaki araç sonuçları kısa "
+    "nota çevrilir. Model gerekirse dosyayı yeniden okur.",
+    "compaction": "Bağlam pencerenin %85'ine varınca ya da /compact ile konuşmayı model "
+    "özetler. Geçmiş, özet ve son mesajlara iner.",
+    "environment": "Çalışma klasörü, işletim sistemi, kabuk, git durumu, tarih ve model "
+    "talimatın sonuna yazılır.",
+    "persistent_cwd": "Bash'te `cd` sonraki komutlara taşınır, proje kökünden çıkılmaz. "
+    "Kapalıyken her komut kökten başlar.",
+    "ask_user": "Model belirsiz işte sana soru sorabilir. Cevap yoksa (-p) varsayım yazar.",
+    "finish_check": "Model bitirirken düzenlemeden sonra komut çalışmadıysa ya da plan "
+    "yarımsa bir kez sorulur.",
+    "tool_call_fallback": "Model araç çağrısını metne JSON olarak yazarsa ve ad ile şema "
+    "uyuyorsa çağrı yakalanıp çalıştırılır. Boş elle bitti sayılmaz.",
+    "tool_guidance": "Dosya okuma satır numarasını sekmeyle ayırır, düzenleme sonucu "
+    "değişen bölgeyi gösterir. Modelin satır saymasını kolaylaştırır.",
+    "timeout_hint": "Eski ad. Zaman aşımı yönlendirmesi artık bash aracının içinde.",
+    "scope_focus": "Talimata eklenir: kurulu ortamı yeniden kurma, isteğin dışında cila yapma.",
+    "skills": "Proje ve kullanıcı skill'lerinin adı ile açıklaması talimata girer. Model "
+    "gövdeyi gerektiğinde skill aracıyla yükler.",
+    "minimal_prompt": "Taban talimatın yerine eski dört cümlelik metin kullanılır. Yeni "
+    "tabanın etkisini ölçmek için deney kolu.",
+    "subagents": "Başka ajanlara (openhood, claude) iş verme araçları açılır. Alt ajan "
+    "izinleri ayarlardan gelir.",
+    "prompt_refine": "Mesaj ayrı bir çağrıda netleşir, hangi sürümün gideceğini sen "
+    "seçersin. Seçmezsen İngilizce sürüm gider.",
+    "output_spill": "24.000 karakteri aşan çıktının tamamı .openhood/tool-output/ altına "
+    "yazılır. Model baş, son ve dosya yolunu görür. Ortayı kesmenin yerini alır.",
+    "hooks": "Araç çağrısından önce ve sonra settings.json'daki komutlar çalışır. Öndeki "
+    "komut 2 koduyla çıkarsa çağrı engellenir.",
 }
 PRESET_DETAILS = {
     "raw": "Araç yok, model yalnız yazar",
@@ -864,6 +918,60 @@ PRESET_DETAILS = {
     "full": "Komut, ağ ve soru sorma",
 }
 PRESET_DETAIL_FALLBACK = "Deney tabanı"
+
+
+# --- Layer menu (the /anatomy window) -------------------------------------------------------------
+LAYER_GROUPS = {
+    "context": "Bağlam yönetimi",
+    "tools": "Araçlar",
+    "safety": "Güvenlik ağları",
+    "instructions": "Talimat",
+    "experiment": "Deney",
+}
+LAYER_ON = "açık"
+LAYER_OFF = "kapalı"
+LAYER_DIFFERS = "varsayılandan farklı"
+EFFECT_PROMPT = "Etki: talimatı ya da araç tarifini değiştirir · önbellek sıfırlanır"
+EFFECT_RUNTIME = "Etki: yalnız çalışma davranışı · hemen geçerli, önbellek bozulmaz"
+LAYER_NO_CHANGES = "Değişiklik yok"
+LAYERS_LEGEND = f"{g.CHANGED} {LAYER_DIFFERS}"
+HINT_LAYERS = "↑↓ gez · Boşluk aç/kapat · Esc kapat ve uygula"
+STATUS_LAYERS_DEFAULT = "ürün varsayılanı"
+STATUS_PACK = "paket"
+
+
+def layers_title(pack: str, is_default: bool) -> str:
+    return f"{PICK_ANATOMY} · paket: {pack}" + ("" if is_default else f" · {LAYER_DIFFERS}")
+
+
+def layer_state(on: bool) -> str:
+    return LAYER_ON if on else LAYER_OFF
+
+
+def change_marks(added: Sequence[str], removed: Sequence[str]) -> str:
+    """ "+Bağlam budama · −Hafıza": what a menu session switched on and off."""
+    return " · ".join([*(f"+{t}" for t in added), *(f"−{t}" for t in removed)])
+
+
+def layer_changes(added: Sequence[str], removed: Sequence[str], resets_cache: bool) -> str:
+    """One line under the list while the menu is open and after it closes."""
+    if not added and not removed:
+        return LAYER_NO_CHANGES
+    tail = "önbellek sıfırlanır" if resets_cache else "hemen geçerli"
+    return f"{change_marks(added, removed)} · {tail}"
+
+
+def layers_applied(added: Sequence[str], removed: Sequence[str], resets_cache: bool) -> str:
+    return f"Katmanlar: {layer_changes(added, removed, resets_cache)}"
+
+
+def layers_differ(added: Sequence[str], removed: Sequence[str], pack: str = "") -> str:
+    """The /status row when the layers are not the product default."""
+    parts = [f"{STATUS_PACK} {pack}"] if pack else []
+    marks = change_marks(added, removed)
+    if marks:
+        parts.append(marks)
+    return f"{LAYER_DIFFERS} · " + " · ".join(parts) if parts else LAYER_DIFFERS
 
 
 def anatomy_set(label: str, tools: int) -> str:

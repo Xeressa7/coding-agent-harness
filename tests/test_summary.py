@@ -58,4 +58,4 @@ def test_usage_and_turn_result() -> None:
 def test_fit_path_keeps_the_file_name_and_elapsed_is_short() -> None:
     assert fit_path("src/harness/cli/summary.py", 12) == "…/summary.py"
     assert fit_path("kisa.py", 12) == "kisa.py"
-    assert elapsed(4.24) == "4.2 sn" and elapsed(37.4) == "37 sn" and elapsed(125) == "2 dk 05 sn"
+    assert elapsed(4.24) == "4,2 sn" and elapsed(37.4) == "37 sn" and elapsed(125) == "2 dk 05 sn"

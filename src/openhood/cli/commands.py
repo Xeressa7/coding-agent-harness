@@ -1,6 +1,6 @@
 """In-chat slash commands: model, effort, connections, layers and sessions.
 
-The full-screen TUI (tui.py) and the plain chat (app.py) share one ChatSession; this module
+The full-screen TUI (cli/tui/) and the plain chat (app.py) share one ChatSession; this module
 decides what a command does, the front ends decide how it looks. Replies are Markdown text.
 
 Commands that need a choice (`/model`, `/effort`, `/connect`, `/anatomy`, `/resume`) return a
@@ -25,6 +25,7 @@ from openhood.cli import copy
 from openhood.cli import glyphs as g
 from openhood.cli.deps_view import deps_detail, deps_notice, deps_summary, deps_table
 from openhood.cli.inspector import compaction_summary, reread_text, work_rows
+from openhood.cli.layer_menu import LayerMenu, build_menu, layer_changes, layer_names, status_text
 from openhood.cli.themes import THEME_FILE, available, palette_for, theme_name
 from openhood.cli.watch import WatchServer
 from openhood.core.agent import Agent
@@ -188,7 +189,7 @@ PickerKind = Literal[
 # Right panel and thinking views (full screen). Keys are the saved values and command
 # arguments; the dict order is Ctrl+B's cycling order. Values are the one-line details.
 PANEL_MODES = copy.PANEL_DETAILS
-DEFAULT_PANEL = "summary"
+DEFAULT_PANEL = "off"
 THINKING_MODES = copy.THINKING_DETAILS
 DEFAULT_THINKING = "folded"
 # Reply style (/style): enters the instructions as its own section (core/instructions.py).
@@ -286,6 +287,9 @@ class CommandReply:
     reset: bool = False
     transcript: tuple[tuple[str, str], ...] = ()  # (role, text)
     picker: Picker | None = None  # next choice
+    layers: LayerMenu | None = (
+        None  # the layer menu (full-screen front end; plain flow uses picker)
+    )
     key: KeyRequest | None = None  # next step: hidden key entry
     login: bool = False  # next step: ChatGPT browser login (`ChatSession.login`)
     theme: str | None = None  # theme changed: the front end applies it
@@ -549,8 +553,7 @@ class ChatSession:
             (copy.STATUS_PERMISSION, copy.label_of(copy.PERM_LABELS, self.permission_mode.value)),
             (copy.STATUS_FOLDER, f"`{self.root.name}`"),
         ]
-        if not self._is_default_anatomy(self.anatomy):
-            rows.append((copy.STATUS_LAYERS, f"`{self.anatomy.name}`"))
+        rows.append((copy.STATUS_LAYERS, status_text(self.anatomy)))
         if self.style != "default":
             rows.append((copy.STATUS_STYLE, copy.STYLE_LABELS[self.style]))
         return "\n".join(f"- **{a}:** {b}" for a, b in rows)
@@ -1008,7 +1011,8 @@ class ChatSession:
             return CommandReply(
                 picker=Picker(
                     "anatomy", title, (recommended, *open_layers, *daily, *presets, *experiment)
-                )
+                ),
+                layers=build_menu(self.anatomy),
             )
         try:
             picked = get_preset(argument.casefold())
@@ -1022,6 +1026,19 @@ class ChatSession:
             self._rebuild()
         self._save()
         return CommandReply(copy.anatomy_set(self._anatomy_label(), len(self._tool_names())))
+
+    def apply_layers(self, on: frozenset[str]) -> CommandReply:
+        """The layer menu closed with this set open: switch to it and say what changed."""
+        menu = build_menu(self.anatomy)
+        added, removed, resets = layer_changes(menu.on, on)
+        if not added and not removed:
+            return CommandReply()
+        self._anatomy(compose(menu.base, set(on) | (set(self.anatomy_layers()) - layer_names())))
+        return CommandReply(copy.layers_applied(added, removed, resets))
+
+    def anatomy_layers(self) -> list[str]:
+        """Names of every open layer, hidden old names included."""
+        return [layer for layer in LAYERS if getattr(self.anatomy, layer)]
 
     def _permissions(self, argument: str) -> CommandReply:
         """Session-only: bypass is never persisted by a command."""

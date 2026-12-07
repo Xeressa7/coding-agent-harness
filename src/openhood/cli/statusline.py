@@ -1,14 +1,15 @@
-"""Footer line: its sections, their colors, and which drops first when it does not fit.
+"""The two quiet lines around the chat: top (project and model) and footer (context and cost).
 
 Pure functions (tested without the TUI). Output is Textual content markup: colors are theme
 variables (`$success`, `$warning`, `$error`, `$text-muted`), so every theme maps them; no
 color code here.
 
-    model · effort | context bar %24 | $0.42 | limit %12 | folder branch
+    top:     folder, branch                                   model · effort
+    footer:  context bar %24 · $0.42 · limit %12                  / commands · ? help
 
 A section without data is not shown (no "—" placeholder). The permission mode shows as a badge
-only when it is not the default. Drop order on narrow terminals: limit, project/branch, cost;
-model, context and badge go last.
+only when it is not the default. Drop order on narrow terminals: limit, cost, the key hint;
+context and badge go last.
 """
 
 from dataclasses import dataclass
@@ -22,6 +23,7 @@ from openhood.cli import glyphs as g
 from openhood.llm.limits import LimitWindow
 
 BAR_CELLS = 8
+CONTEXT_PRIORITY = 80  # segments below this drop first on a narrow line
 WARN_AT = 60.0  # bu yüzdeden sonra uyarı rengi
 DANGER_AT = 85.0  # bu yüzdeden sonra hata rengi
 CONTEXT_WARN_AT = 70.0  # context fullness: warning color above, error color above the next
@@ -72,12 +74,14 @@ def context_segment(used: int | None, window: int | None) -> Segment | None:
         return None
     if not window:
         text = f"{copy.ROW_CONTEXT} {compact(used)}"
-        return Segment(80, f"[$text-muted]{copy.ROW_CONTEXT}[/] {compact(used)}", len(text))
+        return Segment(80, f"[$text-muted]{text}[/]", len(text))
     percent = 100 * used / window
     shown = f"%{percent:.0f}" if percent >= 1 else "%<1"
     color = context_level(percent)
+    if color == "$success":
+        color = "$text-muted"  # quiet until the context fills up
     text = f"{copy.ROW_CONTEXT} {bar(percent)} {shown}"
-    markup = f"[$text-muted]{copy.ROW_CONTEXT}[/] [{color}]{bar(percent)}[/] [{color}]{shown}[/]"
+    markup = f"[$text-muted]{copy.ROW_CONTEXT}[/] [{color}]{bar(percent)} {shown}[/]"
     return Segment(80, markup, len(text))
 
 
@@ -127,52 +131,46 @@ def cost_segment(cost: float | None) -> Segment | None:
     return Segment(70, f"[$text-muted]{text}[/]", len(text))
 
 
-def segments(
-    *,
-    model: str,
-    effort: str | None,
-    folder: str,
-    branch: str | None,
-    context: Segment | None,
-    limits: Segment | None,
-    cost: Segment | None = None,
-    bypass: bool = False,
-) -> list[Segment]:
-    model_text = model + (f" · {effort}" if effort else "")
-    found: list[Segment] = []
-    if bypass:  # a badge, only when the mode is not the default; it must stay visible
-        found.append(
-            Segment(
-                95, f"[b $background on $warning] {copy.PERM_BYPASS} [/]", len(copy.PERM_BYPASS) + 2
-            )
-        )
-    found.append(Segment(90, escape(model_text), len(model_text)))
-    if context is not None:
-        found.append(context)
-    if cost is not None:
-        found.append(cost)
-    if limits is not None:
-        found.append(limits)
-    place = folder + (f" {g.BRANCH} {branch}" if branch else "")
-    found.append(
-        Segment(
-            40,
-            f"{escape(folder)}"
-            + (f" [$text-muted]{g.BRANCH} {escape(branch)}[/]" if branch else ""),
-            len(place),
-        )
+def top_line(*, folder: str, branch: str | None, model: str, effort: str | None, width: int) -> str:
+    """Project and branch on the left, model and effort on the right; the branch drops first,
+    then the effort, when the line does not fit."""
+    right_full = model + (f" · {effort}" if effort else "")
+    branch_text = f" {g.BRANCH} {branch}" if branch else ""
+    options = [(branch_text, right_full), ("", right_full), ("", model), ("", "")]
+    for left_extra, right in options:
+        gap = width - 2 - len(folder) - len(left_extra) - len(right)
+        if gap >= 2 or not right:
+            left = escape(folder) + (f"[$text-muted]{escape(left_extra)}[/]" if left_extra else "")
+            return f" {left}{' ' * max(gap, 1)}[$text-muted]{escape(right)}[/]"
+    return f" {escape(folder)}"
+
+
+def footer_line(left: list[Segment], hint_width: int, width: int) -> tuple[str, bool]:
+    """Quiet footer sections joined by dots, and whether the key hint (on the right) fits.
+
+    Segments with a lower priority than the context drop first, then the hint, then the rest."""
+    kept = list(left)
+
+    def body() -> int:
+        return 2 + sum(s.width for s in kept) + 3 * max(len(kept) - 1, 0)
+
+    for segment in sorted((s for s in kept if s.priority < CONTEXT_PRIORITY), key=_priority):
+        if body() + hint_width + 2 <= width:
+            break
+        kept.remove(segment)
+    show_hint = body() + hint_width + 2 <= width
+    while kept and body() > width:
+        kept.remove(min(kept, key=_priority))
+    dot = " [$text-muted]·[/] "
+    return " " + dot.join(s.markup for s in left if s in kept), show_hint
+
+
+def _priority(segment: Segment) -> int:
+    return segment.priority
+
+
+def badge_segment() -> Segment:
+    """The permission mode when it is not the default: it must stay visible."""
+    return Segment(
+        95, f"[b $background on $warning] {copy.PERM_BYPASS} [/]", len(copy.PERM_BYPASS) + 2
     )
-    return found
-
-
-def fit(found: list[Segment], width: int) -> tuple[str, int]:
-    """Sığan bölümler sırasını koruyarak ayraçla birleşir → (işaretleme, görünen genişlik)."""
-    separator = f" [$text-muted]{g.SEPARATOR}[/] "
-    kept = list(found)
-
-    def total(items: list[Segment]) -> int:
-        return sum(s.width for s in items) + 3 * max(len(items) - 1, 0) + 1
-
-    while kept and total(kept) > width:
-        kept.remove(min(kept, key=lambda s: s.priority))
-    return " " + separator.join(s.markup for s in kept), total(kept)

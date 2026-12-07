@@ -30,6 +30,11 @@ STATUS_GLYPHS = {
     glyphs.ALERT,
     glyphs.GAP,
     glyphs.EDITED,
+    glyphs.CHILD,
+    glyphs.OFF,
+    glyphs.CHANGED,
+    glyphs.FOCUS,
+    *glyphs.SPINNER,
 }
 
 
@@ -46,7 +51,7 @@ def test_no_color_code_outside_the_palette_file() -> None:
 
 def test_no_ui_glyph_in_python_strings_outside_glyphs() -> None:
     offenders: list[str] = []
-    for path in (PACKAGE / "cli").glob("*.py"):
+    for path in (PACKAGE / "cli").rglob("*.py"):
         if path.name == "glyphs.py":
             continue
         source = path.read_text(encoding="utf-8")

@@ -13,14 +13,13 @@ from textual.containers import VerticalScroll
 from textual.events import MouseScrollDown
 from textual.pilot import Pilot
 from textual.widget import Widget
-from textual.widgets import Button, Input, OptionList, Static
+from textual.widgets import Input, OptionList, Static
 
 from openhood.cli import copy
 from openhood.cli import glyphs as g
 from openhood.cli.commands import ChatSession
 from openhood.cli.inspector import write_report
 from openhood.cli.live import Incoming
-from openhood.cli.render import PermissionChoice
 from openhood.cli.tui import (
     ChatMessage,
     ComposeInput,
@@ -28,13 +27,15 @@ from openhood.cli.tui import (
     HarnessApp,
     InfoScreen,
     KeyScreen,
-    PermissionDialog,
+    LayerScreen,
+    PermissionBlock,
     PickerScreen,
     ThoughtBlock,
     ToolGroup,
     ToolRow,
     load_keymap,
 )
+from openhood.cli.tui.permission import PermissionOption
 from openhood.core.anatomy import get_preset
 from openhood.core.events import Event, TaskFinished, TaskStarted
 from openhood.core.permissions import PermissionMode
@@ -148,7 +149,7 @@ async def test_fixed_layout_and_visible_scrollbars_at_terminal_sizes(
         assert chat.region.bottom <= editor.region.y
         assert editor.region.bottom <= size[1]
         assert status.region.bottom <= size[1]
-        assert status.region.width > 0 and chat.region.height > 0
+        assert chat.region.height > 0
         assert chat.show_vertical_scrollbar
         if size[0] >= 100:  # panel yalnız geniş terminalde görünür
             assert chat.region.right <= side.region.x
@@ -179,7 +180,7 @@ async def test_initial_demo_task_runs_after_screen_mount(tmp_path: Path) -> None
 
 def row_title(widget: Widget) -> str:
     """Text of a chat tool row: a collapsible row keeps it in its title."""
-    return widget.text.plain if isinstance(widget, ToolRow) else str(widget.render())
+    return cast(str, widget.plain)  # type: ignore[attr-defined]
 
 
 def group_head(**counts: int) -> str:
@@ -192,7 +193,7 @@ def toasts(app: HarnessApp) -> list[str]:
 
 
 def dialog_open(app: HarnessApp) -> bool:
-    return isinstance(app.screen, PermissionDialog)
+    return app.permission_block is not None
 
 
 async def test_permission_dialog_session_grant_skips_the_second_question(tmp_path: Path) -> None:
@@ -210,16 +211,16 @@ async def test_permission_dialog_session_grant_skips_the_second_question(tmp_pat
             await pilot.pause()
             if dialog_open(app):
                 break
-        first = app.screen
-        assert dialog_open(app)
-        # Koordinata tıklamak yük altında, pencere yerleşmeden ıskalayabiliyor; düğmenin
-        # kendisine basmak aynı işleyiciyi (on_button_pressed -> dismiss) çalıştırır.
-        first.query_one("#always", Button).press()
+        first = app.permission_block
+        assert first is not None
+        # Koordinata tıklamak yük altında, blok yerleşmeden ıskalayabiliyor; seçeneğe doğrudan
+        # basmak aynı işleyiciyi çalıştırır.
+        first.query_one("#always", PermissionOption).press()
         # Takılmak yerine başarısız ol: ikinci bir soru açılırsa tur hiç bitmez. İlk pencerenin
         # kapanması da birkaç kare sürer; o hâlâ açıkken "ikinci soru" sayılmaz.
         for _ in range(100):
             await pilot.pause()
-            second = dialog_open(app) and app.screen is not first
+            second = dialog_open(app) and app.permission_block is not first
             if second or (not app.busy and not dialog_open(app)):
                 break
         assert not dialog_open(app)
@@ -230,7 +231,7 @@ async def test_permission_dialog_session_grant_skips_the_second_question(tmp_pat
 
 
 @pytest.mark.parametrize("size", [(120, 40), (80, 24), (60, 16)])
-async def test_permission_dialog_long_content_keeps_buttons_and_keys(
+async def test_permission_block_long_content_keeps_options_and_keys(
     tmp_path: Path, size: tuple[int, int]
 ) -> None:
     body = "\n".join(f"satır {i}" for i in range(200))
@@ -238,55 +239,79 @@ async def test_permission_dialog_long_content_keeps_buttons_and_keys(
     call = ToolCall(id="c1", name="write_file", arguments=arguments)
     app = make_app(ScriptedLLM([]), tmp_path)
     async with app.run_test(size=size) as pilot:
-        results: list[PermissionChoice | None] = []
-        app.push_screen(PermissionDialog(call, "uzun.md"), results.append)
+        asking = asyncio.create_task(app.ask_permission(call, "uzun.md"))
+        for _ in range(50):
+            await pilot.pause()
+            if dialog_open(app):
+                break
         await pilot.pause()
-        await pilot.pause()  # yükseklik ayarı bir kare sonra uygulanır
-        dialog = app.screen
-        allow = dialog.query_one("#allow", Button)
-        deny = dialog.query_one("#deny", Button)
-        for button in (allow, deny, dialog.query_one("#always", Button)):
-            assert button.region.height > 0 and button.region.bottom <= size[1]
-        assert app.focused is allow
+        block = app.permission_block
+        assert block is not None
+        options = [block.query_one(f"#{a}", PermissionOption) for a in ("allow", "always", "deny")]
+        for option in options:
+            assert option.region.height > 0 and option.region.bottom <= size[1]
+        assert app.focused is block
         # Metin kaçışsız, gerçek satırlarla görünür.
-        shown = str(dialog.query_one("#permission-args", Static).render())
+        shown = str(block.query_one("#permission-args", Static).render())
         assert "satır 1\nsatır 2" in shown and "\\n" not in shown
-        scroll = dialog.query_one("#permission-scroll", VerticalScroll)
+        scroll = block.query_one("#permission-scroll", VerticalScroll)
         assert scroll.region.bottom <= size[1]
-        assert dialog.query_one("#permission-keys", Static).display  # content overflows: hint
         await pilot.press("pagedown")
         await pilot.pause()
         assert scroll.scroll_y > 0
         await pilot.press("enter")
+        assert await asking == "allow"
         await pilot.pause()
-        assert results == ["allow"] and not dialog_open(app)
+        assert not dialog_open(app) and app.focused is app.query_one(ComposeInput)
 
-        app.push_screen(PermissionDialog(call), results.append)
-        await pilot.pause()
+        asking = asyncio.create_task(app.ask_permission(call))
+        for _ in range(50):
+            await pilot.pause()
+            if dialog_open(app):
+                break
         await pilot.press("escape")
-        await pilot.pause()
-        app.push_screen(PermissionDialog(call), results.append)
-        await pilot.pause()
+        assert await asking == "deny"
+        asking = asyncio.create_task(app.ask_permission(call))
+        for _ in range(50):
+            await pilot.pause()
+            if dialog_open(app):
+                break
         await pilot.press("o")
-        await pilot.pause()
-        assert results == ["allow", "deny", "always"]
+        assert await asking == "always"
+        asking = asyncio.create_task(app.ask_permission(call))
+        for _ in range(50):
+            await pilot.pause()
+            if dialog_open(app):
+                break
+        await pilot.press("tab", "enter")  # the marker moves to "Oturum boyu"
+        assert await asking == "always"
 
 
-async def test_permission_dialog_speaks_in_verbs_and_orders_the_answers(
+async def test_permission_block_speaks_in_verbs_and_orders_the_answers(
     tmp_path: Path,
 ) -> None:
     call = ToolCall(id="c1", name="edit_file", arguments='{"path": "a.py"}')
     app = make_app(ScriptedLLM([]), tmp_path)
     async with app.run_test(size=(100, 30)) as pilot:
-        app.push_screen(PermissionDialog(call, "a.py", root=tmp_path), lambda _: None)
+        asking = asyncio.create_task(app.ask_permission(call, "a.py"))
+        for _ in range(50):
+            await pilot.pause()
+            if dialog_open(app):
+                break
         await pilot.pause()
-        await pilot.pause()
-        dialog = app.screen
-        title = str(dialog.query_one("#permission-title", Static).render())
+        block = app.permission_block
+        assert block is not None
+        title = str(block.query_one("#permission-title", Static).render())
         assert title == f"{copy.tool_verb('edit_file', 'ask')}: a.py" and "edit_file" not in title
-        buttons = [str(b.label) for b in dialog.query(Button)]
-        assert buttons == [copy.perm_button(a) for a in ("allow", "always", "deny")]
-        assert not dialog.query_one("#permission-keys", Static).display  # nothing to scroll
+        shown = [
+            str(o.render()).removeprefix(g.FOCUS).strip() for o in block.query(PermissionOption)
+        ]
+        assert shown == [copy.perm_button(a) for a in ("allow", "always", "deny")]
+        # The block sits above the editor: title first, then the choices.
+        editor_row = app.query_one("#input-row")
+        assert not editor_row.display and block.region.bottom <= app.size.height
+        await pilot.press("r")
+        assert await asking == "deny"
 
 
 async def test_enter_send_shift_enter_multiline_and_history(tmp_path: Path) -> None:
@@ -472,7 +497,6 @@ async def test_escape_stops_the_turn_and_the_session_continues(tmp_path: Path) -
         await pilot.pause()
         assert model.closed and app.turn_failed and not app.busy
         assert list(app.query(ChatMessage))[-1].source == "İlk parça"
-        assert "Durduruldu" in str(app.query_one("#status", Static).render())
         assert any("Durduruldu" in str(n.render()) for n in app.query(".turn-note"))
         events = read_session(app.session_log.path)
         assert isinstance(events[-1], TaskFinished) and events[-1].reason == "cancelled"
@@ -516,7 +540,7 @@ async def test_deps_runs_in_a_worker_with_live_progress_and_one_at_a_time(
         await app.submit("/deps")  # returns at once: the command runs in a worker
         await asyncio.wait_for(reached.wait(), timeout=2)
         status = str(app.query_one("#status", Static).render())
-        assert status.startswith("●") and "ecosyste.ms soruluyor · 1/3 parti" in status
+        assert status[0] in g.SPINNER and "ecosyste.ms soruluyor · 1/3 parti" in status
         assert " sn" in status  # elapsed time
         assert not app.busy  # no agent turn: input stays usable
 
@@ -602,7 +626,7 @@ async def test_tool_path_shows_in_chat_row_but_content_only_in_report(tmp_path: 
         # Dar akış paneli yalnız araç ve sonucu söyler; sohbet satırı göreli yolu da gösterir.
         assert f"{g.OK} {copy.tool_verb('read_file')} · 1 satır" in shown
         row = row_title(app.query_one(".tool-line"))
-        assert row.startswith(f"{g.OK} {copy.tool_verb('read_file')} PRIVATE_PATH.txt · 1 satır")
+        assert row.startswith(f"{g.DOT} {copy.tool_verb('read_file')} PRIVATE_PATH.txt  1 satır")
         assert "PRIVATE_TOOL_RESULT" not in row
         report = await app.build_report()
         assert report is not None
@@ -905,7 +929,7 @@ async def test_model_window_filters_as_you_type_and_then_asks_the_effort(tmp_pat
         await pilot.pause()
         assert not isinstance(app.screen, PickerScreen)
         assert app.session.label == "sol · düşünme: high · chatgpt"
-        assert "sol · high" in str(app.query_one("#infobar", Static).render())
+        assert "sol · high" in str(app.query_one("#topbar", Static).render())
 
 
 async def test_escape_closes_the_window_without_changing_anything(tmp_path: Path) -> None:
@@ -914,15 +938,38 @@ async def test_escape_closes_the_window_without_changing_anything(tmp_path: Path
         await app.submit("/anatomy")
         await pilot.pause()
         screen = app.screen
-        assert isinstance(screen, PickerScreen)
-        # İmleç ilk satırda değil, şu anki anatomide (açık katman satırı) başlar.
-        highlighted = screen.query_one(OptionList).highlighted
-        assert highlighted is not None
-        assert screen.shown[highlighted].value == "files-output_limit"  # type: ignore[union-attr]
+        assert isinstance(screen, LayerScreen)
+        # The cursor starts on the first layer row, not on a group heading.
+        row = screen.current_row()
+        assert row is not None and row.name == "context_prune"
         await pilot.press("down", "escape")
         await pilot.pause()
-        assert not isinstance(app.screen, PickerScreen)
+        assert not isinstance(app.screen, LayerScreen)
         assert app.session.anatomy.name == "files"
+
+
+async def test_layer_menu_switches_layers_and_applies_them_once_on_close(tmp_path: Path) -> None:
+    app = picker_app(tmp_path)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await app.submit("/anatomy")
+        await pilot.pause()
+        screen = app.screen
+        assert isinstance(screen, LayerScreen)
+        await pilot.press("space")  # context_prune: runtime layer, applies at once
+        await pilot.press("down", "down", "down", "down", "space")  # memory: changes the prompt
+        await pilot.pause()
+        changes = str(screen.query_one("#layer-changes", Static).render())
+        assert copy.change_marks(["Bağlam budama", "Hafıza"], []) in changes
+        assert "önbellek sıfırlanır" in changes
+        assert not app.session.anatomy.context_prune  # nothing applied while the window is open
+        detail = str(screen.query_one("#layer-detail", Static).render())
+        assert copy.EFFECT_PROMPT in detail and copy.LAYER_DIFFERS in detail
+        await pilot.press("escape")
+        await pilot.pause()
+        assert not isinstance(app.screen, LayerScreen)
+        assert app.session.anatomy.context_prune and app.session.anatomy.memory
+        shown = toasts(app)
+        assert any("Katmanlar: +Bağlam budama · +Hafıza" in m for m in shown)
 
 
 async def test_connect_asks_for_a_hidden_key_and_saves_it(tmp_path: Path) -> None:
@@ -1072,16 +1119,16 @@ async def test_infobar_follows_the_folder_bash_moved_into(tmp_path: Path) -> Non
     app = make_app(model, tmp_path, "bash")
     app.session.permissions.grant("bash")
     async with app.run_test(size=(140, 40)) as pilot:
-        infobar = app.query_one("#infobar", Static)
-        assert str(infobar.render()).rstrip().endswith(tmp_path.name)
+        top = app.query_one("#topbar", Static)
+        assert tmp_path.name in str(top.render()) and "/alt" not in str(top.render())
         await app.submit("alt klasöre geç")
         await app.wait_turn()
         await pilot.pause()
-        assert str(infobar.render()).rstrip().endswith("alt")
+        assert f"{tmp_path.name}/alt" in str(top.render())
         await app.submit("geri dön")
         await app.wait_turn()
         await pilot.pause()
-        assert str(infobar.render()).rstrip().endswith(tmp_path.name)
+        assert "/alt" not in str(top.render())
 
 
 async def test_thinking_view_open_and_hidden_apply_to_past_thoughts(tmp_path: Path) -> None:
@@ -1102,13 +1149,14 @@ async def test_tool_lines_show_in_chat_unless_flow_panel_is_visible(tmp_path: Pa
     call = ToolCall(id="c1", name="list_dir", arguments='{"path": "."}')
     model = ScriptedLLM([AssistantMessage(tool_calls=(call,)), AssistantMessage(text="Tamam.")])
     app = make_app(model, tmp_path)
+    app.session.panel = "summary"
     async with app.run_test(size=(120, 36)) as pilot:
         await app.submit("listele")
         await app.wait_turn()
         await pilot.pause()
         # Başlangıç ve bitiş aynı satırdır: "● list_dir …" yerini sonuca bırakır.
-        lines = [str(line.render()) for line in app.query(".tool-line")]
-        assert len(lines) == 1 and lines[0].startswith(f"{g.OK} {copy.tool_verb('list_dir')}")
+        lines = [row_title(line) for line in app.query(".tool-line")]
+        assert len(lines) == 1 and lines[0].startswith(f"{g.DOT} {copy.tool_verb('list_dir')}")
         line = app.query_one(".tool-line")
         assert app.session.panel == "summary" and line.region.height == 1
         assert app.query_one("#summary-scroll").region.height > 0
@@ -1128,6 +1176,7 @@ async def test_tool_lines_show_in_chat_unless_flow_panel_is_visible(tmp_path: Pa
 
 async def test_narrow_terminal_hides_the_panel_but_keeps_the_choice(tmp_path: Path) -> None:
     app = make_app(ScriptedLLM([]), tmp_path)
+    app.session.panel = "summary"
     async with app.run_test(size=(80, 30)) as pilot:
         await pilot.pause()
         assert app.query_one("#flow-pane").region.width == 0
@@ -1195,7 +1244,7 @@ async def test_copy_also_uses_the_system_clipboard_tool(
         copied.append(text)
         return True
 
-    monkeypatch.setattr("openhood.cli.tui.copy_text", copy)
+    monkeypatch.setattr("openhood.cli.tui.base.copy_text", copy)
     app = make_app(ScriptedLLM([]), tmp_path)
     async with app.run_test() as pilot:
         app.copy_to_clipboard("merhaba")
@@ -1233,8 +1282,8 @@ async def test_keymap_file_rebinds_and_updates_the_hint(tmp_path: Path) -> None:
     async with app.run_test(size=(120, 36)) as pilot:
         await pilot.press("f2")
         await pilot.pause()
-        assert app.session.panel == "flow"
-        assert "? kısayollar" in str(app.query_one("#keys", Static).render())
+        assert app.session.panel == "summary"  # off -> summary
+        assert copy.FOOTER_HINT in str(app.query_one("#keys", Static).render())
         assert "`F2`" in app.shortcuts_text() and "Ctrl+B" not in app.shortcuts_text()
         await pilot.press("question_mark")
         await pilot.pause()
@@ -1409,13 +1458,13 @@ async def test_window_title_names_the_project_and_marks_a_running_turn(
 # ---------------------------------------------------------------- live channel (outside messages)
 
 
-async def open_dialog(app: HarnessApp, pilot: Pilot[None]) -> PermissionDialog:
+async def open_dialog(app: HarnessApp, pilot: Pilot[None]) -> PermissionBlock:
     for _ in range(100):
         await pilot.pause()
         if dialog_open(app):
             break
     assert dialog_open(app)
-    return cast(PermissionDialog, app.screen)
+    return cast(PermissionBlock, app.permission_block)
 
 
 def live_entry(app: HarnessApp, folder: Path) -> LiveEntry:
@@ -1439,7 +1488,7 @@ async def test_outside_message_asks_then_runs_as_a_marked_turn(
         title = str(dialog.query_one("#permission-title", Static).render())
         body = str(dialog.query_one("#permission-args", Static).render())
         assert "Dışarıdan mesaj: claude" in title and body == "durum nedir?"
-        dialog.query_one("#allow", Button).press()
+        dialog.query_one("#allow", PermissionOption).press()
         reply = await asyncio.wait_for(sending, timeout=10)
         await pilot.pause()
 
@@ -1485,7 +1534,7 @@ async def test_session_grant_skips_the_question_for_later_messages(
         entry = live_entry(app, run_home)
         first = asyncio.create_task(send_message(entry, "a", sender="claude"))
         dialog = await open_dialog(app, pilot)
-        dialog.query_one("#always", Button).press()
+        dialog.query_one("#always", PermissionOption).press()
         assert (await asyncio.wait_for(first, timeout=10)).kind == "result"
         await pilot.pause()
 
@@ -1519,15 +1568,15 @@ async def test_message_during_a_turn_is_queued_and_asked_afterwards(
         model.pieces.put_nowait(None)  # the user's turn ends
         dialog = await open_dialog(app, pilot)
         assert "claude" in str(dialog.query_one("#permission-title", Static).render())
-        dialog.query_one("#allow", Button).press()  # no-wait sender: its turn runs
+        dialog.query_one("#allow", PermissionOption).press()  # no-wait sender: its turn runs
         model.pieces.put_nowait(None)
         for _ in range(100):
             await pilot.pause()
-            if dialog_open(app) and app.screen is not dialog:
+            if dialog_open(app) and app.permission_block is not dialog:
                 break
         dialog2 = await open_dialog(app, pilot)
         assert "codex" in str(dialog2.query_one("#permission-title", Static).render())
-        dialog2.query_one("#allow", Button).press()
+        dialog2.query_one("#allow", PermissionOption).press()
         model.pieces.put_nowait(None)
         reply = await asyncio.wait_for(waiting, timeout=10)
         await pilot.pause()
@@ -1548,7 +1597,7 @@ async def test_stopping_an_outside_turn_sends_the_cancelled_result(
             send_message(live_entry(app, run_home), "uzun iş", sender="claude")
         )
         dialog = await open_dialog(app, pilot)
-        dialog.query_one("#allow", Button).press()
+        dialog.query_one("#allow", PermissionOption).press()
         await asyncio.wait_for(model.entered.wait(), timeout=5)
         await pilot.pause()
         await app.action_stop()
@@ -1577,10 +1626,10 @@ async def test_outside_message_is_still_handled_after_the_user_stops_a_turn(
         await app.action_stop()  # the user's turn is cancelled; the session stays usable
         for _ in range(100):
             await pilot.pause()
-            if isinstance(app.screen, PermissionDialog):
+            if dialog_open(app):
                 break
-        assert isinstance(app.screen, PermissionDialog)  # the queued message asks for approval
-        app.screen.dismiss("deny")
+        assert dialog_open(app)  # the queued message asks for approval
+        app.permission_block.choose("deny")  # type: ignore[union-attr]
         reply = await asyncio.wait_for(waiting, timeout=10)
 
         assert (reply.kind, reply.reason) == ("rejected", copy.DENIED)
@@ -1693,8 +1742,8 @@ async def test_step_limit_shows_the_final_report_in_the_conversation(tmp_path: P
         assert not app.busy and not app.turn_failed
         assert [c.role for c in app.query(ChatMessage)] == [copy.ROLE_USER, copy.ROLE_AGENT]
         assert list(app.query(ChatMessage))[-1].source == "Kapanış: dosya yok."
-        status = str(app.query_one("#status", Static).render())
-        assert copy.step_limit_status(1) in status
+        notes = [n.plain for n in app.query(".turn-note")]  # type: ignore[attr-defined]
+        assert notes == [f"{g.WARN} {copy.step_limit_status(1)}"]
         events = read_session(app.session_log.path)
         assert any(
             e.kind == "harness_intervened" and e.layer == "step_limit"
@@ -1709,11 +1758,9 @@ def tool_rows(app: HarnessApp) -> list[str]:
         if not (widget.has_class("tool-line") or widget.has_class("tool-group")):
             continue
         if isinstance(widget, ToolGroup):
-            rows.append(f"[group] {widget.title}")
-        elif isinstance(widget, ToolRow):
-            rows.append(widget.text.plain)
+            rows.append(f"[group] {widget.plain}")
         else:
-            rows.append(str(widget.render()))
+            rows.append(cast(str, widget.plain))  # type: ignore[attr-defined]
     return rows
 
 
@@ -1738,9 +1785,10 @@ async def test_failed_tool_row_has_a_fail_glyph_and_a_short_reason(tmp_path: Pat
     async with app.run_test(size=(120, 36)) as pilot:
         await run_turn(app, pilot)
         row = app.query_one(".tool-line")
-        text = str(row.render())
-        head = f"{g.FAIL} {copy.tool_verb('read_file', 'failed')} yok.txt · "
+        text = row_title(row)
+        head = f"{g.DOT} {copy.tool_verb('read_file', 'failed')} yok.txt\n   {g.CHILD} {g.FAIL} "
         assert text.startswith(head) and len(text) > len(head)
+        assert "list_dir" not in text  # no tool id on the screen
         assert row.has_class("tool-error") and not row.has_class("tool-warn")
 
 
@@ -1760,11 +1808,11 @@ async def test_bash_row_shows_the_command_and_marks_a_nonzero_exit(tmp_path: Pat
         await run_turn(app, pilot)
         ok_row, bad_row = (row_title(r) for r in app.query(".tool-line"))
         # Success: no exit code; the command is the row.
-        assert ok_row.startswith(f"{g.OK} echo selam") and "çıkış" not in ok_row
+        run = copy.tool_verb("bash")
+        assert ok_row.startswith(f"{g.DOT} {run} echo selam") and "çıkış" not in ok_row
         # Non-zero exit: warning glyph, exit code kept, `cd <root> &&` and the root path gone.
-        assert bad_row.startswith(
-            f"{g.WARN} echo hi && exit 3 · {copy.outcome_text('çıkış kodu 3')}"
-        )
+        assert bad_row.startswith(f"{g.DOT} {run} echo hi && exit 3")
+        assert bad_row.endswith(f"{g.CHILD} {g.WARN} {copy.outcome_text('çıkış kodu 3')}")
         assert str(tmp_path) not in bad_row
         assert [r.has_class("tool-warn") for r in app.query(".tool-line")] == [False, True]
 
@@ -1784,7 +1832,7 @@ async def test_file_row_shows_the_relative_path_even_when_given_absolute(tmp_pat
         await run_turn(app, pilot)
         row = row_title(app.query_one(".tool-line"))
     assert (
-        row.startswith(f"{g.OK} {copy.tool_verb('write_file')} a.py") and str(tmp_path) not in row
+        row.startswith(f"{g.DOT} {copy.tool_verb('write_file')} a.py") and str(tmp_path) not in row
     )
 
 
@@ -1825,18 +1873,18 @@ async def test_consecutive_reads_collapse_into_one_exploration_row(tmp_path: Pat
         await run_turn(app, pilot)
         groups = list(app.query(ToolGroup))
         assert len(groups) == 1 and groups[0].collapsed
-        assert groups[0].title.startswith(group_head(read=2, search=1))
-        inside = [str(r.render()) for r in groups[0].query(".tool-line")]
-        read = f"{g.OK} {copy.tool_verb('read_file')}"
-        assert [r.split(" · ")[0] for r in inside] == [
+        assert groups[0].plain.startswith(f"{g.DOT} {group_head(read=2, search=1)}")
+        inside = [row_title(r) for r in groups[0].query(".tool-line")]
+        read = f"{g.DOT} {copy.tool_verb('read_file')}"
+        assert [r.split("  ")[0] for r in inside] == [
             f"{read} a.py",
             f"{read} b.py",
-            f"{g.OK} {copy.tool_verb('search')} “x”",
+            f"{g.DOT} {copy.tool_verb('search')} “x”",
         ]
         # The write closes the group; the single read after it stays a plain row.
         rows = tool_rows(app)
-        assert rows[-2].startswith(f"{g.OK} {copy.tool_verb('write_file')} d.py")
-        assert rows[-1].startswith(f"{g.OK} {copy.tool_verb('read_file')} c.py")
+        assert rows[-2].startswith(f"{g.DOT} {copy.tool_verb('write_file')} d.py")
+        assert rows[-1].startswith(f"{g.DOT} {copy.tool_verb('read_file')} c.py")
         assert sum(r.startswith("[group]") for r in rows) == 1
 
 
@@ -1856,7 +1904,7 @@ async def test_model_text_closes_the_exploration_group(tmp_path: Path) -> None:
         await run_turn(app, pilot)
         # read | text + read | read: the text keeps the first read out of the later pair.
         assert [r.startswith("[group]") for r in tool_rows(app)] == [False, True]
-        assert tool_rows(app)[1].startswith(f"[group] {group_head(read=2)}")
+        assert tool_rows(app)[1].startswith(f"[group] {g.DOT} {group_head(read=2)}")
 
 
 @pytest.mark.skipif(find_bash() is None, reason="bash yok")
@@ -1875,8 +1923,9 @@ async def test_read_only_bash_groups_but_a_write_command_does_not(tmp_path: Path
     async with app.run_test(size=(120, 40)) as pilot:
         await run_turn(app, pilot)
         rows = tool_rows(app)
-        assert rows[0].startswith(f"[group] {group_head(read=1, search=1)}")
-        assert rows[1].startswith("✓ echo x > out.txt") and len(rows) == 2
+        assert rows[0].startswith(f"[group] {g.DOT} {group_head(read=1, search=1)}")
+        assert rows[1].startswith(f"{g.DOT} {copy.tool_verb('bash')} echo x > out.txt")
+        assert len(rows) == 2
 
 
 async def test_folded_thinking_moves_into_the_group_or_onto_the_row(tmp_path: Path) -> None:
@@ -1892,6 +1941,7 @@ async def test_folded_thinking_moves_into_the_group_or_onto_the_row(tmp_path: Pa
         ]
     )
     app = make_app(model, tmp_path)
+    app.session.panel = "summary"
     app.session.permissions.grant("write_file")
     async with app.run_test(size=(120, 40)) as pilot:
         await run_turn(app, pilot)
@@ -1901,8 +1951,8 @@ async def test_folded_thinking_moves_into_the_group_or_onto_the_row(tmp_path: Pa
             "Bir daha okuyayım.",
         ]
         row = app.query_one(ToolRow)
-        assert row.thought == "Şimdi yazarım." and row.title.startswith(
-            f"{g.OK} {copy.tool_verb('write_file')} b.py"
+        assert row.thought == "Şimdi yazarım." and row.plain.startswith(
+            f"{g.DOT} {copy.tool_verb('write_file')} b.py"
         )
         # Only the answer's own thought stays a separate row, and it is not inside the others.
         loose = [t for t in app.query(ThoughtBlock) if t not in group.query(ThoughtBlock)]

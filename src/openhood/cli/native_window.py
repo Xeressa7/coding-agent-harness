@@ -9,7 +9,7 @@ PySide6/qasync missing, the Qt types here are unknown to pyright anyway (`report
 and the cascading "Unknown type" warnings strict mode would give are not real errors. The pure
 functions (`cli/native.py`) stay in strict mode.
 
-The event contract is the same as `HarnessApp.consume()` in `cli/tui.py`: the same events
+The event contract is the same as `HarnessApp.consume()` in `cli/tui/`: the same events
 (`core/events.py`), the same permission/question flow. The only real modal window is the
 permission dialog; `QuestionAsked` lands in the chat as a message like in the TUI, and the answer
 is the next submit (no separate window).
@@ -29,6 +29,7 @@ from openhood.cli.commands import ChatSession
 from openhood.cli.inspector import seconds, visible_items
 from openhood.cli.native import Block, render_blocks
 from openhood.cli.render import live_outcome, plan_lines
+from openhood.cli.tool_rows import call_target
 from openhood.cli.tui import permission_text
 from openhood.core.events import (
     CodeBlocksSaved,
@@ -67,7 +68,7 @@ def create_window(session: ChatSession, *, title: str = "Openhood") -> Any:
     )
 
     class PermissionDialog(QDialog):
-        """Shows a permission request: the same three choices as `PermissionDialog` in tui.py."""
+        """Shows a permission request: the same three choices as the TUI permission block."""
 
         def __init__(self, call: ToolCall, summary: str, parent: QWidget | None = None) -> None:
             super().__init__(parent)
@@ -266,7 +267,7 @@ def create_window(session: ChatSession, *, title: str = "Openhood") -> Any:
                                     self._pending_answer = None
                                     self._pending_options = ()
                             case ToolStarted(call=call):
-                                running = copy.activity_tool(call.name)
+                                running = copy.activity_tool(call_target(call))
                                 self.status.setText(running)
                                 self._add("note", f"{glyphs.RUNNING} {running}")
                             case (
