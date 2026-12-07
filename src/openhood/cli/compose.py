@@ -72,18 +72,15 @@ class ComposeInput(TextArea):
         self.queue_waiting = False  # app: sırada geri alınabilir mesaj var
         self._browsing: int | None = None  # gezilen geçmiş kaydı (entries indeksi)
         self._draft = ""
+        self._draft_chips: tuple[dict[str, ImageAttachment], dict[str, str]] | None = None
 
     # ---- chips -------------------------------------------------------------
 
     def _spans(self, row: int) -> list[tuple[int, int]]:
-        if not (getattr(self, "_attachments", None) or getattr(self, "_pastes", None)):
-            return []  # (also true while TextArea.__init__ builds its first highlight map)
-        line = self.document.get_line(row)
-        return [
-            (m.start(), m.end())
-            for m in CHIP.finditer(line)
-            if m.group() in self._attachments or m.group() in self._pastes
-        ]
+        """Chip-shaped labels are atomic even when no attachment backs them (recalled text)."""
+        if getattr(self, "document", None) is None:
+            return []  # TextArea.__init__ builds its first highlight map before the document
+        return [(m.start(), m.end()) for m in CHIP.finditer(self.document.get_line(row))]
 
     def _build_highlight_map(self) -> None:
         """Chips get the theme's "chip" style so they read as one token."""
@@ -128,6 +125,14 @@ class ComposeInput(TextArea):
         return super().replace(
             insert, start, end, maintain_selection_offset=maintain_selection_offset
         )
+
+    def move_cursor(self, location: Location, *args: Any, **kwargs: Any) -> None:
+        """The cursor never rests inside a chip (vertical moves, mouse): snap to the nearer edge."""
+        row, column = location
+        for low, high in self._spans(row):
+            if low < column < high:
+                column = low if column - low <= high - column else high
+        super().move_cursor((row, column), *args, **kwargs)
 
     def get_cursor_left_location(self) -> Location:
         row, column = self.cursor_location
@@ -176,6 +181,8 @@ class ComposeInput(TextArea):
         self._pastes.clear()
         self._next_image = 1
         self._next_paste = 1
+        self._draft_chips = None
+        self.history.clear()  # undo must not bring back a label whose image is gone
         self.post_message(self.AttachmentsChanged())
 
     def paste_chip(self, text: str) -> None:
@@ -233,6 +240,8 @@ class ComposeInput(TextArea):
                 return False
             if self._browsing is None:
                 self._draft = self.text
+                self._draft_chips = (self._attachments, self._pastes)
+                self._attachments, self._pastes = {}, {}  # old prompts own no attachments
                 self._browsing = len(entries)
             self._browsing -= 1
             self.load_value(entries[self._browsing])
@@ -242,10 +251,16 @@ class ComposeInput(TextArea):
         self._browsing += 1
         if self._browsing >= len(entries):
             self._browsing = None
+            self._restore_draft_chips()
             self.load_value(self._draft)
         else:
             self.load_value(entries[self._browsing])
         return True
+
+    def _restore_draft_chips(self) -> None:
+        if self._draft_chips is not None:
+            self._attachments, self._pastes = self._draft_chips
+            self._draft_chips = None
 
     @property
     def browsing(self) -> bool:
@@ -254,6 +269,7 @@ class ComposeInput(TextArea):
     def reset_browsing(self) -> None:
         self._browsing = None
         self._draft = ""
+        self._draft_chips = None
 
     def _cannot_move(self, up: bool) -> bool:
         """Cursor is on the first (up) or last (down) visual row: ↑/↓ leave the text."""
