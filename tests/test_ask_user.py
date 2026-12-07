@@ -70,7 +70,7 @@ async def test_the_answer_comes_back_through_asend(tmp_path: Path) -> None:
         "q1",
     )
     finished = next(e for e in events if isinstance(e, ToolFinished))
-    assert finished.result.content == "Kullanıcının cevabı: evet"
+    assert finished.result.content == "The user answered: evet"
     assert finished.details["answered"] is True and finished.category == "plan"
     history = history_from_events(events)  # devam edilen oturumda cevap geçmişte
     assert any(isinstance(m, ToolResult) and m.content.endswith("evet") for m in history)
@@ -93,7 +93,7 @@ async def test_without_an_answer_the_model_is_asked_to_assume_and_say_so(
     finished = next(e for e in events if isinstance(e, ToolFinished))
     assert finished.result.content == NO_ANSWER and not finished.result.is_error
     [reminder] = [e for e in events if isinstance(e, HarnessIntervened)]
-    assert reminder.layer == "finish_check" and '"Varsayım: …" satırı yok' in reminder.summary
+    assert reminder.layer == "finish_check" and '"Assumption: …" line' in reminder.summary
 
 
 async def test_the_tool_is_absent_when_the_layer_is_off(tmp_path: Path) -> None:

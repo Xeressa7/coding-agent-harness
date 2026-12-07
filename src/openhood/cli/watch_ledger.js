@@ -33,7 +33,7 @@
   };
   const LAYER_HELP = {
     loop_guard: "Aynı araç çağrısı art arda gelince Openhood modeli uyarır ya da çağrıyı durdurur.",
-    output_limit: "40.000 karakteri aşan araç çıktısının ortası kesilir; model kesildiğini sonuçtan okur.",
+    output_limit: "24.000 karakteri aşan araç çıktısının ortası kesilir; model kesildiğini sonuçtan okur.",
     agents_md: "Projedeki AGENTS.md (yoksa CLAUDE.md) sistem talimatının sonuna eklenir; ctx'in hafıza bölümü ayrılır (o bölüm hafıza katmanına ait).",
     memory: "agent-context: görev başında not haritası, dosya okunup yazılınca o dosyayı anan notlar.",
     code_blocks: "Seviye 0: modelin cevabındaki adlı kod bloklarını Openhood dosyaya yazar.",

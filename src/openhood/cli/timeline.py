@@ -233,7 +233,9 @@ def build_turns(events: list[Event]) -> list[Turn]:
 
 def _span(event: ToolFinished, start: float | None, at: Any) -> ToolSpan:
     end: float | None = at(event)
-    denied = event.outcome == _DENIED or event.result.content.startswith("İzin verilmedi")
+    denied = event.outcome == _DENIED or event.result.content.startswith(
+        ("İzin verilmedi", "Permission denied")
+    )
     if start is None and end is not None and event.duration_seconds is not None:
         start = max(end - event.duration_seconds, 0.0)
     outcome = event.outcome or (

@@ -40,10 +40,10 @@ class JobOutput(Tool[JobOutputParams]):
         if not params.job_id:
             jobs = self._jobs.all()
             if not jobs:
-                return ToolOutput("Arka plan işi yok.", summary="iş yok", details={"jobs": 0})
+                return ToolOutput("No background jobs.", summary="iş yok", details={"jobs": 0})
             lines = [
                 f"{job.job_id} · "
-                + ("çalışıyor" if job.exit_code is None else f"bitti ({job.exit_code})")
+                + ("running" if job.exit_code is None else f"finished ({job.exit_code})")
                 + f" · {short(job.command, 80)}"
                 for job in jobs
             ]
@@ -52,9 +52,9 @@ class JobOutput(Tool[JobOutputParams]):
             )
         job = self._jobs.get(params.job_id)
         if job is None:
-            raise ToolError(f"{params.job_id}: böyle bir iş yok; liste için job_id'yi boş bırak.")
+            raise ToolError(f"{params.job_id}: no such job; leave job_id empty to list jobs.")
         output = await asyncio.to_thread(job.read, params.wait_seconds)
-        state = "çalışıyor" if output.running else f"bitti, çıkış kodu {output.exit_code}"
+        state = "running" if output.running else f"finished, exit code {output.exit_code}"
         return ToolOutput(
             f"{job.job_id} · {state}\n{job_text(output)}",
             summary=f"{job.job_id} · {state} · {len(output.text):,} karakter".replace(",", "."),
@@ -83,15 +83,15 @@ class JobStop(Tool[JobStopParams]):
     async def run(self, params: JobStopParams) -> ToolOutput:
         job = self._jobs.get(params.job_id)
         if job is None:
-            raise ToolError(f"{params.job_id}: böyle bir iş yok.")
+            raise ToolError(f"{params.job_id}: no such job.")
         if job.exit_code is not None:
             output = await asyncio.to_thread(job.read)
-            head = f"{job.job_id} zaten bitmişti (çıkış kodu {output.exit_code})."
+            head = f"{job.job_id} had already finished (exit code {output.exit_code})."
         else:
             output = await asyncio.to_thread(job.stop)
-            head = f"{job.job_id} durduruldu."
+            head = f"{job.job_id} stopped."
         return ToolOutput(
-            f"{head}\n{job_text(output, label='son çıktı')}",
+            f"{head}\n{job_text(output, label='last output')}",
             summary=f"{job.job_id} · durdu",
             details={"job_id": job.job_id, "exit_code": output.exit_code},
         )

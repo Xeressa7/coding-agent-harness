@@ -164,7 +164,7 @@ async def test_memory_layer_injects_the_map_and_recalls_notes_for_touched_files(
     finished = next(e for e in events if isinstance(e, ToolFinished))
     assert finished.summary == "a.py"  # aracın kendi anlatımı, hafıza özetiyle ezilmez
     result = finished.result.content
-    assert "x = 1" in result and "[harness · hafıza]" in result and "facts/a.md" in result
+    assert "x = 1" in result and "[harness · memory]" in result and "facts/a.md" in result
     [(_, recall)] = [c for c in fake_ctx if c[0] == ["hook", "recall"]]
     assert recall["tool_name"] == "Read"
     assert str(recall["tool_input"]).endswith("a.py'}")  # ctx'e mutlak yol gider
@@ -259,7 +259,7 @@ async def test_harness_notes_are_added_after_the_output_limit(
     assert finished.full_content is not None  # kesildi
     assert "[harness" not in finished.full_content  # tam metin yalnız aracın çıktısı
     assert finished.result.content.rstrip().endswith("a.py")  # not kesilmeden sonda
-    assert "[harness · hafıza]" in finished.result.content
+    assert "[harness · memory]" in finished.result.content
 
 
 async def test_memory_layer_says_why_it_did_nothing(

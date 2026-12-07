@@ -182,30 +182,30 @@ def render_skill(skill: Skill, root: Path | None = None) -> str:
     files = skill.files()
     listed = "\n".join(f"- {f}" for f in files[:MAX_LISTED_FILES])
     if len(files) > MAX_LISTED_FILES:
-        listed += f"\n- (+{len(files) - MAX_LISTED_FILES} dosya daha)"
+        listed += f"\n- (+{len(files) - MAX_LISTED_FILES} more files)"
     head = [
         f'<skill name="{skill.name}">',
-        f"Skill klasörü: {skill.folder}",
-        "Gövdedeki göreli yollar (scripts/, references/) bu klasöre göredir. Betikleri `bash` ile "
-        f'mutlak yolla çalıştır; yan dosyaları `skill` aracıyla (name="{skill.name}", '
-        'file="<yol>") oku.',
+        f"Skill folder: {skill.folder}",
+        "Relative paths in the body (scripts/, references/) are relative to this folder. Run "
+        f"scripts with `bash` by absolute path; read supporting files with the `skill` tool "
+        f'(name="{skill.name}", file="<path>").',
     ]
     if root is not None and root.resolve() not in skill.folder.resolve().parents:
         head.append(
-            f"Proje (çalışma dizini): {root}. Skill klasörü proje DEĞİLDİR: oraya `cd` etme, "
-            "dosya yazma; işi ve komutları proje dizininde yap."
+            f"Project (working directory): {root}. The skill folder is NOT the project: do not "
+            "`cd` there or write files there; do the work and run commands in the project."
         )
     if listed:
-        head.append(f"Yan dosyalar:\n{listed}")
+        head.append(f"Supporting files:\n{listed}")
     return "\n".join(head) + f"\n\n{skill.body()}\n</skill>"
 
 
 def invocation_text(skill: Skill, argument: str, root: Path | None = None) -> str:
     """Kullanıcı `/<ad> argüman` yazdığında modele giden görev metni."""
-    request = argument.strip() or "(argüman yok; skill'in talimatına göre başla)"
+    request = argument.strip() or "(no argument; start as the skill instructs)"
     return (
-        f"Kullanıcı `/{skill.name}` skill'ini çağırdı. Talimatı aşağıda; ona uy.\n\n"
-        f"{render_skill(skill, root)}\n\nKullanıcının isteği: {request}"
+        f"The user invoked the `/{skill.name}` skill. Its instructions follow; follow them.\n\n"
+        f"{render_skill(skill, root)}\n\nUser request: {request}"
     )
 
 
@@ -241,19 +241,21 @@ class SkillTool(Tool[SkillParams]):
     async def run(self, params: SkillParams) -> ToolOutput:
         skill = self.skills.get(params.name)
         if skill is None:
-            known = ", ".join(s.name for s in self.skills.skills) or "yok"
-            raise ToolError(f"'{params.name}' adında skill yok. Var olanlar: {known}")
+            known = ", ".join(s.name for s in self.skills.skills) or "none"
+            raise ToolError(f"No skill named '{params.name}'. Available: {known}")
         details: dict[str, Any] = {"skill": skill.name, "source": skill.source}
         if params.file is None:
             text = render_skill(skill, self.root)
             return ToolOutput(text, summary=f"{skill.name} yüklendi", details=details)
         target = (skill.folder / params.file).resolve()
         if skill.folder.resolve() not in target.parents or not target.is_file():
-            raise ToolError(f"'{params.file}' bu skill'in klasöründe bir dosya değil.")
+            raise ToolError(f"'{params.file}' is not a file in this skill's folder.")
         lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
         end = min(len(lines), params.offset - 1 + FILE_PAGE_LINES)
         text = "\n".join(lines[params.offset - 1 : end])
         if end < len(lines):
-            text += f"\n\n[{len(lines)} satırdan {params.offset}–{end}; devamı offset={end + 1}]"
+            text += (
+                f"\n\n[lines {params.offset}-{end} of {len(lines)}; continue with offset={end + 1}]"
+            )
         details.update(file=params.file, start=params.offset, end=end)
         return ToolOutput(text, summary=f"{skill.name}/{params.file}", details=details)

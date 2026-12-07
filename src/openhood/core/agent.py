@@ -86,8 +86,8 @@ _RECALL_TOOLS = {"read_file": "Read", "edit_file": "Edit", "write_file": "Write"
 
 # Adım sınırına gelince modele verilen son not: tur sessizce bitmesin, kapanış raporu yazsın.
 STEP_LIMIT_NOTE = (
-    "Adım sınırı doldu; araç çağrısı yapmadan kullanıcıya son raporu yaz: "
-    "ne yapıldı, ne kaldı, nasıl doğrulandı, ne doğrulanmadı."
+    "Step limit reached; make no more tool calls and write the final report to the user: "
+    "what was done, what remains, how it was verified, what was not verified."
 )
 
 
@@ -317,7 +317,7 @@ class Agent:
         if not notes:
             return None
         count = sum(line.startswith("- ") for line in notes.splitlines())
-        return f"[harness · hafıza]\n{notes}", f"{path} → {count} not"
+        return f"[harness · memory]\n{notes}", f"{path} → {count} not"
 
     def steer(self, text: str, images: Sequence[ImageAttachment] = ()) -> None:
         """Tur sürerken araya giren kullanıcı mesajı; bir sonraki adımın başında geçmişe girer.
@@ -624,7 +624,7 @@ class Agent:
                         if gate.blocked:
                             result = ToolResult(
                                 tool_call_id=call.id,
-                                content=f"Kanca çağrıyı engelledi: {gate.message}",
+                                content=f"A hook blocked the call: {gate.message}",
                                 is_error=True,
                             )
                             self.history.append(result)
@@ -655,7 +655,7 @@ class Agent:
                     if decision is Decision.DENY:
                         result = ToolResult(
                             tool_call_id=call.id,
-                            content="İzin verilmedi, araç çalıştırılmadı.",
+                            content="Permission denied; the tool was not run.",
                             is_error=True,
                         )
                         self.history.append(result)
@@ -780,7 +780,7 @@ class Agent:
                                 timestamp=datetime.now(UTC),
                             )
                         if after.message:
-                            content = f"{result.content}\n\n[harness · kanca]\n{after.message}"
+                            content = f"{result.content}\n\n[harness · hook]\n{after.message}"
                             result = result.model_copy(update={"content": content})
                             yield HarnessIntervened(
                                 step=step,

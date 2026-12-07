@@ -32,10 +32,10 @@ async def test_read_file_records_the_range_it_really_showed(tmp_path: Path) -> N
 async def test_search_records_matched_files_and_explains_a_bad_regex(tmp_path: Path) -> None:
     (tmp_path / "b.py").write_text("eval()\n", encoding="utf-8")
     (tmp_path / "a.py").write_text("x = 1\neval(x)\n", encoding="utf-8")
-    tool = Search(root=tmp_path)
+    tool = Search(root=tmp_path, rg=None)
     found = await tool.run(SearchParams(pattern="eval"))
     assert found.details["paths"] == ["a.py", "b.py"]
-    with pytest.raises(ToolError, match="glob='\\*.md'"):
+    with pytest.raises(ToolError, match="Invalid regex"):
         await tool.run(SearchParams(pattern="*", glob="*.md"))
 
 

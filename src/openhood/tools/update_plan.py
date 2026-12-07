@@ -42,13 +42,13 @@ class UpdatePlanParams(BaseModel):
             try:
                 data["steps"] = json.loads(data["steps"])
             except json.JSONDecodeError as e:
-                raise ValueError(f"steps geçerli bir JSON listesi değil: {e.msg}") from e
+                raise ValueError(f"steps is not a valid JSON list: {e.msg}") from e
         return data
 
     @model_validator(mode="after")
     def one_step_at_a_time(self) -> "UpdatePlanParams":
         if sum(s.status == "in_progress" for s in self.steps) > 1:
-            raise ValueError("Aynı anda en fazla bir adım in_progress olabilir.")
+            raise ValueError("At most one step can be in_progress at a time.")
         return self
 
 
@@ -75,10 +75,10 @@ class UpdatePlan(Tool[UpdatePlanParams]):
         current = next((s.step for s in self.steps if s.status == "in_progress"), None)
         lines = [f"{_MARK[s.status]} {s.step}" for s in self.steps]
         if params.explanation:
-            lines.insert(0, f"Not: {params.explanation}")
+            lines.insert(0, f"Note: {params.explanation}")
         summary = f"{done}/{len(self.steps)} tamam" + (f" · şimdi: {current}" if current else "")
         return ToolOutput(
-            "Plan güncellendi.\n" + "\n".join(lines),
+            "Plan updated.\n" + "\n".join(lines),
             summary=summary,
             details={
                 "steps": [s.model_dump() for s in self.steps],

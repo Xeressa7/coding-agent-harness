@@ -46,7 +46,7 @@ def test_long_output_keeps_head_and_tail_and_says_how_much_was_dropped() -> None
     limited = limit_output(text, limit=20)
     assert limited is not None
     assert limited.startswith("B" * 10) and limited.endswith("S" * 10)
-    assert "1.020 karakterdi" in limited and "1.000 karakter atıldı" in limited
+    assert "1,020 characters" in limited and "1,000 characters were dropped" in limited
 
 
 async def run(tmp_path: Path, anatomy_name: str, content: str) -> list[Event]:
@@ -98,7 +98,7 @@ async def test_oversized_result_is_cut_once_and_recorded_as_an_intervention(
     assert "60.039 →" in note.summary
     finished = next(e for e in events if isinstance(e, ToolFinished))
     assert finished.full_content == content  # tam hâl kayıtta
-    assert "[harness: çıktı 60.039 karakterdi" in finished.result.content  # modele giden
+    assert "[harness: output was 60,039 characters" in finished.result.content  # modele giden
     assert agent.history[-2] == finished.result  # geçmişe kesilmiş hâli girdi
 
 
@@ -117,11 +117,11 @@ async def test_read_file_stops_at_its_budget_and_names_the_next_start_line(
     tmp_path: Path,
 ) -> None:
     (tmp_path / "uzun.py").write_text(
-        "\n".join(f"x = {i}" for i in range(MAX_LINES + 500)), encoding="utf-8"
+        "\n".join("x" for _ in range(MAX_LINES + 500)), encoding="utf-8"
     )
     out = await ReadFile(tmp_path).run(ReadFileParams(path="uzun.py"))
     assert out.details["end"] == MAX_LINES and out.details["cut"]
-    assert f"Devamı için start_line={MAX_LINES + 1}" in out.content
+    assert f"continue with start_line={MAX_LINES + 1}" in out.content
     assert "bütçe doldu" in out.summary
 
     (tmp_path / "genis.txt").write_text("\n".join("z" * 900 for _ in range(100)), encoding="utf-8")
@@ -131,4 +131,4 @@ async def test_read_file_stops_at_its_budget_and_names_the_next_start_line(
 
     (tmp_path / "tek.js").write_text("a" * 9000, encoding="utf-8")
     one = await ReadFile(tmp_path).run(ReadFileParams(path="tek.js"))
-    assert "satır 9000 karakter, kısaltıldı" in one.content and not one.details["cut"]
+    assert "[7000 chars truncated]" in one.content and not one.details["cut"]

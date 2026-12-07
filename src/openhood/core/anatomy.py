@@ -25,6 +25,7 @@ from openhood.tools.bash import Bash
 from openhood.tools.delete_file import DeleteFile
 from openhood.tools.edit_file import EditFile
 from openhood.tools.fetch_url import FetchUrl
+from openhood.tools.glob import Glob
 from openhood.tools.jobs import JobOutput, JobStop
 from openhood.tools.list_dir import ListDir
 from openhood.tools.read_file import ReadFile
@@ -38,6 +39,7 @@ ToolName = Literal[
     "read_file",
     "list_dir",
     "search",
+    "glob",
     "write_file",
     "edit_file",
     "delete_file",
@@ -53,7 +55,8 @@ ToolName = Literal[
 _TOOL_FACTORIES: dict[ToolName, Callable[[Path, "Anatomy", LocalEnvironment], Tool[Any]]] = {
     "read_file": lambda root, a, env: ReadFile(root=root, tab_prefix=a.tool_guidance),
     "list_dir": lambda root, a, env: ListDir(root=root),
-    "search": lambda root, a, env: Search(root=root),
+    "search": lambda root, a, env: Search(root=root, has_glob="glob" in a.tools),
+    "glob": lambda root, a, env: Glob(root=root),
     "write_file": lambda root, a, env: WriteFile(root=root),
     "edit_file": lambda root, a, env: EditFile(root=root, show_region=a.tool_guidance),
     "delete_file": lambda root, a, env: DeleteFile(root=root),
@@ -61,8 +64,6 @@ _TOOL_FACTORIES: dict[ToolName, Callable[[Path, "Anatomy", LocalEnvironment], To
     "bash": lambda root, a, env: Bash(
         env,
         root=root if a.persistent_cwd else None,
-        guidance=a.tool_guidance,
-        timeout_hint=a.timeout_hint,
     ),
     "job_output": lambda root, a, env: JobOutput(env.jobs),
     "job_stop": lambda root, a, env: JobStop(env.jobs),
@@ -73,6 +74,7 @@ _FILE_TOOLS: tuple[ToolName, ...] = (
     "read_file",
     "list_dir",
     "search",
+    "glob",
     "write_file",
     "edit_file",
     "delete_file",
@@ -103,9 +105,8 @@ class Anatomy(BaseModel):
     finish_check: bool = False  # "bitti"de eksik varsa bir kez hatırlatır (core/finish_check.py)
     # metne düz JSON yazılan araç çağrısını yakalar (core/tool_call_fallback.py)
     tool_call_fallback: bool = False
-    # Araç arayüzü yönlendirmesi (G03): read_file sekmeli önek, edit_file sonucu bölgeyi gösterir,
-    # bash okuma için dosya araçlarını önerir. Talimat eki (bağımsız çağrılar birlikte) tabana
-    # katlandı: katman talimata metin eklemez.
+    # read_file sekmeli önek, edit_file sonucu bölgeyi gösterir. Bash'in yönlendirmesi ve talimat
+    # eki tabana katlandı: bayrak bash aracını artık değiştirmez.
     tool_guidance: bool = False
     # Eski ad: bash zaman aşımı yönlendirmesi artık bash aracının kendisinde. Eski ayar
     # dosyaları kırılmasın diye kabul edilir; varsayılana girmez.
@@ -187,7 +188,7 @@ LEGACY_DEFAULTS = (
 # Varsayılanı açık olan katman (output_limit; bash/full'da persistent_cwd) `-ad` ile kapatılır.
 LAYERS: dict[str, str] = {
     "loop_guard": "aynı araç çağrısı art arda 3 kez gelince modeli uyarır, 5'te durdurur",
-    "output_limit": "40.000 karakteri aşan araç çıktısının ortasını keser, modele ve kayda söyler",
+    "output_limit": "24.000 karakteri aşan araç çıktısının ortasını keser, modele ve kayda söyler",
     "agents_md": "projedeki AGENTS.md'yi (yoksa CLAUDE.md) talimata ekler; ctx hafıza bölümü hariç",
     "memory": "agent-context hafızası: görev başında not haritası, dosya okununca ilgili notlar",
     "test_guard": "düzenleme görevden önce var olan bir testten doğrulama silerse modele sorar",
@@ -198,8 +199,8 @@ LAYERS: dict[str, str] = {
     "finish_check": "bitirirken: düzenlemeden sonra komut yoksa ya da plan yarımsa bir kez sorar",
     "tool_call_fallback": "metne düz JSON yazılan araç çağrısını (bilinen ad + şemaya uyan "
     "argüman) yakalar; model boş elle 'bitti' sanılmaz",
-    "tool_guidance": "araç arayüzü: sekmeli satır öneki, düzenleme sonucu bölge, okuma için "
-    "dosya araçları (bağımsız çağrılar artık tabanda)",
+    "tool_guidance": "araç arayüzü: sekmeli satır öneki, düzenleme sonucu bölge "
+    "(bash yönlendirmesi ve bağımsız çağrılar artık tabanda)",
     "timeout_hint": "eski ad: zaman aşımı yönlendirmesi artık bash aracının kendisinde",
     "environment": "talimatın sonuna ortam: çalışma dizini, OS, kabuk, git durumu, tarih, model",
     "scope_focus": "talimata ekler: kurulu ortamı yeniden kurma, isteğin dışında cila yapma",
@@ -212,7 +213,7 @@ LAYERS: dict[str, str] = {
     "kullanıcının açık sohbetine (onayıyla) mesaj gider",
     "prompt_refine": "mesaj ayrı bir çağrıda netleşir; seçim sorulur, cevapsızda İngilizcesi "
     "ajana gider",
-    "output_spill": "40.000 karakteri aşan araç çıktısının tamamı `.openhood/tool-output/` "
+    "output_spill": "24.000 karakteri aşan araç çıktısının tamamı `.openhood/tool-output/` "
     "altına yazılır; modele baş, son ve dosya yolu gider (ortayı kesmenin yerine geçer)",
     "hooks": "settings.json'daki PreToolUse/PostToolUse kabuk kancaları; PreToolUse çıkış kodu 2 "
     "çağrıyı engeller",

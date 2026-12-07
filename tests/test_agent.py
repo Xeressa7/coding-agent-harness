@@ -197,7 +197,7 @@ async def test_unanswered_permission_request_defaults_to_deny(tmp_path: Path) ->
     assert any(isinstance(e, PermissionRequested) for e in events)
     finished = [e for e in events if isinstance(e, ToolFinished)]
     assert finished[0].result.is_error
-    assert "verilmedi" in finished[0].result.content
+    assert "Permission denied" in finished[0].result.content
 
 
 async def test_approved_permission_request_runs_the_tool(tmp_path: Path) -> None:

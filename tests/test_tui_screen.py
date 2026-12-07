@@ -1,5 +1,6 @@
 """Footer, welcome, permission badge, diffs, tool output, shortcuts overlay and alerts."""
 
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -93,9 +94,10 @@ async def test_permission_dialog_shows_a_numbered_colored_diff_for_edits(tmp_pat
 
 
 async def test_edit_rows_expand_to_the_diff_and_ctrl_o_toggles_the_last_row(
-    tmp_path: Path,
+    tmp_path: Path, mark_read: Callable[..., None]
 ) -> None:
     (tmp_path / "a.py").write_text("a = 1\nb = 2\n", encoding="utf-8")
+    mark_read("a.py")
     model = ScriptedLLM(
         [
             calls(("e1", "edit_file", {"path": "a.py", "old_text": "a = 1", "new_text": "a = 10"})),

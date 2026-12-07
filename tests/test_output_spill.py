@@ -109,7 +109,7 @@ async def test_layer_off_keeps_the_middle_cut_and_writes_nothing(tmp_path: Path)
     events = await run(tmp_path, "files", [call("c1", "big"), AssistantMessage(text="tamam")])
 
     (finished,) = [e for e in events if isinstance(e, ToolFinished)]
-    assert "atıldı" in finished.result.content
+    assert "were dropped" in finished.result.content
     notes = [e for e in events if isinstance(e, HarnessIntervened)]
     assert [(n.layer, n.action) for n in notes] == [("output_limit", "truncate")]
     assert not (tmp_path / ".openhood").exists()
@@ -123,6 +123,6 @@ async def test_unwritable_folder_falls_back_to_the_middle_cut(tmp_path: Path) ->
     )
 
     (finished,) = [e for e in events if isinstance(e, ToolFinished)]
-    assert "atıldı" in finished.result.content
+    assert "were dropped" in finished.result.content
     notes = [e for e in events if isinstance(e, HarnessIntervened)]
     assert [(n.layer, n.action) for n in notes] == [("output_limit", "truncate")]

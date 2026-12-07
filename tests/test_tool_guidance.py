@@ -9,6 +9,7 @@ talimatta bağımsız çağrıları birlikte isteme.
 
 import hashlib
 import json
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -16,28 +17,14 @@ import pytest
 
 from openhood.core.anatomy import compose, get_preset
 from openhood.core.instructions import language_line, load_system_prompt
-from openhood.environments.local import LocalEnvironment
-from openhood.tools.bash import Bash
 from openhood.tools.edit_file import EditFile, EditFileParams
 from openhood.tools.read_file import ReadFile, ReadFileParams
 
 pytestmark = pytest.mark.anyio
 
-# Katman yokken (Ekim–Kasım 2026 koşuları) modele giden açıklamalar; değişirse taban değişmiştir.
-READ_DESCRIPTION = (
-    "Reads a text file with line numbers. At most 2000 lines and ~30,000 characters come at a "
-    "time; if there is more, the result gives the next start_line."
-)
-EDIT_DESCRIPTION = (
-    "Replaces old_text, which must occur exactly once in the file, with new_text; with "
-    "replace_all, every occurrence. If there is no match (or more than one without "
-    "replace_all) nothing changes."
-)
-BASH_DESCRIPTION = (
-    "Runs a bash command; returns the exit code, stdout and stderr. `cd` carries over "
-    "to later commands (it never leaves the root); file tool paths stay relative "
-    "to the root. The command gets no input; interactive commands do not work."
-)
+# The base descriptions (layer off); the layer only appends to them.
+READ_DESCRIPTION = ReadFile.description
+EDIT_DESCRIPTION = EditFile.description
 TOML = "[project]\nname = 'x'\n\n[extras]\n  gateway = [\n    \"otari>=0.1.0\",\n  ]\n"
 
 
@@ -59,15 +46,16 @@ async def test_off_read_file_keeps_two_space_prefix_and_description(tmp_path: Pa
     assert tool.description == READ_DESCRIPTION
 
 
-async def test_off_edit_result_is_one_line(tmp_path: Path) -> None:
+async def test_off_edit_result_is_one_line(tmp_path: Path, mark_read: Callable[..., None]) -> None:
     (tmp_path / "p.toml").write_text(TOML, encoding="utf-8")
+    mark_read("p.toml")
     tool = EditFile(tmp_path)
 
     out = await tool.run(
         EditFileParams(path="p.toml", old_text='"otari>=0.1.0"', new_text='"otari>=0.2.0"')
     )
 
-    assert out.content == "p.toml: 6. satırdaki metin değiştirildi."
+    assert out.content == "p.toml: replaced text at line 6."
     assert tool.description == EDIT_DESCRIPTION
 
 
@@ -76,7 +64,8 @@ def test_off_bash_preset_tools_and_prompt_are_unchanged(tmp_path: Path) -> None:
 
     assert tools["read_file"].description == READ_DESCRIPTION
     assert tools["edit_file"].description == EDIT_DESCRIPTION
-    assert tools["bash"].description == BASH_DESCRIPTION
+    assert not tools["bash"].description.endswith("Use read_file instead of cat/head/tail/sed")
+    assert "together in a single response" not in load_system_prompt(get_preset("bash"))
     assert not get_preset("bash").tool_guidance
 
 
@@ -114,8 +103,11 @@ async def test_on_read_file_separates_number_with_a_tab(tmp_path: Path) -> None:
     assert "number<TAB>content" in tool.description
 
 
-async def test_on_edit_result_shows_the_edited_region(tmp_path: Path) -> None:
+async def test_on_edit_result_shows_the_edited_region(
+    tmp_path: Path, mark_read: Callable[..., None]
+) -> None:
     (tmp_path / "p.toml").write_text(TOML, encoding="utf-8")
+    mark_read("p.toml")
     tool = tools_of("bash+tool_guidance", tmp_path)["edit_file"]
 
     out = await tool.run(
@@ -123,8 +115,8 @@ async def test_on_edit_result_shows_the_edited_region(tmp_path: Path) -> None:
     )
 
     assert out.content.splitlines() == [
-        "p.toml: 6. satırdaki metin değiştirildi.",
-        "Düzenlemeden sonra:",
+        "p.toml: replaced text at line 6.",
+        "After the edit:",
         "3\t",
         "4\t[extras]",
         "5\t  gateway = [",
@@ -134,8 +126,11 @@ async def test_on_edit_result_shows_the_edited_region(tmp_path: Path) -> None:
     assert "Do not include read_file's line prefix (number + tab)" in tool.description
 
 
-async def test_on_edit_region_is_capped_for_long_new_text(tmp_path: Path) -> None:
+async def test_on_edit_region_is_capped_for_long_new_text(
+    tmp_path: Path, mark_read: Callable[..., None]
+) -> None:
     (tmp_path / "a.txt").write_text("başla\nson\n", encoding="utf-8")
+    mark_read("a.txt")
     tool = EditFile(tmp_path, show_region=True)
     body = "\n".join(f"satır {n}" for n in range(100))
 
@@ -143,26 +138,25 @@ async def test_on_edit_region_is_capped_for_long_new_text(tmp_path: Path) -> Non
 
     lines = out.content.splitlines()
     assert lines[2] == " 1\tsatır 0" and len(lines) == 2 + 40 + 1
-    assert lines[-1] == "[… 61 satır daha]"
+    assert lines[-1] == "[… 61 more lines]"
 
 
-async def test_on_replace_all_shows_the_first_place(tmp_path: Path) -> None:
+async def test_on_replace_all_shows_the_first_place(
+    tmp_path: Path, mark_read: Callable[..., None]
+) -> None:
     (tmp_path / "a.py").write_text("x = 1\ny = x\nz = x\n", encoding="utf-8")
+    mark_read("a.py")
     tool = EditFile(tmp_path, show_region=True)
 
     out = await tool.run(EditFileParams(path="a.py", old_text="x", new_text="w", replace_all=True))
 
-    assert out.content.splitlines()[1] == "İlk değişen yer, düzenlemeden sonra:"
+    assert out.content.splitlines()[1] == "First changed place, after the edit:"
 
 
-def test_on_bash_points_reading_to_file_tools(tmp_path: Path) -> None:
-    tool = tools_of("bash+tool_guidance", tmp_path)["bash"]
-
-    assert tool.description.startswith(BASH_DESCRIPTION)
-    assert "read_file instead of cat/head/tail/sed" in tool.description
-    # Kalıcı klasörsüz bash da aynı yönlendirmeyi alır.
-    plain = Bash(LocalEnvironment(tmp_path), guidance=True)
-    assert "search instead of grep/find" in plain.description
+def test_bash_description_points_to_file_tools_with_or_without_the_layer(tmp_path: Path) -> None:
+    for name in ("bash", "bash+tool_guidance"):
+        description = tools_of(name, tmp_path)["bash"].description
+        assert "the file tools (read_file, search, edit_file, write_file)" in description
 
 
 def test_prompt_asks_for_independent_calls_together_with_or_without_the_layer() -> None:
@@ -181,9 +175,11 @@ def test_prompt_asks_for_independent_calls_together_with_or_without_the_layer() 
 # full 321ea9af5d4492b8).
 # Aynı gün yeni taban (bölümlü system.md) ve ask_user açıklaması geldi; ara özetler bash
 # 101911a9208f3472, files 58b347cad04063c8, full f0e02727b3dcc825. Eski taban `+minimal_prompt`.
-# 2026-12-07: taban talimat yeniden yazıldı; tool_guidance eki tabana katlandı (eski özetler
-# bash 141ed50da1457435, files 3d338fbb6902471f, full de1ab279c3dc9166).
-BASELINE = {"bash": "7c92073e27b3cb4f", "files": "3a408b90f91876be", "full": "703daf83beee310f"}
+# 2026-12-07: base instruction rewritten (tool_guidance text folded into the base; previous
+# digests bash 141ed50da1457435, files 3d338fbb6902471f, full de1ab279c3dc9166), then the tool
+# overhaul (slim schemas, new read_file / edit_file / search / glob / bash descriptions) and the
+# glob tool renewed the base on purpose.
+BASELINE = {"bash": "06490fdc4045ea08", "files": "9b24b8356fa4c790", "full": "107fac096fca6a24"}
 
 
 @pytest.mark.parametrize("name", sorted(BASELINE))

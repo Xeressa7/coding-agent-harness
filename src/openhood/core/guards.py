@@ -19,6 +19,7 @@ from typing import Literal
 from openhood.messages import ToolCall
 
 GuardAction = Literal["warn", "block"]
+CONTRACT_LINE = "Changed contract"  # summary line the test guard asks for (core/finish_check.py)
 
 
 @dataclass(frozen=True)
@@ -29,12 +30,13 @@ class GuardVerdict:
     def message(self, tool: str) -> str:
         if self.action == "block":
             return (
-                f"[harness] `{tool}` aynı argümanlarla art arda {self.repeats}. kez çağrıldı; "
-                "çağrı çalıştırılmadı. Sonuç değişmeyecek: başka bir yol dene ya da işi bitir."
+                f"[harness] `{tool}` was called with the same arguments {self.repeats} times in a "
+                "row; this call was not run. The result will not change: try another approach "
+                "or finish."
             )
         return (
-            f"[harness] `{tool}` aynı argümanlarla art arda {self.repeats}. kez çağrıldı. "
-            "Önceki sonuca bak; yöntemini değiştir ya da işi bitir."
+            f"[harness] `{tool}` was called with the same arguments {self.repeats} times in a "
+            "row. Look at the earlier result; change your approach or finish."
         )
 
 
@@ -104,13 +106,13 @@ class TestGuardVerdict:
     def message(self) -> str:
         shown = "\n".join(f"  {line[:160]}" for line in self.removed[:_SHOWN])
         extra = len(self.removed) - _SHOWN
-        more = f"\n  … ve {extra} satır daha" if extra > 0 else ""
+        more = f"\n  … and {extra} more lines" if extra > 0 else ""
         return (
-            f"[harness] Bu düzenleme `{self.path}` dosyasında görevden önce var olan "
-            f"{len(self.removed)} doğrulamayı kaldırdı ya da değiştirdi:\n{shown}{more}\n"
-            "İstek bu davranışın değişmesini açıkça istiyor mu? İstemiyorsa kaynak değişikliğini "
-            "daralt ve doğrulamayı eski hâline getir; istiyorsa devam et ve özetine "
-            '"Değişen sözleşme: …" satırı yaz.'
+            f"[harness] This edit removed or changed {len(self.removed)} assertion(s) in "
+            f"`{self.path}` that existed before the task:\n{shown}{more}\n"
+            "Does the request explicitly ask for this behaviour to change? If not, narrow the "
+            "source change and restore the assertion; if so, continue and put a "
+            f'"{CONTRACT_LINE}: …" line in your summary.'
         )
 
 

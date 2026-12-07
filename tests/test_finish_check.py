@@ -32,7 +32,7 @@ def test_edit_without_a_later_command_is_reported_once() -> None:
 
     missing = check.check("bitti")
 
-    assert missing is not None and "hiç komut çalıştırmadın" in missing
+    assert missing is not None and "you ran no command" in missing
     assert check.check("bitti") is None  # yalnız bir kez
 
 
@@ -61,11 +61,11 @@ def test_open_plan_steps_and_an_unanswered_test_guard_warning() -> None:
     missing = check.check("Düzelttim.")
 
     assert missing is not None
-    assert 'planda bitmemiş adım var: "düzelt", "test"' in missing
-    assert '"Değişen sözleşme: …" satırı yok' in missing
+    assert 'the plan has unfinished steps: "düzelt", "test"' in missing
+    assert '"Changed contract: …" line' in missing
     text = note(missing)
-    assert text.startswith("[harness] Bitirmeden önce kontrol:\n- planda")
-    assert text.count("\n- ") == 2 and text.endswith("yazıp bitir.")
+    assert text.startswith("[harness] Check before finishing:\n- the plan")
+    assert text.count("\n- ") == 2 and text.endswith("and finish.")
     answered = FinishCheck(can_run_commands=False)
     answered.guard_warned()
     assert answered.check("Değişen sözleşme: sayaç artık gizli.") is None

@@ -90,7 +90,7 @@ async def test_update_plan_keeps_the_latest_plan_and_reports_progress() -> None:
     assert [s.step for s in plan.steps] == ["Dosyaları oku", "Hatayı düzelt", "Testleri koş"]
     two_at_once = [{"step": "a", "status": "in_progress"}, {"step": "b", "status": "in_progress"}]
     refused = await registry.execute(call("update_plan", steps=two_at_once))
-    assert refused.result.is_error and "en fazla bir" in refused.result.content
+    assert refused.result.is_error and "At most one step" in refused.result.content
 
 
 async def test_fetch_url_turns_html_into_text_and_says_when_it_cut() -> None:
@@ -115,7 +115,7 @@ async def test_fetch_url_turns_html_into_text_and_says_when_it_cut() -> None:
     text = outcome.result.content
     assert "Sürüm 2.0\nYeni özellik." in text
     assert "alert" not in text and "p{}" not in text
-    assert "karakter kesildi" in text and outcome.details["truncated"] is True
+    assert "characters cut" in text and outcome.details["truncated"] is True
     assert outcome.summary.startswith("200 · 500 karakter")
     assert (await registry.execute(call("fetch_url", url="https://ornek.dev/yok"))).result.is_error
     assert (await registry.execute(call("fetch_url", url="file:///etc/passwd"))).result.is_error
@@ -206,7 +206,7 @@ async def test_events_carry_category_summary_and_outcome_for_the_timeline(projec
 def test_permission_follows_the_tool_category(project: Path) -> None:
     tools = get_preset("full").tool_registry(project)
     permissions = PermissionManager(project, tools)
-    free = {"read_file", "list_dir", "search", "update_plan", "job_output", "ask_user"}
+    free = {"read_file", "list_dir", "search", "glob", "update_plan", "job_output", "ask_user"}
     for spec in tools.specs():
         expected = Decision.ALLOW if spec.name in free else Decision.ASK
         assert permissions.policy(spec.name) is expected, spec.name

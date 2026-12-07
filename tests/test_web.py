@@ -131,7 +131,7 @@ def test_browser_answer_to_ask_user_reaches_the_tool(tmp_path: Path) -> None:
             if event["kind"] == "task_finished":
                 break
 
-    assert tool_content == "Kullanıcının cevabı: a.py"
+    assert tool_content == "The user answered: a.py"
 
 
 def test_no_answer_to_ask_user_falls_back_to_the_assumption_note(tmp_path: Path) -> None:

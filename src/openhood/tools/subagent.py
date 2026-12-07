@@ -165,11 +165,11 @@ class AgentTool(Tool[AgentParams]):
 
     async def run(self, params: AgentParams) -> ToolOutput:
         if agent_depth() >= 1:
-            raise ToolError("Alt ajan başka alt ajan başlatamaz.")
+            raise ToolError("A sub-agent cannot start another sub-agent.")
         harness = HARNESSES.get(params.harness)
         if harness is None:
             raise ToolError(
-                f"'{params.harness}' adında harness yok. Var olanlar: {', '.join(HARNESSES)}"
+                f"No harness named '{params.harness}'. Available: {', '.join(HARNESSES)}"
             )
         if params.live_id:
             return await self._run_live(params)
@@ -208,13 +208,15 @@ class AgentTool(Tool[AgentParams]):
 
     async def _run_live(self, params: AgentParams) -> ToolOutput:
         if params.harness != "openhood":
-            raise ToolError("live_id yalnız openhood harness'ı ile kullanılır.")
+            raise ToolError("live_id works only with the openhood harness.")
         if params.session_id:
-            raise ToolError("live_id ile session_id birlikte verilemez.")
+            raise ToolError("live_id and session_id cannot be combined.")
         try:
             entry = await find_live(params.live_id or "")
             if entry.pid == own_pid():
-                raise ToolError("Kendi oturumuna mesaj gönderemezsin (tur biter bitmez beklerdi).")
+                raise ToolError(
+                    "You cannot message your own session (it would wait for this turn to end)."
+                )
             call = self._table.start_live(
                 entry, params.prompt, LIVE_SENDER, background=params.background
             )
@@ -275,7 +277,7 @@ class AgentOutput(Tool[AgentOutputParams]):
         process = self._table.get(params.agent_id)
         if process is None:
             raise ToolError(
-                f"{params.agent_id}: böyle bir alt ajan yok; liste için agent_id'yi boş bırak."
+                f"{params.agent_id}: no such sub-agent; leave agent_id empty to list them."
             )
         await _wait(process, params.wait_seconds)
         if not process.finished:
@@ -306,7 +308,7 @@ class AgentStop(Tool[AgentStopParams]):
     async def run(self, params: AgentStopParams) -> ToolOutput:
         process = self._table.get(params.agent_id)
         if process is None:
-            raise ToolError(f"{params.agent_id}: böyle bir alt ajan yok.")
+            raise ToolError(f"{params.agent_id}: no such sub-agent.")
         if process.finished:
             head = f"{process.agent_id} had already finished."
         else:

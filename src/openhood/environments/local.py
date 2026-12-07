@@ -64,7 +64,9 @@ class LocalEnvironment:
 
     async def run(self, command: str, timeout_seconds: float) -> CommandResult:
         if self._bash is None:
-            raise FileNotFoundError("bash bulunamadı; Windows'ta Git for Windows kurulu olmalı.")
+            raise FileNotFoundError(
+                "bash not found; on Windows, Git for Windows must be installed."
+            )
         process = await asyncio.create_subprocess_exec(
             str(self._bash),
             "-c",
@@ -117,7 +119,9 @@ class LocalEnvironment:
     def start(self, command: str) -> BackgroundJob:
         """Komutu arka plan işi olarak başlatır; bitmesi beklenmez."""
         if self._bash is None:
-            raise FileNotFoundError("bash bulunamadı; Windows'ta Git for Windows kurulu olmalı.")
+            raise FileNotFoundError(
+                "bash not found; on Windows, Git for Windows must be installed."
+            )
         argv = [str(self._bash), "-c", command]
         return self.jobs.start(command, argv, self._root, _environment())
 

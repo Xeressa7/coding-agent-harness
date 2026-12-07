@@ -989,7 +989,7 @@ async def test_ask_user_question_joins_the_chat_and_is_answered_from_the_editor(
         assert not app.busy and not app.turn_failed
         assert "**Cevap:** evet" in question.source  # cevap sorunun altına işlendi
     finished = [e for e in read_session(app.session_log.path) if e.kind == "tool_finished"]
-    assert finished[0].result.content == "Kullanıcının cevabı: evet"  # pyright: ignore[reportAttributeAccessIssue]
+    assert finished[0].result.content == "The user answered: evet"  # pyright: ignore[reportAttributeAccessIssue]
 
 
 async def test_blank_enter_answers_the_ask_user_question_with_no_answer(tmp_path: Path) -> None:
@@ -1019,7 +1019,7 @@ async def test_blank_enter_answers_the_ask_user_question_with_no_answer(tmp_path
         assert "Cevap yok" in question.source
     finished = [e for e in read_session(app.session_log.path) if e.kind == "tool_finished"]
     assert finished[0].result.content.startswith(  # pyright: ignore[reportAttributeAccessIssue]
-        "Kullanıcıya şu an soru sorulamıyor"
+        "The user cannot be asked right now"
     )
 
 
@@ -1332,7 +1332,7 @@ async def test_slash_skill_shows_the_command_and_sends_the_skill_to_the_agent(
         await pilot.pause()
         user = app.agent.history[-2]
         assert isinstance(user, UserMessage)
-        assert "Önce tara." in user.text and user.text.endswith("Kullanıcının isteği: core katmanı")
+        assert "Önce tara." in user.text and user.text.endswith("User request: core katmanı")
         cards = [(c.role, c.source) for c in app.query(ChatMessage)]
         assert cards == [("Sen", "/uml core katmanı"), ("Ajan", "tamam")]
 
@@ -1630,7 +1630,7 @@ async def test_bypass_runs_a_write_without_a_dialog_and_answers_ask_user_blank(
     assert (tmp_path / "yeni.txt").read_text(encoding="utf-8") == "x"
     finished = [e for e in read_session(app.session_log.path) if e.kind == "tool_finished"]
     assert finished[1].result.content.startswith(  # pyright: ignore[reportAttributeAccessIssue]
-        "Kullanıcıya şu an soru sorulamıyor"
+        "The user cannot be asked right now"
     )
 
 

@@ -20,7 +20,7 @@ from openhood.environments.base import CommandResult
 from openhood.llm.scripted import ScriptedLLM
 from openhood.messages import AssistantMessage, ToolCall
 from openhood.tools.base import ToolRegistry
-from openhood.tools.bash import TIMEOUT_HINT, Bash
+from openhood.tools.bash import Bash
 
 pytestmark = pytest.mark.anyio
 
@@ -28,9 +28,10 @@ pytestmark = pytest.mark.anyio
 # A0 özetleriyle aynı yöntem. Değişirse G03 ile 5. tur arasında A1 değişmiştir.
 # 2026-11-30: İngilizce talimat + cevap dili satırıyla bilinçli olarak yenilendi
 # ve yeni bölümlü tabanla (eski 2f8baa08dd59467a, ara 22e0ff15696373b9).
-# 2026-12-07: taban talimat yeniden yazıldı, tool_guidance eki tabana katlandı (eski
-# af87330c519859e2). Deneyler bırakıldı; bu özet artık "taban bilmeden değişmesin" bekçisidir.
-A1_BASELINE = "41d37fb767c0d3f2"
+# 2026-12-07: base instruction rewritten (tool_guidance text folded into the base), then the tool
+# overhaul and the glob tool; previous af87330c519859e2. Experiments are retired: this digest is
+# now a "base must not change unnoticed" guard.
+A1_BASELINE = "1b2f68a1d08e4ece"
 
 
 def digest(name: str, root: Path) -> str:
@@ -103,7 +104,7 @@ def test_old_task_started_without_fingerprint_still_reads() -> None:
     assert old.fingerprint is None
 
 
-# --- timeout_hint (pilot madde 5) ---------------------------------------------------------------
+# --- timeout message (was the `timeout_hint` layer; now the baseline) -----------------------------
 
 
 class TimingOut:
@@ -111,30 +112,40 @@ class TimingOut:
         return CommandResult(stdout="yarım", stderr="", exit_code=None, timed_out=True)
 
 
-def bash_call() -> ToolCall:
-    return ToolCall(id="c1", name="bash", arguments='{"command": "pytest", "timeout_seconds": 5}')
+def bash_call(command: str, seconds: int = 5) -> ToolCall:
+    arguments = json.dumps({"command": command, "timeout_seconds": seconds})
+    return ToolCall(id="c1", name="bash", arguments=arguments)
 
 
-async def test_timeout_hint_suggests_narrower_tests_and_background_but_keeps_full_suite() -> None:
-    result = await ToolRegistry([Bash(TimingOut(), timeout_hint=True)]).call(bash_call())
+async def test_timeout_always_names_the_fix_and_keeps_partial_output() -> None:
+    result = await ToolRegistry([Bash(TimingOut())]).call(bash_call("sleep 9"))
 
-    assert result.is_error and "5 sn içinde bitmedi" in result.content and "yarım" in result.content
-    assert result.content.endswith(TIMEOUT_HINT)
-    assert "tam takımı da çalıştır" in TIMEOUT_HINT and "background: true" in TIMEOUT_HINT
-
-
-async def test_timeout_without_the_layer_is_unchanged() -> None:
-    result = await ToolRegistry([Bash(TimingOut())]).call(bash_call())
-
-    assert "[harness]" not in result.content
+    assert result.is_error and "timed out after 5s and was killed" in result.content
+    assert (
+        "larger timeout_seconds (max 600)" in result.content
+        and "background: true" in result.content
+    )
+    assert "yarım" in result.content
+    assert "test suite" not in result.content  # not a test command
 
 
-def test_timeout_hint_layer_reaches_the_bash_tool(tmp_path: Path) -> None:
+async def test_test_suite_advice_only_for_test_like_commands() -> None:
+    result = await ToolRegistry([Bash(TimingOut())]).call(bash_call("uv run pytest -q"))
+
+    assert "long test suite" in result.content and "job_output" in result.content
+
+
+async def test_timeout_at_the_maximum_points_to_background_only() -> None:
+    result = await ToolRegistry([Bash(TimingOut())]).call(bash_call("sleep 9", seconds=600))
+
+    assert "already at its max" in result.content and "larger timeout_seconds" not in result.content
+
+
+def test_timeout_hint_flag_is_accepted_but_changes_nothing(tmp_path: Path) -> None:
     on = get_preset("bash+timeout_hint").tool_registry(tmp_path).get("bash")
     off = get_preset("bash").tool_registry(tmp_path).get("bash")
 
-    assert isinstance(on, Bash) and isinstance(off, Bash)
-    assert on._timeout_hint is True and off._timeout_hint is False  # pyright: ignore[reportPrivateUsage]
+    assert on is not None and off is not None and on.description == off.description
 
 
 # --- scope_focus (pilot madde 4) ----------------------------------------------------------------

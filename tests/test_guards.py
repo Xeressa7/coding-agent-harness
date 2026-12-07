@@ -67,8 +67,8 @@ async def test_agent_warns_on_the_third_and_blocks_the_fifth_repeat(tmp_path: Pa
     assert "[harness]" not in results["c2"].result.content
     output, note = results["c3"].result.content.split("[harness]")
     assert "aynı içerik" in output  # çağrı çalıştı, sonucun sonuna not eklendi
-    assert "3. kez" in note and not results["c3"].result.is_error
-    assert results["c5"].result.is_error and "çalıştırılmadı" in results["c5"].result.content
+    assert "3 times in a row" in note and not results["c3"].result.is_error
+    assert results["c5"].result.is_error and "was not run" in results["c5"].result.content
     assert results["c5"].outcome == "takılma: çalıştırılmadı"
 
 

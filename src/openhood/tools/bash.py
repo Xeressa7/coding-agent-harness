@@ -1,8 +1,8 @@
 """bash: terminal komutu çalıştırır; stdout, stderr ve çıkış kodunu döner (FR-05).
 
 Komutu kendisi çalıştırmaz, environments/ altındaki ortama verir. Zaman aşımı
-oradadır. Çıktıyı kırpmaz: dev log bağlamı şişirir ve bunu yönetmek bağlam
-yöneticisinin (ince katman) işidir; araç kırparsa o katmanın etkisi ölçülemez.
+oradadır. Çıktıyı toplamda kırpmaz (bu `output_limit`/`output_spill` katmanlarının işidir);
+yalnız tek bir dev satır (minify JSON) bağlamı yemesin diye satır başına sınır koyar.
 
 Kalıcı çalışma klasörü (`persistent_cwd` katmanı): her komut ayrı bir bash'te koşar;
 `cd` bir sonraki komuta taşınsın diye araç komutun bittiği klasörü okur ve sonrakini
@@ -13,6 +13,7 @@ başlar ve model bunu sonuçtan okur. Dosya araçlarının yolları her zaman k�
 """
 
 import asyncio
+import re
 import secrets
 import time
 from pathlib import Path, PurePosixPath
@@ -21,12 +22,22 @@ from pydantic import BaseModel, Field
 
 from openhood.environments.base import BackgroundEnvironment, CommandResult, Environment
 from openhood.environments.jobs import JobOutput
-from openhood.tools.base import Tool, ToolError, ToolOutput, ToolSpec, count_lines, short
+from openhood.tools.base import Tool, ToolError, ToolOutput, count_lines, short
+
+DEFAULT_TIMEOUT_SECONDS = 120
+MAX_TIMEOUT_SECONDS = 600
+MAX_LINE_CHARS = 2000  # per output line; one minified-JSON line must not fill the context
 
 
 class BashParams(BaseModel):
     command: str = Field(min_length=1, description="The bash command to run")
-    timeout_seconds: int = Field(default=60, ge=1, le=600, description="Timeout (seconds)")
+    timeout_seconds: int = Field(
+        default=DEFAULT_TIMEOUT_SECONDS,
+        ge=1,
+        le=MAX_TIMEOUT_SECONDS,
+        description=f"Timeout in seconds (default {DEFAULT_TIMEOUT_SECONDS}, max "
+        f"{MAX_TIMEOUT_SECONDS}). A `timeout` inside the command does not extend it.",
+    )
     background: bool = Field(
         default=False,
         description="true for a command that does not exit (dev server, watcher): it starts in "
@@ -35,22 +46,23 @@ class BashParams(BaseModel):
     )
 
 
-TIMEOUT_FIELD_NOTE = (
-    "Timeout in seconds (default 60, max 600). A `timeout` inside the command does not extend it."
-)
-BACKGROUND_FIRST_SECONDS = 3.0  # arka plan işinin ilk çıktısı için beklenen süre
-TIMEOUT_HINT = (
-    "\n[harness] Uzun süren test takımı için: önce değiştirdiğin kodun testlerini ayrı çalıştır; "
-    "tam takımı da çalıştır ama background: true ile başlatıp job_output ile izle ya da "
-    "timeout_seconds'ı artır (en çok 600). Aynı komutu aynı sınırla yineleme."
+BACKGROUND_FIRST_SECONDS = 3.0  # how long a background job's first output is awaited
+_TEST_COMMAND = re.compile(
+    r"\b(pytest|py\.test|unittest|tox|nox|jest|vitest|mocha|rspec|phpunit|ctest"
+    r"|(?:cargo|go|dotnet|mvn|gradle|make|npm|yarn|pnpm)\s+(?:run\s+)?test)\b"
 )
 
 
 class Bash(Tool[BashParams]):
     name = "bash"
     description = (
-        "Runs a bash command in the working directory; returns the exit code, stdout and "
-        "stderr. The command gets no input; interactive commands do not work."
+        "Runs a bash command in the working directory; returns the exit code, stdout and stderr. "
+        f"Default timeout {DEFAULT_TIMEOUT_SECONDS}s (set timeout_seconds, max "
+        f"{MAX_TIMEOUT_SECONDS}); a command that exceeds it is killed. The command gets no "
+        "input, so interactive commands do not work. Quote paths that contain spaces. Use "
+        "the file tools (read_file, search, edit_file, write_file) instead of "
+        "cat/grep/find/sed/echo; bash is for builds, tests, git and installed tools. Lines "
+        f"over {MAX_LINE_CHARS} characters are shortened."
     )
     params_model = BashParams
     category = "exec"
@@ -63,42 +75,21 @@ class Bash(Tool[BashParams]):
         guidance: bool = False,
         timeout_hint: bool = False,
     ) -> None:
-        """root verilirse `cd` komutlar arasında korunur (kalıcı çalışma klasörü).
+        """root: when given, `cd` carries over between commands (persistent working directory).
 
-        guidance (`tool_guidance` katmanı): açıklama okuma ve arama için dosya araçlarını
-        önerir; pilotta model dosyaları bash'te cat/sed ile parça parça okuyordu.
-
-        timeout_hint (`timeout_hint` katmanı): zaman aşımı sonucu daha dar bir test ya da arka
-        plan işi önerir; pilotta tam takım 600 sn'de kesildi ve model aynı komutu yineledi."""
-        self._timeout_hint = timeout_hint
+        guidance and timeout_hint are the old `tool_guidance` and `timeout_hint` layer switches;
+        both behaviours are now the baseline, so they no longer change anything."""
+        del guidance, timeout_hint
         self._environment = environment
         self._root = root.resolve() if root is not None else None
-        self._cwd = PurePosixPath()  # köke göre; "." kökün kendisi
+        self._cwd = PurePosixPath()  # relative to the root; "." is the root itself
         self._marker = f"__harness_cwd_{secrets.token_hex(4)}__"
         if self._root is not None:
-            start = (
-                "Commands start in the project root, so no `cd <root> &&` prefix is needed; "
-                if timeout_hint
-                else ""
-            )
-            self.description = (
-                f"Runs a bash command; returns the exit code, stdout and stderr. {start}`cd` "
-                "carries over to later commands (it never leaves the root); file tool paths "
-                "stay relative to the root. The command gets no input; interactive commands "
-                "do not work."
-            )
-        if guidance:
             self.description += (
-                " Use read_file instead of cat/head/tail/sed to read files and search instead of "
-                "grep/find to search; bash is for builds, tests, git and installed tools."
+                " Commands start in the project root (no `cd <root> &&` needed); `cd` carries "
+                "over to later commands but never leaves the root. File tool paths stay "
+                "relative to the root."
             )
-
-    def spec(self) -> ToolSpec:
-        spec = super().spec()
-        if self._timeout_hint:  # the baseline schema stays byte-identical
-            props = spec.parameters["properties"]["timeout_seconds"]
-            props["description"] = TIMEOUT_FIELD_NOTE
-        return spec
 
     @property
     def cwd(self) -> str:
@@ -121,19 +112,9 @@ class Bash(Tool[BashParams]):
         if self._root is not None:
             result, note = self._follow(result)
         if result.timed_out:
-            hint = TIMEOUT_HINT if self._timeout_hint else ""
-            clause = (
-                " (komut içindeki `timeout` sınırı uzatmaz; timeout_seconds ver)"
-                if self._timeout_hint
-                else ""
-            )
-            raise ToolError(
-                f"Komut {params.timeout_seconds} sn içinde bitmedi, durduruldu{clause}.\n"
-                + _format(result)
-                + hint
-            )
+            raise ToolError(_timeout_message(params) + "\n" + _format(result))
         out, err = count_lines(result.stdout), count_lines(result.stderr)
-        output = f"{out} satır çıktı" + (f", {err} satır hata çıktısı" if err else "")
+        output = f"{out} satır çıktı" + (f", {err} satır hata çıktısı" if err else "")  # TUI text
         details: dict[str, object] = {
             "exit_code": result.exit_code,
             "stdout_lines": out,
@@ -143,12 +124,13 @@ class Bash(Tool[BashParams]):
         if self._root is not None:
             details["cwd"] = self.cwd
             if self.cwd != ".":
-                text += f"\n(çalışma klasörü: {self.cwd}/)"
+                text += f"\n(working directory: {self.cwd}/)"
         if result.left_behind:
             details["left_behind"] = True
             text += (
-                "\n[harness] Komut bitti ama `&` ile bıraktığı süreç çıktıyı tutuyordu; o süreç "
-                "durduruldu. Bitmeyen komutlar için background: true kullan."
+                "\n[harness] The command finished but a process it left behind with `&` was "
+                "holding the output; that process was stopped. Use background: true for "
+                "commands that do not exit."
             )
         if note:
             text += f"\n{note}"
@@ -159,7 +141,7 @@ class Bash(Tool[BashParams]):
     async def _start(self, command: str) -> ToolOutput:
         environment = self._environment
         if not isinstance(environment, BackgroundEnvironment):
-            raise ToolError("Bu ortam arka plan işi çalıştıramıyor.")
+            raise ToolError("This environment cannot run background jobs.")
         if self._root is not None and self.cwd != ".":
             start = self.cwd.replace("'", "'\\''")
             command = f"cd -- '{start}' && {command}"
@@ -172,13 +154,13 @@ class Bash(Tool[BashParams]):
             await asyncio.sleep(0.1)
         first = await asyncio.to_thread(job.read)
         if first.running:
-            head = f"Arka plan işi {job.job_id} başladı, çalışıyor."
-            tail = f"Yeni çıktı için job_output ({job.job_id}), durdurmak için job_stop."
+            head = f"Background job {job.job_id} started and is running."
+            tail = f"Read new output with job_output ({job.job_id}); stop it with job_stop."
         else:
-            head = f"Arka plan işi {job.job_id} {BACKGROUND_FIRST_SECONDS:.0f} sn içinde bitti, "
-            head += f"çıkış kodu {first.exit_code}."
+            head = f"Background job {job.job_id} finished within {BACKGROUND_FIRST_SECONDS:.0f}s, "
+            head += f"exit code {first.exit_code}."
             tail = ""
-        body = job_text(first, label=f"ilk {BACKGROUND_FIRST_SECONDS:.0f} sn çıktısı")
+        body = job_text(first, label=f"first {BACKGROUND_FIRST_SECONDS:.0f}s of output")
         return ToolOutput(
             "\n".join(part for part in (head, body, tail) if part),
             summary=f"{job.job_id} · " + ("çalışıyor" if first.running else "bitti"),
@@ -193,7 +175,7 @@ class Bash(Tool[BashParams]):
             '"$(pwd -W 2>/dev/null || pwd)"; }\n'
             "trap __harness_where EXIT\n"
             f"cd -- '{start}' 2>/dev/null || "
-            f"printf '[harness] {start}/ klasörü yok; komut kökte çalışıyor.\\n' >&2\n"
+            f"printf '[harness] folder {start}/ is gone; the command runs in the root.\\n' >&2\n"
             f"{command}\n"
         )
 
@@ -212,26 +194,56 @@ class Bash(Tool[BashParams]):
             inside = Path(where).resolve().relative_to(self._root)
         except ValueError:
             return result, (
-                f"[harness] Komut kök dışında bitti ({where}); çalışma klasörü kök dışına "
-                f"taşınmaz, sonraki komut {self.cwd}/ klasöründe başlar."
+                f"[harness] The command ended outside the root ({where}); the working folder "
+                f"does not move outside the root, the next command starts in {self.cwd}/."
             )
         self._cwd = PurePosixPath(inside.as_posix())
         return result, None
 
 
+def _timeout_message(params: BashParams) -> str:
+    seconds = params.timeout_seconds
+    message = f"Command timed out after {seconds}s and was killed."
+    if seconds < MAX_TIMEOUT_SECONDS:
+        message += (
+            f" If it needs longer, retry with a larger timeout_seconds (max "
+            f"{MAX_TIMEOUT_SECONDS}) or with background: true."
+        )
+    else:
+        message += " timeout_seconds is already at its max; use background: true for long jobs."
+    if _TEST_COMMAND.search(params.command):
+        message += (
+            " For a long test suite: run the tests of the code you changed first; run the full "
+            "suite with background: true and follow it with job_output. Do not repeat the same "
+            "command with the same limit."
+        )
+    return message
+
+
+def _clip_lines(text: str) -> str:
+    """Shortens lines over MAX_LINE_CHARS; the cut is marked with the number of chars dropped."""
+    if len(text) <= MAX_LINE_CHARS:
+        return text
+    lines = text.split("\n")
+    for i, line in enumerate(lines):
+        if len(line) > MAX_LINE_CHARS:
+            lines[i] = f"{line[:MAX_LINE_CHARS]} … [{len(line) - MAX_LINE_CHARS} chars truncated]"
+    return "\n".join(lines)
+
+
 def _format(result: CommandResult) -> str:
-    parts = [f"çıkış kodu: {result.exit_code if result.exit_code is not None else '—'}"]
+    parts = [f"exit code: {result.exit_code if result.exit_code is not None else '—'}"]
     if result.stdout:
-        parts.append("--- stdout ---\n" + result.stdout.rstrip("\n"))
+        parts.append("--- stdout ---\n" + _clip_lines(result.stdout.rstrip("\n")))
     if result.stderr:
-        parts.append("--- stderr ---\n" + result.stderr.rstrip("\n"))
+        parts.append("--- stderr ---\n" + _clip_lines(result.stderr.rstrip("\n")))
     if not result.stdout and not result.stderr:
-        parts.append("(çıktı yok)")
+        parts.append("(no output)")
     return "\n".join(parts)
 
 
-def job_text(output: JobOutput, *, label: str = "yeni çıktı") -> str:
-    """Arka plan işinin okunan çıktısı; okunmadan düşen kısım varsa söylenir."""
-    lost = f"[harness: okunmamış {output.dropped:,} karakter atlandı]\n".replace(",", ".")
-    body = output.text.rstrip("\n") if output.text else "(çıktı yok)"
+def job_text(output: JobOutput, *, label: str = "new output") -> str:
+    """A background job's output read; says how much was skipped if output was dropped unread."""
+    lost = f"[harness: {output.dropped:,} unread characters skipped]\n"
+    body = _clip_lines(output.text.rstrip("\n")) if output.text else "(no output)"
     return f"--- {label} ---\n" + (lost if output.dropped else "") + body

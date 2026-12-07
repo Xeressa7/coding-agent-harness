@@ -223,7 +223,7 @@ async def test_post_hook_notes_are_appended_to_the_result(tmp_path: Path) -> Non
 
     (finished,) = [e for e in events if isinstance(e, ToolFinished)]
     assert finished.result.content.startswith("1")  # aracın kendi çıktısı yerinde
-    assert finished.result.content.endswith("[harness · kanca]\nlint temiz")
+    assert finished.result.content.endswith("[harness · hook]\nlint temiz")
     assert hook_notes(events) == [("warn", "read_file: lint temiz")]
     payload = json.loads(seen.read_text("utf-8"))
     assert payload["hook_event_name"] == "PostToolUse"
