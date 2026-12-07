@@ -38,7 +38,10 @@ _MAX_SHOWN_LINES = 12
 
 PermissionChoice = Literal["allow", "deny", "always"]
 _CHOICES: dict[str, PermissionChoice] = {key: answer for answer, key in copy.PERM_KEYS.items()}  # type: ignore[misc]
-_ANSWERS = " / ".join(copy.perm_button(a) for a in ("allow", "always", "deny"))
+
+
+def _answers(tool: str = "") -> str:
+    return " / ".join(copy.perm_button(a, tool) for a in ("allow", "always", "deny"))
 
 
 def render(console: Console, event: Event) -> None:
@@ -108,7 +111,9 @@ def ask_permission(console: Console, call: ToolCall) -> PermissionChoice:
     """
     # Text.assemble: [brackets] in tool arguments must not be read as Rich markup.
     prompt = Text.assemble(
-        (f"{copy.tool_verb(call.name, 'ask')}: ", "h.warn"), call_target(call), f"  {_ANSWERS}"
+        (f"{copy.tool_verb(call.name, 'ask')}: ", "h.warn"),
+        call_target(call),
+        f"  {_answers(call.name)}",
     )
     choice = Prompt.ask(
         prompt, choices=list(_CHOICES), default=copy.PERM_KEYS["deny"], console=console
@@ -118,7 +123,7 @@ def ask_permission(console: Console, call: ToolCall) -> PermissionChoice:
 
 def ask_message(console: Console, sender: str) -> PermissionChoice:
     """Asks whether to accept an outside message (cli/live.py); same choices as `ask_permission`."""
-    prompt = Text.assemble((f"{copy.OUTSIDE_MESSAGE} ", "h.warn"), f"({sender})  {_ANSWERS}")
+    prompt = Text.assemble((f"{copy.OUTSIDE_MESSAGE} ", "h.warn"), f"({sender})  {_answers()}")
     default = copy.PERM_KEYS["deny"]
     return _CHOICES[Prompt.ask(prompt, choices=list(_CHOICES), default=default, console=console)]
 

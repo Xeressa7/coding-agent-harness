@@ -58,7 +58,7 @@ def test_personal_loader_adds_language_and_user_file(
 
 
 def test_missing_own_base_file_is_an_error_not_a_silent_fallback(tmp_path: Path) -> None:
-    with pytest.raises(typer.BadParameter, match="system_prompt_file"):
+    with pytest.raises(typer.BadParameter, match="Talimat dosyası bulunamadı"):
         cli.personal_instructions(Settings(system_prompt_file=str(tmp_path / "yok.md")))
 
 

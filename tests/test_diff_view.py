@@ -3,11 +3,16 @@
 import json
 from pathlib import Path
 
-from textual.content import Content
-
 from openhood.cli import copy
 from openhood.cli import glyphs as g
-from openhood.cli.diff_view import diff_lines, diff_markup, diff_stat, edit_diff, stat_text
+from openhood.cli.diff_view import (
+    diff_block,
+    diff_content,
+    diff_lines,
+    diff_stat,
+    edit_diff,
+    stat_text,
+)
 from openhood.cli.tool_rows import output_excerpt
 from openhood.messages import ToolCall
 
@@ -51,15 +56,18 @@ def test_write_file_diff_is_all_added_for_a_new_file(tmp_path: Path) -> None:
     assert rows is not None and diff_stat(rows) == (2, 0) and stat_text(rows) == "+2 −0"
 
 
-def test_markup_uses_theme_variables_and_escapes_code() -> None:
+def test_content_uses_theme_variables_and_shows_code_as_written() -> None:
     rows = diff_lines("x = [1]\n", "x = [2]\n")
-    markup = diff_markup(rows)
-    assert "$success" in markup and "$error" in markup and "#" not in markup
-    tricky = diff_markup(diff_lines("", "a = [b] + [/] [bold]x\n"))
-    assert "a = [b] + [/] [bold]x" in Content.from_markup(tricky).plain  # code is never markup
-    assert copy.more_lines(2) in diff_markup(diff_lines("", "a\nb\nc\n"), limit=1)
-    gapped = diff_markup(diff_lines(OLD, OLD.replace("satır 2\n", "").replace("satır 19\n", "")))
-    assert g.GAP in gapped
+    styles = {span.style for span in diff_content(rows).spans}
+    assert any("$success" in str(style) for style in styles)
+    assert any("$error" in str(style) for style in styles)
+    assert "#" not in "".join(str(style) for style in styles)
+    for code in ("a = [b] + [/] [bold]x", "[/usr", "x = [red", "\\[", "tab\tstop"):
+        assert code in diff_content(diff_lines("", f"{code}\n")).plain  # code is never markup
+    assert copy.more_lines(2) in diff_content(diff_lines("", "a\nb\nc\n"), limit=1).plain
+    gapped = diff_content(diff_lines(OLD, OLD.replace("satır 2\n", "").replace("satır 19\n", "")))
+    assert g.GAP in gapped.plain
+    assert diff_block(rows).plain.startswith(stat_text(rows))
 
 
 def test_output_excerpt_cuts_long_results() -> None:

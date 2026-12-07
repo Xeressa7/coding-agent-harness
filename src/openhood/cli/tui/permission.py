@@ -5,6 +5,7 @@ Reading order is top to bottom: what is asked, the diff or command, then the cho
 
 import asyncio
 import json
+import time
 from pathlib import Path
 from typing import cast
 
@@ -13,6 +14,7 @@ from textual import events
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.content import Content
 from textual.widgets import Static
 
 from openhood.cli import copy
@@ -24,6 +26,8 @@ from openhood.cli.tui.composer import ComposerMixin
 from openhood.messages import ToolCall
 
 ANSWERS: tuple[PermissionChoice, ...] = ("allow", "always", "deny")
+MIN_SIZE = (60, 16)  # below this the answers may not fit; the block says so
+ANSWER_GAP = 2  # cells between two answers
 
 
 def permission_text(arguments: str) -> str:
@@ -45,9 +49,10 @@ def permission_text(arguments: str) -> str:
 class PermissionOption(Static):
     """One answer of the block; a click chooses it."""
 
-    def __init__(self, answer: PermissionChoice) -> None:
-        super().__init__(copy.perm_button(answer), id=answer, classes="perm-option")
+    def __init__(self, answer: PermissionChoice, tool: str = "") -> None:
+        super().__init__(copy.perm_button(answer, tool), id=answer, classes="perm-option")
         self.answer: PermissionChoice = answer
+        self.label = copy.perm_button(answer, tool)
 
     def press(self) -> None:
         block = next(a for a in self.ancestors if isinstance(a, PermissionBlock))
@@ -60,9 +65,13 @@ class PermissionOption(Static):
 class PermissionBlock(Vertical, can_focus=True):
     """A tool call the permission layer wants to ask about: allow, allow for the session, deny.
 
-    Keys: e / o / r answer directly; Left/Right and Tab move the marker, Enter takes it; Up/Down
-    scroll long content. Esc (the app's stop key) denies.
+    Keys: e / o / r answer directly; Left/Right, Tab and Shift+Tab move the marker, Enter takes
+    it; Up/Down scroll long content. Esc (the app's stop key) denies. The marker starts on deny, and
+    for the first `GUARD_SECONDS` the keys are ignored: letters the user was typing into the editor
+    when the block took the focus must not answer it.
     """
+
+    GUARD_SECONDS = 0.5
 
     BINDINGS = [
         Binding("e", "choose('allow')", copy.PERM_ALLOW, show=False),
@@ -80,12 +89,12 @@ class PermissionBlock(Vertical, can_focus=True):
         *,
         title: str | None = None,
         body: str | None = None,
-        diff: str | None = None,
+        diff: Content | None = None,
         root: Path | None = None,
     ) -> None:
         """title/body: shown instead of the ones derived from the call (outside messages).
 
-        diff: Textual markup of the edit's unified diff; it replaces the raw arguments."""
+        diff: styled content of the edit's unified diff; it replaces the raw arguments."""
         super().__init__(id="permission-block")
         self._call = call
         self._summary = summary
@@ -93,7 +102,8 @@ class PermissionBlock(Vertical, can_focus=True):
         self._body = body
         self._diff = diff
         self._root = root
-        self.index = 0  # the marked answer
+        self.index = ANSWERS.index("deny")  # the marked answer: the safe one
+        self._ready_at = 0.0
         self.result: asyncio.Future[PermissionChoice] | None = None
 
     def compose(self) -> ComposeResult:
@@ -102,6 +112,7 @@ class PermissionBlock(Vertical, can_focus=True):
         )
         body = self._body if self._body is not None else permission_text(self._call.arguments)
         yield Static(Text(title), id="permission-title")
+        yield Static(Text(copy.TERMINAL_SMALL), id="permission-small")
         with VerticalScroll(id="permission-scroll"):
             if self._diff is not None:
                 yield Static(self._diff, id="permission-args", classes="diff")
@@ -109,9 +120,10 @@ class PermissionBlock(Vertical, can_focus=True):
                 yield Static(Text(body), id="permission-args")
         with Horizontal(id="permission-options"):
             for answer in ANSWERS:
-                yield PermissionOption(answer)
+                yield PermissionOption(answer, self._call.name)
 
     def on_mount(self) -> None:
+        self._ready_at = time.monotonic() + self.GUARD_SECONDS
         self.mark()
         self.fit_content()
 
@@ -120,27 +132,47 @@ class PermissionBlock(Vertical, can_focus=True):
 
     def fit_content(self) -> None:
         """The content box takes at most 60% of the screen; title and answers stay visible."""
-        room = max(3, int(self.screen.size.height * 0.6) - 4)  # 4: rule, title, gap, answers
+        width, height = self.screen.size
+        options = list(self.query(PermissionOption))
+        needed = sum(len(o.label) + 2 for o in options) + ANSWER_GAP * (len(options) - 1)
+        stacked = needed > width - 2  # too narrow for one row: the answers go one per line
+        small = width < MIN_SIZE[0] or height < MIN_SIZE[1]
+        gap = 0 if small else 1  # the blank line above the answers goes first on a tiny screen
+        answers = self.query_one("#permission-options")
+        answers.set_class(stacked, "-stacked")
+        answers.styles.margin = (gap, 0, 0, 0)
+        self.query_one("#permission-small").display = small
+        # rule, title, the answers (a row, or one line each when stacked), their gap, the warning
+        chrome = 3 + gap + (2 if stacked else 0) + (1 if small else 0)
+        room = max(1 if small else 3, int(height * 0.6) - chrome)
         self.query_one("#permission-scroll", VerticalScroll).styles.max_height = room
 
     def mark(self) -> None:
         for number, option in enumerate(self.query(PermissionOption)):
             option.set_class(number == self.index, "-marked")
             option.update(
-                f"{g.FOCUS} {copy.perm_button(option.answer)}"
-                if number == self.index
-                else f"  {copy.perm_button(option.answer)}"
+                f"{g.FOCUS} {option.label}" if number == self.index else f"  {option.label}"
             )
 
+    @property
+    def guarded(self) -> bool:
+        """True in the first moments after the block opened: typed keys do not count yet."""
+        return time.monotonic() < self._ready_at
+
     def action_move(self, delta: int) -> None:
+        if self.guarded:
+            return
         self.index = (self.index + delta) % len(ANSWERS)
         self.mark()
 
     def action_take(self) -> None:
+        if self.guarded:
+            return
         self.choose(ANSWERS[self.index])
 
     def action_choose(self, choice: PermissionChoice) -> None:
-        self.choose(choice)
+        if not self.guarded:
+            self.choose(choice)
 
     def choose(self, choice: PermissionChoice) -> None:
         if self.result is not None and not self.result.done():
@@ -165,7 +197,7 @@ class PermissionMixin(ComposerMixin):
         *,
         title: str | None = None,
         body: str | None = None,
-        diff: str | None = None,
+        diff: Content | None = None,
     ) -> PermissionChoice:
         """Shows the block in place of the editor and waits for the answer."""
         row = self.query_one("#input-row")
@@ -177,6 +209,7 @@ class PermissionMixin(ComposerMixin):
         row.display = False
         await self.query_one("#composer").mount(block, before=row)
         block.focus()
+        self.bell()  # the editor is gone: a sound says the focus moved
         try:
             return await block.result
         finally:

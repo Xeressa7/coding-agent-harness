@@ -75,7 +75,7 @@ class HarnessApp(LiveMixin):
 
     async def on_mount(self) -> None:
         self.push_window_title()
-        self.set_interval(SPINNER_INTERVAL, self.tick)
+        self._spinner = self.set_interval(SPINNER_INTERVAL, self.tick, pause=True)
         if self._keymap:
             self.set_keymap(self._keymap)
         editor = self.query_one(ComposeInput)

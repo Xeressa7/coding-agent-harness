@@ -86,9 +86,10 @@ def test_json_step_limit_subtype(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 
     result = run("-p", "oku", "--output-format", "json", "--max-steps", "1")
 
-    assert result.exit_code == 0, result.output
+    assert result.exit_code == 3, result.output  # step limit has its own exit code
     data = json.loads(result.stdout)
-    assert data["subtype"] == "step_limit" and data["is_error"] is False
+    assert data["subtype"] == "step_limit" and data["is_error"] is True
+    assert data["stop_reason"] == "step_limit"
 
 
 def test_json_records_permission_denials(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -103,7 +104,77 @@ def test_json_records_permission_denials(tmp_path: Path, monkeypatch: pytest.Mon
 
     data = json.loads(result.stdout)
     assert data["permission_denials"] == ["write_file"]
+    assert data["permission_denied"] is True and data["is_error"] is True
+    assert data["stop_reason"] == "completed" and result.exit_code == 4
     assert not (tmp_path / "b.txt").exists()
+
+
+def test_text_mode_exits_four_when_a_permission_was_denied(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    call = ToolCall(id="w", name="write_file", arguments='{"path":"b.txt","content":"x"}')
+    install_model(
+        monkeypatch,
+        ScriptedLLM([AssistantMessage(tool_calls=(call,)), AssistantMessage(text="yazamadım")]),
+    )
+
+    result = run("-p", "yaz")
+
+    assert result.exit_code == 4 and "yazamadım" in result.stdout
+    assert "--allow write_file" in result.stderr
+
+
+class Raises:
+    def __init__(self, exc: BaseException) -> None:
+        self.exc = exc
+
+    async def complete(self, history: object, tools: object = ()) -> AssistantMessage:
+        raise self.exc
+
+
+@pytest.mark.parametrize("fmt", ["json", "stream-json"])
+def test_an_unexpected_exception_still_prints_one_result_object(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fmt: str
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    install_model(monkeypatch, Raises(ZeroDivisionError("bozuk")))
+
+    result = run("-p", "x", "--output-format", fmt)
+
+    assert result.exit_code == 1
+    data = json.loads(result.stdout.splitlines()[-1])
+    assert data["is_error"] and data["stop_reason"] == "error" and "bozuk" in data["error"]
+
+
+@pytest.mark.parametrize("fmt", ["text", "json"])
+def test_ctrl_c_exits_130_and_json_still_has_its_result(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fmt: str
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    install_model(monkeypatch, Raises(KeyboardInterrupt()))
+
+    result = run("-p", "x", "--output-format", fmt)
+
+    assert result.exit_code == 130
+    if fmt == "json":
+        data = json.loads(result.stdout)
+        assert data["stop_reason"] == "cancelled" and data["subtype"] == "cancelled"
+        assert data["error"] is None and data["is_error"] is True
+
+
+def test_a_slash_command_is_refused_in_print_mode_but_a_path_is_a_task(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    install_model(monkeypatch, ScriptedLLM([AssistantMessage(text="tamam")]))
+
+    refused = run("-p", "/compact")
+    assert refused.exit_code == 2 and "/compact" in refused.output
+    assert "-p kipinde" in refused.output
+
+    task = run("-p", "/etc/hosts dosyasını oku")
+    assert task.exit_code == 0 and "tamam" in task.stdout
 
 
 def test_json_error_still_prints_result_and_exits_one(

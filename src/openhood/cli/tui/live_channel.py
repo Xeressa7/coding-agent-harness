@@ -25,7 +25,7 @@ class LiveMixin(TurnMixin):
         except OSError:
             self.live = None
             return
-        self.notify(copy.toast_live_open(self.live.live_id), timeout=5)
+        self.notify(copy.toast_live_open(self.live.live_id), timeout=5, markup=False)
 
     def close_live(self) -> None:
         if self.live is None:
@@ -54,14 +54,9 @@ class LiveMixin(TurnMixin):
         """Starts the first waiting input when idle; called again after every task/command."""
         if self._idle_pumping or self.busy:
             return
+        if self.job_running:
+            return  # the slow command works on the session; its end calls this again
         first = self._pending[0] if self._pending and not self._hold_pending else None
-        if (
-            first is not None
-            and is_command(first.text)
-            and self.job is not None
-            and self.job.is_running
-        ):
-            return  # finish_command calls again when the slow command ends
         if first is None and not self._live_queue:
             return
         self._idle_pumping = True
@@ -74,7 +69,11 @@ class LiveMixin(TurnMixin):
                 item = self._pending.popleft()
                 self.refresh_queue()
                 if is_command(item.text):
-                    await self.run_command(item.text, clear_editor=False)
+                    self._queued_command = item.text.split()[0]
+                    try:
+                        await self.run_command(item.text, clear_editor=False)
+                    finally:
+                        self._queued_command = ""
                 else:
                     started = await self.start_turn(item.text, images=item.images, note=item.note)
                     if not started and self.busy:

@@ -1,7 +1,19 @@
 """`-p --output-format json|stream-json`: the machine-readable result of one turn.
 
 Field names mirror Claude Code's `-p --output-format json`; extras are `log_path`,
-`permission_denials` and `error`. Pure functions over core events, no printing.
+`permission_denials`, `permission_denied`, `stop_reason` and `error`. Pure functions over core
+events, no printing.
+
+`stop_reason` says why the run ended (`completed`, `step_limit`, `error`, `cancelled`) and
+`permission_denied` whether a tool call had to be refused because `-p` cannot ask (the task may be
+incomplete; `--allow <tool>` lets it through). A run that did not complete cleanly is an error
+(`is_error`), and the process exit code tells which way, in this order of precedence:
+
+    0    completed, nothing refused
+    1    error (model, network, anything unexpected)
+    3    step limit reached
+    4    a permission was denied
+    130  interrupted (Ctrl+C)
 """
 
 from collections.abc import Sequence
@@ -18,6 +30,20 @@ SUBTYPES = {
     "error": "error",
     "cancelled": "cancelled",
 }
+STOP_REASONS = {
+    "done": "completed",
+    "step_limit": "step_limit",
+    "error": "error",
+    "cancelled": "cancelled",
+}
+EXIT_CODES = {"completed": 0, "error": 1, "step_limit": 3, "permission_denied": 4, "cancelled": 130}
+
+
+def exit_code(stop_reason: str, permission_denied: bool) -> int:
+    """Process exit code of a finished run (see the module docstring)."""
+    if stop_reason != "completed":
+        return EXIT_CODES[stop_reason]
+    return EXIT_CODES["permission_denied"] if permission_denied else 0
 
 
 def _total(values: list[int | None]) -> int | None:
@@ -43,10 +69,12 @@ def result_object(
     log_path: str | None,
     duration_ms: int,
     failure: str | None = None,
+    interrupted: bool = False,
 ) -> dict[str, Any]:
-    """The single result object. `failure`: error that stopped the run before any finish event."""
+    """The single result object. `failure`: error that stopped the run before any finish event;
+    `interrupted`: Ctrl+C ended the run before one."""
     finish = next((e for e in reversed(events) if isinstance(e, TaskFinished)), None)
-    reason = finish.reason if finish is not None else "error"
+    reason = finish.reason if finish is not None else ("cancelled" if interrupted else "error")
     answer = ""
     for event in reversed(events):
         if isinstance(event, ModelReplied) and not event.tool_calls:
@@ -54,12 +82,16 @@ def result_object(
             break
     denied = [e.call.name for e in events if isinstance(e, PermissionRequested)]
     error = failure or (finish.error if finish is not None else None)
-    if finish is None and error is None:
+    if finish is None and error is None and not interrupted:
         error = copy.HEADLESS_CUT
+    stop_reason = STOP_REASONS[reason]
+    refused = bool(denied)
     return {
         "type": "result",
         "subtype": SUBTYPES[reason],
-        "is_error": reason in {"error", "cancelled"},
+        "is_error": stop_reason != "completed" or refused,
+        "stop_reason": stop_reason,
+        "permission_denied": refused,
         "result": answer,
         "error": error,
         "session_id": session_id,

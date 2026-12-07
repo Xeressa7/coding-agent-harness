@@ -8,9 +8,10 @@ Voice rules (tests/test_copy_guard.py keeps the code side honest):
 5. A fact is shown once: errors in the card only, hints once per surface, zeros stay hidden.
 6. Internal values and identifiers stay English; only the display text is Turkish.
 
-Glossary (one word each): oturum (session), görev (one request and its answer; never "tur"),
-adım (only in detail views), katman (layer), düşünme (effort level), düşünce (reasoning block),
-izin (permission), bitti / durduruldu / reddedildi / hata (the four ways a task or call ends).
+Glossary (one word each): oturum (session; never "sohbet" or "konuşma"), görev (one request and
+its answer; never "tur"), adım (only in detail views), katman (layer), düşünme (effort level),
+düşünce (reasoning block), izin (permission; never "onay"), bitti / durduruldu / reddedildi / hata
+(the four ways a task or call ends).
 """
 
 import re
@@ -39,7 +40,7 @@ PERM_BYPASS = "Sormadan çalış"
 # Keyed by the PermissionMode values saved in settings.
 PERM_LABELS = {"default": PERM_ASK, "bypassPermissions": PERM_BYPASS}
 PERM_DETAILS = {
-    "default": "Yazma, komut ve ağ işleri onay ister",
+    "default": "Yazma, komut ve ağ işleri izin ister",
     "bypassPermissions": "Hiçbir şey sorulmaz, proje dışına da erişir",
 }
 PERM_ALLOW = "İzin ver"
@@ -48,10 +49,34 @@ PERM_DENY = "Reddet"
 PERM_KEYS = {"allow": "e", "always": "o", "deny": "r"}  # answer -> key
 
 
-def perm_button(answer: str) -> str:
-    """Button/prompt text with its key: "İzin ver (e)"."""
+# What a session-long grant covers, by tool; the button names it so "o" is never a blind yes.
+TOOL_SCOPES = {
+    "bash": "bash",
+    "edit_file": "düzenleme",
+    "write_file": "yazma",
+    "delete_file": "silme",
+    "fetch_url": "ağ erişimi",
+    "message": "dışarıdan mesajlar",
+}
+
+
+def tool_scope(tool: str) -> str:
+    return TOOL_SCOPES.get(tool) or tool.replace("_", " ")
+
+
+TERMINAL_SMALL = "Terminal küçük · en az 60×16 gerekir"
+
+
+def perm_button(answer: str, tool: str = "") -> str:
+    """Button/prompt text with its key: "İzin ver (e)"; the session grant names its tool."""
     label = {"allow": PERM_ALLOW, "always": PERM_ALWAYS, "deny": PERM_DENY}[answer]
+    if answer == "always" and tool:
+        label = f"{tool_scope(tool)} için {label.lower()}"
     return f"{label} ({PERM_KEYS[answer]})"
+
+
+def toast_grants_reset(tools: Sequence[str]) -> str:
+    return f"İzinler sıfırlandı · {', '.join(tool_scope(t) for t in tools)}"
 
 
 # --- Display names of internal values ---------------------------------------------------------
@@ -446,7 +471,7 @@ SHORTCUT_TEXT = {
     "permissions": "izin kipi",
     "panel": "panel görünümü",
     "theme": "tema",
-    "scroll": "sohbeti kaydır",
+    "scroll": "oturumu kaydır",
     "latest": "en alta",
     "quit": "çık",
     "help": "kısayollar",
@@ -565,6 +590,9 @@ def toast_no_images(model: str) -> str:
     return f"{model} görsel almıyor. /model ile değiştir."
 
 
+TOAST_QUEUED_MESSAGE = "Sırada · komut bitince gider"
+
+
 def toast_queued(command: str) -> str:
     return f"Sırada: {command}"
 
@@ -575,6 +603,10 @@ def toast_command_failed(reason: str) -> str:
 
 def toast_copied(characters: int) -> str:
     return f"Kopyalandı · {characters} karakter"
+
+
+def toast_window_skipped(command: str) -> str:
+    return f"{command} açılmadı · pencere açar, yeniden yaz"
 
 
 def toast_held(count: int) -> str:
@@ -655,7 +687,7 @@ COMMAND_SUMMARIES = {
     "/resume": "Oturuma devam et",
     "/new": "Yeni oturum başlat",
     "/undo": "Son görevin dosya değişikliğini geri al",
-    "/compact": "Konuşmayı özetleyip bağlamı küçült",
+    "/compact": "Oturumu özetleyip bağlamı küçült",
     "/export": "Oturumu dışa aktar",
     "/copy": "Son cevabı panoya kopyala",
     "/status": "Durumu göster",
@@ -883,7 +915,7 @@ LAYER_LONG = {
     "sözleşmedir.",
     "context_prune": "Bağlam 60 bin token'ı aşınca son 5 adım dışındaki araç sonuçları kısa "
     "nota çevrilir. Model gerekirse dosyayı yeniden okur.",
-    "compaction": "Bağlam pencerenin %85'ine varınca ya da /compact ile konuşmayı model "
+    "compaction": "Bağlam pencerenin %85'ine varınca ya da /compact ile oturumu model "
     "özetler. Geçmiş, özet ve son mesajlara iner.",
     "environment": "Çalışma klasörü, işletim sistemi, kabuk, git durumu, tarih ve model "
     "talimatın sonuna yazılır.",
@@ -935,7 +967,7 @@ EFFECT_PROMPT = "Etki: talimatı ya da araç tarifini değiştirir · önbellek 
 EFFECT_RUNTIME = "Etki: yalnız çalışma davranışı · hemen geçerli, önbellek bozulmaz"
 LAYER_NO_CHANGES = "Değişiklik yok"
 LAYERS_LEGEND = f"{g.CHANGED} {LAYER_DIFFERS}"
-HINT_LAYERS = "↑↓ gez · Boşluk aç/kapat · Esc kapat ve uygula"
+HINT_LAYERS = "↑↓ gez · Boşluk aç/kapat · Enter uygula · Esc vazgeç"
 STATUS_LAYERS_DEFAULT = "ürün varsayılanı"
 STATUS_PACK = "paket"
 
@@ -1145,7 +1177,7 @@ MEMORY_OFF = "Hafıza kapalı"
 MEMORY_ON = "Hafıza açık"
 MEMORY_NO_CTX = "`ctx` yok"
 MEMORY_NO_CONFIG = "`context.yaml` yok · `ctx bootstrap --project <ad>`"
-UNDO_CHAT_ONLY = "Geri alma yalnız sohbette var"
+UNDO_CHAT_ONLY = "Geri alma yalnız oturumda var"
 UNDO_NONE = "Geri alınacak değişiklik yok"
 DIFF_NO_REPO = "Git deposu değil ya da commit yok"
 DIFF_CLEAN = "Değişiklik yok"
@@ -1215,7 +1247,7 @@ def watch_failed(detail: str) -> str:
 # --- /compact (counts are formatted here) ----------------------------------------
 COMPACT_NONE = "Toplanacak eski araç sonucu yok"
 COMPACT_BUSY = "Görev sürüyor · bitmesini bekle"
-COMPACT_NO_CHAT = "Özetlenecek konuşma yok"
+COMPACT_NO_CHAT = "Özetlenecek bir şey yok"
 COMPACT_PROGRESS = "Bağlam özetleniyor"
 COMPACT_CACHE_NOTE = "Önbellek bir sonraki çağrıda yenilenir."
 COMPACT_TRIGGERS = {"auto": "otomatik", "manual": "elle", "overflow": "pencere dolunca"}
@@ -1280,10 +1312,13 @@ HELP_OPT_PLAIN = "Tam ekran yerine sade akış"
 HELP_OPT_CONTINUE = "Projenin son oturumuna devam et"
 HELP_OPT_RESUME = "Geçmiş oturumlardan birini seç"
 HELP_OPT_ALLOW = "Sormadan çalışacak araç (tekrarlanabilir, all: hepsi)"
-HELP_OPT_PRINT = "Tek görev çalıştır, yalnız cevabı yaz"
+HELP_OPT_PRINT = (
+    "Tek görev çalıştır, yalnız cevabı yaz · çıkış kodu: 0 bitti, 1 hata, 3 adım sınırı, "
+    "4 izin reddedildi, 130 durduruldu"
+)
 HELP_OPT_AUTO = "Düşünme seviyesini ve katman paketini görevden seç (yalnız -p)"
 HELP_OPT_OUTPUT_FORMAT_PRINT = "-p çıktı biçimi: text, json ya da stream-json"
-HELP_OPT_SESSION = "-p ile bu oturuma devam et (json çıktısındaki session_id)"
+HELP_OPT_SESSION = "-p ile bu oturuma devam et (json çıktısındaki oturum kimliği)"
 HELP_OPT_IMAGE = "-p görevine görsel ekle (tekrarlanabilir: PNG, JPEG, GIF, WebP)"
 HELP_OPT_VERSION = "Sürümü göster"
 HELP_OPT_MAX_STEPS = "Görev başına adım sınırı"
@@ -1331,8 +1366,8 @@ HELP_CMD_EVAL_EPILOG = (
     "Örnek: openhood eval -m opencode-go/glm-5.3 --anatomy files --anatomy bash -n 3"
 )
 HELP_CMD_WATCH = "Oturum kayıtlarını tarayıcıda canlı izle"
-HELP_CMD_SERVE = "Sohbeti tarayıcıda aç"
-HELP_CMD_DESKTOP = "Sohbeti masaüstü penceresinde aç"
+HELP_CMD_SERVE = "Oturumu tarayıcıda aç"
+HELP_CMD_DESKTOP = "Oturumu masaüstü penceresinde aç"
 HELP_CMD_INSPECT = "Oturum kaydından inceleme sayfası üret"
 
 
@@ -1373,7 +1408,7 @@ def conflicts_with(flag: str) -> str:
 
 
 def settings_file_missing(path: object) -> str:
-    return f"system_prompt_file bulunamadı: {path}"
+    return f"Talimat dosyası bulunamadı: {path}"
 
 
 def tool_unknown(name: str, available: Iterable[str]) -> str:
@@ -1462,7 +1497,6 @@ def auto_choice(complexity: str, effort: str | None, anatomy: str) -> str:
 PLAIN_INTRO = "/help komutlar · /exit çıkış"
 PLAIN_SENSITIVE = "Kayıt ve rapor, istemleri ve dosya içeriğini içerir"
 PLAIN_ROLE_USER = "Sen"  # transcript roles produced by commands.py
-PLAIN_ROLE_AGENT = "Ajan"
 PLAIN_FINAL_REPLY = "Yanıtın tamamı:"
 PLAIN_PARTIAL = "yarım"
 PLAIN_PARTIAL_NOTE = "Yanıt yarım kaldı"
@@ -1492,6 +1526,10 @@ def plain_outside_waiting(sender: str) -> str:
 
 def plain_outside_role(sender: str) -> str:
     return f"Dışarıdan ({sender})"
+
+
+def print_mode_command(name: str) -> str:
+    return f"{name} komutu -p kipinde çalışmaz · oturumda yaz"
 
 
 def plain_permission_denied(tool: str) -> str:

@@ -3,14 +3,16 @@
 import time
 
 from textual.containers import VerticalScroll
+from textual.content import Content
 from textual.widgets import Button
 
 from openhood.cli import copy
-from openhood.cli.diff_view import diff_markup, edit_diff, stat_text
+from openhood.cli.diff_view import diff_block, edit_diff
 from openhood.cli.tool_rows import (
     RowView,
     error_summary,
     exploration_kind,
+    full_command,
     running_view,
 )
 from openhood.cli.tui.statusbar import StatusMixin
@@ -76,10 +78,11 @@ class TranscriptMixin(StatusMixin):
         if kind is None or (self._group is None and self._lone is None):
             if kind is None:
                 self.close_group()
+            command = full_command(call, self.session.root)
             if kind is None:
-                row: ToolLine | ToolRow = ToolRow(view, source, self.edit_detail(call))
+                row: ToolLine | ToolRow = ToolRow(view, source, self.edit_detail(call), command)
             else:
-                row = ToolRow(view, source) if source else ToolLine(view)
+                row = ToolRow(view, source, None, command) if source or command else ToolLine(view)
             await conversation.mount(row)
             if kind is not None:
                 self._lone = LoneRow(call.id, row, kind, now)
@@ -96,12 +99,10 @@ class TranscriptMixin(StatusMixin):
         await group.add(line)
         return line, group
 
-    def edit_detail(self, call: ToolCall) -> str:
+    def edit_detail(self, call: ToolCall) -> Content | None:
         """Expanded body of an edit/write row: its diff (read before the tool runs)."""
         rows = edit_diff(call, self.session.root)
-        if not rows:
-            return ""
-        return f"[$text-muted]{stat_text(rows)}[/]\n" + diff_markup(rows, limit=DETAIL_DIFF_LINES)
+        return diff_block(rows, limit=DETAIL_DIFF_LINES) if rows else None
 
     async def promote_lone(self) -> ToolGroup:
         """A second read-only call arrived: the waiting row becomes the group's first member."""
@@ -143,16 +144,15 @@ class TranscriptMixin(StatusMixin):
 
     async def reset_conversation(self, transcript: tuple[tuple[str, str], ...]) -> None:
         """New or resumed session: the screen shows that session's conversation."""
-        await self.query(ChatMessage).remove()
+        conversation = self.query_one("#conversation", VerticalScroll)
+        for child in list(conversation.children):
+            if child.id != "welcome":  # messages, rows, groups, thoughts, notes, error cards
+                await child.remove()
         await self.query(".flow-entry").remove()
-        await self.query(".tool-line").remove()
-        await self.query(ToolGroup).remove()
-        await self.query(ThoughtBlock).remove()
         self._tool_entries.clear()
         self.close_group()
         self.summary.reset()
         self.refresh_summary()
-        conversation = self.query_one("#conversation", VerticalScroll)
         for role, text in transcript:
             kind = "user" if role in ("user", copy.ROLE_USER) else "agent"
             label = {"user": copy.ROLE_USER, "agent": copy.ROLE_AGENT}.get(role, role)
@@ -162,6 +162,7 @@ class TranscriptMixin(StatusMixin):
         self._turn_number = sum(role in ("user", copy.ROLE_USER) for role, _ in transcript)
         self.turn_failed = False
         self._retry = None
+        self._turn_error = None
         self.report = None
 
     def action_toggle_output(self) -> None:
@@ -169,9 +170,7 @@ class TranscriptMixin(StatusMixin):
         if self.screen is not self.screen_stack[0]:
             return
         for widget in reversed(list(self.query_one("#conversation").children)):
-            if isinstance(widget, ToolGroup) or (
-                isinstance(widget, ToolRow) and (widget.has_detail or widget.thought)
-            ):
+            if isinstance(widget, ToolGroup) or (isinstance(widget, ToolRow) and widget.expandable):
                 widget.collapsed = not widget.collapsed
                 return
         self.notice(copy.TOAST_NO_OUTPUT, timeout=2)

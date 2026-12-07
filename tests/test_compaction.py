@@ -591,7 +591,7 @@ def chat_session(tmp_path: Path, model: ScriptedLLM, anatomy: str = "files+compa
 async def test_compact_command_summarizes_logs_and_reports_progress(tmp_path: Path) -> None:
     model = ScriptedLLM([AssistantMessage(text="answer"), summary("S")])
     session = chat_session(tmp_path, model)
-    assert "Özetlenecek konuşma yok" in (await session.run("/compact")).text
+    assert copy.COMPACT_NO_CHAT in (await session.run("/compact")).text
     async for event in session.agent.run("question"):
         session.log.write(event)
     progress: list[str] = []

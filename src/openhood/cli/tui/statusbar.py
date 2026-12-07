@@ -106,6 +106,16 @@ class StatusMixin(PanelMixin):
             text = f"{g.SPINNER[self._frame % len(g.SPINNER)]} {text}"
         self.query_one("#status", Static).update(Text(text))
         self.sync_actions(bool(text))
+        self.sync_spinner(spinning)
+
+    def sync_spinner(self, running: bool) -> None:
+        """The frame timer ticks only while something runs; an idle chat draws nothing."""
+        if self._spinner is None:
+            return
+        if running:
+            self._spinner.resume()
+        else:
+            self._spinner.pause()
 
     def sync_actions(self, has_status: bool | None = None) -> None:
         """The row above the editor shows only with a status or the "latest" button."""
@@ -141,9 +151,6 @@ class StatusMixin(PanelMixin):
         markup, show_hint = footer_line(self.footer_segments(), len(copy.FOOTER_HINT), width)
         self.query_one("#infobar", Static).update(markup)
         self.query_one("#keys", Static).display = show_hint
-
-    def fit_footer(self) -> None:
-        self.refresh_infobar()
 
     async def refresh_status_info(self) -> None:
         """Context window and account limits (may hit the network, so it runs in the background)."""

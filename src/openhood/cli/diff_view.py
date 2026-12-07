@@ -1,7 +1,7 @@
 """Unified diff of an edit_file / write_file call, with line numbers (pure; no widgets).
 
 The file on disk is read before the tool runs, so the diff is what the call is about to change.
-Markup colors are theme variables (`$success`, `$error`, `$text-muted`), not literals.
+Content styles are theme variables (`$success`, `$error`, `$text-muted`), not literals.
 """
 
 import difflib
@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
 
-from textual.markup import escape
+from textual.content import Content
 
 from openhood.cli import copy
 from openhood.cli import glyphs as g
@@ -18,6 +18,7 @@ from openhood.messages import ToolCall
 
 CONTEXT = 3
 MAX_FILE_BYTES = 1_000_000
+MUTED = "$text-muted"
 EDIT_TOOLS = {"edit_file", "write_file"}
 
 
@@ -91,26 +92,34 @@ def diff_stat(rows: list[DiffLine]) -> tuple[int, int]:
     return sum(r.kind == "add" for r in rows), sum(r.kind == "del" for r in rows)
 
 
-def diff_markup(rows: list[DiffLine], *, limit: int | None = None) -> str:
-    """Textual markup: `  12 + new line`, deleted lines in the error color, added in success."""
+def diff_content(rows: list[DiffLine], *, limit: int | None = None) -> Content:
+    """`  12 + new line`, deleted lines in the error color, added in success.
+
+    Built from parts, never from markup: code lines may hold any bracket sequence."""
     width = max((len(str(r.number)) for r in rows), default=1)
     shown = rows if limit is None else rows[:limit]
-    lines: list[str] = []
+    lines: list[Content] = []
     for row in shown:
         if row.kind == "gap":
-            lines.append(f"[$text-muted]{' ' * width}  {g.GAP}[/]")
+            lines.append(Content.assemble((f"{' ' * width}  {g.GAP}", MUTED)))
             continue
-        number = f"{row.number:>{width}}"
-        body = escape(row.text)
+        number = (f"{row.number:>{width}}", MUTED)
         if row.kind == "add":
-            lines.append(f"[$text-muted]{number}[/] [$success on $success 18%]+ {body}[/]")
+            lines.append(
+                Content.assemble(number, " ", (f"+ {row.text}", "$success on $success 18%"))
+            )
         elif row.kind == "del":
-            lines.append(f"[$text-muted]{number}[/] [$error on $error 18%]- {body}[/]")
+            lines.append(Content.assemble(number, " ", (f"- {row.text}", "$error on $error 18%")))
         else:
-            lines.append(f"[$text-muted]{number}[/]   {body}")
+            lines.append(Content.assemble(number, f"   {row.text}"))
     if limit is not None and len(rows) > limit:
-        lines.append(f"[$text-muted]{copy.more_lines(len(rows) - limit)}[/]")
-    return "\n".join(lines)
+        lines.append(Content.assemble((copy.more_lines(len(rows) - limit), MUTED)))
+    return Content("\n").join(lines)
+
+
+def diff_block(rows: list[DiffLine], *, limit: int | None = None) -> Content:
+    """The change summary line, then the diff."""
+    return Content.assemble((stat_text(rows), MUTED), "\n", diff_content(rows, limit=limit))
 
 
 def stat_text(rows: list[DiffLine]) -> str:

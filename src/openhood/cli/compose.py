@@ -222,7 +222,9 @@ class ComposeInput(TextArea):
             try:
                 image = await asyncio.to_thread(from_file, path)
             except AttachmentError as exc:
-                self.notify(str(exc), title=copy.ATTACH_FAILED_TITLE, severity="error")
+                self.notify(
+                    str(exc), title=copy.ATTACH_FAILED_TITLE, severity="error", markup=False
+                )
                 continue
             self.attach(image)
 
@@ -351,7 +353,9 @@ class ComposeInput(TextArea):
                         store, data, copy.clipboard_image_name(self._next_image)
                     )
                 except AttachmentError as exc:
-                    self.notify(str(exc), title=copy.ATTACH_FAILED_TITLE, severity="error")
+                    self.notify(
+                        str(exc), title=copy.ATTACH_FAILED_TITLE, severity="error", markup=False
+                    )
                     return
                 self.attach(image)
                 return

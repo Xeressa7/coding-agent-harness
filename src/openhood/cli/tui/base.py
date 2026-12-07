@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 
 from textual.app import App
 from textual.notifications import SeverityLevel
+from textual.timer import Timer
 from textual.widgets import Static
 from textual.worker import Worker, WorkerCancelled
 
@@ -80,6 +81,7 @@ class AppBase(App[None]):
             note: str | None = None,
             show: bool = True,
             incoming: Incoming | None = None,
+            retry: bool = False,
         ) -> bool: ...
 
         async def run_command(self, text: str, *, clear_editor: bool = True) -> None: ...
@@ -124,7 +126,9 @@ class AppBase(App[None]):
         self._status = ""  # plain text of the activity line (no spinner)
         self._status_kind = "text"  # "activity" and "job" are computed with the clock; else plain
         self._frame: int = 0  # spinner frame counter
+        self._spinner: Timer | None = None  # runs only while a task or command is in progress
         self._turn_started = 0.0
+        self._task_finished = False  # the running task's finish event was seen
         self.job: Worker[None] | None = None  # running slow command (/deps)
         self._job_step = ""
         self._job_started = 0.0
@@ -151,6 +155,7 @@ class AppBase(App[None]):
         self._live_current: Incoming | None = None  # message being approved, not started yet
         self._pending: deque[PendingInput] = deque()  # messages/commands typed during a task
         self._idle_pumping = False  # the one worker that drains the idle queue
+        self._queued_command = ""  # name of the queued command being run now ("" = typed live)
         self._external: Incoming | None = None  # outside message that owns the running turn
         self._external_started = 0.0
         self._ui_loop: asyncio.AbstractEventLoop | None = None
@@ -177,6 +182,13 @@ class AppBase(App[None]):
     @property
     def busy(self) -> bool:
         return self._busy
+
+    @property
+    def job_running(self) -> bool:
+        """A slow command (/compact, /deps) works on the session: no task or setting may start.
+
+        `_job_started` drops to 0 when the command's own work ends, before its reply is shown."""
+        return self._job_started > 0 and self.job is not None and self.job.is_running
 
     @busy.setter
     def busy(self, value: bool) -> None:

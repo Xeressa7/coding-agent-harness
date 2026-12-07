@@ -107,6 +107,14 @@ def run_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return path
 
 
+@pytest.fixture(autouse=True)
+def permission_guard_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Tests answer a permission block at once; the keystroke guard has its own test."""
+    from openhood.cli.tui.permission import PermissionBlock
+
+    monkeypatch.setattr(PermissionBlock, "GUARD_SECONDS", 0.0)
+
+
 @pytest.fixture
 def mark_read(tmp_path: Path) -> Iterator[Callable[..., None]]:
     """Pretends the model already read files, so edit_file accepts them.

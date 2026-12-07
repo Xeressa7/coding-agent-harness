@@ -2,11 +2,13 @@
 
 from collections import Counter
 from dataclasses import dataclass
+from typing import cast
 
 from rich.text import Text
 from textual.app import ComposeResult
+from textual.await_complete import AwaitComplete
 from textual.containers import Horizontal, Vertical
-from textual.markup import escape
+from textual.content import Content
 from textual.widget import Widget
 from textual.widgets import Collapsible, Markdown, OptionList, Static
 from textual.widgets.markdown import MarkdownStream
@@ -16,6 +18,40 @@ from openhood.cli import glyphs as g
 from openhood.cli.tool_rows import BULLET_COLORS, RowView, group_title
 
 USER_FOLD_LINES = 8  # longer user messages start folded
+
+
+class TrimmedMarkdown(Markdown):
+    """Markdown whose last block has no blank line below it.
+
+    Done inline after each (re)build, not with a `:last-child` CSS rule: that pseudo-class flips
+    on every mount and makes Textual restyle all siblings, which is quadratic in a long chat."""
+
+    _tail: Widget | None = None
+
+    def _trim_tail(self) -> None:
+        blocks = self.children
+        tail = blocks[-1] if blocks else None
+        if tail is self._tail:
+            return
+        if self._tail is not None and self._tail.is_attached:
+            self._tail.styles.clear_rule("margin")
+        self._tail = tail
+        if tail is not None:
+            top, right, _, left = tail.styles.margin
+            tail.styles.margin = (top, right, 0, left)
+
+    def _then_trim(self, pending: AwaitComplete) -> AwaitComplete:
+        async def run() -> None:
+            await pending
+            self._trim_tail()
+
+        return AwaitComplete(run())
+
+    def update(self, markdown: str) -> AwaitComplete:
+        return self._then_trim(super().update(markdown))
+
+    def append(self, markdown: str) -> AwaitComplete:
+        return self._then_trim(super().append(markdown))
 
 
 class ChatMessage(Vertical):
@@ -33,7 +69,7 @@ class ChatMessage(Vertical):
         self.source = source
         self._foldable = kind == "user" and len(source.splitlines()) > USER_FOLD_LINES
         self._folded = self._foldable
-        self.markdown = Markdown(self._shown(), open_links=False)
+        self.markdown = TrimmedMarkdown(self._shown(), open_links=False)
         self._more = Static(self._more_hint(), classes="message-more")
         self._stream: MarkdownStream | None = None
         self.set_class(self._foldable, "foldable")
@@ -100,7 +136,7 @@ class ErrorCard(Vertical):
         self.body = body
 
     def compose(self) -> ComposeResult:
-        yield Static(f"[$error]{g.FAIL}[/] {escape(self.body)}", classes="error-body")
+        yield Static(Content.assemble((g.FAIL, "$error"), " ", self.body), classes="error-body")
         yield Static(Text(copy.RETRY_HINT), classes="error-hint")
 
 
@@ -109,7 +145,8 @@ class TurnNote(Static):
 
     def __init__(self, glyph: str, text: str, *, state: str = "done") -> None:
         color = BULLET_COLORS[state]
-        super().__init__(f"[{color}]{glyph}[/] [$text-muted]{escape(text)}[/]", classes="turn-note")
+        content = Content.assemble((glyph, color), " ", (text, "$text-muted"))
+        super().__init__(content, classes="turn-note")
         self.plain = f"{glyph} {text}"
 
 
@@ -144,7 +181,7 @@ class ToolLine(Static):
     """Tool row without anything to expand; `view` keeps what is shown so it can join a group."""
 
     def __init__(self, view: RowView) -> None:
-        super().__init__(view.markup(), classes="tool-line tool-plain")
+        super().__init__(view.content(), classes="tool-line tool-plain")
         self.view = view
 
     @property
@@ -153,34 +190,51 @@ class ToolLine(Static):
 
     def set_view(self, view: RowView) -> None:
         self.view = view
-        self.update(view.markup())
+        self.update(view.content())
+
+
+def as_title(content: Content) -> str:
+    """Collapsible titles are typed `str`; Textual takes Content there as well (no markup parse)."""
+    return cast(str, content)
 
 
 class ToolRow(Collapsible):
     """Tool row: expanding it shows the step's thinking and the tool's output (a diff for edits).
 
     Ctrl+O toggles the last one. Without anything to show the row looks like a plain line.
+    `command` is the full bash command when the row label cuts it; it heads the expanded body.
     """
 
-    def __init__(self, view: RowView, thought: str, detail: str = "") -> None:
+    def __init__(
+        self,
+        view: RowView,
+        thought: str,
+        detail: Content | None = None,
+        command: str = "",
+    ) -> None:
         self.view = view
         self.thought = thought
+        self.command = command
         self.has_detail = False
-        self._detail = Static("", classes="tool-detail")
+        self._detail = Static(self._body(Content("")), classes="tool-detail")
         body: list[Widget] = []
         if thought:
             body.append(Static(Text(thought), classes="thought-text thought"))
         body.append(self._detail)
         super().__init__(
             *body,
-            title=view.markup(),
+            title=as_title(view.content()),
             collapsed=True,
             collapsed_symbol="",
             expanded_symbol="",
             classes="tool-line tool-thought" + ("" if thought else " tool-plain"),
         )
-        if detail:
+        if detail is not None:
             self.set_detail(detail)
+
+    @property
+    def expandable(self) -> bool:
+        return self.has_detail or bool(self.thought) or bool(self.command)
 
     @property
     def plain(self) -> str:
@@ -188,12 +242,18 @@ class ToolRow(Collapsible):
 
     def set_view(self, view: RowView) -> None:
         self.view = view
-        self.title = view.markup()
+        self.title = as_title(view.content())
 
-    def set_detail(self, markup: str) -> None:
-        """Output shown when expanded (Textual markup)."""
-        self._detail.update(markup)
-        self.has_detail = bool(markup)
+    def _body(self, detail: Content) -> Content:
+        if not self.command:
+            return detail
+        head = Content.assemble((self.command, "$text-muted"))
+        return head + Content("\n") + detail if detail.plain else head
+
+    def set_detail(self, detail: Content) -> None:
+        """Output shown when expanded."""
+        self._detail.update(self._body(detail))
+        self.has_detail = bool(detail.plain)
 
 
 @dataclass
@@ -229,5 +289,5 @@ class ToolGroup(Collapsible):
 
     def refresh_title(self) -> None:
         color = BULLET_COLORS["error" if self.errors else "done"]
-        title = escape(group_title(dict(self.counts), self.errors, ""))
-        self.title = f"[{color}]{g.DOT}[/] {title}"
+        title = group_title(dict(self.counts), self.errors, "")
+        self.title = as_title(Content.assemble((g.DOT, color), " ", title))

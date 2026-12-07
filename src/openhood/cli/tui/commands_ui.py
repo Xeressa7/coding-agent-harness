@@ -52,8 +52,9 @@ class CommandsMixin(PermissionMixin):
 
     async def run_command(self, text: str, *, clear_editor: bool = True) -> None:
         name = text.split()[0].lower()
-        if self.busy and name not in READ_ONLY_COMMANDS:
-            # A settings command cannot run under the agent: it runs after the task.
+        working = self.busy or self.job_running
+        if working and name not in READ_ONLY_COMMANDS and (self.busy or name not in SLOW_COMMANDS):
+            # A settings command cannot run under the agent or a slow command: it runs after it.
             self._pending.append(PendingInput(text))
             self.refresh_queue()
             if clear_editor:
@@ -61,7 +62,7 @@ class CommandsMixin(PermissionMixin):
             self.notice(copy.toast_queued(name), timeout=3)
             return
         if name in SLOW_COMMANDS:
-            if self.job is not None and self.job.is_running:
+            if self.job_running:
                 if not clear_editor:  # a command from the queue must not get lost
                     self._pending.appendleft(PendingInput(text))
                     self.refresh_queue()
@@ -85,9 +86,12 @@ class CommandsMixin(PermissionMixin):
             reply = await self.session.run(text, on_progress=self.set_job)
         except Exception as exc:
             self.notice(copy.toast_command_failed(copy.error_text(exc)), severity="error")
+            self.call_later(self.pump_idle)  # what waited behind the command may go on
             return
         finally:
             self._job_started = 0.0
+            if not self.busy:
+                self.set_status("")  # the spinner timer stops with the job
         await self.finish_command(text, reply)
 
     async def finish_command(self, text: str, reply: CommandReply) -> None:
@@ -112,6 +116,10 @@ class CommandsMixin(PermissionMixin):
         if reply.display:
             self.apply_display()
         await self.show_reply(reply)
+        if self._queued_command and (reply.layers or reply.picker or reply.key or reply.login):
+            # A window must not open by itself while the user is typing after the task.
+            self.notice(copy.toast_window_skipped(self._queued_command), severity="warning")
+            return
         if reply.layers is not None:
 
             async def applied(layers: frozenset[str] | None) -> None:
@@ -156,6 +164,9 @@ class CommandsMixin(PermissionMixin):
         """A command reply stays out of the chat: info in a window, confirmation in a toast."""
         if reply.reset:
             await self.reset_conversation(reply.transcript)
+        lost = self.session.take_dropped_grants()
+        if lost:
+            self.notice(copy.toast_grants_reset(lost), severity="warning", timeout=5)
         if reply.clipboard is not None:
             self.copy_to_clipboard(reply.clipboard)
         if reply.text:
@@ -176,6 +187,9 @@ class CommandsMixin(PermissionMixin):
         """Shift+Tab: permission mode default <-> bypass, for this session only."""
         if self.screen is not self.screen_stack[0]:
             self.screen.focus_previous()  # modal dialogs keep Shift+Tab as "previous widget"
+            return
+        if self.permission_block is not None:
+            self.permission_block.action_move(-1)  # a request is open: the mode must not change
             return
         self.session.cycle_permissions()
         self.refresh_infobar()

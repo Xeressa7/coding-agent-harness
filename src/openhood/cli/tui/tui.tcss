@@ -84,7 +84,6 @@ ToolLine { height: auto; padding: 0 0 0 1; color: $foreground; text-wrap: nowrap
 .message-more { height: 1; color: $text-muted; padding: 0 0 0 2; }
 .message Markdown { height: auto; margin: 0; padding: 0; background: transparent; }
 .message-row Markdown { width: 1fr; }
-.message Markdown > *:last-child { margin-bottom: 0; }
 .message MarkdownH1, .message MarkdownH2, .message MarkdownH3 { margin-top: 1; margin-bottom: 0; }
 .message MarkdownFence { margin: 1 0; padding: 0 1; }
 .flow-entry { height: auto; margin-bottom: 1; }
@@ -143,11 +142,14 @@ ToolLine { height: auto; padding: 0 0 0 1; color: $foreground; text-wrap: nowrap
     background: $background;
 }
 #permission-title { text-style: bold; height: auto; }
+#permission-small { color: $warning; height: auto; display: none; }
 #permission-scroll { height: auto; max-height: 12; scrollbar-size: 1 1; }
 #permission-args { color: $text-muted; padding: 0 0 0 1; }
 #permission-args.diff { color: $foreground; }
 #permission-options { height: 1; margin-top: 1; }
-.perm-option { width: auto; height: 1; margin-right: 4; color: $text-muted; pointer: pointer; }
+#permission-options.-stacked { layout: vertical; height: 3; }
+#permission-options.-stacked .perm-option { margin-right: 0; }
+.perm-option { width: auto; height: 1; margin-right: 2; color: $text-muted; pointer: pointer; }
 .perm-option:hover { color: $primary; }
 .perm-option.-marked { color: $primary; text-style: bold; }
 PickerScreen, KeyScreen, InfoScreen, LayerScreen { align: center middle; }

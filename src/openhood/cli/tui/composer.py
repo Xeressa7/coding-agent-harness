@@ -124,14 +124,17 @@ class ComposerMixin(TranscriptMixin):
         if self.busy:
             await self.steer(question)
             return
+        if self.job_running:
+            await self.queue_message(question)
+            return
         await self.start_turn(question)
 
     async def retry_last(self) -> None:
         """Empty Enter after an error card sends the failed message again (card stays)."""
-        if self._retry is None or self.busy:
+        if self._retry is None or self.busy or self.job_running:
             return
         question, task, images = self._retry
-        await self.start_turn(question, task, images=images, show=False)
+        await self.start_turn(question, task, images=images, show=False, retry=True)
 
     def release_pending(self) -> None:
         """The user sent something after a stop: held inputs may run again after it."""
@@ -162,6 +165,21 @@ class ComposerMixin(TranscriptMixin):
         )
         self.agent.steer(text, images)
         self.refresh_queue()
+
+    async def queue_message(self, text: str) -> None:
+        """A message typed while a slow command works: it waits above the editor and starts the
+        task when the command ends (the command is working on the history it would change)."""
+        editor = self.query_one(ComposeInput)
+        attached = editor.attachments()
+        editor.clear()
+        editor.clear_attachments()
+        editor.focus()
+        images = tuple(image for _, image in attached)
+        self._pending.append(
+            PendingInput(text, images, False, attachment_note(attached), tuple(attached))
+        )
+        self.refresh_queue()
+        self.notice(copy.TOAST_QUEUED_MESSAGE, timeout=3)
 
     async def acknowledge_steer(self, text: str) -> None:
         """The agent took the steer: it leaves the queue and joins the chat."""
@@ -320,7 +338,7 @@ class ComposerMixin(TranscriptMixin):
 
     async def action_history_search(self) -> None:
         """Ctrl+R: search the sent prompts of this project; the choice goes into the editor."""
-        if self.screen is not self.screen_stack[0]:
+        if self.screen is not self.screen_stack[0] or self.permission_block is not None:
             return
         editor = self.query_one(ComposeInput)
         entries = editor.prompts.search("")
@@ -338,7 +356,7 @@ class ComposerMixin(TranscriptMixin):
 
     def action_external_edit(self) -> None:
         """Ctrl+G: the draft opens in $VISUAL/$EDITOR (nano or vi if unset); the result returns."""
-        if self.screen is not self.screen_stack[0]:
+        if self.screen is not self.screen_stack[0] or self.permission_block is not None:
             return
         editor = self.query_one(ComposeInput)
         try:

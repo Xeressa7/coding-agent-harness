@@ -28,7 +28,6 @@ from openhood.core.events import (
     ToolFinished,
     ToolStarted,
 )
-from openhood.core.instructions import SectionInfo
 from openhood.core.metrics import ReadStats, WorkStats, read_stats, work_stats
 from openhood.core.session_log import compact_context, read_session
 from openhood.messages import AssistantMessage, Message, ToolResult
@@ -41,16 +40,6 @@ def code_blocks_summary(event: CodeBlocksSaved) -> str:
 
 LAYER_NAMES = copy.LAYER_NAMES
 SECTION_KINDS = copy.SECTION_KINDS
-
-
-def section_label(info: SectionInfo) -> str:
-    """One instruction section on one line: `taban system.md · 412 karakter`."""
-    return f"{SECTION_KINDS.get(info.kind, info.kind)} {info.name} · {copy.chars(info.chars)}"
-
-
-def instructions_line(sections: Sequence[SectionInfo]) -> str:
-    """The task's instructions on one line: `taban system.md · katman tool_guidance`."""
-    return " · ".join(f"{SECTION_KINDS.get(s.kind, s.kind)} {s.name}" for s in sections)
 
 
 def intervention_summary(event: HarnessIntervened) -> str:
