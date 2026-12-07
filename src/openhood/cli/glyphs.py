@@ -27,6 +27,12 @@ IMAGE = "▣"  # attached image
 ALERT = "⚠"  # standalone caution (plain flow, dependency notes)
 GAP = "⋮"  # skipped lines in a diff
 EDITED = "✎"  # file the agent changed (side panel)
+DOT = "●"  # transcript row bullet; its color says running / done / warning / error
+CHILD = "⎿"  # result line under a transcript row
+OFF = "○"  # layer or choice that is off
+CHANGED = "≠"  # differs from the product default
+FOCUS = "❯"  # focused option in an inline prompt
+SPINNER = ("⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏")  # busy animation frames, ~10 fps
 
 ALL = {
     "ok": OK,

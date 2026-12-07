@@ -63,6 +63,7 @@ from openhood.cli.inspector import (
 from openhood.cli.live import Incoming, LiveServer, agent_task, turn_result
 from openhood.cli.render import ask_message, ask_permission, live_outcome, render
 from openhood.cli.themes import palette_for, rich_theme
+from openhood.cli.tool_rows import call_target
 from openhood.cli.watch import WatchServer
 from openhood.core.agent import Agent
 from openhood.core.anatomy import (
@@ -719,7 +720,7 @@ async def run_turn(
                     status.update(copy.ACTIVITY_THINKING)
                 elif isinstance(event, ToolStarted):
                     status.start()
-                    status.update(copy.activity_tool(event.call.name))
+                    status.update(copy.activity_tool(call_target(event.call)))
                 elif isinstance(event, ToolFinished):
                     # Tool output stays hidden; one line shows what was done and the outcome.
                     status.stop()

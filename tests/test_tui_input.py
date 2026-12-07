@@ -153,16 +153,16 @@ async def test_editor_grows_with_its_text_within_limits(tmp_path: Path) -> None:
     async with app.run_test(size=(120, 40)) as pilot:
         editor = app.query_one(ComposeInput)
         await pilot.pause()
-        assert editor.outer_size.height == 5  # 3 lines + border
+        assert editor.outer_size.height == 1  # one line, no frame
         editor.load_text("\n".join("x" * 5 for _ in range(8)))
         await pilot.pause()
-        assert editor.outer_size.height == 10
+        assert editor.outer_size.height == 8
         editor.load_text("\n".join("x" * 5 for _ in range(40)))
         await pilot.pause()
-        assert editor.outer_size.height == 14  # capped at 12 lines
+        assert editor.outer_size.height == 12  # capped at 12 lines
         editor.load_text("")
         await pilot.pause()
-        assert editor.outer_size.height == 5
+        assert editor.outer_size.height == 1
 
 
 async def test_slash_popup_filters_moves_and_enter_runs_argumentless_commands(

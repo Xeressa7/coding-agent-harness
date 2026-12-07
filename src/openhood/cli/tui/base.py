@@ -24,6 +24,9 @@ from openhood.cli.live import Incoming, LiveServer
 from openhood.cli.summary import WorkSummary
 from openhood.cli.themes import available, textual_theme
 from openhood.cli.tui.terminal import alert_sequence
+
+if TYPE_CHECKING:
+    from openhood.cli.tui.permission import PermissionBlock
 from openhood.cli.tui.widgets import (
     ChatMessage,
     LoneRow,
@@ -103,7 +106,6 @@ class AppBase(App[None]):
         self.initial_reply = initial_reply
         self._busy = False
         self.turn_failed = False  # the last turn was stopped or errored; nothing is blocked by it
-        self._last_result = ""  # outcome of the last turn, the status line baseline until the next
         self._retry: tuple[str, str | None, tuple[ImageAttachment, ...]] | None = None
         self._turn_input: tuple[str, str | None, tuple[ImageAttachment, ...]] | None = None
         self._turn_error: str | BaseException | None = None  # error of the running turn
@@ -118,7 +120,10 @@ class AppBase(App[None]):
         self._replied_this_turn = False
         self._model_info: ModelInfo | None = None
         self._limit_windows: list[LimitWindow] = []
-        self._activity = ""  # subject of the status line while a task runs
+        self._activity = ""  # subject of the activity line while a task runs
+        self._status = ""  # plain text of the activity line (no spinner)
+        self._status_kind = "text"  # "activity" and "job" are computed with the clock; else plain
+        self._frame: int = 0  # spinner frame counter
         self._turn_started = 0.0
         self.job: Worker[None] | None = None  # running slow command (/deps)
         self._job_step = ""
@@ -129,6 +134,7 @@ class AppBase(App[None]):
         self._turn_number: int = 0
         self._active_question: str | None = None
         self._active_events: list[Event] = []
+        self._permission_block: PermissionBlock | None = None  # the open permission request
         self._ask_options: tuple[str, ...] = ()  # options of the pending ask_user question
         self._ask_answer: asyncio.Future[str | None] | None = None
         self.summary = WorkSummary()
@@ -163,6 +169,10 @@ class AppBase(App[None]):
         for palette in available().values():
             self.register_theme(textual_theme(palette))
         self.theme = f"harness-{session.theme}"
+
+    @property
+    def permission_block(self) -> "PermissionBlock | None":
+        return self._permission_block
 
     @property
     def busy(self) -> bool:

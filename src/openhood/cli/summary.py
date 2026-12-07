@@ -32,10 +32,10 @@ MAX_FILES = 12
 
 
 def elapsed(value: float) -> str:
-    """Short duration for live counters: 4.2 sn, 37 sn, 2 dk 05 sn."""
+    """Short duration for live counters: 4,2 sn, 37 sn, 2 dk 05 sn."""
     sec, minute = copy.UNIT_SECONDS, copy.UNIT_MINUTES
     if value < 10:
-        return f"{value:.1f} {sec}"
+        return f"{value:.1f} {sec}".replace(".", ",")
     if value < 60:
         return f"{value:.0f} {sec}"
     minutes, rest = divmod(int(value), 60)

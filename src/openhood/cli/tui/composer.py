@@ -79,7 +79,7 @@ class ComposerMixin(TranscriptMixin):
         if options:
             body += "\n\n" + "\n".join(f"{i}. {option}" for i, option in enumerate(options, 1))
         body += f"\n\n*{hint}*"
-        message = ChatMessage(copy.ROLE_AGENT_ASKING, body, kind="agent")
+        message = ChatMessage(copy.ROLE_AGENT_ASKING, body, kind="ask")
         self.close_group()
         await self.query_one("#conversation", VerticalScroll).mount(message)
         answer_future: asyncio.Future[str | None] = asyncio.get_running_loop().create_future()
@@ -311,15 +311,12 @@ class ComposerMixin(TranscriptMixin):
         editor.load_value(value + " ")
 
     def fit_editor(self) -> None:
-        """The editor grows with its text: 3 lines at least, about 12 at most (less on a short
+        """The editor grows with its text: one line at least, about 12 at most (less on a short
         terminal), then it scrolls."""
         editor = self.query_one(ComposeInput)
         lines = editor.wrapped_document.height
-        if self.has_class("compact"):
-            low, high = 1, 4
-        else:
-            low, high = 3, max(3, min(12, (self.size.height - 12) // 2))
-        editor.styles.height = min(max(lines, low), high) + 2  # + border
+        high = 4 if self.has_class("compact") else max(3, min(12, (self.size.height - 12) // 2))
+        editor.styles.height = min(max(lines, 1), high)
 
     async def action_history_search(self) -> None:
         """Ctrl+R: search the sent prompts of this project; the choice goes into the editor."""

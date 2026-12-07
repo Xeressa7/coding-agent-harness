@@ -3,19 +3,21 @@ Screen {
     color: $foreground;
     layout: vertical;
 }
-/* Panes: thin rounded frame, title on the frame. Panes are told apart by the frame, not by
-   background; all share one background. */
+/* Flat transcript: no frames around the chat, no role labels. Structure comes from one blank line
+   between tasks, a single rule above the editor and the bullet color of each row. */
+#topbar { height: 1; color: $foreground; background: $background; }
 #body { height: 1fr; min-height: 3; padding: 0 0; }
-#chat-pane, #flow-pane {
+#chat-pane { width: 4fr; min-width: 20; height: 1fr; background: $background; }
+/* The side panel is off by default (Ctrl+B, /panel); the live web panel (/watch) replaces it. */
+#flow-pane {
+    width: 1fr;
+    min-width: 18;
     height: 1fr;
     border: round $border;
-    border-title-color: $primary;
-    border-title-style: bold;
+    border-title-color: $text-muted;
     border-title-align: left;
     background: $background;
 }
-#chat-pane { width: 4fr; min-width: 20; }
-#flow-pane { width: 1fr; min-width: 18; }
 
 #conversation, #flow, #summary-scroll {
     height: 1fr;
@@ -30,7 +32,7 @@ Screen {
     scrollbar-color-hover: $primary;
     scrollbar-color-active: $primary;
 }
-#conversation { padding: 0 1; }
+#conversation { padding: 0; }
 #flow, #summary-scroll { padding: 0 1; }
 #summary { height: auto; }
 /* Panel view (/panel, Ctrl+B): summary, flow or off. A narrow terminal hides the panel. */
@@ -39,50 +41,55 @@ Screen {
 .panel-flow #summary-scroll { display: none; }
 .panel-off #flow-pane, .narrow #flow-pane { display: none; }
 /* Tool rows in the chat: hidden while the flow panel shows them. */
-.tool-line { height: auto; padding: 0 1 0 2; color: $text-muted; text-wrap: nowrap; text-overflow: ellipsis; }
-.tool-line.tool-warn { color: $warning; }
-.tool-line.tool-error { color: $error; }
 .panel-flow .tool-plain, .panel-flow .tool-group { display: none; }
 .narrow .tool-plain { display: block; }
 .narrow .tool-group { display: block; }
-/* Exploration group and tool row with thinking: one folding line; opening shows rows or thinking. */
+
+/* Tool row: bullet (colored in markup), verb, target, dim note; a result line under it. The row
+   text is never colored as a whole. */
+ToolLine { height: auto; padding: 0 0 0 1; color: $foreground; text-wrap: nowrap; text-overflow: ellipsis; }
 .tool-group, .tool-thought { height: auto; margin: 0; padding: 0; border: none; background: transparent; }
 .tool-group CollapsibleTitle, .tool-thought CollapsibleTitle {
     width: 1fr;
-    color: $text-muted;
-    padding: 0 1 0 0;
+    color: $foreground;
+    background: transparent;
+    text-style: none;
+    padding: 0;
     text-wrap: nowrap;
     text-overflow: ellipsis;
 }
-.tool-thought.tool-warn CollapsibleTitle { color: $warning; }
-.tool-thought.tool-error CollapsibleTitle { color: $error; }
+.tool-group CollapsibleTitle:hover, .tool-thought CollapsibleTitle:hover { background: $surface; }
 .tool-group Contents, .tool-thought Contents { height: auto; padding: 0 0 0 2; }
+.tool-detail { padding: 0 0 0 3; }
 /* Thinking view (/thinking): hidden means never drawn; the log keeps it. */
 .thinking-hidden .thought { display: none; }
-#welcome { height: 1fr; width: 1fr; padding: 1 2; content-align: center middle; text-align: center; }
-.message { height: auto; margin: 0 0 1 0; padding: 0 1; }
-.message.continued { margin-top: 1; }
-.user-message { background: $surface; border-left: solid $primary; }
-.command-message { border-left: solid $text-muted; }
-.command-message .message-role { color: $text-muted; }
-.error-message { border-left: solid $error; }
-.error-message .message-role { color: $error; }
-.error-body { color: $foreground; }
-.error-hint, .turn-note { color: $text-muted; }
-.turn-note { height: auto; padding: 0 1; margin: 0 0 1 0; }
-.foldable { pointer: pointer; }
-.message-more { height: 1; color: $text-muted; }
-.message-role { height: 1; text-style: bold; color: $primary; }
 .thought { height: auto; margin: 0; padding: 0; border: none; background: transparent; }
 .thought CollapsibleTitle { color: $text-muted; padding: 0 1; }
 .thought Contents { height: auto; padding: 0 1 0 3; }
 .thought-text { color: $text-muted; text-style: italic; }
+
+#welcome { height: auto; width: 1fr; padding: 1 1; color: $text-muted; }
+.message { height: auto; margin: 0; padding: 0 1; }
+.message-row { height: auto; }
+.message-mark { width: 2; height: auto; color: $primary; text-style: bold; }
+.ask-message .message-mark { color: $warning; }
+.message-sender { height: 1; color: $text-muted; }
+.user-message Markdown { text-style: bold; }
+.command-message { color: $text-muted; margin: 0 0 1 0; }
+.error-message { margin: 0 0 1 0; }
+.error-body { color: $foreground; }
+.error-hint { color: $text-muted; padding: 0 0 0 2; }
+.turn-note { height: auto; padding: 0 1; margin: 0 0 1 0; }
+.foldable { pointer: pointer; }
+.message-more { height: 1; color: $text-muted; padding: 0 0 0 2; }
 .message Markdown { height: auto; margin: 0; padding: 0; background: transparent; }
+.message-row Markdown { width: 1fr; }
 .message Markdown > *:last-child { margin-bottom: 0; }
 .message MarkdownH1, .message MarkdownH2, .message MarkdownH3 { margin-top: 1; margin-bottom: 0; }
 .message MarkdownFence { margin: 1 0; padding: 0 1; }
 .flow-entry { height: auto; margin-bottom: 1; }
 #flow-empty { height: auto; color: $text-muted; }
+
 #composer { height: auto; padding: 0 0; background: $background; }
 #queue { height: auto; display: none; padding: 0 1; color: $text-muted; text-wrap: nowrap; text-overflow: ellipsis; }
 #suggest {
@@ -95,19 +102,10 @@ Screen {
     background: $surface;
 }
 #suggest > .option-list--option-highlighted { background: $primary 30%; }
-#attachments { height: 1; color: $primary; display: none; }
-#message-input {
-    height: 5;
-    min-height: 3;
-    border: round $border;
-    background: $background;
-    padding: 0 1;
-}
-#message-input:focus { border: round $primary; }
-/* Status line: status on the left, plain text buttons on the right; below it the info bar
-   (model, folder) and the key hint. */
+#attachments { height: 1; color: $primary; display: none; padding: 0 1; }
+/* One line above the editor: spinner, activity, time, how to stop (only while something runs). */
 #actions { height: 1; padding: 0 1; }
-#status { width: 1fr; height: 1; content-align: left middle; overflow: hidden hidden; }
+#status { width: 1fr; height: 1; color: $text-muted; content-align: left middle; overflow: hidden hidden; }
 #actions Button {
     min-width: 8;
     width: auto;
@@ -120,43 +118,39 @@ Screen {
     text-style: none;
 }
 #actions Button:hover { color: $primary; text-style: underline; }
-#actions #send { color: $primary; text-style: bold; }
 #actions Button:disabled { color: $text-disabled; text-style: none; }
-#footer { height: 1; background: $surface; }
-#infobar { width: 1fr; height: 1; color: $text-muted; text-wrap: nowrap; text-overflow: ellipsis; }
-#keys { width: auto; height: 1; color: $text-muted; }
-.narrow #keys { display: none; }
-.compact #keys { display: none; }
-PermissionDialog { align: center middle; }
-#permission-dialog {
-    width: 96;
-    max-width: 95%;
-    height: auto;
-    max-height: 90%;
-    padding: 0 2;
-    background: $surface;
-    border: round $primary;
-}
-#permission-title { text-style: bold; color: $primary; margin-bottom: 1; }
-#permission-scroll { height: auto; max-height: 10; scrollbar-size: 1 1; }
-#permission-args { color: $text-muted; }
-#permission-keys { color: $text-muted; margin-bottom: 1; }
-/* Permission buttons: plain one-line labels; the focused one (Enter presses it) is filled. */
-#permission-actions { height: 2; padding: 0 0 1 0; align: right top; }
-#permission-actions Button {
+/* The editor: one rule above it, a prompt mark on its left, no frame. */
+#input-row { height: auto; border-top: solid $border; }
+#prompt-mark { width: 3; height: 1; padding: 0 0 0 1; color: $primary; text-style: bold; }
+#message-input {
+    width: 1fr;
     height: 1;
-    min-width: 12;
-    margin-left: 2;
-    padding: 0 1;
+    min-height: 1;
     border: none;
-    background: $panel;
-    color: $foreground;
-    text-style: none;
+    background: $background;
+    padding: 0;
 }
-#permission-actions Button:hover { background: $primary 30%; }
-#permission-actions Button:focus { background: $primary; color: $background; text-style: bold; }
-#permission-actions #always { min-width: 17; }
-PickerScreen, KeyScreen, InfoScreen { align: center middle; }
+#message-input:focus { border: none; background-tint: transparent; }
+#footer { height: 1; background: $background; }
+#infobar { width: 1fr; height: 1; color: $text-muted; text-wrap: nowrap; text-overflow: ellipsis; }
+#keys { width: auto; height: 1; color: $text-muted; padding: 0 1 0 0; }
+
+/* Permission request in place of the editor: what is asked, the diff or command, the answers. */
+#permission-block {
+    height: auto;
+    padding: 0 1;
+    border-top: solid $primary;
+    background: $background;
+}
+#permission-title { text-style: bold; height: auto; }
+#permission-scroll { height: auto; max-height: 12; scrollbar-size: 1 1; }
+#permission-args { color: $text-muted; padding: 0 0 0 1; }
+#permission-args.diff { color: $foreground; }
+#permission-options { height: 1; margin-top: 1; }
+.perm-option { width: auto; height: 1; margin-right: 4; color: $text-muted; pointer: pointer; }
+.perm-option:hover { color: $primary; }
+.perm-option.-marked { color: $primary; text-style: bold; }
+PickerScreen, KeyScreen, InfoScreen, LayerScreen { align: center middle; }
 .dialog {
     width: 96;
     max-width: 95%;
@@ -191,3 +185,14 @@ MarkdownTable { background: transparent; }
     scrollbar-background-active: $surface;
     scrollbar-color: $border;
 }
+
+/* Layer menu: list, the selected layer in a few lines, what the change costs. */
+.layer-dialog { width: 100; max-width: 98%; height: 95%; max-height: 95%; }
+#layer-options { height: 1fr; background: $background; border: none; }
+#layer-options > .option-list--option-highlighted { background: $primary 30%; }
+#layer-detail { height: 5; margin-top: 1; }
+#layer-changes { height: 1; color: $text-muted; }
+.compact .layer-dialog { padding: 0 2; }
+.compact .layer-dialog .dialog-title { margin-bottom: 0; }
+.compact #layer-detail { margin-top: 0; }
+.compact .layer-dialog .dialog-keys { margin-top: 0; }

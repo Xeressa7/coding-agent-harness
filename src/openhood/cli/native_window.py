@@ -29,6 +29,7 @@ from openhood.cli.commands import ChatSession
 from openhood.cli.inspector import seconds, visible_items
 from openhood.cli.native import Block, render_blocks
 from openhood.cli.render import live_outcome, plan_lines
+from openhood.cli.tool_rows import call_target
 from openhood.cli.tui import permission_text
 from openhood.core.events import (
     CodeBlocksSaved,
@@ -266,7 +267,7 @@ def create_window(session: ChatSession, *, title: str = "Openhood") -> Any:
                                     self._pending_answer = None
                                     self._pending_options = ()
                             case ToolStarted(call=call):
-                                running = copy.activity_tool(call.name)
+                                running = copy.activity_tool(call_target(call))
                                 self.status.setText(running)
                                 self._add("note", f"{glyphs.RUNNING} {running}")
                             case (

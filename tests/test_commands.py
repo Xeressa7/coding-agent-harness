@@ -384,6 +384,35 @@ async def test_anatomy_picker_toggles_layers_and_keeps_them_across_presets(
     )
 
 
+async def test_anatomy_reply_carries_the_layer_menu_and_apply_layers_says_what_changed(
+    tmp_path: Path,
+) -> None:
+    session, _ = make_session(tmp_path)
+    reply = await session.run("/anatomy")
+    assert reply.layers is not None and reply.picker is not None  # window and plain list
+    assert reply.layers.base == "files" and not reply.layers.is_default
+    on = reply.layers.on
+
+    assert session.apply_layers(on).text == ""  # nothing changed: nothing to say
+    done = session.apply_layers(on | {"loop_guard"})
+    assert session.anatomy.loop_guard and session.anatomy.name == "files+loop_guard"
+    assert done.text == "Katmanlar: +Döngü koruması · hemen geçerli"  # a behavior layer
+    done = session.apply_layers((on | {"loop_guard"}) - {"agents_md"} | {"memory"})
+    assert done.text == "Katmanlar: +Hafıza · −AGENTS.md · önbellek sıfırlanır"  # prompt layers
+    assert session.anatomy.memory and not session.anatomy.agents_md
+    assert session.anatomy.loop_guard  # the layer this call did not mention stays as it was
+
+
+async def test_apply_layers_keeps_layers_the_menu_does_not_show(tmp_path: Path) -> None:
+    session, _ = make_session(tmp_path)
+    await session.run("/anatomy files+timeout_hint")
+    assert session.anatomy.timeout_hint
+    menu = (await session.run("/anatomy")).layers
+    assert menu is not None
+    session.apply_layers(menu.on | {"loop_guard"})
+    assert session.anatomy.timeout_hint and session.anatomy.loop_guard
+
+
 async def test_anatomy_picker_offers_the_product_default_first(tmp_path: Path) -> None:
     session, _ = make_session(tmp_path)
     reply = await session.run("/anatomy")
@@ -399,7 +428,8 @@ async def test_anatomy_picker_offers_the_product_default_first(tmp_path: Path) -
 
     reply = await session.choose("anatomy", DEFAULT_PRESET)
     assert copy.ANATOMY_DEFAULT_LABEL in reply.text and DEFAULT_PRESET not in reply.text
-    assert copy.STATUS_LAYERS not in (await session.run("/status")).text
+    status = (await session.run("/status")).text
+    assert f"{copy.STATUS_LAYERS}:** {copy.STATUS_LAYERS_DEFAULT}" in status
     picker = (await session.run("/anatomy")).picker
     assert picker is not None
     assert picker.choices[0].current
@@ -623,7 +653,7 @@ async def test_address_giving_commands_stay_in_a_window(tmp_path: Path) -> None:
 
 def test_panel_and_thinking_views_accept_turkish_spelling_and_cycle(tmp_path: Path) -> None:
     session, _ = make_session(tmp_path)
-    assert (session.panel, session.thinking) == ("summary", "folded")
+    assert (session.panel, session.thinking) == ("off", "folded")
     listing = asyncio.run(session.run("/panel"))
     assert listing.picker is not None and [c.value for c in listing.picker.choices] == [
         "summary",

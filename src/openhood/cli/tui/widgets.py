@@ -1,11 +1,11 @@
-"""Chat widgets: messages, error card, thought block, tool rows and groups."""
+"""Chat widgets: messages, error line, thought block, tool rows and groups."""
 
 from collections import Counter
 from dataclasses import dataclass
 
 from rich.text import Text
 from textual.app import ComposeResult
-from textual.containers import Vertical
+from textual.containers import Horizontal, Vertical
 from textual.markup import escape
 from textual.widget import Widget
 from textual.widgets import Collapsible, Markdown, OptionList, Static
@@ -13,19 +13,23 @@ from textual.widgets.markdown import MarkdownStream
 
 from openhood.cli import copy
 from openhood.cli import glyphs as g
-from openhood.cli.summary import elapsed
-from openhood.cli.tool_rows import (
-    group_title,
-)
+from openhood.cli.tool_rows import BULLET_COLORS, RowView, group_title
 
 USER_FOLD_LINES = 8  # longer user messages start folded
 
 
 class ChatMessage(Vertical):
+    """One message of the flat transcript: no frame, no role label.
+
+    kind: user (a prompt mark), ask (the agent's question, marked), agent (plain text) or
+    command (a /command reply). `role` says who speaks; only an outside sender is shown, as a dim
+    line above its text.
+    """
+
     def __init__(self, role: str, source: str = "", *, kind: str = "agent") -> None:
-        """kind: user, agent (model) or command (a /command reply)."""
         super().__init__(classes=f"message {kind}-message")
         self.role = role
+        self.kind = kind
         self.source = source
         self._foldable = kind == "user" and len(source.splitlines()) > USER_FOLD_LINES
         self._folded = self._foldable
@@ -45,9 +49,15 @@ class ChatMessage(Vertical):
         return Text(copy.fold_more(len(self.source.splitlines()) - USER_FOLD_LINES))
 
     def compose(self) -> ComposeResult:
-        if self.role:  # empty role: continuation of the agent's reply, no repeated heading
-            yield Static(Text(self.role), classes="message-role")
-        yield self.markdown
+        if self.kind == "user" and self.role and self.role != copy.ROLE_USER:
+            yield Static(Text(self.role), classes="message-sender")  # an outside sender
+        mark = {"user": g.PROMPT, "ask": g.ASK}.get(self.kind)
+        if mark is None:
+            yield self.markdown
+        else:
+            with Horizontal(classes="message-row"):
+                yield Static(mark, classes="message-mark")
+                yield self.markdown
         if self._foldable:
             yield self._more
 
@@ -83,16 +93,24 @@ class SuggestList(OptionList, can_focus=False):
 
 
 class ErrorCard(Vertical):
-    """A turn ended with an error: the (short) message as plain text and the way to retry."""
+    """A task ended with an error: one classified line and the way to retry, no frame."""
 
     def __init__(self, body: str) -> None:
         super().__init__(classes="message error-message")
         self.body = body
 
     def compose(self) -> ComposeResult:
-        yield Static(Text(copy.FAILED), classes="message-role")
-        yield Static(Text(self.body), classes="error-body")
+        yield Static(f"[$error]{g.FAIL}[/] {escape(self.body)}", classes="error-body")
         yield Static(Text(copy.RETRY_HINT), classes="error-hint")
+
+
+class TurnNote(Static):
+    """The closing line of a task: done with its time, or the reason it did not finish."""
+
+    def __init__(self, glyph: str, text: str, *, state: str = "done") -> None:
+        color = BULLET_COLORS[state]
+        super().__init__(f"[{color}]{glyph}[/] [$text-muted]{escape(text)}[/]", classes="turn-note")
+        self.plain = f"{glyph} {text}"
 
 
 class ThoughtBlock(Collapsible):
@@ -123,15 +141,19 @@ class ThoughtBlock(Collapsible):
 
 
 class ToolLine(Static):
-    """One-line tool row; `text` keeps what is shown so a row can move into a group."""
+    """Tool row without anything to expand; `view` keeps what is shown so it can join a group."""
 
-    def __init__(self, text: Text) -> None:
-        super().__init__(text, classes="tool-line tool-plain")
-        self.text = text
+    def __init__(self, view: RowView) -> None:
+        super().__init__(view.markup(), classes="tool-line tool-plain")
+        self.view = view
 
-    def set_text(self, text: Text) -> None:
-        self.text = text
-        self.update(text)
+    @property
+    def plain(self) -> str:
+        return self.view.plain()
+
+    def set_view(self, view: RowView) -> None:
+        self.view = view
+        self.update(view.markup())
 
 
 class ToolRow(Collapsible):
@@ -140,8 +162,8 @@ class ToolRow(Collapsible):
     Ctrl+O toggles the last one. Without anything to show the row looks like a plain line.
     """
 
-    def __init__(self, text: Text, thought: str, detail: str = "") -> None:
-        self.text = text
+    def __init__(self, view: RowView, thought: str, detail: str = "") -> None:
+        self.view = view
         self.thought = thought
         self.has_detail = False
         self._detail = Static("", classes="tool-detail")
@@ -151,24 +173,27 @@ class ToolRow(Collapsible):
         body.append(self._detail)
         super().__init__(
             *body,
-            title=escape(text.plain),
+            title=view.markup(),
             collapsed=True,
-            collapsed_symbol=g.CURRENT if thought else " ",
-            expanded_symbol=g.EXPANDED,
+            collapsed_symbol="",
+            expanded_symbol="",
             classes="tool-line tool-thought" + ("" if thought else " tool-plain"),
         )
         if detail:
             self.set_detail(detail)
 
-    def set_text(self, text: Text) -> None:
-        self.text = text
-        self.title = escape(text.plain)
+    @property
+    def plain(self) -> str:
+        return self.view.plain()
+
+    def set_view(self, view: RowView) -> None:
+        self.view = view
+        self.title = view.markup()
 
     def set_detail(self, markup: str) -> None:
-        """Output shown when expanded (Textual markup); the row gains an expand marker."""
+        """Output shown when expanded (Textual markup)."""
         self._detail.update(markup)
         self.has_detail = bool(markup)
-        self.collapsed_symbol = g.CURRENT if self.thought or self.has_detail else " "
 
 
 @dataclass
@@ -186,8 +211,8 @@ class ToolGroup(Collapsible):
         super().__init__(
             title=copy.GROUP_TITLE,
             collapsed=True,
-            collapsed_symbol=g.CURRENT,
-            expanded_symbol=g.EXPANDED,
+            collapsed_symbol="",
+            expanded_symbol="",
             classes="tool-group",
         )
         self.counts: Counter[str] = Counter()
@@ -198,6 +223,11 @@ class ToolGroup(Collapsible):
     async def add(self, widget: Widget) -> None:
         await self.query_one(Collapsible.Contents).mount(widget)
 
+    @property
+    def plain(self) -> str:
+        return f"{g.DOT} {group_title(dict(self.counts), self.errors, '')}"
+
     def refresh_title(self) -> None:
-        took = elapsed(self.last - self.started)
-        self.title = escape(group_title(dict(self.counts), self.errors, took))
+        color = BULLET_COLORS["error" if self.errors else "done"]
+        title = escape(group_title(dict(self.counts), self.errors, ""))
+        self.title = f"[{color}]{g.DOT}[/] {title}"

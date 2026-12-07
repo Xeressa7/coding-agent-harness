@@ -159,7 +159,7 @@ def test_choices_made_in_chat_are_saved_for_the_next_run(
         effort="high",
         anatomy="bash",
         theme="dark",
-        panel="summary",
+        panel="off",
         thinking="folded",
         style="default",
     )

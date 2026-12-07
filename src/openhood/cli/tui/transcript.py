@@ -2,18 +2,17 @@
 
 import time
 
-from rich.text import Text
 from textual.containers import VerticalScroll
-from textual.widgets import Button, Static
+from textual.widgets import Button
 
 from openhood.cli import copy
 from openhood.cli.diff_view import diff_markup, edit_diff, stat_text
 from openhood.cli.tool_rows import (
+    RowView,
     error_summary,
     exploration_kind,
-    running_text,
+    running_view,
 )
-from openhood.cli.tui.permission import PermissionDialog
 from openhood.cli.tui.statusbar import StatusMixin
 from openhood.cli.tui.widgets import (
     ChatMessage,
@@ -23,6 +22,7 @@ from openhood.cli.tui.widgets import (
     ToolGroup,
     ToolLine,
     ToolRow,
+    TurnNote,
 )
 from openhood.messages import ToolCall
 
@@ -36,18 +36,17 @@ class TranscriptMixin(StatusMixin):
         """The "latest" button shows only while the reader is not at the end of the chat."""
         chat = self.query_one("#conversation", VerticalScroll)
         self.query_one("#latest", Button).display = chat.scroll_y < chat.max_scroll_y - 1
+        self.sync_actions()
 
     def new_reply(self) -> ChatMessage:
-        """First reply of a task carries the role heading; a continuation after tools does not."""
+        """A reply message; the first of a task is the agent's, later ones continue it."""
         message = ChatMessage("" if self._replied_this_turn else copy.ROLE_AGENT)
-        if self._replied_this_turn:
-            message.add_class("continued")
         self._replied_this_turn = True
         return message
 
-    async def add_tool_line(self, text: str) -> ToolLine:
+    async def add_tool_line(self, view: RowView) -> ToolLine:
         """One-line tool trace in the chat (says what happened while the flow panel is hidden)."""
-        line = ToolLine(Text(text, no_wrap=True, overflow="ellipsis"))
+        line = ToolLine(view)
         await self.query_one("#conversation", VerticalScroll).mount(line)
         return line
 
@@ -64,9 +63,7 @@ class TranscriptMixin(StatusMixin):
         In folded thinking mode the step's thinking (when there is no reply text) moves into the
         the group instead of staying a separate row.
         """
-        text = Text(
-            running_text(call, summary, self.session.root), no_wrap=True, overflow="ellipsis"
-        )
+        view = running_view(call, summary, self.session.root)
         kind = exploration_kind(call, summary)
         thought, self._last_thought = self._last_thought, None
         if self._reply is not None or self.session.thinking != "folded":
@@ -80,9 +77,9 @@ class TranscriptMixin(StatusMixin):
             if kind is None:
                 self.close_group()
             if kind is None:
-                row: ToolLine | ToolRow = ToolRow(text, source, self.edit_detail(call))
+                row: ToolLine | ToolRow = ToolRow(view, source, self.edit_detail(call))
             else:
-                row = ToolRow(text, source) if source else ToolLine(text)
+                row = ToolRow(view, source) if source else ToolLine(view)
             await conversation.mount(row)
             if kind is not None:
                 self._lone = LoneRow(call.id, row, kind, now)
@@ -95,7 +92,7 @@ class TranscriptMixin(StatusMixin):
         group.counts[kind] += 1
         group.last = now
         group.refresh_title()
-        line = ToolLine(text)
+        line = ToolLine(view)
         await group.add(line)
         return line, group
 
@@ -114,7 +111,7 @@ class TranscriptMixin(StatusMixin):
         await self.query_one("#conversation", VerticalScroll).mount(group, before=lone.row)
         if isinstance(lone.row, ToolRow) and lone.row.thought:
             await group.add(ThoughtBlock(lone.row.thought, collapsed=True, done=True))
-        moved = ToolLine(lone.row.text)
+        moved = ToolLine(lone.row.view)
         moved.set_class("tool-error" in lone.row.classes, "tool-error")
         moved.set_class("tool-warn" in lone.row.classes, "tool-warn")
         await lone.row.remove()
@@ -137,10 +134,11 @@ class TranscriptMixin(StatusMixin):
         body = error_summary(copy.error_text(error), self.session.root)
         await self.query_one("#conversation", VerticalScroll).mount(ErrorCard(body))
 
-    async def show_turn_note(self, text: str) -> None:
+    async def show_turn_note(self, glyph: str, text: str, *, state: str = "done") -> None:
+        """The closing line of a task: done with its time, or the reason it did not finish."""
         self.close_group()
         await self.query_one("#conversation", VerticalScroll).mount(
-            Static(Text(text), classes="turn-note")
+            TurnNote(glyph, text, state=state)
         )
 
     async def reset_conversation(self, transcript: tuple[tuple[str, str], ...]) -> None:
@@ -163,7 +161,6 @@ class TranscriptMixin(StatusMixin):
         self.query_one("#flow-empty").display = True
         self._turn_number = sum(role in ("user", copy.ROLE_USER) for role, _ in transcript)
         self.turn_failed = False
-        self._last_result = ""
         self._retry = None
         self.report = None
 
@@ -183,8 +180,9 @@ class TranscriptMixin(StatusMixin):
         self.query_one("#conversation", VerticalScroll).scroll_end(animate=False, immediate=True)
 
     def page_target(self) -> VerticalScroll:
-        if isinstance(self.screen, PermissionDialog):
-            return self.screen.query_one("#permission-scroll", VerticalScroll)
+        block = self.permission_block
+        if block is not None:
+            return block.query_one("#permission-scroll", VerticalScroll)
         flow = self.query_one("#flow", VerticalScroll)
         return (
             flow

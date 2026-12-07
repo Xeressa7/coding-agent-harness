@@ -6,8 +6,11 @@ project root, never as absolute home paths.
 
 import json
 import re
+from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
+
+from textual.markup import escape
 
 from openhood.cli import copy
 from openhood.cli import glyphs as g
@@ -175,9 +178,7 @@ def row_glyph(event: ToolFinished) -> str:
 
 
 def _head(call: ToolCall, action: str, form: str) -> str:
-    """Verb first (`Okudu src/a.py`); a bash command speaks for itself and needs no verb."""
-    if call.name == "bash" and action:
-        return action
+    """Verb first (`Okudu src/a.py`), for bash too (`Çalıştırdı pytest -q`)."""
     return f"{copy.tool_verb(call.name, form)} {action}".strip()
 
 
@@ -201,6 +202,68 @@ def row_text(event: ToolFinished, root: Path | None, *, with_action: bool = True
 def running_text(call: ToolCall, summary: str, root: Path | None) -> str:
     action = action_text(call, summary, root)
     return f"{g.RUNNING} {_head(call, action, 'running')} …"
+
+
+# Bullet color per row state: the only color of a transcript row.
+BULLET_COLORS = {
+    "running": "$text-muted",
+    "done": "$success",
+    "warn": "$warning",
+    "error": "$error",
+}
+
+
+@dataclass(frozen=True)
+class RowView:
+    """A transcript row: bullet state, verb, target, a dim note and an optional result line.
+
+    `result` is the text of the line under the row (its own glyph included); the bullet color
+    never carries meaning alone: warnings and errors repeat in the result line.
+    """
+
+    state: str
+    verb: str
+    target: str = ""
+    note: str = ""
+    result: str = ""
+
+    def plain(self) -> str:
+        """The row as plain text (tests, copy)."""
+        head = " ".join(p for p in (f"{g.DOT} {self.verb}", self.target) if p)
+        if self.note:
+            head += f"  {self.note}"
+        return head + (f"\n   {g.CHILD} {self.result}" if self.result else "")
+
+    def markup(self) -> str:
+        """Textual markup: colored bullet, verb and target plain, note dim, result below."""
+        head = f"[{BULLET_COLORS[self.state]}]{g.DOT}[/] {escape(self.verb)}"
+        if self.target:
+            head += f" {escape(self.target)}"
+        if self.note:
+            head += f"  [$text-muted]{escape(self.note)}[/]"
+        if self.result:
+            head += f"\n   [$text-muted]{g.CHILD}[/] {escape(self.result)}"
+        return head
+
+
+def running_view(call: ToolCall, summary: str, root: Path | None) -> RowView:
+    action = action_text(call, summary, root)
+    return RowView("running", copy.tool_verb(call.name, "running"), action, copy.RUNNING_MARK)
+
+
+def finished_view(event: ToolFinished, root: Path | None, took: str = "") -> RowView:
+    """The finished row: success shows its outcome inline, a warning or failure gets a result
+    line; the duration (when long enough to matter) is the last inline note."""
+    action = action_text(event.call, event.summary, root) if event.category != "plan" else ""
+    if event.result.is_error:
+        verb = copy.tool_verb(event.call.name, "failed")
+        reason = copy.reason_text(_reason(event, root), action)
+        return RowView("error", verb, action, took, f"{g.FAIL} {reason}")
+    verb = copy.tool_verb(event.call.name, "done")
+    tail = copy.outcome_text(event.outcome)
+    if row_glyph(event) == g.WARN:
+        return RowView("warn", verb, action, took, f"{g.WARN} {tail}" if tail else "")
+    return RowView("done", verb, action, " · ".join(p for p in (tail, took) if p))
 
 
 def exploration_kind(call: ToolCall, summary: str = "") -> str | None:

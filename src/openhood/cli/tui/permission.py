@@ -1,5 +1,9 @@
-"""Permission request window."""
+"""Permission request in place: a block above the editor, not a window.
 
+Reading order is top to bottom: what is asked, the diff or command, then the choices.
+"""
+
+import asyncio
 import json
 from pathlib import Path
 from typing import cast
@@ -9,15 +13,17 @@ from textual import events
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
-from textual.screen import ModalScreen
-from textual.widgets import Button, Static
+from textual.widgets import Static
 
 from openhood.cli import copy
+from openhood.cli import glyphs as g
+from openhood.cli.compose import ComposeInput
 from openhood.cli.render import PermissionChoice
-from openhood.cli.tool_rows import (
-    action_text,
-)
+from openhood.cli.tool_rows import action_text
+from openhood.cli.tui.composer import ComposerMixin
 from openhood.messages import ToolCall
+
+ANSWERS: tuple[PermissionChoice, ...] = ("allow", "always", "deny")
 
 
 def permission_text(arguments: str) -> str:
@@ -36,17 +42,35 @@ def permission_text(arguments: str) -> str:
     return "\n".join(parts)
 
 
-class PermissionDialog(ModalScreen[PermissionChoice]):
-    """Shows a tool call the permission layer wants to ask about: allow, deny or session-wide.
+class PermissionOption(Static):
+    """One answer of the block; a click chooses it."""
 
-    Long arguments scroll in their own box and the buttons stay visible; keys: Enter/e allow,
-    o always, Esc/r deny.
+    def __init__(self, answer: PermissionChoice) -> None:
+        super().__init__(copy.perm_button(answer), id=answer, classes="perm-option")
+        self.answer: PermissionChoice = answer
+
+    def press(self) -> None:
+        block = next(a for a in self.ancestors if isinstance(a, PermissionBlock))
+        block.choose(self.answer)
+
+    def on_click(self) -> None:
+        self.press()
+
+
+class PermissionBlock(Vertical, can_focus=True):
+    """A tool call the permission layer wants to ask about: allow, allow for the session, deny.
+
+    Keys: e / o / r answer directly; Left/Right and Tab move the marker, Enter takes it; Up/Down
+    scroll long content. Esc (the app's stop key) denies.
     """
 
     BINDINGS = [
-        Binding("e", "choose('allow')", copy.PERM_ALLOW),
-        Binding("o", "choose('always')", copy.PERM_ALWAYS),
-        Binding("r", "choose('deny')", copy.PERM_DENY),
+        Binding("e", "choose('allow')", copy.PERM_ALLOW, show=False),
+        Binding("o", "choose('always')", copy.PERM_ALWAYS, show=False),
+        Binding("r", "choose('deny')", copy.PERM_DENY, show=False),
+        Binding("enter", "take", show=False),
+        Binding("left,shift+tab", "move(-1)", show=False),
+        Binding("right,tab", "move(1)", show=False),
     ]
 
     def __init__(
@@ -62,70 +86,101 @@ class PermissionDialog(ModalScreen[PermissionChoice]):
         """title/body: shown instead of the ones derived from the call (outside messages).
 
         diff: Textual markup of the edit's unified diff; it replaces the raw arguments."""
-        super().__init__()
+        super().__init__(id="permission-block")
         self._call = call
         self._summary = summary
         self._title = title
         self._body = body
         self._diff = diff
         self._root = root
+        self.index = 0  # the marked answer
+        self.result: asyncio.Future[PermissionChoice] | None = None
 
     def compose(self) -> ComposeResult:
         title = self._title or copy.permission_title(
             self._call.name, action_text(self._call, self._summary, self._root)
         )
         body = self._body if self._body is not None else permission_text(self._call.arguments)
-        with Vertical(id="permission-dialog"):
-            yield Static(Text(title), id="permission-title")
-            with Horizontal(id="permission-actions"):
-                yield Button(copy.perm_button("allow"), id="allow", variant="primary")
-                yield Button(copy.perm_button("always"), id="always")
-                yield Button(copy.perm_button("deny"), id="deny")
-            yield Static(copy.PERM_SCROLL_HINT, id="permission-keys")
-            with VerticalScroll(id="permission-scroll"):
-                if self._diff is not None:
-                    yield Static(self._diff, id="permission-args", classes="diff")
-                else:
-                    yield Static(Text(body), id="permission-args")
+        yield Static(Text(title), id="permission-title")
+        with VerticalScroll(id="permission-scroll"):
+            if self._diff is not None:
+                yield Static(self._diff, id="permission-args", classes="diff")
+            else:
+                yield Static(Text(body), id="permission-args")
+        with Horizontal(id="permission-options"):
+            for answer in ANSWERS:
+                yield PermissionOption(answer)
 
     def on_mount(self) -> None:
-        self.query_one("#allow", Button).focus()
-        self.query_one("#permission-keys", Static).display = False
-        self.call_after_refresh(self.fit_content)
+        self.mark()
+        self.fit_content()
 
     def on_resize(self) -> None:
-        self.call_after_refresh(self.fit_content)
+        self.fit_content()
 
     def fit_content(self) -> None:
-        """The content box is as tall as fits, keeping the window within 90% of the screen."""
-        title = self.query_one("#permission-title", Static).outer_size.height
-        rest = self.query_one("#permission-actions").outer_size.height + 1  # 1: scroll hint
-        room = int(self.size.height * 0.9) - 2 - title - rest  # 2: window frame
-        scroll = self.query_one("#permission-scroll", VerticalScroll)
-        scroll.styles.max_height = max(1, room)
-        self.call_after_refresh(self.show_scroll_hint)
+        """The content box takes at most 60% of the screen; title and answers stay visible."""
+        room = max(3, int(self.screen.size.height * 0.6) - 4)  # 4: rule, title, gap, answers
+        self.query_one("#permission-scroll", VerticalScroll).styles.max_height = room
 
-    def show_scroll_hint(self) -> None:
-        """The scroll hint appears only when the content does not fit."""
-        scroll = self.query_one("#permission-scroll", VerticalScroll)
-        self.query_one("#permission-keys", Static).display = scroll.max_scroll_y > 0
+    def mark(self) -> None:
+        for number, option in enumerate(self.query(PermissionOption)):
+            option.set_class(number == self.index, "-marked")
+            option.update(
+                f"{g.FOCUS} {copy.perm_button(option.answer)}"
+                if number == self.index
+                else f"  {copy.perm_button(option.answer)}"
+            )
+
+    def action_move(self, delta: int) -> None:
+        self.index = (self.index + delta) % len(ANSWERS)
+        self.mark()
+
+    def action_take(self) -> None:
+        self.choose(ANSWERS[self.index])
+
+    def action_choose(self, choice: PermissionChoice) -> None:
+        self.choose(choice)
+
+    def choose(self, choice: PermissionChoice) -> None:
+        if self.result is not None and not self.result.done():
+            self.result.set_result(choice)
 
     def on_key(self, event: events.Key) -> None:
-        # Arrows scroll the content even while a button has focus.
+        # Arrows scroll the content; the marker moves with Left/Right.
         scroll = self.query_one("#permission-scroll", VerticalScroll)
         moves = {"up": scroll.scroll_up, "down": scroll.scroll_down}
         if event.key in moves:
             moves[event.key](animate=False)
             event.stop()
 
-    def action_choose(self, choice: PermissionChoice) -> None:
-        self.dismiss(choice)
 
-    async def on_button_pressed(self, event: Button.Pressed) -> None:
-        match event.button.id:
-            case "allow":
-                self.dismiss("allow")
-            case "always":
-                self.dismiss("always")
-            case _:
-                self.dismiss("deny")
+class PermissionMixin(ComposerMixin):
+    """Asking inside the chat screen."""
+
+    async def ask_permission(
+        self,
+        call: ToolCall,
+        summary: str = "",
+        *,
+        title: str | None = None,
+        body: str | None = None,
+        diff: str | None = None,
+    ) -> PermissionChoice:
+        """Shows the block in place of the editor and waits for the answer."""
+        row = self.query_one("#input-row")
+        block = PermissionBlock(
+            call, summary, title=title, body=body, diff=diff, root=self.session.root
+        )
+        block.result = asyncio.get_running_loop().create_future()
+        self._permission_block = block
+        row.display = False
+        await self.query_one("#composer").mount(block, before=row)
+        block.focus()
+        try:
+            return await block.result
+        finally:
+            self._permission_block = None
+            await block.remove()
+            row.display = True
+            self.query_one(ComposeInput).focus()

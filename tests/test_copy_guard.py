@@ -60,7 +60,7 @@ def turkish_literals(path: Path) -> list[tuple[int, str]]:
 
 def test_no_turkish_string_literal_outside_the_catalog() -> None:
     offenders: list[str] = []
-    for path in sorted(CLI.glob("*.py")):
+    for path in sorted(CLI.rglob("*.py")):
         if path.name in CATALOG_FILES:
             continue
         literals = turkish_literals(path)

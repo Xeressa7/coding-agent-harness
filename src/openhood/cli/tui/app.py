@@ -12,6 +12,7 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.widgets import Button, Static
 
 from openhood.cli import copy
+from openhood.cli import glyphs as g
 from openhood.cli.commands import (
     ChatSession,
 )
@@ -22,6 +23,7 @@ from openhood.cli.themes import available, textarea_theme
 from openhood.cli.tui.base import NARROW_WIDTH
 from openhood.cli.tui.keys import load_keymap
 from openhood.cli.tui.live_channel import LiveMixin
+from openhood.cli.tui.statusbar import SPINNER_INTERVAL
 from openhood.cli.tui.widgets import SuggestList
 from openhood.environments.live_client import run_dir
 
@@ -33,10 +35,11 @@ class HarnessApp(LiveMixin):
     CSS_PATH = "tui.tcss"
 
     def welcome_text(self) -> str:
-        """Opening screen: project and model, then the three entry keys."""
-        return copy.welcome_markup(self.session.root.name, self.session.model)
+        """Opening screen: the name and the keys the footer does not show."""
+        return copy.welcome_markup()
 
     def compose(self) -> ComposeResult:
+        yield Static("", id="topbar")
         with Horizontal(id="body"):
             with (
                 Vertical(id="chat-pane"),
@@ -50,28 +53,29 @@ class HarnessApp(LiveMixin):
                     yield Static(id="summary")
         with Vertical(id="composer"):
             yield Static(id="queue")
-            yield SuggestList(id="suggest")
             yield Static(id="attachments")
-            yield ComposeInput(
-                history=PromptHistory(history_file(self.session.root)),
-                id="message-input",
-                placeholder=copy.EDITOR_PLACEHOLDER,
-                soft_wrap=True,
-                show_line_numbers=False,
-                highlight_cursor_line=False,
-            )
             with Horizontal(id="actions"):
                 yield Static("", id="status")
                 # Visible only while the chat is scrolled up (`show_latest`).
                 yield Button(copy.BUTTON_LATEST, id="latest", compact=True)
+            yield SuggestList(id="suggest")
+            with Horizontal(id="input-row"):
+                yield Static(g.PROMPT, id="prompt-mark")
+                yield ComposeInput(
+                    history=PromptHistory(history_file(self.session.root)),
+                    id="message-input",
+                    placeholder=copy.EDITOR_PLACEHOLDER,
+                    soft_wrap=True,
+                    show_line_numbers=False,
+                    highlight_cursor_line=False,
+                )
         with Horizontal(id="footer"):
             yield Static("", id="infobar")
             yield Static(self.keys_hint(), id="keys")
 
     async def on_mount(self) -> None:
-        self.query_one("#chat-pane").border_title = copy.PANE_CHAT
         self.push_window_title()
-        self.set_interval(1.0, self.tick)
+        self.set_interval(SPINNER_INTERVAL, self.tick)
         if self._keymap:
             self.set_keymap(self._keymap)
         editor = self.query_one(ComposeInput)
@@ -83,6 +87,8 @@ class HarnessApp(LiveMixin):
         conversation = self.query_one("#conversation", VerticalScroll)
         conversation.anchor()
         self.query_one("#latest", Button).display = False
+        self.sync_actions(False)
+        self.refresh_infobar()
         self.watch(conversation, "scroll_y", self.show_latest, init=False)
         self.watch(conversation, "max_scroll_y", self.show_latest, init=False)
         self.query_one("#flow", VerticalScroll).anchor()

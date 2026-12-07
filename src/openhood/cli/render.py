@@ -56,7 +56,7 @@ def render(console: Console, event: Event) -> None:
                 # Real models format replies as Markdown (bold, lists, code).
                 console.print(Markdown(text))
             for call in calls:
-                line = f"  {g.CURRENT} {copy.tool_verb(call.name, 'running')}: {call_target(call)}"
+                line = f"  {g.CURRENT} {copy.tool_verb(call.name, 'running')} {call_target(call)}"
                 console.print(Text(line, style="h.warn"))
         case ToolFinished(result=result):
             style = "h.error" if result.is_error else "h.ok"

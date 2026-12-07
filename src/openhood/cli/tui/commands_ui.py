@@ -17,7 +17,9 @@ from openhood.cli.inspector import (
     write_report,
 )
 from openhood.cli.tui.base import PendingInput
-from openhood.cli.tui.composer import ComposerMixin, note_text
+from openhood.cli.tui.composer import note_text
+from openhood.cli.tui.layers import LayerScreen
+from openhood.cli.tui.permission import PermissionMixin
 from openhood.cli.tui.pickers import InfoScreen, KeyScreen, PickerScreen
 from openhood.cli.tui.widgets import ChatMessage
 
@@ -45,7 +47,7 @@ READ_ONLY_COMMANDS = {
 SLOW_COMMANDS = {"/deps", "/compact"}
 
 
-class CommandsMixin(ComposerMixin):
+class CommandsMixin(PermissionMixin):
     """Command execution."""
 
     async def run_command(self, text: str, *, clear_editor: bool = True) -> None:
@@ -75,7 +77,7 @@ class CommandsMixin(ComposerMixin):
             return
         if clear_editor:
             self.query_one(ComposeInput).clear()
-        self.set_status(f"{g.RUNNING} {copy.COMMAND_RUNNING}…")
+        self.set_status(f"{copy.COMMAND_RUNNING}…")
         await self.finish_command(text, await self.session.run(text))
 
     async def run_slow_command(self, text: str) -> None:
@@ -110,7 +112,14 @@ class CommandsMixin(ComposerMixin):
         if reply.display:
             self.apply_display()
         await self.show_reply(reply)
-        if reply.picker is not None:
+        if reply.layers is not None:
+
+            async def applied(layers: frozenset[str] | None) -> None:
+                if layers is not None:
+                    await self.handle_reply(self.session.apply_layers(layers))
+
+            await self.push_screen(LayerScreen(reply.layers), applied)
+        elif reply.picker is not None:
             picker = reply.picker
 
             async def picked(choice: Choice | None) -> None:
@@ -160,7 +169,7 @@ class CommandsMixin(ComposerMixin):
             else:
                 self.notify(note_text(reply.text), title=copy.APP_NAME, timeout=8, markup=False)
         self.refresh_infobar()
-        self.set_status(self.idle_status())
+        self.restore_status()
         self.pump_idle()
 
     def action_cycle_permissions(self) -> None:

@@ -62,8 +62,8 @@ class KeysMixin(AppBase):
         return names.get(chosen) or "+".join(p.capitalize() for p in chosen.split("+"))
 
     def keys_hint(self) -> str:
-        """Short hint under the editor; everything else is in the `?` window."""
-        return copy.keys_hint(self.key_label("stop", "escape"))
+        """Short hint at the right of the footer; everything else is in the `?` window."""
+        return copy.FOOTER_HINT
 
     def shortcuts_text(self) -> str:
         """The `?` window: every key, with the user's own bindings in place of the defaults."""

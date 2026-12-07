@@ -9,7 +9,6 @@ from openhood.cli.commands import (
     is_command,
 )
 from openhood.cli.live import Incoming, agent_task, turn_result
-from openhood.cli.tui.permission import PermissionDialog
 from openhood.cli.tui.turn import TurnMixin
 from openhood.messages import ToolCall
 
@@ -100,12 +99,10 @@ class LiveMixin(TurnMixin):
                     continue
                 assert self.live is not None
                 if not self.live.trusted and not self.session.permissions.bypass:
-                    choice = await self.push_screen_wait(
-                        PermissionDialog(
-                            ToolCall(id="live", name="message", arguments=""),
-                            title=copy.live_message_title(incoming.sender),
-                            body=incoming.text,
-                        )
+                    choice = await self.ask_permission(
+                        ToolCall(id="live", name="message", arguments=""),
+                        title=copy.live_message_title(incoming.sender),
+                        body=incoming.text,
                     )
                     if choice == "deny":
                         incoming.decide(False, copy.DENIED)

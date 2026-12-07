@@ -29,13 +29,15 @@ from openhood.cli.live import Incoming
 from openhood.cli.render import plan_lines
 from openhood.cli.summary import elapsed
 from openhood.cli.tool_rows import (
+    call_target,
+    finished_view,
     output_excerpt,
     row_glyph,
     row_text,
 )
 from openhood.cli.tui.commands_ui import CommandsMixin
 from openhood.cli.tui.composer import attachment_note
-from openhood.cli.tui.permission import PermissionDialog
+from openhood.cli.tui.layers import LayerScreen
 from openhood.cli.tui.pickers import InfoScreen, KeyScreen, PickerScreen
 from openhood.cli.tui.widgets import ChatMessage, SuggestList, ToolRow
 from openhood.core.events import (
@@ -58,8 +60,6 @@ from openhood.core.events import (
     ToolStarted,
 )
 from openhood.messages import ImageAttachment
-
-STOPPED_NOTE = f"{g.WARN} {copy.STOPPED}"
 
 
 class TurnMixin(CommandsMixin):
@@ -100,7 +100,6 @@ class TurnMixin(CommandsMixin):
             incoming.decide(True)
         self.busy = True
         self.turn_failed = False
-        self._last_result = ""
         self._retry = None
         self._turn_input = (question, task, images)
         self._turn_error = None
@@ -221,19 +220,18 @@ class TurnMixin(CommandsMixin):
                             else:
                                 await self.add_flow(done)
                         case PermissionRequested(call=call, summary=summary):
-                            self.set_status(f"{g.ASK} {copy.ACTIVITY_WAITING_PERMISSION}")
+                            self.set_status("")  # the permission block says what is asked
                             await self.add_flow(f"{g.ASK} {copy.tool_verb(call.name, 'ask')}")
                             self.alert(copy.ACTIVITY_WAITING_PERMISSION)
-                            # Detail shows only in the window.
+                            # The detail shows only in the permission block.
                             rows = edit_diff(call, self.session.root)
                             diff = (
                                 f"[$text-muted]{stat_text(rows)}[/]\n" + diff_markup(rows)
                                 if rows
                                 else None
                             )
-                            choice = await self.push_screen_wait(
-                                PermissionDialog(call, summary, diff=diff, root=self.session.root)
-                            )
+                            choice = await self.ask_permission(call, summary, diff=diff)
+                            self.restore_status()
                             if choice == "always":
                                 self.agent.permissions.grant(call.name)
                             send = choice != "deny"
@@ -243,14 +241,17 @@ class TurnMixin(CommandsMixin):
                             self.set_status(f"{g.ASK} {copy.ACTIVITY_WAITING_CHOICE}")
                             picked = await self.push_screen_wait(PickerScreen(refine_picker(event)))
                             send = refine_choice(event, picked.value if picked else None)
+                            self.restore_status()
                         case QuestionAsked() if self.session.permissions.bypass:
                             send = None  # no answer: the model states its own assumption
                         case QuestionAsked(question=question, options=options):
                             await self.add_flow(f"{g.ASK} {question}")
                             self.alert(copy.ACTIVITY_WAITING_ANSWER)
                             send = await self.ask_inline(question, options)
+                            self.restore_status()
                         case ToolStarted(call=call, summary=summary):
-                            self.set_activity(copy.activity_tool(call.name))
+                            target = call_target(call, self.session.root)
+                            self.set_activity(copy.activity_tool(target))
                             line, group = await self.add_tool_row(call, summary)
                             self._tool_entries[call.id] = (
                                 await self.add_flow(
@@ -278,18 +279,16 @@ class TurnMixin(CommandsMixin):
                             )
                             # Shown only above half a second; shorter means nothing in the chat.
                             took = (
-                                f" · {elapsed(duration)}"
+                                elapsed(duration)
                                 if duration is not None and duration >= 0.5
                                 else ""
                             )
-                            line_text = Text(
-                                f"{row_text(event, root)}{took}", no_wrap=True, overflow="ellipsis"
-                            )
+                            view = finished_view(event, root, took)
                             if entry is None or line is None:
                                 entry = await self.add_flow("")
-                                line = await self.add_tool_line("")
+                                line = await self.add_tool_line(view)
                             entry.update(flow_text)
-                            line.set_text(line_text)
+                            line.set_view(view)
                             if (
                                 isinstance(line, ToolRow)
                                 and group is None
@@ -341,28 +340,24 @@ class TurnMixin(CommandsMixin):
                             )
                             await self.query_one("#flow", VerticalScroll).mount(entry)
                             took = elapsed(time.monotonic() - self._turn_started)
-                            self._last_result = {
-                                "done": f"{g.OK} {copy.DONE} · {took}",
-                                "step_limit": f"{g.WARN} {copy.step_limit_status(event.steps)}",
-                                "cancelled": STOPPED_NOTE,
-                                "error": "",  # the error card says it, once
-                            }[reason]
-                            self.set_status(self._last_result)
+                            if reason == "done":
+                                await self.show_turn_note(g.OK, took)
+                            elif reason == "step_limit":
+                                await self.show_turn_note(
+                                    g.WARN, copy.step_limit_status(event.steps), state="warn"
+                                )
+                            # cancelled and error close in end_turn: a note, or the error card
                         case ContextAssembled():
                             pass  # too big for a terminal; stays in the log and the HTML inspection
         except asyncio.CancelledError:
             if not finished:
                 self._record_cancelled_turn(question, events_seen)
                 self.turn_failed = True
-                self._last_result = STOPPED_NOTE
-                self.set_status(self._last_result)
             raise
         except Exception as exc:
             self.turn_failed = True
             if not finished:
                 self._turn_error = exc
-                self._last_result = ""
-                self.set_status("")
         finally:
             await self.end_turn(question)
 
@@ -370,14 +365,13 @@ class TurnMixin(CommandsMixin):
         """Turn is over (done, stopped or errored): the session stays usable either way."""
         if self._reply is not None:
             await self._reply.close_stream()
-            if self.turn_failed:
-                self._reply.query_one(".message-role", Static).update(Text(copy.ROLE_AGENT_PARTIAL))
         if self._turn_error is not None:
             self._retry = self._turn_input
             await self.show_turn_error(self._turn_error)
         elif self.turn_failed:
-            await self.show_turn_note(STOPPED_NOTE)
+            await self.show_turn_note(g.WARN, copy.STOPPED, state="warn")
         self.busy = False
+        self.restore_status()
         self.finish_external()
         if self._active_question == question:
             self._active_question = None
@@ -422,7 +416,7 @@ class TurnMixin(CommandsMixin):
             self.screen.clear_selection()
             self.notify(copy.toast_copied(len(selected)), timeout=2)
             return
-        if self.screen is not self.screen_stack[0] or self.busy:
+        if self.screen is not self.screen_stack[0] or self.busy or self.permission_block:
             await self.action_stop()
             return
         editor = self.query_one(ComposeInput)
@@ -438,8 +432,11 @@ class TurnMixin(CommandsMixin):
         self.notice(copy.TOAST_QUIT_AGAIN, timeout=2)
 
     async def action_stop(self) -> None:
-        if isinstance(self.screen, PermissionDialog):
-            self.screen.dismiss("deny")  # Esc izin penceresinde "reddet" demektir
+        if self.permission_block is not None:
+            self.permission_block.choose("deny")  # Esc on a permission request means deny
+            return
+        if isinstance(self.screen, LayerScreen):
+            self.screen.close()  # closing the layer menu applies what was changed
             return
         if isinstance(self.screen, (PickerScreen, KeyScreen, InfoScreen)):
             self.screen.dismiss(None)
@@ -462,8 +459,6 @@ class TurnMixin(CommandsMixin):
                 if self._active_question is not None:
                     self._record_cancelled_turn(self._active_question, self._active_events)
                 self.turn_failed = True
-                self._last_result = STOPPED_NOTE
-                self.set_status(self._last_result)
                 await self.end_turn(question)
 
     async def action_quit(self) -> None:
