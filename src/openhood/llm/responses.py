@@ -8,13 +8,18 @@ ChatGPT planıyla kullanımın kuralları (developers.openai.com/siwc):
 `store: false` ve `stream: true` zorunlu; sistem mesajı `input` içinde
 gönderilemez, `instructions` alanına yazılır; cevap ancak
 `response.completed` olayı geldiyse tamamdır.
+
+Akış içi hatalar (`response.failed`, `error` olayı, `completed` gelmeden kesilme) sunucu/hız
+sınırı türündeyse geçici sayılır; yeniden deneme katmanı bekleyip dener. `store: false` iken
+düşünce öğeleri (`reasoning.encrypted_content`) bir sonraki istekte aynı sırayla geri yazılır,
+yoksa model her adımda baştan düşünür.
 """
 
 import json
 from collections.abc import AsyncGenerator, AsyncIterator, Mapping, Sequence
 from contextlib import aclosing
 from time import perf_counter
-from typing import Any, Protocol
+from typing import Any, Protocol, cast
 
 import httpx
 
@@ -24,7 +29,8 @@ from openhood.llm.base import (
     LLMError,
     ModelInfo,
     error_message,
-    retry_after_seconds,
+    retry_after_from_headers,
+    stream_error_fields,
 )
 from openhood.llm.images import data_url, missing_note
 from openhood.llm.limits import LimitWindow, codex_limits
@@ -98,69 +104,93 @@ class ResponsesLLM:
     ) -> AsyncGenerator[TextDelta | ReasoningDelta | AssistantMessage, None]:
         started = perf_counter()
         first_text_seconds: float | None = None
-        body = build_request(self._model, history, tools, self._effort, self._namespace)
+        replay_key = f"{self._base_url}|{self._model}"
+        body = build_request(
+            self._model, history, tools, self._effort, self._namespace, replay_key=replay_key
+        )
         headers = {
             **self._extra_headers,
             "Authorization": f"Bearer {await self._tokens.access_token()}",
         }
-        async with self._http.stream(
-            "POST", f"{self._base_url}/responses", json=body, headers=headers
-        ) as response:
-            if response.status_code != 200:
-                await response.aread()
-                raise _http_error(response)
-            # ChatGPT planı limitleri her yanıtın başlığında (Codex'in "5h limit" göstergesi).
-            self.rate_limits = codex_limits(response.headers)
-            # store: false iken response.completed'ın `output`'u boş gelir (2026-10-13
-            # gözlemi); cevabın parçaları akış sırasında output_item.done ile gelir.
-            items: list[dict[str, Any]] = []
-            summary_part: tuple[object, object] | None = None
-            async for event in _events(response):
-                kind = event.get("type")
-                if kind == "response.output_item.done":
-                    items.append(event["item"])
-                if kind == "response.reasoning_summary_text.delta" and event.get("delta"):
-                    # Özet birkaç paragraf (part) olarak gelir; tamamında da "\n\n" ile birleşir.
-                    part = (event.get("item_id"), event.get("summary_index"))
-                    gap = "\n\n" if summary_part is not None and part != summary_part else ""
-                    summary_part = part
-                    yield ReasoningDelta(text=gap + event["delta"])
-                if kind == "response.output_text.delta" and event.get("delta"):
-                    if first_text_seconds is None:
-                        first_text_seconds = perf_counter() - started
-                    yield TextDelta(text=event["delta"])
-                if kind == "response.completed":
-                    response_data = event["response"]
-                    reply = parse_output(items or response_data.get("output", []))
-                    raw_usage = response_data.get("usage")
-                    usage = None
-                    if raw_usage is not None:
-                        input_details: dict[str, Any] = raw_usage.get("input_tokens_details") or {}
-                        output_details: dict[str, Any] = (
-                            raw_usage.get("output_tokens_details") or {}
+        try:
+            async with self._http.stream(
+                "POST", f"{self._base_url}/responses", json=body, headers=headers
+            ) as response:
+                if response.status_code != 200:
+                    await response.aread()
+                    raise _http_error(response)
+                # ChatGPT planı limitleri her yanıtın başlığında (Codex'in "5h limit" göstergesi).
+                self.rate_limits = codex_limits(response.headers)
+                # store: false iken response.completed'ın `output`'u boş gelir (2026-10-13
+                # gözlemi); cevabın parçaları akış sırasında output_item.done ile gelir.
+                items: list[dict[str, Any]] = []
+                summary_part: tuple[object, object] | None = None
+                async for event in _events(response):
+                    kind = event.get("type")
+                    if kind == "response.output_item.done":
+                        items.append(event["item"])
+                    if kind == "response.reasoning_summary_text.delta" and event.get("delta"):
+                        # Özet birkaç paragraf (part) olarak gelir; tamamında "\n\n" ile birleşir.
+                        part = (event.get("item_id"), event.get("summary_index"))
+                        gap = "\n\n" if summary_part is not None and part != summary_part else ""
+                        summary_part = part
+                        yield ReasoningDelta(text=gap + event["delta"])
+                    if kind in (
+                        "response.output_text.delta",
+                        "response.refusal.delta",
+                    ) and event.get("delta"):
+                        if first_text_seconds is None:
+                            first_text_seconds = perf_counter() - started
+                        yield TextDelta(text=event["delta"])
+                    if kind == "response.completed":
+                        response_data = event["response"]
+                        reply = parse_output(
+                            items or response_data.get("output", []), replay_key=replay_key
                         )
-                        usage = TokenUsage(
-                            input_tokens=raw_usage.get("input_tokens"),
-                            output_tokens=raw_usage.get("output_tokens"),
-                            cached_tokens=input_details.get("cached_tokens"),
-                            reasoning_tokens=output_details.get("reasoning_tokens"),
+                        yield reply.model_copy(
+                            update={
+                                "usage": _usage(response_data.get("usage")),
+                                "first_text_seconds": first_text_seconds,
+                            }
                         )
-                    yield reply.model_copy(
-                        update={
-                            "usage": usage,
-                            "first_text_seconds": first_text_seconds,
-                        }
-                    )
-                    return
-                if kind == "response.failed":
-                    error: dict[str, Any] = event["response"].get("error") or {}
-                    raise ResponsesError(f"Model hata verdi: {error.get('code')}: {error}")
-                if kind == "response.incomplete":
-                    details = event["response"].get("incomplete_details")
-                    raise ResponsesError(f"Cevap yarım kaldı: {details}")
-                if kind == "error":
-                    raise ResponsesError(f"Akış hatası: {event}")
-        raise ResponsesError("Akış, cevap tamamlanmadan kesildi.")
+                        return
+                    if kind == "response.failed":
+                        error: dict[str, Any] = event["response"].get("error") or {}
+                        raise _failure("Model hata verdi", error)
+                    if kind == "response.incomplete":
+                        details = event["response"].get("incomplete_details")
+                        raise ResponsesError(f"Cevap yarım kaldı: {details}")
+                    if kind == "error":
+                        nested = event.get("error")
+                        raise _failure(
+                            "Akış hatası",
+                            cast(dict[str, Any], nested) if isinstance(nested, dict) else event,
+                        )
+        except httpx.TransportError as e:
+            raise ResponsesError(
+                f"{self._base_url} bağlantı hatası ({type(e).__name__}: {e}).", transient=True
+            ) from e
+        raise ResponsesError("Akış, cevap tamamlanmadan kesildi.", transient=True)
+
+
+def _usage(raw: dict[str, Any] | None) -> TokenUsage | None:
+    if raw is None:
+        return None
+    input_details: dict[str, Any] = raw.get("input_tokens_details") or {}
+    output_details: dict[str, Any] = raw.get("output_tokens_details") or {}
+    return TokenUsage(
+        input_tokens=raw.get("input_tokens"),
+        output_tokens=raw.get("output_tokens"),
+        cached_tokens=input_details.get("cached_tokens"),
+        reasoning_tokens=output_details.get("reasoning_tokens"),
+    )
+
+
+def _failure(prefix: str, error: dict[str, Any]) -> ResponsesError:
+    """A failure reported inside the stream; server faults and rate limits are transient."""
+    message = str(error.get("message") or "")
+    fields = stream_error_fields(error.get("code"), error.get("type"), message)
+    return ResponsesError(f"{prefix}: {error.get('code')}: {error}", **fields)
 
 
 def build_request(
@@ -169,8 +199,13 @@ def build_request(
     tools: Sequence[ToolSpec] = (),
     effort: str | None = None,
     namespace: str | None = TOOL_NAMESPACE,
+    *,
+    replay_key: str | None = None,
 ) -> dict[str, Any]:
     """messages.py geçmişini Responses API istek gövdesine çevirir.
+
+    `replay_key` (adres + model): bir cevabın düşünce öğeleri yalnız aynı anahtarla gelmişse
+    geri yazılır; şifreli düşünce başka modelde ya da başka uç noktada geçersizdir.
 
     ChatGPT planı araçları bir `namespace` içinde ister; düz Responses API'sinde
     (ör. OpenCode üzerinden) `namespace=None` ile araçlar düz liste olarak gider.
@@ -184,16 +219,7 @@ def build_request(
             case UserMessage():
                 items.append({"role": "user", "content": user_content(message)})
             case AssistantMessage():
-                if message.text:
-                    items.append({"role": "assistant", "content": message.text})
-                for call in message.tool_calls:
-                    item = {
-                        "type": "function_call",
-                        "call_id": call.id,
-                        "name": call.name,
-                        "arguments": call.arguments,
-                    }
-                    items.append({**item, "namespace": namespace} if namespace else item)
+                items.extend(_assistant_items(message, namespace, replay_key))
             case ToolResult():
                 items.append(
                     {
@@ -202,7 +228,14 @@ def build_request(
                         "output": message.content,
                     }
                 )
-    body: dict[str, Any] = {"model": model, "input": items, "store": False, "stream": True}
+    body: dict[str, Any] = {
+        "model": model,
+        "input": items,
+        "store": False,
+        "stream": True,
+        # store=false keeps nothing server-side: the encrypted reasoning comes back to us.
+        "include": ["reasoning.encrypted_content"],
+    }
     if instructions:
         body["instructions"] = "\n\n".join(instructions)
     # Düşüncenin kendisi gizlidir; "summary" okunabilir bir özetini ister (zaman çizelgesinde
@@ -215,6 +248,7 @@ def build_request(
                 "name": tool.name,
                 "description": tool.description,
                 "parameters": tool.parameters,
+                "strict": False,  # the default is True for some models: our schemas are not strict
             }
             for tool in tools
         ]
@@ -235,11 +269,59 @@ def build_request(
     return body
 
 
-def parse_output(output: list[dict[str, Any]]) -> AssistantMessage:
+def _assistant_items(
+    message: AssistantMessage, namespace: str | None, replay_key: str | None
+) -> list[dict[str, Any]]:
+    """One assistant message as input items; with a matching replay record the reasoning items
+    come back in the order the model produced them."""
+    calls = {call.id: call for call in message.tool_calls}
+    data = message.provider_data or {}
+    plan: list[dict[str, Any]] = (
+        data.get("items") or [] if replay_key and data.get("replay_key") == replay_key else []
+    )
+    out: list[dict[str, Any]] = []
+    text_done = not message.text
+
+    def add_text() -> None:
+        nonlocal text_done
+        if not text_done:
+            out.append({"role": "assistant", "content": message.text})
+            text_done = True
+
+    def add_call(call_id: str) -> None:
+        call = calls.pop(call_id, None)
+        if call is None:
+            return
+        item = {
+            "type": "function_call",
+            "call_id": call.id,
+            "name": call.name,
+            "arguments": call.arguments,
+        }
+        out.append({**item, "namespace": namespace} if namespace else item)
+
+    for entry in plan:
+        match entry.get("type"):
+            case "reasoning":
+                out.append(dict(entry))
+            case "message":
+                add_text()
+            case "function_call":
+                add_call(str(entry.get("call_id")))
+            case _:
+                pass
+    add_text()
+    for call_id in list(calls):
+        add_call(call_id)
+    return out
+
+
+def parse_output(output: list[dict[str, Any]], replay_key: str | None = None) -> AssistantMessage:
     """Tamamlanan cevabın çıktı parçalarını tek bir AssistantMessage'a çevirir."""
     texts: list[str] = []
     calls: list[ToolCall] = []
     summaries: list[str] = []
+    plan: list[dict[str, Any]] = []
     for item in output:
         if item.get("type") == "reasoning":
             parts: list[dict[str, Any]] = item.get("summary") or []
@@ -248,16 +330,36 @@ def parse_output(output: list[dict[str, Any]]) -> AssistantMessage:
                 for part in parts
                 if part.get("type") == "summary_text" and part.get("text")
             )
+            if item.get("encrypted_content"):
+                # `id` is left out: with store=false the server holds no item to refer to.
+                plan.append(
+                    {
+                        "type": "reasoning",
+                        "summary": parts,
+                        "encrypted_content": item["encrypted_content"],
+                    }
+                )
         elif item.get("type") == "message":
+            plan.append({"type": "message"})
             for part in item.get("content", []):
                 if part.get("type") == "output_text":
                     texts.append(part["text"])
+                elif part.get("type") == "refusal" and part.get("refusal"):
+                    texts.append(str(part["refusal"]))  # shown as the reply, not an empty turn
         elif item.get("type") == "function_call":
+            plan.append({"type": "function_call", "call_id": item["call_id"]})
             calls.append(
                 ToolCall(id=item["call_id"], name=item["name"], arguments=item["arguments"])
             )
     return AssistantMessage(
-        text="".join(texts), tool_calls=tuple(calls), reasoning="\n\n".join(summaries)
+        text="".join(texts),
+        tool_calls=tuple(calls),
+        reasoning="\n\n".join(summaries),
+        provider_data=(
+            {"replay_key": replay_key, "items": plan}
+            if replay_key and any(entry["type"] == "reasoning" for entry in plan)
+            else None
+        ),
     )
 
 
@@ -268,7 +370,13 @@ async def _events(response: httpx.Response) -> AsyncIterator[dict[str, Any]]:
             continue
         data = line.removeprefix("data:").strip()
         if data and data != "[DONE]":
-            yield json.loads(data)
+            try:
+                event: dict[str, Any] = json.loads(data)
+            except ValueError as e:
+                raise ResponsesError(
+                    "The stream held a malformed event (reply cut off).", transient=True
+                ) from e
+            yield event
 
 
 def _http_error(response: httpx.Response) -> ResponsesError:
@@ -280,7 +388,7 @@ def _http_error(response: httpx.Response) -> ResponsesError:
     return ResponsesError(
         f"HTTP {response.status_code}: {detail}",
         status=response.status_code,
-        retry_after=retry_after_seconds(response.headers.get("retry-after")),
+        retry_after=retry_after_from_headers(response.headers),
     )
 
 

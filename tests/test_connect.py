@@ -11,7 +11,14 @@ from openhood.cli import copy
 from openhood.cli.commands import ChatSession, Choice, Picker
 from openhood.core.anatomy import get_preset
 from openhood.llm.base import Effort, LLMError, ModelInfo
-from openhood.llm.credentials import environment, key_source, load_keys, remove_key, save_key
+from openhood.llm.credentials import (
+    CredentialsError,
+    environment,
+    key_source,
+    load_keys,
+    remove_key,
+    save_key,
+)
 from openhood.llm.opencode import OpenCodeError, OpenCodeLLM
 from openhood.llm.providers import Provider, ProviderError, get_provider, make_llm, readiness
 from openhood.llm.scripted import ScriptedLLM
@@ -59,8 +66,10 @@ def test_unreadable_key_file_is_treated_as_empty(auth_files: Path) -> None:
     assert load_keys() == {}
     (auth_files / "auth.json").write_text('["liste"]', encoding="utf-8")
     assert load_keys() == {}
-    save_key("DEEPSEEK_API_KEY", "k")  # bozuk dosyanın üstüne temiz yazılır
-    assert load_keys() == {"DEEPSEEK_API_KEY": "k"}
+    # Writing over a corrupt file would drop every other entry: it is refused instead.
+    with pytest.raises(CredentialsError):
+        save_key("DEEPSEEK_API_KEY", "k")
+    assert (auth_files / "auth.json").read_text(encoding="utf-8") == '["liste"]'
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Windows dosya izinlerini chmod ile vermez")

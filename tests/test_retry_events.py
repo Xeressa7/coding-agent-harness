@@ -16,6 +16,7 @@ from openhood.messages import AssistantMessage, Message, ToolSpec
 from openhood.tools.base import ToolRegistry
 
 pytestmark = pytest.mark.anyio
+POLICY = RetryPolicy(jitter=0)  # no jitter: exact waits
 
 
 class Flaky:
@@ -41,7 +42,7 @@ def retrying(errors: list[BaseException], sleep_for: float = 0.0) -> RetryingLLM
         await asyncio.sleep(sleep_for)
 
     inner: LLMClient = Flaky(errors)
-    return RetryingLLM(inner, RetryPolicy(), sleep)
+    return RetryingLLM(inner, POLICY, sleep)
 
 
 async def test_each_wait_is_recorded_and_not_counted_as_model_time(tmp_path: Path) -> None:

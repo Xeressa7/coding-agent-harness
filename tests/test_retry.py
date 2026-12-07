@@ -13,6 +13,7 @@ from openhood.messages import AssistantMessage, Message, ReasoningDelta, TextDel
 
 pytestmark = pytest.mark.anyio
 REPLY = AssistantMessage(text="tamam")
+POLICY = RetryPolicy(jitter=0)  # no jitter: exact waits
 
 
 class Flaky:
@@ -60,7 +61,7 @@ async def test_rate_limit_waits_and_honours_retry_after() -> None:
         [LLMError("HTTP 429", status=429, retry_after=7), LLMError("HTTP 503", status=503)]
     )
     slept, sleep = recorder()
-    llm = RetryingStreamingLLM(inner, RetryPolicy(), sleep)  # type: ignore[arg-type]
+    llm = RetryingStreamingLLM(inner, POLICY, sleep)  # type: ignore[arg-type]
     assert await collect(llm) == [REPLY]
     assert inner.calls == 3 and slept == [7, 4.0]  # Retry-After, sonra üstel (2. deneme: 4 sn)
     assert [w.attempt for w in llm.waits] == [1, 2]
@@ -68,12 +69,12 @@ async def test_rate_limit_waits_and_honours_retry_after() -> None:
 
 async def test_connection_error_is_retried_but_bad_request_is_not() -> None:
     slept, sleep = recorder()
-    ok = RetryingStreamingLLM(Flaky([httpx.ConnectError("kopuk")]), RetryPolicy(), sleep)  # type: ignore[arg-type]
+    ok = RetryingStreamingLLM(Flaky([httpx.ConnectError("kopuk")]), POLICY, sleep)  # type: ignore[arg-type]
     assert await collect(ok) == [REPLY]
-    bad = RetryingStreamingLLM(Flaky([LLMError("HTTP 400", status=400)]), RetryPolicy(), sleep)  # type: ignore[arg-type]
+    bad = RetryingStreamingLLM(Flaky([LLMError("HTTP 400", status=400)]), POLICY, sleep)  # type: ignore[arg-type]
     with pytest.raises(LLMError, match="400"):
         await collect(bad)
-    key = RetryingStreamingLLM(Flaky([LLMError("HTTP 401", status=401)]), RetryPolicy(), sleep)  # type: ignore[arg-type]
+    key = RetryingStreamingLLM(Flaky([LLMError("HTTP 401", status=401)]), POLICY, sleep)  # type: ignore[arg-type]
     with pytest.raises(LLMError, match="401"):
         await collect(key)
     assert slept == [2.0]
@@ -82,7 +83,7 @@ async def test_connection_error_is_retried_but_bad_request_is_not() -> None:
 async def test_no_retry_after_the_stream_started() -> None:
     slept, sleep = recorder()
     inner = Flaky([LLMError("HTTP 502", status=502)], after_parts=2)
-    llm = RetryingStreamingLLM(inner, RetryPolicy(), sleep)  # type: ignore[arg-type]
+    llm = RetryingStreamingLLM(inner, POLICY, sleep)  # type: ignore[arg-type]
     with pytest.raises(LLMError):
         await collect(llm)
     assert inner.calls == 1 and slept == []
@@ -91,7 +92,7 @@ async def test_no_retry_after_the_stream_started() -> None:
 async def test_gives_up_when_attempts_or_total_wait_run_out() -> None:
     slept, sleep = recorder()
     errors: list[BaseException] = [LLMError("HTTP 429", status=429) for _ in range(20)]
-    llm = RetryingStreamingLLM(Flaky(errors), RetryPolicy(max_total_wait=20), sleep)  # type: ignore[arg-type]
+    llm = RetryingStreamingLLM(Flaky(errors), RetryPolicy(max_total_wait=20, jitter=0), sleep)  # type: ignore[arg-type]
     with pytest.raises(LLMError, match="429"):
         await collect(llm)
     assert slept == [2.0, 4.0, 8.0]  # 2+4+8=14; sıradaki 16 sınırı (20) aşar
@@ -99,7 +100,7 @@ async def test_gives_up_when_attempts_or_total_wait_run_out() -> None:
 
 async def test_complete_is_retried_and_streaming_capability_is_kept() -> None:
     slept, sleep = recorder()
-    llm = with_retry(Flaky([LLMError("HTTP 429", status=429)]))  # type: ignore[arg-type]
+    llm = with_retry(Flaky([LLMError("HTTP 429", status=429)]), POLICY)  # type: ignore[arg-type]
     llm.sleep = sleep  # type: ignore[assignment]
     assert isinstance(llm, StreamingLLMClient)
     assert await llm.complete([]) == REPLY and slept == [2.0]
@@ -118,14 +119,14 @@ async def test_waits_go_to_the_retry_log_only_when_asked(
     monkeypatch.delenv("OPENHOOD_RETRY_LOG", raising=False)
     _, sleep = recorder()
     inner = Flaky([LLMError("HTTP 429", status=429, retry_after=3)])
-    await collect(RetryingStreamingLLM(inner, RetryPolicy(), sleep))  # type: ignore[arg-type]
+    await collect(RetryingStreamingLLM(inner, POLICY, sleep))  # type: ignore[arg-type]
     assert not log.exists()
 
     monkeypatch.setenv("OPENHOOD_RETRY_LOG", str(log))
     inner = Flaky(
         [LLMError("HTTP 429", status=429, retry_after=3), LLMError("HTTP 503", status=503)]
     )
-    await collect(RetryingStreamingLLM(inner, RetryPolicy(), sleep))  # type: ignore[arg-type]
+    await collect(RetryingStreamingLLM(inner, POLICY, sleep))  # type: ignore[arg-type]
     lines = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
     assert [(w["attempt"], w["seconds"]) for w in lines] == [(1, 3), (2, 4.0)]
     assert "429" in lines[0]["reason"]
@@ -153,12 +154,12 @@ class DropsAfterThinking:
 async def test_drop_while_thinking_is_retried_but_drop_after_text_is_not() -> None:
     _, sleep = recorder()
     thinking = DropsAfterThinking(visible=False)
-    llm = RetryingStreamingLLM(thinking, RetryPolicy(), sleep)  # type: ignore[arg-type]
+    llm = RetryingStreamingLLM(thinking, POLICY, sleep)  # type: ignore[arg-type]
     assert await collect(llm) == [ReasoningDelta(text="düşünüyorum")] * 2 + [REPLY]
     assert thinking.calls == 2
 
     typing = DropsAfterThinking(visible=True)
-    llm = RetryingStreamingLLM(typing, RetryPolicy(), sleep)  # type: ignore[arg-type]
+    llm = RetryingStreamingLLM(typing, POLICY, sleep)  # type: ignore[arg-type]
     with pytest.raises(LLMError, match="503"):
         await collect(llm)
     assert typing.calls == 1

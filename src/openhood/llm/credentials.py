@@ -3,19 +3,29 @@
 Anahtar ortam değişkeninin adıyla saklanır (`OPENCODE_API_KEY` gibi); bu yüzden
 aynı anahtarı kullanan sağlayıcılar (OpenCode Zen ve Go) bir kez bağlanır. Ortam
 değişkeni tanımlıysa o kazanır: geçici bir deneme dosyaya dokunmadan başka anahtar
-kullanabilir. Dosya yalnız sahibinin okuyacağı izinle yazılır; değer hiçbir yerde
-gösterilmez.
+kullanabilir. Dosya yalnız sahibinin okuyacağı izinle yazılır (0600, geçici dosya +
+`os.replace`; klasör yeni açılıyorsa 0700); değer hiçbir yerde gösterilmez.
+
+Dosya bozuksa okuma boş döner ama yazma reddedilir: yoksa tek bir anahtar kaydı, dosyadaki
+bütün diğer anahtarları silerdi.
 """
 
 import json
 import os
+import tempfile
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Literal, cast
 
+from openhood.llm.base import LLMError
+
 AUTH_PATH = Path.home() / ".openhood" / "auth.json"
 
 KeySource = Literal["env", "file"]
+
+
+class CredentialsError(LLMError):
+    """The key file exists but cannot be read safely; nothing was written."""
 
 
 def load_keys(path: Path | None = None) -> dict[str, str]:
@@ -31,15 +41,19 @@ def load_keys(path: Path | None = None) -> dict[str, str]:
 
 
 def save_key(name: str, value: str, path: Path | None = None) -> None:
-    _write({**load_keys(path), name: value}, path or AUTH_PATH)
+    path = path or AUTH_PATH
+    entries = _read_for_update(path)
+    entries[name] = value
+    _write(entries, path)
 
 
 def remove_key(name: str, path: Path | None = None) -> bool:
     """Kayıtlı anahtarı siler; silinecek bir şey varsa True."""
-    keys = load_keys(path)
-    if keys.pop(name, None) is None:
+    path = path or AUTH_PATH
+    entries = _read_for_update(path)
+    if entries.pop(name, None) is None:
         return False
-    _write(keys, path or AUTH_PATH)
+    _write(entries, path)
     return True
 
 
@@ -57,10 +71,46 @@ def key_source(
     return "file" if name in load_keys(path) else None
 
 
-def _write(keys: dict[str, str], path: Path) -> None:
-    # Yarım yazılmış dosya kalmasın: önce geçici dosya, sonra yerine konur.
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(".tmp")
-    temporary.write_text(json.dumps(keys, indent=2), encoding="utf-8")
-    temporary.chmod(0o600)  # Unix'te yalnız sahibi okur; Windows'ta etkisi sınırlı.
-    os.replace(temporary, path)
+def _read_for_update(path: Path) -> dict[str, Any]:
+    """The whole file as it is (other entries kept); a missing file is empty, a corrupt one
+    raises instead of being overwritten."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {}
+    except OSError as e:
+        raise CredentialsError(f"Cannot read {path}: {e}. Nothing was changed.") from e
+    if not text.strip():
+        return {}
+    try:
+        raw: Any = json.loads(text)
+    except ValueError as e:
+        raise CredentialsError(
+            f"{path} is not valid JSON ({e}). Fix or delete it; nothing was changed."
+        ) from e
+    if not isinstance(raw, dict):
+        raise CredentialsError(f"{path} does not hold a JSON object. Nothing was changed.")
+    return cast(dict[str, Any], raw)
+
+
+def _write(entries: dict[str, Any], path: Path) -> None:
+    write_private(path, json.dumps(entries, indent=2))
+
+
+def write_private(path: Path, text: str) -> None:
+    """Writes a secret file: created 0600 (never briefly wider), then moved over `path`
+    atomically, so a crash leaves either the old file or the new one."""
+    parent = path.parent
+    if not parent.exists():
+        parent.mkdir(parents=True, mode=0o700)
+        parent.chmod(0o700)  # mkdir's mode is masked by the umask
+    descriptor, temporary = tempfile.mkstemp(dir=parent, prefix=f"{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as file:
+            file.write(text)
+            file.flush()
+            os.fsync(file.fileno())
+        os.replace(temporary, path)
+    except BaseException:
+        Path(temporary).unlink(missing_ok=True)
+        raise

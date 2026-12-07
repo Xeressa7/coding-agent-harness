@@ -140,7 +140,8 @@ def gateway(http: httpx.AsyncClient, model: str, catalog: Catalog | None = None)
 
 def chat_sse(text: str) -> str:
     chunk = {"choices": [{"delta": {"content": text}}]}
-    return f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n"
+    last: dict[str, Any] = {"choices": [{"delta": {}, "finish_reason": "stop"}]}
+    return f"data: {json.dumps(chunk)}\n\ndata: {json.dumps(last)}\n\ndata: [DONE]\n\n"
 
 
 async def test_chat_model_goes_to_chat_completions_with_identity_headers() -> None:
@@ -178,6 +179,7 @@ async def test_gpt_model_goes_to_responses_with_plain_function_tools() -> None:
             "name": "read_file",
             "description": "oku",
             "parameters": TOOL.parameters,
+            "strict": False,
         }
     ]
     assert body["reasoning"] == {"summary": "auto", "effort": "high"}

@@ -54,3 +54,27 @@ async def test_classify_complexity_still_reads_the_turkish_names() -> None:
     for word, level in (("basit", "simple"), ("orta", "medium"), ("Karmaşık.", "complex")):
         model = ScriptedLLM([AssistantMessage(text=word)])
         assert await classify_complexity("bir görev", model) == level
+
+
+@pytest.mark.parametrize(
+    ("answer", "level"),
+    [
+        ("not simple, complex", "complex"),
+        ("It is not simple, it is complex", "complex"),
+        ("complex, not simple", "complex"),
+        ("simple, then medium", "medium"),
+        ("basit değil, karmaşık", "complex"),
+        ("not simple", "medium"),  # only a negated word: nothing usable, default
+    ],
+)
+def test_parse_takes_the_last_non_negated_level_word(answer: str, level: str) -> None:
+    from openhood.cli.complexity import _parse  # pyright: ignore[reportPrivateUsage]
+
+    assert _parse(answer) == level
+
+
+def test_providers_without_declared_efforts_get_no_effort_for_any_complexity() -> None:
+    for name in ("chatgpt", "opencode", "opencode-go", "lmstudio"):
+        provider = PROVIDERS[name]
+        assert provider.efforts == ()
+        assert [effort_for(provider, c) for c in ("simple", "medium", "complex")] == [None] * 3

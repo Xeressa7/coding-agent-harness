@@ -9,6 +9,7 @@ The level names are internal values: the model answers with one of them and `_pa
 it; the screen shows `copy.COMPLEXITY_LABELS` instead.
 """
 
+import re
 from typing import Literal, cast, get_args
 
 from openhood.cli import copy
@@ -41,7 +42,11 @@ _TURKISH: dict[str, Complexity] = {
 
 
 def effort_for(provider: Provider, complexity: Complexity) -> str | None:
-    """Maps the complexity to a position in `provider.efforts`; always None for an empty list."""
+    """Maps the complexity to a position in `provider.efforts`; always None for an empty list.
+
+    Providers with an empty `efforts` tuple (chatgpt, opencode, opencode-go, lmstudio: their
+    levels come per model from the catalog, not from the provider table) get None for every
+    complexity: `--auto` then only picks the anatomy and the model keeps its own thinking level."""
     if not provider.efforts:
         return None
     if complexity == "simple":
@@ -51,15 +56,22 @@ def effort_for(provider: Provider, complexity: Complexity) -> str | None:
     return None
 
 
+_NEGATORS = frozenset({"not", "no", "never"})
+
+
 def _parse(text: str) -> Complexity:
-    normalized = text.strip().casefold()
-    for level in _LEVELS:
-        if level in normalized:
-            return level
-    for word, level in _TURKISH.items():
-        if word in normalized:
-            return level
-    return _DEFAULT_COMPLEXITY
+    """The last level word in the answer ("not simple, complex" -> complex). A level word right
+    after an English negation ("not simple") is skipped."""
+    words = re.findall(r"[^\W\d_]+", text.casefold())
+    found: Complexity | None = None
+    for position, word in enumerate(words):
+        level: Complexity | None = next((n for n in _LEVELS if word.startswith(n)), None)
+        level = level or next((n for label, n in _TURKISH.items() if label in word), None)
+        if level is None:
+            continue
+        if position == 0 or words[position - 1] not in _NEGATORS:
+            found = level
+    return found or _DEFAULT_COMPLEXITY
 
 
 async def classify_complexity(task: str, llm: LLMClient) -> Complexity:

@@ -29,6 +29,10 @@ def delta(**fields: Any) -> dict[str, Any]:
     return {"choices": [{"index": 0, "delta": fields}]}
 
 
+def finish(reason: str = "stop") -> dict[str, Any]:
+    return {"choices": [{"index": 0, "delta": {}, "finish_reason": reason}]}
+
+
 def api(body: str, seen: list[httpx.Request] | None = None, status: int = 200) -> httpx.AsyncClient:
     def handler(request: httpx.Request) -> httpx.Response:
         if seen is not None:
@@ -49,6 +53,7 @@ async def test_stream_joins_text_tool_call_pieces_reasoning_and_usage() -> None:
         ),
         delta(tool_calls=[{"index": 0, "function": {"name": "file", "arguments": '{"pa'}}]),
         delta(tool_calls=[{"index": 0, "function": {"arguments": 'th": "a"}'}}]),
+        finish("tool_calls"),
         {
             "choices": [],
             "usage": {
@@ -129,7 +134,7 @@ async def test_stream_http_error_and_empty_stream_are_errors() -> None:
 
 async def test_thinking_unsupported_retries_once_without_effort() -> None:
     error_body = json.dumps({"error": {"message": "qwen2.5-coder:7b does not support thinking"}})
-    ok_body = sse(delta(content="tamam"))
+    ok_body = sse(delta(content="tamam"), finish())
     seen: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:

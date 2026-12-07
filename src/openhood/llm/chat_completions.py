@@ -12,12 +12,16 @@ süreyi ölçer.
 Bazı sağlayıcılar düşünceyi açık metin olarak döner (DeepSeek `reasoning_content`,
 OpenRouter `reasoning`). Bu metin `AssistantMessage.reasoning`'e yazılır; DeepSeek
 araçlı turda onu geri ister, bu yüzden aynı uç noktaya geri gönderilir.
+
+Akışta bitiş sinyali (`finish_reason`) zorunludur: gelmeden kesilen akış geçici hata, `length` /
+`content_filter` ile biten yanıt hata sayılır; yarım araç argümanı hiçbir zaman çalıştırılmaz.
 """
 
 import json
 from collections.abc import AsyncGenerator, AsyncIterator, Mapping, Sequence
+from contextlib import aclosing
 from time import perf_counter
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 import httpx
 
@@ -28,7 +32,8 @@ from openhood.llm.base import (
     ModelInfo,
     default_effort,
     error_message,
-    retry_after_seconds,
+    retry_after_from_headers,
+    stream_error_fields,
 )
 from openhood.llm.images import data_url, missing_note
 from openhood.messages import (
@@ -88,6 +93,9 @@ class ChatCompletionsLLM:
         self._api_key = api_key
         self._effort = effort
         self._effort_style: EffortStyle = effort_style
+        # Set once the endpoint said the model has no thinking mode: later requests omit effort
+        # instead of paying a failed request first on every step.
+        self._effort_off = False
 
     def _headers(self) -> dict[str, str]:
         auth = {"Authorization": f"Bearer {self._api_key}"} if self._api_key else {}
@@ -98,7 +106,7 @@ class ChatCompletionsLLM:
             self._model,
             history,
             tools,
-            effort=self._effort,
+            effort=None if self._effort_off else self._effort,
             effort_style=self._effort_style,
             source=self._base_url,
         )
@@ -115,15 +123,10 @@ class ChatCompletionsLLM:
             raise _unreachable(self._base_url, e) from e
         if response.status_code != 200:
             error = _http_error(response)
-            if not (self._effort and _thinking_unsupported(error)):
+            if not (self._effort and not self._effort_off and _thinking_unsupported(error)):
                 raise error
-            retry_body = build_request(
-                self._model,
-                history,
-                tools,
-                effort_style=self._effort_style,
-                source=self._base_url,
-            )
+            self._effort_off = True
+            retry_body = self._body(history, tools)
             try:
                 response = await self._http.post(url, json=retry_body, headers=self._headers())
             except httpx.TransportError as e:
@@ -139,10 +142,11 @@ class StreamingChatCompletionsLLM(ChatCompletionsLLM):
     async def complete(
         self, history: Sequence[Message], tools: Sequence[ToolSpec] = ()
     ) -> AssistantMessage:
-        async for part in self.stream(history, tools):
-            if isinstance(part, AssistantMessage):
-                return part
-        raise ChatCompletionsError("Akış, cevap tamamlanmadan kesildi.")
+        async with aclosing(self.stream(history, tools)) as parts:
+            async for part in parts:
+                if isinstance(part, AssistantMessage):
+                    return part
+        raise ChatCompletionsError("Akış, cevap tamamlanmadan kesildi.", transient=True)
 
     async def stream(
         self, history: Sequence[Message], tools: Sequence[ToolSpec] = ()
@@ -150,19 +154,20 @@ class StreamingChatCompletionsLLM(ChatCompletionsLLM):
         """Düşünme desteklemeyen modelde (Ollama 400 "does not support thinking") `effort`
         olmadan bir kez sessizce yeniden dener; hiçbir parça henüz akmadan oluşan bir hata
         olduğu için yarım yanıt tekrarlanmaz."""
-        body = self._body(history, tools)
+        yielded = False
         try:
-            async for item in self._stream_with_body(body):
-                yield item
+            async with aclosing(self._stream_with_body(self._body(history, tools))) as items:
+                async for item in items:
+                    yielded = True
+                    yield item
             return
         except ChatCompletionsError as e:
-            if not (self._effort and _thinking_unsupported(e)):
+            if yielded or not (self._effort and not self._effort_off and _thinking_unsupported(e)):
                 raise
-        retry_body = build_request(
-            self._model, history, tools, effort_style=self._effort_style, source=self._base_url
-        )
-        async for item in self._stream_with_body(retry_body):
-            yield item
+        self._effort_off = True
+        async with aclosing(self._stream_with_body(self._body(history, tools))) as items:
+            async for item in items:
+                yield item
 
     async def _stream_with_body(
         self, body: dict[str, Any]
@@ -172,8 +177,10 @@ class StreamingChatCompletionsLLM(ChatCompletionsLLM):
         body = {**body, "stream": True, "stream_options": {"include_usage": True}}
         texts: list[str] = []
         reasoning: list[str] = []
-        calls: dict[int, dict[str, str]] = {}
+        calls: list[dict[str, str]] = []
+        call_slots: dict[int, dict[str, str]] = {}
         usage: TokenUsage | None = None
+        finish: str | None = None
         received = False
         url = f"{self._base_url}/chat/completions"
         try:
@@ -186,11 +193,12 @@ class StreamingChatCompletionsLLM(ChatCompletionsLLM):
                 async for chunk in _events(response):
                     received = True
                     if chunk.get("error"):
-                        raise ChatCompletionsError(f"Akış hatası: {chunk['error']}")
+                        raise _stream_error(chunk["error"])
                     if chunk.get("usage"):
                         usage = _usage(chunk["usage"])
                     choices: list[dict[str, Any]] = chunk.get("choices") or []
                     for choice in choices:
+                        finish = choice.get("finish_reason") or finish
                         delta: dict[str, Any] = choice.get("delta") or {}
                         if piece := _reasoning_of(delta):
                             reasoning.append(piece)
@@ -203,17 +211,16 @@ class StreamingChatCompletionsLLM(ChatCompletionsLLM):
                             yield TextDelta(text=text)
                         raw_calls: list[dict[str, Any]] = delta.get("tool_calls") or []
                         for raw in raw_calls:
-                            # Bir çağrı birkaç parçada gelir; `index` onları aynı çağrıda toplar.
-                            index: int = raw.get("index", len(calls))
-                            slot = calls.setdefault(index, {"id": "", "name": "", "arguments": ""})
-                            function: dict[str, Any] = raw.get("function") or {}
-                            slot["id"] = raw.get("id") or slot["id"]
-                            slot["name"] += function.get("name") or ""
-                            slot["arguments"] += function.get("arguments") or ""
+                            _merge_tool_call(calls, call_slots, raw)
         except httpx.TransportError as e:
             raise _unreachable(self._base_url, e) from e
         if not received:
-            raise ChatCompletionsError("Akış, cevap gelmeden kapandı.")
+            raise ChatCompletionsError("Akış, cevap gelmeden kapandı.", transient=True)
+        if finish is None:
+            raise ChatCompletionsError(
+                "The stream ended without a finish_reason (reply cut off).", transient=True
+            )
+        _check_finish(finish)
         thought = "".join(reasoning)
         yield AssistantMessage(
             text="".join(texts),
@@ -221,7 +228,7 @@ class StreamingChatCompletionsLLM(ChatCompletionsLLM):
                 ToolCall(
                     id=c["id"] or f"call_{i}", name=c["name"], arguments=c["arguments"] or "{}"
                 )
-                for i, c in sorted(calls.items())
+                for i, c in enumerate(calls)
             ),
             usage=usage,
             first_text_seconds=first_text_seconds,
@@ -262,6 +269,8 @@ def build_request(
                         }
                         for call in message.tool_calls
                     ]
+                if not message.text and not message.tool_calls:
+                    continue  # `content: null` without tool calls is a 400
                 data = message.provider_data or {}
                 if source is not None and data.get("source") == source:
                     entry.update(data.get("fields") or {})
@@ -301,6 +310,8 @@ def parse_response(payload: dict[str, Any], source: str | None = None) -> Assist
     choices: list[dict[str, Any]] = payload.get("choices") or []
     if not choices:
         raise ChatCompletionsError(f"Yanıtta 'choices' yok: {payload}")
+    if choices[0].get("finish_reason"):
+        _check_finish(choices[0]["finish_reason"])
     message: dict[str, Any] = choices[0].get("message") or {}
     raw_calls: list[dict[str, Any]] = message.get("tool_calls") or []
     calls = [
@@ -327,6 +338,8 @@ async def list_chat_models(
     http: httpx.AsyncClient,
     api_key: str | None = None,
     efforts: Sequence[str] = (),
+    *,
+    provider: str | None = None,
 ) -> list[ModelInfo]:
     """`{base_url}/models`: OpenAI uyumlu sağlayıcıların ortak model listesi.
 
@@ -356,7 +369,7 @@ async def list_chat_models(
                 display_name=str(entry.get("name") or entry["id"]),
                 description=str(entry.get("description") or "")[:120],
                 default_effort=default_effort(
-                    str(entry["id"]), levels, declared.get("default_level")
+                    str(entry["id"]), levels, declared.get("default_level"), provider=provider
                 ),
                 efforts=[Effort(name=name) for name in levels],
                 images=None if modalities is None else "image" in modalities,
@@ -384,13 +397,77 @@ def _http_error(response: httpx.Response) -> ChatCompletionsError:
     return ChatCompletionsError(
         f"HTTP {response.status_code}: {detail}",
         status=response.status_code,
-        retry_after=retry_after_seconds(response.headers.get("retry-after")),
+        retry_after=retry_after_from_headers(response.headers),
     )
 
 
 def _thinking_unsupported(error: ChatCompletionsError) -> bool:
-    """Ollama gibi yerel sağlayıcıların "düşünme" desteklemeyen modelde verdiği 400."""
-    return error.status == 400 and "thinking" in str(error).lower()
+    """Ollama gibi yerel sağlayıcıların "düşünme" desteklemeyen modelde verdiği 400.
+
+    DeepSeek's 400 "reasoning_content in the thinking mode must be passed back" also names
+    thinking but is a history fault: dropping effort would not fix it."""
+    text = str(error).lower()
+    if error.status != 400 or "thinking" not in text:
+        return False
+    if "reasoning_content" in text or "passed back" in text:
+        return False
+    return any(word in text for word in ("not support", "unsupported", "not supported"))
+
+
+def _stream_error(error: object) -> ChatCompletionsError:
+    """An `error` chunk inside the stream (HTTP 200): overload and rate limits are transient."""
+    detail = error_message({"error": error}) or str(error)
+    fields: dict[str, Any] = {}
+    if isinstance(error, dict):
+        body = cast(dict[str, Any], error)
+        fields = stream_error_fields(body.get("code"), body.get("type"), detail)
+    return ChatCompletionsError(f"Akış hatası: {detail}", **fields)
+
+
+# finish_reason values that are not a clean ending.
+_TRANSIENT_FINISH = ("error", "insufficient_system_resource")
+_CUT_FINISH = ("length", "max_tokens", "content_filter")
+
+
+def _check_finish(reason: str) -> None:
+    """A reply that did not stop on its own is never returned: its tool arguments may be cut."""
+    if reason in _TRANSIENT_FINISH:
+        raise ChatCompletionsError(f"The stream ended with finish_reason={reason}.", transient=True)
+    if reason in _CUT_FINISH:
+        raise ChatCompletionsError(f"The reply was cut off (finish_reason={reason}).")
+
+
+def _merge_tool_call(
+    calls: list[dict[str, str]], slots: dict[int, dict[str, str]], raw: dict[str, Any]
+) -> None:
+    """Folds one streamed tool-call fragment into `calls`.
+
+    A call arrives in pieces tied together by `index`; some providers reuse one `index` for
+    parallel calls (a new non-empty `id` then starts a new call) or omit it (the `id`, or the
+    latest call, ties the pieces). The name is appended only while the arguments have not
+    started and the piece is not a resend of the whole name."""
+    index = raw.get("index")
+    call_id: str = raw.get("id") or ""
+    function: dict[str, Any] = raw.get("function") or {}
+    slot: dict[str, str] | None
+    if isinstance(index, int):
+        slot = slots.get(index)
+    elif call_id:
+        slot = next((c for c in calls if c["id"] == call_id), None)
+    else:
+        slot = calls[-1] if calls else None
+    if slot is not None and call_id and slot["id"] and slot["id"] != call_id:
+        slot = None
+    if slot is None:
+        slot = {"id": "", "name": "", "arguments": ""}
+        calls.append(slot)
+        if isinstance(index, int):
+            slots[index] = slot
+    slot["id"] = call_id or slot["id"]
+    name: str = function.get("name") or ""
+    if name and not slot["arguments"] and name != slot["name"]:
+        slot["name"] += name
+    slot["arguments"] += function.get("arguments") or ""
 
 
 def _unreachable(base_url: str, error: httpx.TransportError) -> ChatCompletionsError:
@@ -432,4 +509,10 @@ async def _events(response: httpx.Response) -> AsyncIterator[dict[str, Any]]:
             continue
         data = line.removeprefix("data:").strip()
         if data and data != "[DONE]":
-            yield json.loads(data)
+            try:
+                chunk: dict[str, Any] = json.loads(data)
+            except ValueError as e:
+                raise ChatCompletionsError(
+                    "The stream held a malformed chunk (reply cut off).", transient=True
+                ) from e
+            yield chunk

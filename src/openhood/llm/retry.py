@@ -9,8 +9,11 @@ sürdü). Kurallar:
 - Akışta ilk metin parçası çıktıktan sonra yeniden denenmez: model metni ekrana yazılmaya
   başlamıştır, ikinci deneme cevabı ikiler. Düşünce parçaları bunu başlatmaz: düşünce
   sırasında kopan akış yeniden denenir (ekranda düşünce baştan yazılabilir).
-- Bekleme üstel artar (2, 4, 8 ... en çok 60 sn); sunucu Retry-After verdiyse ona uyulur
-  (en çok 120 sn). Toplam bekleme ~5 dakikayı aşınca son hata yükselir.
+- Bekleme üstel artar (2, 4, 8 ... en çok 60 sn) ve biraz jitter alır; sunucu Retry-After
+  verdiyse ona uyulur (en çok 120 sn). Sunucu bundan uzun bir bekleme isterse (kota bitti)
+  beklenmez, hata hemen yükselir. Toplam bekleme ~5 dakikayı aşınca son hata yükselir.
+- Tükenen bağlantı hatası ham `httpx.TransportError` olarak değil `ConnectionFailed`
+  (LLMError) olarak yükselir; çekirdek tek bir hata sınıfı yakalar.
 
 Her bekleme `waits` listesine yazılır; ajan (core/agent.py) listeyi her model çağrısından sonra
 okuyup oturum kaydına `retry` müdahalesi olarak yazar ve beklemeyi model süresinden düşer.
@@ -22,17 +25,26 @@ ajan süresinin %20'sini aşan koşu geçersiz). Değişken yoksa hiçbir şey y
 import asyncio
 import json
 import os
+import random
 import time
 from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
 from contextlib import aclosing
 from dataclasses import dataclass, field
 
 import httpx
+import httpx2
 
 from openhood.llm.base import LLMClient, LLMError, StreamingLLMClient
 from openhood.messages import AssistantMessage, Message, ReasoningDelta, TextDelta, ToolSpec
 
 Sleep = Callable[[float], Awaitable[None]]
+
+# httpx2 is the Anthropic SDK's HTTP library; its transport errors are a separate hierarchy.
+TRANSPORT_ERRORS = (httpx.TransportError, httpx2.TransportError)
+
+
+class ConnectionFailed(LLMError):
+    """Connection kept failing until the retries ran out; `__cause__` is the transport error."""
 
 
 @dataclass
@@ -42,19 +54,25 @@ class RetryPolicy:
     max_delay: float = 60.0
     max_retry_after: float = 120.0
     max_total_wait: float = 300.0
+    jitter: float = 0.25  # up to this fraction is added on top of every wait
+    rand: Callable[[], float] = field(default=random.random, repr=False)
+
+    def hint(self, error: BaseException) -> float | None:
+        """The server's own wait request, if the error carries one."""
+        return error.retry_after if isinstance(error, LLMError) else None
 
     def delay(self, attempt: int, error: BaseException) -> float:
-        """`attempt`. başarısız denemeden sonra beklenecek süre (1'den başlar)."""
-        hinted = error.retry_after if isinstance(error, LLMError) else None
-        if hinted is not None:
-            return min(hinted, self.max_retry_after)
-        return min(self.base_delay * 2 ** (attempt - 1), self.max_delay)
+        """Wait after the `attempt`th failed attempt (starts at 1)."""
+        hinted = self.hint(error)
+        base = hinted if hinted is not None else self.base_delay * 2 ** (attempt - 1)
+        cap = self.max_retry_after if hinted is not None else self.max_delay
+        return min(base * (1 + self.jitter * self.rand()), cap)
 
 
 def is_retryable(error: BaseException) -> bool:
     if isinstance(error, LLMError):
         return error.retryable
-    return isinstance(error, httpx.TransportError)
+    return isinstance(error, TRANSPORT_ERRORS)
 
 
 @dataclass
@@ -82,6 +100,17 @@ def _log_wait(wait: Waited) -> None:
         pass  # ölçüm kaydı ajanı düşürmemeli
 
 
+def _as_llm_error(error: BaseException) -> BaseException:
+    """A raw transport error becomes an LLMError, so callers catch one class."""
+    if isinstance(error, LLMError) or not isinstance(error, TRANSPORT_ERRORS):
+        return error
+    wrapped = ConnectionFailed(
+        f"Connection failed ({type(error).__name__}: {error}).", transient=True
+    )
+    wrapped.__cause__ = error
+    return wrapped
+
+
 @dataclass
 class RetryingLLM:
     """Yalnız `complete` sunan istemci için yeniden deneme sarmalayıcısı."""
@@ -94,10 +123,13 @@ class RetryingLLM:
     async def _backoff(self, attempt: int, waited: float, error: BaseException) -> float:
         """Bekler ve toplam bekleneni döner; bekleme hakkı bittiyse hatayı yükseltir."""
         if not is_retryable(error) or attempt >= self.policy.max_attempts:
-            raise error
+            raise _as_llm_error(error)
+        hinted = self.policy.hint(error)
+        if hinted is not None and hinted > self.policy.max_retry_after:
+            raise error  # asked to wait longer than we ever do (quota used up): do not hammer
         seconds = self.policy.delay(attempt, error)
         if waited + seconds > self.policy.max_total_wait:
-            raise error
+            raise _as_llm_error(error)
         status = error.status if isinstance(error, LLMError) else None
         wait = Waited(attempt, seconds, str(error)[:200], status)
         self.waits.append(wait)
@@ -112,9 +144,15 @@ class RetryingLLM:
         while True:
             try:
                 return await self.inner.complete(history, tools)
-            except (LLMError, httpx.TransportError) as error:
+            except (LLMError, *TRANSPORT_ERRORS) as error:
                 waited = await self._backoff(attempt, waited, error)
                 attempt += 1
+
+    async def aclose(self) -> None:
+        """Closes the wrapped adapter's own HTTP client, if it holds one."""
+        closer = getattr(self.inner, "aclose", None)
+        if closer is not None:
+            await closer()
 
 
 @dataclass
@@ -139,9 +177,12 @@ class RetryingStreamingLLM(RetryingLLM):
                             started = True
                         yield part
                 return
-            except (LLMError, httpx.TransportError) as error:
+            except (LLMError, *TRANSPORT_ERRORS) as error:
                 if started:
-                    raise
+                    wrapped = _as_llm_error(error)
+                    if wrapped is error:
+                        raise
+                    raise wrapped from error
                 waited = await self._backoff(attempt, waited, error)
                 attempt += 1
 

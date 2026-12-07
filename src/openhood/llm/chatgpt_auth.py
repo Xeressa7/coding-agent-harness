@@ -15,16 +15,24 @@ Akış (developers.openai.com/siwc, "token sharing for open source"):
 
 Belirteçler kullanıcı klasöründe (~/.openhood/chatgpt.json) durur; repoya,
 loga ve sohbete asla girmez.
+
+Yenileme belirteci her kullanımda değişir (rotasyon): iki istek aynı anda yenilerse ikincisi
+eskiyi kullanır ve reddedilir. Bu yüzden yenileme bir `asyncio.Lock` ve bir dosya kilidiyle
+(aynı makinedeki öteki süreçler ya da `ChatGPTTokens` örnekleri için) sıraya girer ve kilit
+içinde dosya yeniden okunur: bekleyen, öncekinin yenilediği belirteci doğrudan kullanır.
 """
 
+import asyncio
 import base64
 import hashlib
 import os
 import secrets
+import sys
 import time
 import uuid
 import webbrowser
-from collections.abc import Callable
+from collections.abc import AsyncGenerator, Callable
+from contextlib import asynccontextmanager
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Any
@@ -32,7 +40,10 @@ from urllib.parse import parse_qsl, urlencode, urlsplit
 
 import httpx
 import jwt
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
+
+from openhood.llm.base import RETRYABLE_STATUS, LLMError, retry_after_from_headers
+from openhood.llm.credentials import write_private
 
 ISSUER = "https://auth.openai.com"
 AUTHORIZE_URL = f"{ISSUER}/api/accounts/authorize"
@@ -55,8 +66,12 @@ LOGIN_TIMEOUT_SECONDS = 300
 DEFAULT_PATH = Path.home() / ".openhood" / "chatgpt.json"
 
 
-class AuthError(Exception):
-    """Giriş ya da yenileme başarısız; mesaj kullanıcıya gösterilebilir."""
+class AuthError(LLMError):
+    """Giriş ya da yenileme başarısız; mesaj kullanıcıya gösterilebilir.
+
+    Bir LLMError'dır: model çağrısı sırasında (belirteç yenileme) fırlayınca çekirdek ve yeniden
+    deneme katmanı onu başka hatalar gibi yakalar. Geçici olanlar (bağlantı, 429/5xx)
+    `retryable`; geçersiz belirteç ve bozuk dosya değildir."""
 
 
 class Credentials(BaseModel):
@@ -76,20 +91,24 @@ class Credentials(BaseModel):
 
 
 def load_credentials(path: Path = DEFAULT_PATH) -> Credentials:
-    """Kayıtlı bilgiyi okur; yoksa bu bilgisayar için yeni bir host ID üretir."""
+    """Kayıtlı bilgiyi okur; yoksa bu bilgisayar için yeni bir host ID üretir.
+
+    Dosya varsa ama okunamıyor ya da bozuksa AuthError (yeniden giriş gerekir)."""
     if path.exists():
-        return Credentials.model_validate_json(path.read_text(encoding="utf-8"))
+        try:
+            return Credentials.model_validate_json(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, ValidationError) as e:
+            raise AuthError(
+                f"The saved ChatGPT login ({path}) is unreadable or corrupt. "
+                "Sign in again: harness login"
+            ) from e
     # Host ID kişisel bilgi taşımaz: rastgele bir UUID, bu kurulumu tanıtır.
     return Credentials(host_id=f"urn:uuid:{uuid.uuid4()}")
 
 
 def save_credentials(credentials: Credentials, path: Path = DEFAULT_PATH) -> None:
-    """Yarım yazılmış dosya kalmasın diye önce geçici dosyaya yazar, sonra yerine koyar."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(".tmp")
-    temporary.write_text(credentials.model_dump_json(indent=2), encoding="utf-8")
-    temporary.chmod(0o600)  # Unix'te yalnız sahibi okur; Windows'ta etkisi sınırlı.
-    os.replace(temporary, path)
+    """Atomik ve 0600 yazar (geçici dosya + os.replace; bkz. credentials.write_private)."""
+    write_private(path, credentials.model_dump_json(indent=2))
 
 
 # --- Hazırlık ve tarayıcı ----------------------------------------------------
@@ -238,7 +257,12 @@ def _token_error(response: httpx.Response) -> AuthError:
         detail = body.get("error_description") or body.get("error") or response.text
     except ValueError:
         detail = response.text
-    return AuthError(f"Token isteği başarısız (HTTP {response.status_code}): {detail}")
+    return AuthError(
+        f"Token isteği başarısız (HTTP {response.status_code}): {detail}",
+        # Only a server-side hiccup is worth retrying; a rejected grant never is.
+        status=response.status_code if response.status_code in RETRYABLE_STATUS else None,
+        retry_after=retry_after_from_headers(response.headers),
+    )
 
 
 def login(
@@ -247,7 +271,10 @@ def login(
     on_url: Callable[[str], None] = lambda url: None,
 ) -> Credentials:
     """Tarayıcıyla girişin tamamı. Başarılıysa bilgiyi diske yazar ve döner."""
-    credentials = load_credentials(path)
+    try:
+        credentials = load_credentials(path)
+    except AuthError:
+        credentials = Credentials(host_id=f"urn:uuid:{uuid.uuid4()}")  # corrupt file: start over
     verifier = secrets.token_urlsafe(64)
     state = secrets.token_urlsafe(32)
     nonce = secrets.token_urlsafe(32)
@@ -291,36 +318,107 @@ def login(
 # --- Kullanım sırasında: geçerli belirteç ------------------------------------
 
 
+_LOCK_WAIT_SECONDS = 60.0
+
+
+def _try_lock(descriptor: int) -> bool:
+    """One non-blocking attempt to take an exclusive lock on the open file."""
+    try:
+        if sys.platform == "win32":
+            import msvcrt
+
+            os.lseek(descriptor, 0, os.SEEK_SET)
+            msvcrt.locking(descriptor, msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return False
+    return True
+
+
+def _unlock(descriptor: int) -> None:
+    if sys.platform == "win32":
+        import msvcrt
+
+        os.lseek(descriptor, 0, os.SEEK_SET)
+        msvcrt.locking(descriptor, msvcrt.LK_UNLCK, 1)
+    else:
+        import fcntl
+
+        fcntl.flock(descriptor, fcntl.LOCK_UN)
+
+
+@asynccontextmanager
+async def _file_lock(path: Path) -> AsyncGenerator[None, None]:
+    """Cross-process lock next to the credentials file. It is polled (not blocked on) so a
+    cancelled task never leaves a thread holding it; the OS drops it if the process dies."""
+    lock_path = path.with_name(path.name + ".lock")
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        deadline = time.monotonic() + _LOCK_WAIT_SECONDS
+        while not _try_lock(descriptor):
+            if time.monotonic() > deadline:
+                raise AuthError("Timed out waiting for another process refreshing the login.")
+            await asyncio.sleep(0.05)
+        try:
+            yield
+        finally:
+            _unlock(descriptor)
+    finally:
+        os.close(descriptor)
+
+
 class ChatGPTTokens:
     """Model adaptörüne her istekte geçerli bir erişim belirteci verir.
 
-    Süresi dolmak üzereyse (son 1 dakika) önce yeniler ve yenisini diske yazar.
+    Süresi dolmak üzereyse (son 1 dakika) önce yeniler ve yenisini diske yazar. Yenileme
+    kilit altındadır ve kilit içinde dosya yeniden okunur (bkz. modül açıklaması).
     """
 
     def __init__(self, http: httpx.AsyncClient, path: Path = DEFAULT_PATH) -> None:
         self._http = http
         self._path = path
+        self._lock = asyncio.Lock()
 
-    async def access_token(self) -> str:
+    def _fresh(self) -> tuple[Credentials, str | None]:
+        """The saved login and its access token if that is still valid for a minute."""
         credentials = load_credentials(self._path)
         if credentials.access_token is None or credentials.client_id is None:
             raise AuthError("Önce giriş yapın: harness login")
-        if credentials.expires_at - 60 > time.time():
-            return credentials.access_token
-        return (await self._refresh(credentials)).access_token or ""
+        valid = credentials.expires_at - 60 > time.time()
+        return credentials, credentials.access_token if valid else None
+
+    async def access_token(self) -> str:
+        credentials, token = self._fresh()
+        if token is not None:
+            return token
+        async with self._lock, _file_lock(self._path):
+            # Someone else may have refreshed while this call waited for the locks.
+            credentials, token = self._fresh()
+            if token is not None:
+                return token
+            return (await self._refresh(credentials)).access_token or ""
 
     async def _refresh(self, credentials: Credentials) -> Credentials:
         if credentials.refresh_token is None:
             raise AuthError("Oturumun süresi doldu; yeniden giriş yapın: harness login")
-        response = await self._http.post(
-            TOKEN_URL,
-            data={
-                "grant_type": "refresh_token",
-                "client_id": credentials.client_id or "",
-                "refresh_token": credentials.refresh_token,
-                "resource": RESOURCE,
-            },
-        )
+        try:
+            response = await self._http.post(
+                TOKEN_URL,
+                data={
+                    "grant_type": "refresh_token",
+                    "client_id": credentials.client_id or "",
+                    "refresh_token": credentials.refresh_token,
+                    "resource": RESOURCE,
+                },
+            )
+        except httpx.TransportError as e:
+            raise AuthError(
+                f"Could not reach the token endpoint ({type(e).__name__}: {e}).", transient=True
+            ) from e
         if response.status_code != 200:
             error = _token_error(response)
             if response.status_code in {400, 401}:

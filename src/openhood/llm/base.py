@@ -6,9 +6,13 @@ bu arayüzü tanır; karşısında sahte model mi, gerçek bir sağlayıcı mı 
 bilmez.
 """
 
-from collections.abc import AsyncGenerator, Sequence
+import math
+import re
+from collections.abc import AsyncGenerator, Mapping, Sequence
 from contextvars import ContextVar
-from typing import Protocol, cast, runtime_checkable
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
+from typing import Any, Protocol, cast, runtime_checkable
 
 from pydantic import BaseModel
 
@@ -34,7 +38,12 @@ class LLMError(Exception):
         super().__init__(message)
         self.status = status
         self.transient = transient
-        self.retry_after = retry_after
+        # A hint that is not a finite number would break the wait arithmetic: drop it.
+        self.retry_after = (
+            max(retry_after, 0.0)
+            if retry_after is not None and math.isfinite(retry_after)
+            else None
+        )
 
     @property
     def rejects_key(self) -> bool:
@@ -46,7 +55,8 @@ class LLMError(Exception):
         return self.transient or self.status in RETRYABLE_STATUS
 
 
-RETRYABLE_STATUS = frozenset({408, 409, 425, 429, 500, 502, 503, 504, 529})
+# 520-524: Cloudflare's "origin unreachable / timed out" family, common in front of proxies.
+RETRYABLE_STATUS = frozenset({408, 409, 425, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524, 529})
 
 # Set by the agent around the closing call at the step limit: tool specs are still sent
 # (history holds tool calls; Anthropic wants `tools` defined, and it keeps the prompt cache
@@ -62,7 +72,15 @@ _OVERFLOW_MARKERS = (
     "request_too_large",
     "input is too long",
     "reduce the length of the messages",
+    "prompt exceeds max length",
+    "exceeds the maximum number of tokens",
+    "exceeded model token limit",
+    "exceed context limit",  # Anthropic: "input length and `max_tokens` exceed context limit"
+    "exceed the configured limit",
+    "range of input length should be",
+    "exceeds the available context size",
 )
+_OVERFLOW_PATTERNS = (re.compile(r"input length.{0,60}exceeds? .{0,20}context window"),)
 
 
 def is_context_overflow(error: BaseException) -> bool:
@@ -70,7 +88,9 @@ def is_context_overflow(error: BaseException) -> bool:
     if not isinstance(error, LLMError) or error.status not in (None, 400, 413):
         return False
     text = str(error).lower()
-    return any(marker in text for marker in _OVERFLOW_MARKERS)
+    return any(marker in text for marker in _OVERFLOW_MARKERS) or any(
+        pattern.search(text) for pattern in _OVERFLOW_PATTERNS
+    )
 
 
 class ContextOverflowError(LLMError):
@@ -85,12 +105,88 @@ class ContextOverflowError(LLMError):
         )
 
 
-def retry_after_seconds(value: str | None) -> float | None:
-    """Retry-After başlığı saniye olarak (yalnız sayı biçimi; tarih biçimi yok sayılır)."""
-    try:
-        return max(float(value), 0.0) if value else None
-    except ValueError:
+def retry_after_seconds(value: str | None, now: datetime | None = None) -> float | None:
+    """Retry-After header as seconds: a number or an HTTP-date; anything else is None.
+
+    Negative values clamp to 0; nan/inf are rejected (a hint that cannot be waited on)."""
+    if not value or not value.strip():
         return None
+    value = value.strip()
+    try:
+        seconds = float(value)
+    except ValueError:
+        try:
+            when = parsedate_to_datetime(value)
+        except (TypeError, ValueError):
+            return None
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=UTC)
+        seconds = (when - (now or datetime.now(UTC))).total_seconds()
+    return max(seconds, 0.0) if math.isfinite(seconds) else None
+
+
+def retry_after_from_headers(headers: Mapping[str, str]) -> float | None:
+    """`retry-after-ms` (more precise) wins over `retry-after`."""
+    raw_ms = headers.get("retry-after-ms")
+    if raw_ms:
+        try:
+            ms = float(raw_ms)
+        except ValueError:
+            ms = math.nan
+        if math.isfinite(ms):
+            return max(ms, 0.0) / 1000
+    return retry_after_seconds(headers.get("retry-after"))
+
+
+_TRY_AGAIN = re.compile(r"try again in ((?:\d+(?:\.\d+)?\s*(?:ms|s|m|h)\s*)+)", re.IGNORECASE)
+_DURATION_PART = re.compile(r"(\d+(?:\.\d+)?)\s*(ms|s|m|h)", re.IGNORECASE)
+_UNIT_SECONDS = {"ms": 0.001, "s": 1.0, "m": 60.0, "h": 3600.0}
+
+
+def retry_after_from_text(text: str) -> float | None:
+    """Wait hint inside an error message: "Please try again in 1.2s" / "in 140ms" / "in 1m30s"."""
+    found = _TRY_AGAIN.search(text)
+    if found is None:
+        return None
+    return sum(
+        float(number) * _UNIT_SECONDS[unit.lower()]
+        for number, unit in _DURATION_PART.findall(found.group(1))
+    )
+
+
+# Error names a provider reports inside a 200 stream, mapped to the HTTP status they stand for.
+_STREAM_ERROR_STATUS = (
+    ("overloaded", 529),
+    ("rate_limit", 429),
+    ("too_many_requests", 429),
+    ("server_error", 500),
+    ("api_error", 500),
+    ("internal", 500),
+    ("unavailable", 503),
+    ("timeout", 504),
+    ("invalid_request", 400),
+    ("authentication", 401),
+    ("permission", 403),
+    ("request_too_large", 413),
+)
+
+
+def stream_error_fields(code: object, kind: object, message: str) -> dict[str, Any]:
+    """LLMError keyword arguments for an error reported inside an HTTP 200 stream.
+
+    The failure is transient (worth a retry) when it names overload, a rate limit or a server
+    fault; a request fault (invalid_request, authentication...) and an unknown name are
+    permanent (retrying an unknown failure could repeat it forever). `retry_after`
+    comes from "try again in 1.2s" wording in the message."""
+    status = code if isinstance(code, int) else int(str(code)) if str(code).isdigit() else None
+    names = f"{code} {kind}".lower()
+    if status is None or not 100 <= status <= 599:
+        status = next((mapped for token, mapped in _STREAM_ERROR_STATUS if token in names), None)
+    return {
+        "status": status,
+        "transient": status in RETRYABLE_STATUS,
+        "retry_after": retry_after_from_text(message),
+    }
 
 
 def error_message(body: object) -> str | None:
@@ -128,14 +224,25 @@ class ModelInfo(BaseModel):
     max_output: int | None = None  # bir cevabın en çok çıktı token'ı; None: bilinmiyor
 
 
-def default_effort(model: str, levels: Sequence[str], declared: str | None = None) -> str | None:
+# Providers whose flash-class models are known to overthink at their top effort level.
+_FLASH_HIGH_PROVIDERS = frozenset({"opencode", "opencode-go", "deepseek"})
+
+
+def default_effort(
+    model: str,
+    levels: Sequence[str],
+    declared: str | None = None,
+    *,
+    provider: str | None = None,
+) -> str | None:
     """Thinking level used when the user picked none.
 
-    Flash-class models think at `high`, not at their highest level: on a flash model at `max`
-    reasoning was 54% of the output tokens and about a fifth of the wall-clock time. Any other
-    model keeps what the provider declares (or None: the provider decides). An explicit
-    user choice never goes through here."""
-    if "flash" in model.lower() and "high" in levels:
+    Flash-class models of DeepSeek / OpenCode think at `high`, not at their highest level: on
+    a flash model at `max` reasoning was 54% of the output tokens and about a fifth of the
+    wall-clock time. The rule covers only these known provider/model pairs; any other model
+    (OpenRouter gemini-flash, Ollama glm-flash) keeps what the provider declares (or None:
+    the provider decides). An explicit user choice never goes through here."""
+    if provider in _FLASH_HIGH_PROVIDERS and "flash" in model.lower() and "high" in levels:
         return "high"
     return declared
 

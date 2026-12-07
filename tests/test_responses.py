@@ -96,6 +96,7 @@ def test_tools_are_offered_inside_a_namespace() -> None:
             "name": "read_file",
             "description": "okur",
             "parameters": {"type": "object"},
+            "strict": False,
         }
     ]
 
