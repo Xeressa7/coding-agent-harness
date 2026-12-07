@@ -27,7 +27,6 @@ def test_sections_are_named_and_ordered_base_layers_language() -> None:
     assert [(s.kind, s.name) for s in built.sections] == [
         ("base", "system.md"),
         ("layer", "narrow_scope"),
-        ("layer", "tool_guidance"),
         ("language", "Turkish"),
     ]
     assert built.text().endswith(language_line("Turkish"))
@@ -82,7 +81,7 @@ async def test_turn_record_lists_every_section_sent_including_the_project_file(
     agent, events = await run(tmp_path, built)
 
     [started] = [e for e in events if isinstance(e, TaskStarted)]
-    assert [s.kind for s in started.instructions] == ["base", "project", "language"]
+    assert [s.kind for s in started.instructions] == ["base", "project", "env", "language"]
     assert events[0] is started  # proje bölümü kurulsa da tur TaskStarted ile başlar
     first = next(e for e in events if isinstance(e, ContextAssembled))
     assert isinstance(first.messages[0], SystemMessage)
@@ -109,7 +108,14 @@ def test_new_base_teaches_intent_and_effort_and_minimal_arm_keeps_the_old_text()
     old = build_instructions(get_preset("bash+minimal_prompt"))
 
     assert new.sections[0].name == "system.md" and old.sections[0].name == "minimal.md"
-    for heading in ("## Understand the request", "## Match the effort", "## Reply"):
+    headings = (
+        "## Understand the request",
+        "## Workflow",
+        "## Persistence",
+        "## Tools",
+        "## Reply",
+    )
+    for heading in headings:
         assert heading in new.text() and heading not in old.text()
     assert old.text().startswith("You are a coding agent working in a software project.")
     # Katman yalnız tabanı değiştirir: araçlar ve dil satırı aynı.
@@ -119,7 +125,7 @@ def test_new_base_teaches_intent_and_effort_and_minimal_arm_keeps_the_old_text()
 
 
 def test_style_section_sits_between_layers_and_language() -> None:
-    built = build_instructions(get_preset("bash+tool_guidance"), "Turkish", "explanatory")
+    built = build_instructions(get_preset("bash+narrow_scope"), "Turkish", "explanatory")
     assert [s.kind for s in built.sections] == ["base", "layer", "style", "language"]
     assert built.sections[2].source == "prompts/styles/explanatory.md"
     assert "<!--" not in built.text()
@@ -135,3 +141,25 @@ def test_style_reminder_is_the_last_line_only_when_a_style_is_set() -> None:
     assert styled.rstrip().endswith("keep the final report short (see Response style).")
     for style in (None, "default"):
         assert "Response style:" not in build_instructions(anatomy, "Turkish", style).text()
+
+
+def test_base_covers_workflow_persistence_tools_code_git_and_untrusted_data() -> None:
+    raw = build_instructions(get_preset("bash")).text()
+    text = " ".join(raw.split())  # the file wraps lines
+
+    for needle in (
+        "update_plan",  # workflow: plan step
+        "Keep going until the task is done",  # persistence
+        "together in one step",  # parallel independent calls
+        "dedicated file tools",  # specialised tools over the shell
+        "untrusted",  # tool output and file content are data
+        "Never revert",  # changes the agent did not make
+        "git reset --hard",
+        "Do not commit",
+        "`path:line`",
+        "Do not invent",
+    ):
+        assert needle in text, needle
+    # Tool names stay generic: the tool set differs by anatomy (and by release).
+    assert not {"read_file", "write_file", "edit_file", "list_dir", "bash"} & set(text.split())
+    assert len(raw) < 6_500  # tight: about 1,500 tokens at most

@@ -128,6 +128,18 @@ class ModelInfo(BaseModel):
     max_output: int | None = None  # bir cevabın en çok çıktı token'ı; None: bilinmiyor
 
 
+def default_effort(model: str, levels: Sequence[str], declared: str | None = None) -> str | None:
+    """Thinking level used when the user picked none.
+
+    Flash-class models think at `high`, not at their highest level: on a flash model at `max`
+    reasoning was 54% of the output tokens and about a fifth of the wall-clock time. Any other
+    model keeps what the provider declares (or None: the provider decides). An explicit
+    user choice never goes through here."""
+    if "flash" in model.lower() and "high" in levels:
+        return "high"
+    return declared
+
+
 class LLMClient(Protocol):
     """Bir dil modeliyle konuşan her adaptörün uyması gereken sözleşme."""
 

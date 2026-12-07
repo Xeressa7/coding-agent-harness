@@ -26,6 +26,7 @@ from openhood.llm.base import (
     Effort,
     LLMError,
     ModelInfo,
+    default_effort,
     error_message,
     retry_after_seconds,
 )
@@ -354,7 +355,9 @@ async def list_chat_models(
                 slug=str(entry["id"]),
                 display_name=str(entry.get("name") or entry["id"]),
                 description=str(entry.get("description") or "")[:120],
-                default_effort=declared.get("default_level"),
+                default_effort=default_effort(
+                    str(entry["id"]), levels, declared.get("default_level")
+                ),
                 efforts=[Effort(name=name) for name in levels],
                 images=None if modalities is None else "image" in modalities,
                 # OpenRouter `context_length`, DeepSeek `context_window` (ikisi de isteğe bağlı)

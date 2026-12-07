@@ -4,11 +4,14 @@ Değerler komut satırından ya da yapılandırma dosyasından gelir. API anahta
 ayrı dosyadadır (llm/credentials.py); bu dosyada sır yoktur.
 """
 
+import json
 import re
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from pydantic import BaseModel
+
+from openhood.core.anatomy import normalize_anatomy
 
 OPENHOOD_HOME = Path.home() / ".openhood"
 # Ürünün eski adı harness'tı; ayarlar, anahtarlar ve oturumlar ilk açılışta buradan taşınır.
@@ -16,6 +19,9 @@ LEGACY_HOME = Path.home() / ".harness"
 DEFAULT_SETTINGS_PATH = OPENHOOD_HOME / "settings.json"
 # Oturum kayıtları ajanın çalıştığı projeye değil buraya yazılır: harness misafirdir.
 DEFAULT_SESSIONS_HOME = OPENHOOD_HOME / "sessions"
+# Settings written before this revision may hold a former product default as `anatomy`; it is
+# read as "no choice" (see `load_settings`). Bump when `DEFAULT_PRESET` changes again.
+SETTINGS_REVISION = 1
 
 
 def migrate_home(home: Path = OPENHOOD_HOME, legacy: Path = LEGACY_HOME) -> str | None:
@@ -41,7 +47,9 @@ class Settings(BaseModel):
     provider: str = "chatgpt"
     model: str = "gpt-6-luna"
     effort: str | None = None  # None: modelin kendi varsayılanı
-    anatomy: str | None = None  # None: varsayılan anatomi
+    # None: ürün varsayılanı. Yalnız kullanıcının açıkça seçtiği farklı anatomi yazılır.
+    anatomy: str | None = None
+    revision: int = SETTINGS_REVISION  # dosyada yoksa eski sürümden gelmiştir
     theme: str | None = None  # None: varsayılan renk teması (cli/themes.py)
     panel: str | None = None  # None: varsayılan sağ panel görünümü (cli/commands.py)
     thinking: str | None = None  # None: varsayılan düşünce görünümü (cli/commands.py)
@@ -62,9 +70,23 @@ class Settings(BaseModel):
 
 
 def load_settings(path: Path = DEFAULT_SETTINGS_PATH) -> Settings:
+    """Reads the settings; the file itself is never rewritten here.
+
+    A file from before `SETTINGS_REVISION` that names a former product default as anatomy
+    (`bash`, `bash+tool_guidance`, ...) would pin the old default silently: it is read as no
+    choice, so the current default applies. The next save writes the new revision, after which
+    a deliberately chosen `bash` is kept."""
     if not path.exists():
         return Settings()
-    return Settings.model_validate_json(path.read_text(encoding="utf-8"))
+    text = path.read_text(encoding="utf-8")
+    settings = Settings.model_validate_json(text)
+    raw = cast(dict[str, Any], json.loads(text))
+    revision: Any = raw.get("revision", 0)
+    if not isinstance(revision, int) or revision >= SETTINGS_REVISION:
+        return settings
+    return settings.model_copy(
+        update={"anatomy": normalize_anatomy(settings.anatomy), "revision": SETTINGS_REVISION}
+    )
 
 
 def save_settings(settings: Settings, path: Path = DEFAULT_SETTINGS_PATH) -> None:

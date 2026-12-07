@@ -28,7 +28,9 @@ pytestmark = pytest.mark.anyio
 # A0 özetleriyle aynı yöntem. Değişirse G03 ile 5. tur arasında A1 değişmiştir.
 # 2026-11-30: İngilizce talimat + cevap dili satırıyla bilinçli olarak yenilendi
 # ve yeni bölümlü tabanla (eski 2f8baa08dd59467a, ara 22e0ff15696373b9).
-A1_BASELINE = "af87330c519859e2"
+# 2026-12-07: taban talimat yeniden yazıldı, tool_guidance eki tabana katlandı (eski
+# af87330c519859e2). Deneyler bırakıldı; bu özet artık "taban bilmeden değişmesin" bekçisidir.
+A1_BASELINE = "41d37fb767c0d3f2"
 
 
 def digest(name: str, root: Path) -> str:
@@ -41,9 +43,12 @@ def digest(name: str, root: Path) -> str:
 def test_product_default_is_bash_with_tool_guidance_and_skills() -> None:
     default = get_preset(DEFAULT_PRESET)
 
-    assert DEFAULT_PRESET == ("bash+tool_guidance+skills+timeout_hint+context_prune+output_spill")
+    assert (
+        DEFAULT_PRESET == "bash+tool_guidance+skills+context_prune+output_spill+tool_call_fallback"
+    )
     assert default.skills and not get_preset("bash").skills
-    assert default.tool_guidance and default.timeout_hint and not default.scope_focus
+    assert default.tool_guidance and default.tool_call_fallback and default.output_spill
+    assert not default.timeout_hint and not default.scope_focus
     assert not get_preset("bash").tool_guidance  # A0 aynı kaldı
 
 

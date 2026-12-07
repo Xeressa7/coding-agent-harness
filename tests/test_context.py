@@ -105,8 +105,8 @@ async def test_oversized_result_is_cut_once_and_recorded_as_an_intervention(
 async def test_output_limit_layer_can_be_switched_off(tmp_path: Path) -> None:
     anatomy = get_preset("files-output_limit")
     assert not anatomy.output_limit and anatomy.name == "files-output_limit"
-    defaults = {"output_limit", "agents_md"}
-    assert compose("files", {"agents_md"}) == "files-output_limit"
+    defaults = {"output_limit", "agents_md", "environment"}
+    assert compose("files", {"agents_md", "environment"}) == "files-output_limit"
     assert compose("files", {*defaults, "loop_guard"}) == "files+loop_guard"
     bash_defaults = {*defaults, "persistent_cwd", "ask_user"}  # bash'te varsayılan açık
     assert compose("bash", bash_defaults) == "bash"
