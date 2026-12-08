@@ -3,7 +3,9 @@
 import asyncio
 import json
 import os
+import shutil
 import stat
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -94,7 +96,10 @@ def call(name: str, **arguments: object) -> ToolCall:
 
 
 def registry(root: Path, **settings: Any) -> ToolRegistry:
-    anatomy = get_preset("bash+subagents")
+    base = "bash+subagents"
+    if settings.get("worktrees"):
+        base += "+subagent_worktrees"
+    anatomy = get_preset(base)
     return anatomy.tool_registry(root, subagent_args=settings.get("subagent_args"))
 
 
@@ -103,6 +108,19 @@ def project(tmp_path: Path) -> Path:
     root = tmp_path / "proje"
     root.mkdir()
     return root
+
+
+@pytest.fixture
+def git_project(project: Path) -> Path:
+    """`project`, gerçek bir git deposu olarak: worktree izolasyonu testleri için."""
+    if shutil.which("git") is None:
+        pytest.skip("git yok")
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", str(project)]
+    subprocess.run([*git, "init", "-q"], check=True)
+    (project / "README.md").write_text("proje\n", encoding="utf-8")
+    subprocess.run([*git, "add", "README.md"], check=True)
+    subprocess.run([*git, "commit", "-q", "-m", "ilk"], check=True)
+    return project
 
 
 # ---------------------------------------------------------------- layer
@@ -139,6 +157,13 @@ def test_permission_asks_for_agent_but_not_for_reading_output(project: Path) -> 
     assert permissions.decide(call("agent", harness="claude", prompt="x")) is Decision.ASK
     permissions.grant("agent")
     assert permissions.decide(call("agent", harness="claude", prompt="x")) is Decision.ALLOW
+
+
+def test_subagent_worktrees_layer_is_off_by_default_and_opt_in() -> None:
+    assert not Anatomy(name="x").subagent_worktrees
+    assert "subagent_worktrees" in LAYERS and "subagent_worktrees" not in DEFAULT_PRESET
+    assert not get_preset("bash+subagents").subagent_worktrees
+    assert get_preset("bash+subagents+subagent_worktrees").subagent_worktrees
 
 
 def test_settings_carry_subagent_args() -> None:
@@ -302,6 +327,18 @@ async def wait_for(path: Path) -> None:
         await asyncio.sleep(0.05)
 
 
+async def wait_for_calls(log: Path, count: int) -> list[dict[str, Any]]:
+    """Arka plan süreçleri log satırını yazana kadar bekler (işletim sistemi onları henüz
+    zamanlamamış olabilir; `tools.call` sürecin başladığını, çalıştığını değil bildirir)."""
+    deadline = time.monotonic() + 10
+    while True:
+        entries = calls(log) if log.exists() else []
+        if len(entries) >= count:
+            return entries
+        assert time.monotonic() < deadline, f"{log}: {count} kayıt oluşmadı"
+        await asyncio.sleep(0.05)
+
+
 async def test_agent_stop_kills_the_whole_process_tree(
     fakes: Path, project: Path, tmp_path: Path
 ) -> None:
@@ -382,3 +419,82 @@ async def test_the_tool_itself_refuses_at_depth_one(
 
     assert result.is_error and "başka alt ajan başlatamaz" in result.content
     assert not fakes.exists()
+
+
+# ---------------------------------------------------------------- worktrees
+
+
+async def test_without_a_git_repo_worktrees_silently_fall_back_to_the_shared_root(
+    fakes: Path, project: Path
+) -> None:
+    outcome = await registry(project, worktrees=True).execute(
+        call("agent", harness="openhood", prompt="x")
+    )
+
+    assert not outcome.result.is_error
+    (record,) = calls(fakes)
+    assert Path(record["cwd"]).resolve() == project.resolve()
+
+
+async def test_with_a_git_repo_the_sub_agent_runs_in_its_own_worktree(
+    fakes: Path, git_project: Path
+) -> None:
+    tools = registry(git_project, worktrees=True)
+    started = await tools.execute(
+        call("agent", harness="openhood", prompt="hang", background=True)
+    )
+
+    (record,) = await wait_for_calls(fakes, 1)
+    cwd = Path(record["cwd"]).resolve()
+    assert cwd != git_project.resolve()
+    assert (cwd / "README.md").read_text(encoding="utf-8") == "proje\n"  # alt ajan hâlâ çalışırken
+
+    await tools.call(call("agent_stop", agent_id=started.details["agent_id"]))
+
+
+async def test_concurrent_sub_agents_get_different_worktrees(
+    fakes: Path, git_project: Path
+) -> None:
+    tools = registry(git_project, worktrees=True)
+    await tools.call(call("agent", harness="openhood", prompt="hang", background=True))
+    await tools.call(call("agent", harness="openhood", prompt="hang", background=True))
+
+    first, second = await wait_for_calls(fakes, 2)
+    assert first["cwd"] != second["cwd"]
+    assert Path(first["cwd"]).resolve() != git_project.resolve()
+    assert Path(second["cwd"]).resolve() != git_project.resolve()
+
+    await tools.call(call("agent_stop", agent_id="a1"))
+    await tools.call(call("agent_stop", agent_id="a2"))
+
+
+async def test_worktree_is_removed_after_the_sub_agent_finishes_normally(
+    fakes: Path, git_project: Path
+) -> None:
+    await registry(git_project, worktrees=True).execute(
+        call("agent", harness="openhood", prompt="x")
+    )
+
+    (record,) = calls(fakes)
+    assert not Path(record["cwd"]).exists()
+
+
+async def test_worktree_is_removed_after_the_sub_agent_is_stopped(
+    fakes: Path, git_project: Path, tmp_path: Path
+) -> None:
+    tools = registry(git_project, worktrees=True)
+    started = await tools.execute(
+        call("agent", harness="openhood", prompt="hang", background=True)
+    )
+    pid_file = tmp_path / "child.pid"
+    await wait_for(pid_file)
+    (record,) = calls(fakes)
+    worktree = Path(record["cwd"])
+    assert worktree.exists()
+
+    await tools.call(call("agent_stop", agent_id=started.details["agent_id"]))
+
+    deadline = time.monotonic() + 5
+    while worktree.exists() and time.monotonic() < deadline:
+        await asyncio.sleep(0.05)
+    assert not worktree.exists()

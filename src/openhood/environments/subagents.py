@@ -10,6 +10,7 @@ import json
 import subprocess
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import cast
 
@@ -30,12 +31,14 @@ class SubagentProcess:
         env: dict[str, str],
         *,
         background: bool,
+        cleanup: Callable[[], None] | None = None,
     ) -> None:
         self.agent_id = agent_id
         self.harness = harness
         self.prompt = prompt
         self.background = background
         self.stopped = False
+        self._cleanup = cleanup
         self._started = time.monotonic()
         self._ended: float | None = None
         self._process = subprocess.Popen(
@@ -59,6 +62,9 @@ class SubagentProcess:
         finally:
             self._ended = time.monotonic()
             self._tree.close()
+            if self._cleanup is not None:
+                with contextlib.suppress(Exception):
+                    self._cleanup()
             self._done.set()
 
     @property
@@ -191,13 +197,21 @@ class SubagentTable:
         env: dict[str, str],
         *,
         background: bool,
+        cleanup: Callable[[], None] | None = None,
     ) -> SubagentProcess:
         self._check_room()
         if not self._registered:
             atexit.register(self.stop_all)
             self._registered = True
         agent = SubagentProcess(
-            f"a{self._next}", harness, prompt, argv, cwd, env, background=background
+            f"a{self._next}",
+            harness,
+            prompt,
+            argv,
+            cwd,
+            env,
+            background=background,
+            cleanup=cleanup,
         )
         self._next += 1
         self._agents[agent.agent_id] = agent

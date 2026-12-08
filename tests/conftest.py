@@ -8,6 +8,7 @@ from openhood.cli import app as cli
 from openhood.cli import commands, history, themes
 from openhood.core import checkpoints
 from openhood.core.config import Settings, load_settings, save_settings
+from openhood.environments import worktrees
 from openhood.llm import credentials, providers
 
 
@@ -34,6 +35,16 @@ def checkpoints_home(
     """Gölge görüntü deposu geçici klasörde; çalışma dizininin (tmp_path) dışında durur."""
     home = tmp_path_factory.mktemp("checkpoints")
     monkeypatch.setattr(checkpoints, "CHECKPOINTS_HOME", home)
+    return home
+
+
+@pytest.fixture(autouse=True)
+def worktrees_home(
+    tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> Path:
+    """Alt ajan worktree'leri geçici klasörde; gerçek ~/.openhood/worktrees'e hiç yazılmaz."""
+    home = tmp_path_factory.mktemp("worktrees")
+    monkeypatch.setattr(worktrees, "WORKTREES_HOME", home)
     return home
 
 

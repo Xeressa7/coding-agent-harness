@@ -121,6 +121,10 @@ class Anatomy(BaseModel):
     prompt_refine: bool = False
     # Delegation tools (tools/subagent.py); not offered inside a sub-agent.
     subagents: bool = False
+    # Alt ajan paylaşılan kökte değil kendi git worktree'sinde çalışır (environments/
+    # worktrees.py); subagents gerektirir, onsuz etkisizdir. Git deposu yoksa/commit yoksa
+    # sessizce paylaşılan köke düşer.
+    subagent_worktrees: bool = False
     # Oversized tool output goes to `.openhood/tool-output/<call_id>.txt`; the model gets head and
     # tail plus the path (core/context.py). Replaces the middle cut of `output_limit`.
     output_spill: bool = False
@@ -142,7 +146,10 @@ class Anatomy(BaseModel):
         if self.subagents and agent_depth() < 1:
             extra = subagent_args or {}
             tools += agent_tools(
-                environment.subagents, root, lambda harness: list(extra.get(harness, ()))
+                environment.subagents,
+                root,
+                lambda harness: list(extra.get(harness, ())),
+                worktrees=self.subagent_worktrees,
             )
         return ToolRegistry(tools)
 
@@ -192,6 +199,10 @@ LAYERS: dict[str, str] = {
     "subagents": "başka harness'lara (openhood, claude) alt ajan olarak iş verme: agent, "
     "agent_output, agent_stop; alt ajan izinleri `subagent_args` ayarındadır; `live_id` ile "
     "kullanıcının açık sohbetine (onayıyla) mesaj gider",
+    "subagent_worktrees": "alt ajan paylaşılan kökte değil projenin aynı commit'inden açılmış "
+    "kendi git worktree'sinde çalışır; eşzamanlı alt ajanlar aynı dosyaya çakışmaz, ama alt "
+    "ajanın dosya değişiklikleri süreç bitince worktree ile birlikte silinir — yalnız metin "
+    "cevabı kalır; git deposu/commit yoksa sessizce paylaşılan köke düşer",
     "prompt_refine": "mesaj ayrı bir çağrıda netleşir; seçim sorulur, cevapsızda İngilizcesi "
     "ajana gider",
     "output_spill": "40.000 karakteri aşan araç çıktısının tamamı `.openhood/tool-output/` "

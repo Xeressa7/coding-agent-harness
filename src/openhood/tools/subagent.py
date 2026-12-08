@@ -4,6 +4,7 @@ Children get `OPENHOOD_AGENT_DEPTH`; an openhood at depth >= 1 does not offer th
 With `live_id` the message goes to an interactive openhood chat the user already has open."""
 
 import asyncio
+import functools
 import os
 from collections.abc import Callable
 from pathlib import Path
@@ -13,6 +14,7 @@ from pydantic import BaseModel, Field
 
 from openhood.environments.live_client import LiveError, find_live
 from openhood.environments.subagents import Subagent, SubagentTable
+from openhood.environments.worktrees import create_worktree, remove_worktree
 from openhood.tools.base import Tool, ToolError, ToolOutput, short
 from openhood.tools.subagent_harnesses import HARNESSES, SubagentResult, build_result
 
@@ -149,11 +151,17 @@ class AgentTool(Tool[AgentParams]):
     category = "exec"
 
     def __init__(
-        self, table: SubagentTable, root: Path, extra_args: ExtraArgs | None = None
+        self,
+        table: SubagentTable,
+        root: Path,
+        extra_args: ExtraArgs | None = None,
+        *,
+        worktrees: bool = False,
     ) -> None:
         self._table = table
         self._root = root
         self._extra_args: ExtraArgs = extra_args or _no_args
+        self._worktrees = worktrees
 
     def describe(self, params: AgentParams) -> str:
         follow = (
@@ -180,16 +188,26 @@ class AgentTool(Tool[AgentParams]):
             "PYTHONUTF8": "1",
             "PYTHONIOENCODING": "utf-8",
         }
+        cwd = self._root
+        cleanup = None
+        if self._worktrees:
+            worktree = await asyncio.to_thread(create_worktree, self._root)
+            if worktree is not None:
+                cwd = worktree
+                cleanup = functools.partial(remove_worktree, self._root, worktree)
         try:
             process = self._table.start(
                 harness.name,
                 params.prompt,
                 argv,
-                self._root,
+                cwd,
                 env,
                 background=params.background,
+                cleanup=cleanup,
             )
         except (RuntimeError, OSError) as e:
+            if cleanup is not None:
+                cleanup()
             raise ToolError(str(e)) from e
         if params.background:
             return ToolOutput(
@@ -320,6 +338,14 @@ class AgentStop(Tool[AgentStopParams]):
 
 
 def agent_tools(
-    table: SubagentTable, root: Path, extra_args: ExtraArgs | None = None
+    table: SubagentTable,
+    root: Path,
+    extra_args: ExtraArgs | None = None,
+    *,
+    worktrees: bool = False,
 ) -> list[Tool[Any]]:
-    return [AgentTool(table, root, extra_args), AgentOutput(table), AgentStop(table)]
+    return [
+        AgentTool(table, root, extra_args, worktrees=worktrees),
+        AgentOutput(table),
+        AgentStop(table),
+    ]
