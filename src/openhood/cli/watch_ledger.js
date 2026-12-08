@@ -322,6 +322,7 @@
   // ---------------------------------------------------------------- çizim
   function create(root, statsEl) {
     let events = [], model = compile([]), selected = null, follow = true, filter = null, timer = null, tab = null;
+    let legendOpen = false;
     let picked = false; // kullanıcı bir satır seçene kadar denetçi en son kaydı izler
 
     root.replaceChildren();
@@ -496,12 +497,23 @@
       }
       const scale = el("div", "lg-scale");
       scale.append(el("span", "", "00:00"));
-      const legend = el("span", "lg-legend");
+      const legend = el("span", "lg-legend info-pop");
+      legend.hidden = !legendOpen;
       legend.append(el("i", "sw ov-wait"), document.createTextNode("ilk token bekleme "),
                     el("i", "sw ov-gen"), document.createTextNode("üretim "),
                     el("i", "sw ov-ctx"), document.createTextNode("modele giden bağlam "),
                     el("i", "sw ov-ctx cut"), document.createTextNode("kesik sonuç var"));
-      scale.append(legend);
+      const legendBtn = el("button", "info-btn", "i");
+      legendBtn.title = "Renk açıklaması";
+      legendBtn.setAttribute("aria-expanded", String(legendOpen));
+      legendBtn.onclick = () => {
+        legendOpen = !legendOpen;
+        legend.hidden = !legendOpen;
+        legendBtn.setAttribute("aria-expanded", String(legendOpen));
+      };
+      const legendWrap = el("span", "info-wrap");
+      legendWrap.append(legendBtn, legend);
+      scale.append(legendWrap);
       if (filter) {
         const clear = el("button", "linklike", `süzgeç: ${mmss(filter[0] - v0)}–${mmss(filter[1] - v0)} · temizle`);
         clear.onclick = () => { filter = null; draw(); };
@@ -755,7 +767,7 @@
     window.addEventListener("resize", () => { if (root.offsetParent) drawOverview(); });
 
     return {
-      reset() { events = []; selected = null; picked = false; filter = null; follow = true; tab = null; model = compile([]); draw(); },
+      reset() { events = []; selected = null; picked = false; filter = null; follow = true; tab = null; legendOpen = false; model = compile([]); draw(); },
       append(event) { events.push(event); schedule(); },
       visible() { model = compile(events); draw(); },
       focus(id) { model = compile(events); draw(); picked = true; select(id, true); },

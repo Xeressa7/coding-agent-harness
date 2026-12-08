@@ -166,6 +166,15 @@
   .k-bash, .k-net { background: var(--text); } .k-plan, .k-other, .k-none { background: var(--muted); }
   .meta.ok { color: var(--ok); } .meta.err { color: var(--err); }
   .linklike { border: 0; background: none; color: var(--accent); padding: 0; font: inherit; cursor: pointer; }
+  /* bilgi düğmesi: açıklayıcı lejant/renk-anlamı varsayılan gizli, tıklayınca açılır */
+  .info-wrap { position: relative; display: inline-flex; }
+  .info-btn { width: 20px; height: 20px; border-radius: 50%; border: 1px solid var(--border);
+              background: var(--surface-2); color: var(--muted); font: 700 11px/1 inherit;
+              cursor: pointer; display: inline-grid; place-items: center; padding: 0; }
+  .info-btn:hover, .info-btn[aria-expanded="true"] { border-color: var(--accent); color: var(--accent); }
+  .info-pop { position: absolute; top: calc(100% + 6px); left: 0; z-index: 15; padding: 8px 10px;
+              background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
+              box-shadow: 0 10px 28px rgb(0 0 0 / .3); }
   /* ---- dosyalar görünümü (watch_files.js) ---- */
   .fl-view { display: flex; flex-direction: column; height: calc(100vh - var(--head, 50px)); min-width: 0; }
   .fl-head { padding: 12px 16px 8px; border-bottom: 1px solid var(--border); background: var(--surface); }
@@ -203,6 +212,29 @@
   .fl-arrow-key { display: inline-block; width: 18px; height: 2px; background: var(--accent); position: relative; opacity: .7; }
   .fl-arrow-key::after { content: ""; position: absolute; right: -2px; top: -3px; border: 4px solid transparent;
                          border-left: 5px solid var(--accent); border-right: 0; }
+  /* ---- diyagram görünümü (watch_graph.js) ---- */
+  .gr-view { display: flex; flex-direction: column; align-items: center; justify-content: center;
+             height: calc(100vh - var(--head, 50px)); min-width: 0; gap: 8px; }
+  .gr-svg { width: min(100%, 900px); height: auto; max-height: 70vh; }
+  .gr-legend { font-size: 13px; color: var(--muted); }
+  .gr-shape { fill: var(--surface-2); stroke: var(--border); stroke-width: 1.5; transition: fill .2s, stroke .2s; }
+  .gr-node.k-read .gr-shape { fill: color-mix(in srgb, var(--accent) 22%, var(--surface-2)); stroke: var(--accent); }
+  .gr-node.k-search .gr-shape { fill: color-mix(in srgb, var(--harness) 22%, var(--surface-2)); stroke: var(--harness); }
+  .gr-node.k-write .gr-shape { fill: color-mix(in srgb, var(--ok) 22%, var(--surface-2)); stroke: var(--ok); }
+  .gr-node.k-bash .gr-shape { fill: color-mix(in srgb, var(--text) 16%, var(--surface-2)); stroke: var(--text); }
+  .gr-node.k-net .gr-shape { fill: color-mix(in srgb, var(--warn) 22%, var(--surface-2)); stroke: var(--warn); }
+  .gr-node.k-plan .gr-shape, .gr-node.k-other .gr-shape { fill: var(--surface-2); stroke: var(--muted); }
+  .gr-node.gr-model .gr-shape { fill: color-mix(in srgb, var(--agent) 25%, var(--surface-2)); stroke: var(--agent); stroke-width: 2; }
+  .gr-node.gr-endpoint .gr-shape { stroke-width: 2; }
+  .gr-node.gr-unseen .gr-shape { fill: none; stroke: var(--border); stroke-dasharray: 3 3; }
+  .gr-node.gr-unseen .gr-label, .gr-node.gr-unseen .gr-count { opacity: .35; }
+  .gr-node.active .gr-shape { stroke-width: 3; filter: drop-shadow(0 0 5px color-mix(in srgb, var(--accent) 60%, transparent)); }
+  .gr-label { font-size: 13px; fill: var(--text); pointer-events: none; }
+  .gr-count { font-size: 11px; fill: var(--muted); pointer-events: none; }
+  .gr-edge { fill: none; stroke: var(--muted); stroke-width: 1.4; opacity: .55; }
+  .gr-edge.gr-unseen { stroke: var(--border); stroke-dasharray: 2 3; opacity: .3; }
+  .gr-edge.active { stroke: var(--accent); stroke-width: 2.4; opacity: 1; }
+  .gr-arrowhead { fill: var(--muted); }
   /* ---- üst sağ: düzen haritası ve tema ---- */
   .hud { display: flex; gap: 10px; align-items: center; margin-left: auto; }
   .layout-map { display: flex; gap: 3px; padding: 3px; border: 1px solid var(--border); border-radius: 9px;
@@ -291,7 +323,7 @@
   .fl-visit { display: block; width: 100%; text-align: left; border: 0; background: none; color: var(--text); padding: 4px; border-radius: 4px; font: inherit; cursor: pointer; }
   .fl-visit:hover { background: var(--surface-2); }
   @media (max-width: 900px) {
-    .fl-view { height: auto; }
+    .fl-view, .gr-view { height: auto; }
     .fl-body { grid-template-columns: minmax(0, 1fr); }
     .fl-grid { max-height: 60vh; }
     .fl-side { border-left: 0; border-top: 1px solid var(--border); }
@@ -308,7 +340,7 @@
 <body>
 <header>
   <h1><span class="dot" id="dot"></span>Openhood · canlı panel</h1>
-  <nav class="tabs"><button id="tab-flow" class="on">Akış</button><button id="tab-files">Dosyalar</button></nav>
+  <nav class="tabs"><button id="tab-flow" class="on">Akış</button><button id="tab-files">Dosyalar</button><button id="tab-graph">Diyagram</button></nav>
   <div class="stats" id="stats"></div>
   <div class="hud">
     <!-- düzen haritası: sayfanın üç bölümünün küçük resmi; parçaya tıklamak o bölümü açar/kapatır -->
@@ -334,9 +366,11 @@
   </aside>
   <section id="flowview" class="lg-view"></section>
   <section id="filesview" class="fl-view" hidden></section>
+  <section id="graphview" class="gr-view" hidden></section>
 </div>
 <script src="/ledger.js"></script>
 <script src="/files.js"></script>
+<script src="/graph.js"></script>
 <script>
 "use strict";
 const $ = (id) => document.getElementById(id);
@@ -353,16 +387,19 @@ const flow = window.HarnessLedger.create(document.getElementById("flowview"), $(
 const filesView = window.HarnessFiles.create(document.getElementById("filesview"), {
   onOpenRecord: (id) => { showView("flow"); flow.focus(id); },
 });
+const graphView = window.HarnessGraph.create(document.getElementById("graphview"));
 
 function showView(view) {
-  const onFiles = view === "files" || view === "map";  // eski "map" bağlantıları da açılsın
-  $("flowview").hidden = onFiles; $("filesview").hidden = !onFiles;
-  $("tab-flow").classList.toggle("on", !onFiles); $("tab-files").classList.toggle("on", onFiles);
-  const url = new URL(location.href); url.searchParams.set("view", onFiles ? "files" : "flow"); history.replaceState(null, "", url);
-  if (onFiles) filesView.visible(); else flow.visible();
+  const name = view === "map" ? "files" : view;  // eski "map" bağlantıları da açılsın
+  for (const [v, section, tab] of [["flow", "flowview", "tab-flow"], ["files", "filesview", "tab-files"], ["graph", "graphview", "tab-graph"]]) {
+    $(section).hidden = v !== name; $(tab).classList.toggle("on", v === name);
+  }
+  const url = new URL(location.href); url.searchParams.set("view", name); history.replaceState(null, "", url);
+  if (name === "files") filesView.visible(); else if (name === "graph") graphView.visible(); else flow.visible();
 }
 $("tab-flow").onclick = () => showView("flow");
 $("tab-files").onclick = () => showView("files");
+$("tab-graph").onclick = () => showView("graph");
 
 // Tercihler tarayıcıda saklanır; saklanamazsa (gizli pencere) yalnız bu sayfa boyunca geçerli.
 const remember = (key, value) => { try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* yok say */ } };
@@ -468,7 +505,7 @@ measureHeader();
 
 function open(path) {
   if (source) source.close();
-  current = path; flow.reset(); filesView.reset(); drawLogs();
+  current = path; flow.reset(); filesView.reset(); graphView.reset(); drawLogs();
   const url = new URL(location.href); url.searchParams.set("path", path); history.replaceState(null, "", url);
   source = new EventSource("/api/stream?path=" + encodeURIComponent(path));
   source.onopen = () => $("dot").classList.add("live");
@@ -480,6 +517,7 @@ function open(path) {
     if (event.kind === "context_assembled") event = context = HarnessLedger.expandContext(event, context);
     flow.append(event);
     filesView.append(event);
+    graphView.append(event);
   };
 }
 
@@ -501,7 +539,7 @@ async function refresh() {
   else drawLogs();
 }
 
-if (["files", "map"].includes(new URL(location.href).searchParams.get("view"))) showView("files");
+{ const v0 = new URL(location.href).searchParams.get("view"); if (["files", "map", "graph"].includes(v0)) showView(v0); }
 const asked = new URL(location.href).searchParams.get("path");
 if (asked) { $("follow").checked = false; open(asked); }
 refresh();

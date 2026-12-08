@@ -185,6 +185,7 @@
 
   function create(root, { onOpenRecord } = {}) {
     let events = [], timer = null, selected = null, current = null, redrawTrail = null;
+    let legendOpen = false;
     const collapsed = new Set();  // kapalı klasörler (yol); kullanıcı açıp kapattıkça
     let showTrail = true;
     // Bir yolun çizimde düştüğü satır: kök listelemesi kök satırına, kapalı klasörün
@@ -206,7 +207,8 @@
     grid.addEventListener("scroll", () => { scroll = { left: grid.scrollLeft, top: grid.scrollTop }; });
 
     function legend() {
-      const box = el("div", "fl-legend");
+      const box = el("div", "fl-legend info-pop");
+      box.hidden = !legendOpen;
       for (const kind of ["read", "edit", "write", "delete", "list", "hit"]) {
         const item = el("span", "fl-key");
         item.append(el("b", `fl-mark k-${kind}`, VERB[kind]), document.createTextNode(" " + NAME[kind]));
@@ -217,7 +219,18 @@
       const group = el("span", "fl-key");
       group.append(el("i", "fl-group-key"), document.createTextNode(" aynı adımda birlikte"));
       box.append(arrow, group);
-      return box;
+
+      const btn = el("button", "info-btn", "i");
+      btn.title = "Renk açıklaması";
+      btn.setAttribute("aria-expanded", String(legendOpen));
+      btn.onclick = () => {
+        legendOpen = !legendOpen;
+        box.hidden = !legendOpen;
+        btn.setAttribute("aria-expanded", String(legendOpen));
+      };
+      const wrap = el("span", "info-wrap");
+      wrap.append(btn, box);
+      return wrap;
     }
 
     function toolbar(view) {
@@ -549,7 +562,7 @@
     }
 
     return {
-      reset() { events = []; selected = null; collapsed.clear(); scroll = { left: 0, top: 0 }; draw(); },
+      reset() { events = []; selected = null; collapsed.clear(); scroll = { left: 0, top: 0 }; legendOpen = false; draw(); },
       append(event) { events.push(event); if (!timer) timer = setTimeout(() => { timer = null; if (root.offsetParent) draw(); }, 150); },
       visible() { draw(); },
     };

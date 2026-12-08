@@ -27,6 +27,7 @@ _HEARTBEAT_SECONDS = 10.0
 _STATIC = {
     "/ledger.js": ("watch_ledger.js", "text/javascript; charset=utf-8"),
     "/files.js": ("watch_files.js", "text/javascript; charset=utf-8"),
+    "/graph.js": ("watch_graph.js", "text/javascript; charset=utf-8"),
 }
 
 
