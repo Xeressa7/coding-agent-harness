@@ -311,7 +311,7 @@
           if (!recs.length) { grid.append(el("div", "fl-empty")); continue; }
           const tip = recs.map((r) => `${r.tool} · ${r.summary || ""}`).join("\n");
           const sel = selected && selected.key === c.key && selected.lane === lane;
-          grid.append(cellButton(el("b", `fl-mark k-${lane}`, recs.length > 1 ? recs.length : sign), sel ? "sel" : "",
+          grid.append(cellButton(el("b", `fl-mark k-${lane}`, recs.length > 1 ? recs.length : sign), (sel ? "sel " : "") + `k-${lane}`,
                                  () => { selected = { key: c.key, lane }; draw(); }, tip));
         }
         totalCell.textContent = `${total}×`;
@@ -389,7 +389,7 @@
           }
           const tip = marks.map((m) => `${isDir ? m.path + " · " : ""}${NAME[m.kind]}${m.rec.summary ? " · " + m.rec.summary : ""}${m.rec.failed ? " (hata)" : ""}`).join("\n");
           const sel = selected && selected.key === c.key && selected.row === n.path;
-          grid.append(cellButton(content, (sel ? "sel" : "") + (isDir ? " dir" : ""),
+          grid.append(cellButton(content, (sel ? "sel" : "") + (isDir ? " dir" : "") + (kinds.length ? " k-" + kinds[0] : ""),
                                  () => { selected = { key: c.key, row: n.path, file: isDir ? null : n.path, dir: isDir ? n : null }; draw(); }, tip));
         }
       }

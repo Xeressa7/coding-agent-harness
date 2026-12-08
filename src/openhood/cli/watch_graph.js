@@ -130,7 +130,9 @@
     function edgeLine(from, to, e) {
       const [x1, y1] = LAYOUT[from], [x2, y2] = LAYOUT[to];
       const mx = (x1 + x2) / 2, my = (y1 + y2) / 2 - 18; // hafif kavis: oklar üst üste binmesin
-      const cls = "gr-edge" + (e ? "" : " gr-unseen") + (e && e.active ? " active" : "");
+      const cat = CATS.includes(from) ? from : CATS.includes(to) ? to : null;
+      const catCls = cat && e ? " " + CATEGORY_CLASS[cat] : "";
+      const cls = "gr-edge" + catCls + (e ? "" : " gr-unseen") + (e && e.active ? " active" : "");
       const path = svg("path", {
         d: `M${x1},${y1} Q${mx},${my} ${x2},${y2}`, class: cls, "marker-end": "url(#gr-arrow)",
       });
