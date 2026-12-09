@@ -7,6 +7,7 @@ system message is never rewritten mid-session (the prompt cache stays valid).
 """
 
 import asyncio
+import contextlib
 import platform
 import sys
 from dataclasses import dataclass
@@ -52,8 +53,15 @@ async def git_snapshot(root: Path) -> GitSnapshot | None:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
         )
+    except OSError:
+        return None
+    try:
         out, _ = await asyncio.wait_for(process.communicate(), GIT_TIMEOUT_SECONDS)
-    except (OSError, TimeoutError):
+    except TimeoutError:
+        # `wait_for` cancels `communicate`, not the child: a stuck git would outlive us.
+        with contextlib.suppress(ProcessLookupError):  # it exited between timeout and kill
+            process.kill()
+        await process.wait()
         return None
     if process.returncode != 0:
         return None

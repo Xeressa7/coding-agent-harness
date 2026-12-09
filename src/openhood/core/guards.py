@@ -84,13 +84,15 @@ class RepeatGuard:
         """After the call ran: remembers whether the result changed and counts a repeated
         error message. Returns a warning for the error repeat (the call already ran)."""
         if (call.name, _normalized(call.arguments)) == self._last:
-            if self._last_result is not None and result.content != self._last_result:
-                self._progress = True
+            if self._last_result is not None:
+                # Progress is the *latest* repeat's output being new: once the result stops
+                # changing again, blocking at `block_after` applies (and vice versa).
+                self._progress = result.content != self._last_result
             self._last_result = result.content
         if not result.is_error:
             self._error_key, self._error_repeats = None, 0
             return None
-        key = _error_key(result.content)
+        key = _error_key(call.name, result.content)
         self._error_repeats = self._error_repeats + 1 if key == self._error_key else 1
         self._error_key = key
         # An identical call is already counted by `check`; do not say it twice.
@@ -102,9 +104,12 @@ class RepeatGuard:
 _QUOTED_OR_NUMBER = re.compile(r"'[^']*'|\"[^\"]*\"|\d+")
 
 
-def _error_key(message: str) -> str:
-    """The error without the parts that vary per call: names in quotes, numbers."""
-    return _QUOTED_OR_NUMBER.sub("#", message.strip())[:200]
+def _error_key(tool: str, message: str) -> str:
+    """Tool name plus the error without per-call parts: names in quotes, numbers.
+
+    The tool stays in the key: two tools failing with the same sentence are not the same loop.
+    """
+    return f"{tool}\0{_QUOTED_OR_NUMBER.sub('#', message.strip())[:200]}"
 
 
 def _normalized(arguments: str) -> str:

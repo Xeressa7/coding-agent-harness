@@ -39,6 +39,7 @@ class FinishCheck:
     def __init__(self, *, can_run_commands: bool) -> None:
         self._can_run = can_run_commands
         self._unverified = False  # son başarılı düzenlemeden sonra komut çalışmadı
+        self._command_failed = False  # ... ya da çalıştırılan komut hata verdi
         self._open_steps: list[str] = []
         self._guard_warned = False
         self._unanswered = False  # ask_user cevapsız kaldı: varsayım özette yazılmalı
@@ -46,11 +47,15 @@ class FinishCheck:
 
     def saw(self, call: ToolCall, result: ToolResult, details: Mapping[str, object]) -> None:
         if result.is_error:
+            if call.name == "bash":
+                self._command_failed = True  # denendi ama başarısız: "hiç çalışmadı" denmez
             return
         if call.name in _EDIT_TOOLS:
             self._unverified = True
+            self._command_failed = False
         elif call.name == "bash":
             self._unverified = False  # çalıştırdığı şeyin test olup olmadığına karışılmaz
+            self._command_failed = False
         elif call.name == "update_plan":
             self._open_steps = _open_steps(details.get("steps"))
         elif call.name == "ask_user" and details.get("answered") is False:
@@ -65,10 +70,16 @@ class FinishCheck:
             return None
         reasons: list[str] = []
         if self._can_run and self._unverified:
-            reasons.append(
-                "you ran no command after the last file edit (a test, a build, or at least "
-                "running the code)"
-            )
+            if self._command_failed:
+                reasons.append(
+                    "the command you ran after the last file edit failed; read its output and "
+                    "fix it, or say why the failure is expected"
+                )
+            else:
+                reasons.append(
+                    "you ran no command after the last file edit (a test, a build, or at least "
+                    "running the code)"
+                )
         if self._open_steps:
             shown = ", ".join(f'"{s}"' for s in self._open_steps[:3])
             more = f" and {len(self._open_steps) - 3} more" if len(self._open_steps) > 3 else ""

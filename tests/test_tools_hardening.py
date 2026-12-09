@@ -13,6 +13,7 @@ from openhood.core.anatomy import get_preset
 from openhood.core.context import SPILL_KEEP_CHARS, spill_output
 from openhood.environments.local import LocalEnvironment, find_bash
 from openhood.messages import ToolCall
+from openhood.tools import fetch_url as fetch_url_module
 from openhood.tools.ask_user import AskUser
 from openhood.tools.base import (
     OUTSIDE_ROOT_ALLOWED,
@@ -488,6 +489,45 @@ async def test_fetch_url_reads_json() -> None:
     )
 
     assert '{"a": 1}' in out.content
+
+
+async def test_fetch_url_follows_redirects_by_hand_and_reports_the_final_url() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/old":
+            return httpx.Response(302, headers={"location": "/new"})
+        return httpx.Response(200, content=b"hello", headers={"content-type": "text/plain"})
+
+    out = await FetchUrl(httpx.MockTransport(handler)).run(
+        FetchUrlParams(url="https://x.dev/old")
+    )
+
+    assert "hello" in out.content and "URL: https://x.dev/new" in out.content
+
+
+async def test_fetch_url_gives_up_after_too_many_redirects() -> None:
+    transport = httpx.MockTransport(
+        lambda request: httpx.Response(302, headers={"location": "/loop"})
+    )
+
+    with pytest.raises(ToolError, match="redirects"):
+        await FetchUrl(transport).run(FetchUrlParams(url="https://x.dev/loop"))
+
+
+async def test_fetch_url_refuses_a_host_resolving_to_a_private_address(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def blocked(host: str) -> str:
+        return "10.0.0.5"
+
+    monkeypatch.setattr(fetch_url_module, "_blocked_address", blocked)
+
+    with pytest.raises(ToolError, match="non-public"):
+        await FetchUrl().run(FetchUrlParams(url="http://internal.example/admin"))
+
+
+async def test_fetch_url_refuses_loopback_without_a_test_transport() -> None:
+    with pytest.raises(ToolError, match="non-public"):
+        await FetchUrl().run(FetchUrlParams(url="http://localhost:8080/"))
 
 
 def test_html_pre_keeps_its_indentation_and_line_breaks() -> None:

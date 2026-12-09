@@ -127,6 +127,44 @@ def test_saving_other_settings_keeps_the_hooks_key(tmp_path: Path) -> None:
     assert Settings().hooks == {}
 
 
+def test_a_broken_matcher_is_reported_at_load_not_silently_unmatched(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "settings.json").write_text(
+        json.dumps(
+            {
+                "hooks": {
+                    "PreToolUse": [
+                        {"matcher": "[", "hooks": [{"type": "command", "command": "x.sh"}]}
+                    ]
+                }
+            }
+        ),
+        "utf-8",
+    )
+
+    hooks = load_hooks(tmp_path, home)
+
+    assert not hooks.pre and hooks.problems and "matcher" in hooks.problems[0]
+
+
+async def test_a_huge_json_reason_is_clipped_before_it_reaches_the_model(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "a.txt").write_text("x", "utf-8")
+    command = script(
+        tmp_path,
+        "huge.py",
+        "print(json.dumps({'decision': 'deny', 'reason': 'x' * 50_000}))\n",
+    )
+
+    events, model = await run(tmp_path, pre("Read", command), "files+hooks", read("c1", "a.txt"))
+
+    (finished,) = [e for e in events if isinstance(e, ToolFinished)]
+    assert finished.result.is_error and len(finished.result.content) < 3_000
+    assert "x" * 10_000 not in str(model.received[-1])
+
+
 # --- PreToolUse ----------------------------------------------------------------------------------
 
 

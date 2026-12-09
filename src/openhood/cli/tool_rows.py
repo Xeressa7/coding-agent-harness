@@ -14,6 +14,7 @@ from textual.content import Content
 
 from openhood.cli import copy
 from openhood.cli import glyphs as g
+from openhood.cli.copy import relativize
 from openhood.core.events import ToolFinished
 from openhood.messages import ToolCall
 
@@ -61,15 +62,6 @@ _GIT_READ = {
 }
 _QUOTED = re.compile(r"\"(?:\\.|[^\"\\])*\"|'[^']*'")
 _FIND_WRITE = {"-delete", "-exec", "-execdir", "-ok"}
-
-
-def relativize(text: str, root: Path | None) -> str:
-    """Project paths become relative, other home paths `~/…`."""
-    if root is not None:
-        base = re.escape(root.as_posix())
-        text = re.sub(rf"(?<![\w.~-]){base}/", "", text)
-        text = re.sub(rf"(?<![\w.~-]){base}(?![\w./-])", ".", text)
-    return text.replace(Path.home().as_posix(), "~")
 
 
 def shorten(text: str, width: int) -> str:

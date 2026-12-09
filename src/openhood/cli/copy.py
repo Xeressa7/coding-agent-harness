@@ -16,6 +16,7 @@ düşünce (reasoning block), izin (permission; never "onay"), bitti / durduruld
 
 import re
 from collections.abc import Iterable, Mapping, Sequence
+from pathlib import Path
 
 from openhood.cli import glyphs as g
 from openhood.llm.base import CUT_OFF_PREFIX
@@ -242,9 +243,21 @@ CUT_OFF_TEXTS = {
 _CUT_OFF = re.compile(rf"^{re.escape(CUT_OFF_PREFIX)} \((\w+)\)")
 
 
-def error_text(error: BaseException | str) -> str:
-    """Short classified message for a failed task: what did not work, with the host if known."""
-    raw = str(error)
+def relativize(text: str, root: Path | None) -> str:
+    """Project paths become relative, other home paths `~/…`."""
+    if root is not None:
+        base = re.escape(root.as_posix())
+        text = re.sub(rf"(?<![\w.~-]){base}/", "", text)
+        text = re.sub(rf"(?<![\w.~-]){base}(?![\w./-])", ".", text)
+    return text.replace(Path.home().as_posix(), "~")
+
+
+def error_text(error: BaseException | str, root: Path | None = None) -> str:
+    """Short classified message for a failed task: what did not work, with the host if known.
+
+    Paths become root-relative before the line is cut, so a cut never leaves `~/…` behind.
+    """
+    raw = relativize(str(error), root)
     if (cut := _CUT_OFF.match(raw)) and cut.group(1) in CUT_OFF_TEXTS:
         return CUT_OFF_TEXTS[cut.group(1)]  # also reached from a task's error string
     name = type(error).__name__ if isinstance(error, BaseException) else ""

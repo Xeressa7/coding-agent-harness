@@ -129,7 +129,8 @@ def style_section(style: str | None) -> Section | None:
 
 def file_text(path: Path) -> str:
     """Kullanıcının talimat dosyası; uzunsa ilk 20.000 karakter ve kesildiği söylenir."""
-    text = path.read_text(encoding="utf-8").strip()
+    # Proje talimatıyla aynı tolerans: eski kodlamalı bir dosya oturumu düşürmesin.
+    text = path.read_text(encoding="utf-8", errors="replace").strip()
     if len(text) > MAX_FILE_CHARS:
         text = text[:MAX_FILE_CHARS] + f"\n\n[{path.name} cut: first 20,000 characters]"
     return text

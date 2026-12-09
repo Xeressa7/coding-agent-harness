@@ -104,6 +104,10 @@ class ModelReplied(_Event):
     first_text_seconds: float | None = Field(default=None, ge=0)
     usage: TokenUsage | None = None
     reasoning: str = ""  # sağlayıcının gösterdiği düşünce özeti; gizli düşünce değildir
+    # Aynı sağlayıcıya geri gönderilecek imzalı bloklar (ör. Claude düşünce imzaları).
+    # Oturum kaydından devam ederken gereklidir: araç turu yarıda kesilip yeniden
+    # açıldığında sonraki istek bu bloğu istemezse sağlayıcı 400 döner.
+    provider_data: dict[str, Any] | None = None
     # Bu çağrının maliyeti (USD, llm/pricing.py); fiyat bilinmiyorsa None, eski kayıtta yok.
     cost_usd: float | None = Field(default=None, ge=0)
 

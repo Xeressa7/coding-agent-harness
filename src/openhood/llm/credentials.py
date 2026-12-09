@@ -10,6 +10,7 @@ Dosya bozuksa okuma boş döner ama yazma reddedilir: yoksa tek bir anahtar kayd
 bütün diğer anahtarları silerdi.
 """
 
+import contextlib
 import json
 import os
 import tempfile
@@ -97,14 +98,24 @@ def _write(entries: dict[str, Any], path: Path) -> None:
     write_private(path, json.dumps(entries, indent=2))
 
 
+def ensure_private_dir(path: Path) -> None:
+    """Creates the folder 0700 (the umask masks mkdir's mode) and repairs an older, wider one.
+
+    Repairing matters for installs made before the folder was created private: the next
+    credential write tightens it instead of leaving it world-readable forever.
+    """
+    path.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with contextlib.suppress(OSError):  # a file system without POSIX modes (network shares)
+        path.chmod(0o700)
+
+
 def write_private(path: Path, text: str) -> None:
     """Writes a secret file: created 0600 (never briefly wider), then moved over `path`
     atomically, so a crash leaves either the old file or the new one."""
-    parent = path.parent
-    if not parent.exists():
-        parent.mkdir(parents=True, mode=0o700)
-        parent.chmod(0o700)  # mkdir's mode is masked by the umask
-    descriptor, temporary = tempfile.mkstemp(dir=parent, prefix=f"{path.name}.", suffix=".tmp")
+    ensure_private_dir(path.parent)
+    descriptor, temporary = tempfile.mkstemp(
+        dir=path.parent, prefix=f"{path.name}.", suffix=".tmp"
+    )
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8") as file:
             file.write(text)

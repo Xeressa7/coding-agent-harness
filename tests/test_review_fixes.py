@@ -16,6 +16,7 @@ from pydantic import BaseModel
 from openhood.cli import app as cli_app
 from openhood.cli import copy
 from openhood.core import agent as agent_module
+from openhood.core import environment as environment_module
 from openhood.core.agent import Agent
 from openhood.core.anatomy import DEFAULT_PRESET, get_preset, is_product_default
 from openhood.core.compaction import (
@@ -856,3 +857,68 @@ async def test_builtin_skills_are_not_listed_but_stay_available(
     assert "- mine: Does mine." in system.text and "architecture-docs" not in system.text
     tool = skill_module.SkillTool(skill_module.discover_skills(tmp_path), tmp_path)
     assert tool.skills.get("architecture-docs") is not None  # `/architecture-docs` still works
+
+
+# --- 14. follow-ups of the 2026-12-09 review ---------------------------------------------------
+
+
+def test_an_identical_call_that_stops_changing_is_blocked_again() -> None:
+    guard = RepeatGuard(warn_after=3, block_after=5)
+    poll = ToolCall(id="w", name="job_output", arguments='{"job_id": "j1"}')
+    last = None
+    # The output changes for a while, then stabilises: blocking must come back.
+    for content in ["line 1", "line 2", "line 3", "line 3", "line 4"]:
+        last = guard.check(poll)
+        guard.observe(poll, ToolResult(tool_call_id="w", content=content))
+
+    assert last is not None and last.action == "block" and last.repeats == 5
+
+
+def test_the_same_error_sentence_from_two_tools_is_not_one_loop() -> None:
+    guard = RepeatGuard(warn_after=3, block_after=5)
+    error = "file not found"
+    for i in range(2):
+        call = ToolCall(id=f"a{i}", name="read_file", arguments=f'{{"path": "x{i}"}}')
+        assert guard.check(call) is None
+        result = ToolResult(tool_call_id=call.id, content=error, is_error=True)
+        assert guard.observe(call, result) is None
+    other = ToolCall(id="b", name="list_dir", arguments='{"path": "x"}')
+    guard.check(other)
+    # A different tool starts a fresh error run; a shared key would make this the third.
+    assert guard.observe(other, ToolResult(tool_call_id="b", content=error, is_error=True)) is None
+
+
+class _StuckGit:
+    """A `git` that never answers; `kill` proves the timeout reaps the child."""
+
+    def __init__(self) -> None:
+        self.killed = False
+        self.waited = False
+        self.returncode: int | None = None
+
+    async def communicate(self) -> tuple[bytes, bytes]:
+        await asyncio.sleep(60)
+        return b"", b""
+
+    def kill(self) -> None:
+        self.killed = True
+        self.returncode = -9
+
+    async def wait(self) -> int:
+        self.waited = True
+        return -9
+
+
+async def test_a_stuck_git_process_is_killed_at_the_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stuck = _StuckGit()
+
+    async def fake_exec(*args: object, **kwargs: object) -> _StuckGit:
+        return stuck
+
+    monkeypatch.setattr(environment_module.asyncio, "create_subprocess_exec", fake_exec)
+    monkeypatch.setattr(environment_module, "GIT_TIMEOUT_SECONDS", 0.05)
+
+    assert await environment_module.git_snapshot(tmp_path) is None
+    assert stuck.killed and stuck.waited  # no git process outlives the session start

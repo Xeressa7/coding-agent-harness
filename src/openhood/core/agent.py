@@ -802,6 +802,7 @@ class Agent:
                     first_text_seconds=reply.first_text_seconds,
                     duration_seconds=model_duration,
                     reasoning=reply.reasoning,
+                    provider_data=reply.provider_data,
                     cost_usd=pricing.cost_usd(self._provider, self._model_label, reply.usage),
                     timestamp=datetime.now(UTC),
                 )
@@ -1040,6 +1041,7 @@ class Agent:
                 text=final.text,
                 usage=final.usage,
                 duration_seconds=max(closed.seconds - closed.waited - closed.blocked, 0.0),
+                provider_data=final.provider_data,
                 cost_usd=pricing.cost_usd(self._provider, self._model_label, final.usage),
                 timestamp=datetime.now(UTC),
             )

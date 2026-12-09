@@ -402,6 +402,10 @@ def _status_error(error: anthropic.APIStatusError) -> AnthropicError:
         return AnthropicError(
             f"Stream error ({kind or 'unknown'}): {detail}",
             status=fields["status"],
+            # Deliberate: an unnamed in-stream failure is usually an overload/network variant
+            # (the HTTP status is 200), so one retry is worth it; base.stream_error_fields
+            # treats an unknown name as permanent for adapters whose 200-stream errors are
+            # request faults.
             transient=fields["transient"] or fields["status"] is None,
             retry_after=retry_after,
         )

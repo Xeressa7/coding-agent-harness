@@ -2,7 +2,14 @@
 
 from pathlib import Path
 
-from openhood.core.config import find_project_root
+import pytest
+
+from openhood.core.config import (
+    Settings,
+    SettingsWarning,
+    find_project_root,
+    load_settings,
+)
 
 
 def test_finds_git_root_from_a_subfolder(tmp_path: Path) -> None:
@@ -11,6 +18,16 @@ def test_finds_git_root_from_a_subfolder(tmp_path: Path) -> None:
     subfolder.mkdir(parents=True)
 
     assert find_project_root(subfolder, home=tmp_path) == (tmp_path / "proje").resolve()
+
+
+def test_an_unreadable_settings_path_falls_back_to_defaults(tmp_path: Path) -> None:
+    path = tmp_path / "settings.json"
+    path.mkdir()  # izin reddi kadar okunamaz: yol bir klasör
+
+    with pytest.warns(SettingsWarning):
+        settings = load_settings(path)
+
+    assert settings == Settings()
 
 
 def test_without_git_uses_the_starting_folder(tmp_path: Path) -> None:

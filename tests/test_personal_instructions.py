@@ -34,6 +34,15 @@ def test_long_user_file_is_cut_and_says_so(tmp_path: Path) -> None:
     assert section is not None and section.text.endswith("[AGENTS.md cut: first 20,000 characters]")
 
 
+def test_a_non_utf8_personal_file_does_not_crash_the_session(tmp_path: Path) -> None:
+    path = tmp_path / "AGENTS.md"
+    path.write_bytes(b"Prefer pytest. T\xfcrk\xe7e talimat.")
+
+    section = user_section(path)
+
+    assert section is not None and "Prefer pytest." in section.text
+
+
 def test_own_base_file_replaces_the_package_base_but_keeps_layers(tmp_path: Path) -> None:
     mine = tmp_path / "mine.md"
     mine.write_text("You are my agent.", encoding="utf-8")

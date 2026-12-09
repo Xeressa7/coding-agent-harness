@@ -128,7 +128,28 @@ def test_project_sessions_dir_is_readable_and_separates_same_named_projects(
     second = project_sessions_dir(tmp_path / "b" / "proje", home=tmp_path / "home")
     assert first != second
     assert first.parent == tmp_path / "home"
-    assert first.name.endswith("a-proje")
+    assert "a-proje-" in first.name
+
+
+def test_session_dirs_of_paths_that_differ_only_in_separators_do_not_collide(
+    tmp_path: Path,
+) -> None:
+    home = tmp_path / "home"
+    dashed = project_sessions_dir(tmp_path / "my-proj", home=home)
+    nested = project_sessions_dir(tmp_path / "my" / "proj", home=home)
+
+    assert dashed != nested
+
+
+def test_an_old_sessions_folder_is_renamed_in_place(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    new = project_sessions_dir(tmp_path / "proje", home=home)
+    legacy = new.with_name(new.name.rsplit("-", 1)[0])
+    legacy.mkdir()
+
+    assert project_sessions_dir(tmp_path / "proje", home=home) == new
+    assert new.is_dir() and not legacy.exists()
 
 
 def test_is_command() -> None:

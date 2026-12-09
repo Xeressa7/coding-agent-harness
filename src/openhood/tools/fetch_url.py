@@ -7,6 +7,9 @@ bunu açıkça söyler. Ağ isteği dışarıya veri taşıyabileceği için izi
 her çağrıyı sorar.
 """
 
+import asyncio
+import ipaddress
+import socket
 from html.parser import HTMLParser
 from urllib.parse import urlparse
 
@@ -18,6 +21,7 @@ from openhood.tools.base import StrictParams, Tool, ToolError, ToolOutput, short
 _DEFAULT_CHARS = 20_000
 _MAX_CHARS = 100_000
 _MAX_BYTES = 2_000_000  # indirme sınırı: HTML çok büyük olsa da metni bundan çıkarılır
+_MAX_REDIRECTS = 5
 
 
 class FetchUrlParams(StrictParams):
@@ -50,29 +54,45 @@ class FetchUrl(Tool[FetchUrlParams]):
         parsed = urlparse(params.url)
         if parsed.scheme not in {"http", "https"} or not parsed.netloc:
             raise ToolError(f"{params.url}: only http/https URLs can be fetched.")
+        url = params.url
         try:
-            async with (
-                httpx.AsyncClient(
-                    transport=self._transport, timeout=20, follow_redirects=True
-                ) as http,
-                http.stream("GET", params.url, headers={"User-Agent": "openhood/0.1"}) as response,
-            ):
-                kind = response.headers.get("content-type", "").split(";")[0].strip().lower()
-                if kind and not _is_text(kind):
-                    raise ToolError(
-                        f"{params.url}: {kind} is not text (status {response.status_code}); "
-                        "fetch_url reads web pages, JSON, XML and other text only. "
-                        "Download files with bash (curl -o) instead."
-                    )
-                raw = bytearray()
-                clipped = False
-                async for chunk in response.aiter_bytes():  # stop early: never hold a huge body
-                    raw += chunk
-                    if len(raw) > _MAX_BYTES:
-                        del raw[_MAX_BYTES:]
-                        clipped = True
+            async with httpx.AsyncClient(
+                transport=self._transport, timeout=20, follow_redirects=False
+            ) as http:
+                for _ in range(_MAX_REDIRECTS + 1):
+                    await self._refuse_non_public(url)
+                    async with http.stream(
+                        "GET", url, headers={"User-Agent": "openhood/0.1"}
+                    ) as response:
+                        location = response.headers.get("location")
+                        if response.is_redirect and location:
+                            # Followed by hand: every hop is checked, not only the first URL.
+                            url = str(response.url.join(location))
+                            continue
+                        kind = (
+                            response.headers.get("content-type", "").split(";")[0].strip().lower()
+                        )
+                        if kind and not _is_text(kind):
+                            raise ToolError(
+                                f"{url}: {kind} is not text (status {response.status_code}); "
+                                "fetch_url reads web pages, JSON, XML and other text only. "
+                                "Download files with bash (curl -o) instead."
+                            )
+                        raw = bytearray()
+                        clipped = False
+                        async for chunk in response.aiter_bytes():  # stop early: no huge body
+                            raw += chunk
+                            if len(raw) > _MAX_BYTES:
+                                del raw[_MAX_BYTES:]
+                                clipped = True
+                                break
+                        status = response.status_code
+                        final_url, encoding = response.url, response.encoding
                         break
-                status, final_url, encoding = response.status_code, response.url, response.encoding
+                else:
+                    raise ToolError(
+                        f"{params.url}: more than {_MAX_REDIRECTS} redirects, giving up."
+                    )
         except httpx.HTTPError as e:
             raise ToolError(f"{params.url}: download failed ({type(e).__name__}: {e}).") from e
         if not kind and b"\x00" in raw[:8192]:
@@ -99,6 +119,47 @@ class FetchUrl(Tool[FetchUrlParams]):
                 "truncated": cut or clipped,
             },
         )
+
+    async def _refuse_non_public(self, url: str) -> None:
+        """Refuses a URL whose host resolves to a private, loopback or link-local address.
+
+        Without this, the model could reach the user's own services (localhost admin
+        panels, cloud metadata at 169.254.169.254) through fetch_url. Tests inject a
+        transport and skip the lookup (no DNS, no real network); a DNS failure is left
+        to the request itself so the tool reports the real download error.
+        """
+        if self._transport is not None:
+            return
+        host = urlparse(url).hostname or ""
+        blocked = await asyncio.to_thread(_blocked_address, host)
+        if blocked:
+            raise ToolError(
+                f"{url}: {host} resolves to a non-public address ({blocked}); "
+                "fetch_url reads public web pages only."
+            )
+
+
+def _blocked_address(host: str) -> str | None:
+    """The first non-public IP `host` resolves to; None when it is public (or does not resolve)."""
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except OSError:
+        return None
+    for info in infos:
+        try:
+            address = ipaddress.ip_address(str(info[4][0]).split("%", 1)[0])
+        except ValueError:
+            continue
+        if (
+            address.is_private
+            or address.is_loopback
+            or address.is_link_local
+            or address.is_reserved
+            or address.is_multicast
+            or address.is_unspecified
+        ):
+            return str(address)
+    return None
 
 
 def _is_text(kind: str) -> bool:

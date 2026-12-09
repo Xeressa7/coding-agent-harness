@@ -71,16 +71,18 @@ class PermissionManager:
         self._always_allowed.add(name)
 
     def decide(self, call: ToolCall) -> Decision:
-        if self.bypass or self._harmless(call.name):
+        if self.bypass:
             return Decision.ALLOW
         tool = self._tools.get(call.name)
         if tool is None:
             # Tanınmayan araç: soracak bir şey yok, ToolRegistry kendi hatasını üretsin.
             return Decision.ALLOW
+        # Yol denetimi zararsızlıktan önce gelir: read_file ile `../../etc/passwd`
+        # istemek de reddedilir (araç kendi de reddeder; bu ikinci kemer).
         path = self._requested_path(call, tool)
         if path is not None and not path.is_relative_to(self._root):
             return Decision.DENY
-        if call.name in self._always_allowed:
+        if self._harmless(call.name) or call.name in self._always_allowed:
             return Decision.ALLOW
         return Decision.ASK
 

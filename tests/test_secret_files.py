@@ -34,6 +34,17 @@ def test_key_file_and_new_folder_are_private_and_no_temp_file_is_left(tmp_path: 
 
 
 @posix_only
+def test_a_wide_existing_folder_is_tightened_on_the_next_write(tmp_path: Path) -> None:
+    folder = tmp_path / "openhood"
+    folder.mkdir()
+    folder.chmod(0o755)  # an install made before the folder was created private
+    path = folder / "auth.json"
+    save_key("A_KEY", "secret", path)
+    assert folder.stat().st_mode & 0o777 == 0o700
+    assert path.stat().st_mode & 0o777 == 0o600
+
+
+@posix_only
 def test_the_file_is_never_world_readable_even_while_being_written(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

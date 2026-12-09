@@ -132,7 +132,7 @@ class TranscriptMixin(StatusMixin):
     async def show_turn_error(self, error: str | BaseException) -> None:
         """Error card: one classified line (the raw text stays in the log) and the way on."""
         self.close_group()
-        body = error_summary(copy.error_text(error), self.session.root)
+        body = error_summary(copy.error_text(error, self.session.root), self.session.root)
         await self.query_one("#conversation", VerticalScroll).mount(ErrorCard(body))
 
     async def show_turn_note(self, glyph: str, text: str, *, state: str = "done") -> None:

@@ -4,6 +4,7 @@ Değerler komut satırından ya da yapılandırma dosyasından gelir. API anahta
 ayrı dosyadadır (llm/credentials.py); bu dosyada sır yoktur.
 """
 
+import hashlib
 import json
 import os
 import re
@@ -88,7 +89,7 @@ def load_settings(path: Path = DEFAULT_SETTINGS_PATH) -> Settings:
         text = path.read_text(encoding="utf-8")
         settings = Settings.model_validate_json(text)
         raw = cast(dict[str, Any], json.loads(text))
-    except (ValidationError, ValueError) as exc:  # torn or hand-broken file
+    except (OSError, ValidationError, ValueError) as exc:  # torn, unreadable or hand-broken
         return _unreadable(path, exc)
     revision: Any = raw.get("revision", 0)
     if not isinstance(revision, int) or revision >= SETTINGS_REVISION:
@@ -147,9 +148,21 @@ def find_project_root(start: Path, home: Path | None = None) -> Path:
 
 
 def project_sessions_dir(root: Path, home: Path = DEFAULT_SESSIONS_HOME) -> Path:
-    r"""Bir projenin kayıt klasörü: proje yolu tek klasör adına çevrilir.
+    r"""Bir projenin kayıt klasörü: okunabilir ad + yolun kısa özeti.
 
-    C:\Users\ali\proje -> C--Users-ali-proje. Ad okunabilir kalır ve aynı adlı iki
-    proje (farklı yerlerde) karışmaz.
+    C:\Users\ali\proje -> C--Users-ali-proje-1a2b3c4d. Kısa özet şart: ad yalnız harf,
+    rakam ve `.` `_` `-` tutar; `/` ile `-` aynı çıktıya düşer ve `a/b` ile `a-b` gibi
+    yollar (ya da `proje` adlı iki ayrı proje) tek klasörü paylaşırdı. Eski kurulumun
+    özet sonekli olmayan klasörü ilk kullanımda yerinde yeniden adlandırılır.
     """
-    return home / re.sub(r"[^A-Za-z0-9_.-]", "-", str(root.resolve())).strip("-")
+    resolved = str(root.resolve())
+    slug = re.sub(r"[^A-Za-z0-9_.-]", "-", resolved).strip("-")
+    digest = hashlib.sha256(resolved.encode("utf-8")).hexdigest()[:8]
+    path = home / f"{slug}-{digest}"
+    legacy = home / slug
+    if not path.exists() and legacy.is_dir() and not legacy.is_symlink():
+        try:
+            legacy.rename(path)
+        except OSError:  # açık dosya (Windows) ya da izin: eski klasör yerinde kalır
+            return path
+    return path

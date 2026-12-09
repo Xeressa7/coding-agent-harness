@@ -43,7 +43,7 @@ import jwt
 from pydantic import BaseModel, ValidationError
 
 from openhood.llm.base import RETRYABLE_STATUS, LLMError, retry_after_from_headers
-from openhood.llm.credentials import write_private
+from openhood.llm.credentials import ensure_private_dir, write_private
 
 ISSUER = "https://auth.openai.com"
 AUTHORIZE_URL = f"{ISSUER}/api/accounts/authorize"
@@ -355,7 +355,7 @@ async def _file_lock(path: Path) -> AsyncGenerator[None, None]:
     """Cross-process lock next to the credentials file. It is polled (not blocked on) so a
     cancelled task never leaves a thread holding it; the OS drops it if the process dies."""
     lock_path = path.with_name(path.name + ".lock")
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    ensure_private_dir(lock_path.parent)
     descriptor = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
     try:
         deadline = time.monotonic() + _LOCK_WAIT_SECONDS

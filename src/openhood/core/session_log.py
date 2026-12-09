@@ -94,14 +94,23 @@ def expand_context(event: ContextAssembled, previous: ContextAssembled | None) -
 
 
 def read_session(path: Path) -> list[Event]:
-    """Kaydı geri okur; her satır doğru olay sınıfına oturur, bağlamlar tam hâline açılır."""
+    """Kaydı geri okur; her satır doğru olay sınıfına oturur, bağlamlar tam hâline açılır.
+
+    Append-only dosyada yalnız son satır yarım kalabilir (kill -9, güç kesintisi): o satır
+    atlanır ve ondan önceki bütün olaylar okunur. Ortadaki bozuk satır yine hatadır.
+    """
     events: list[Event] = []
     context: ContextAssembled | None = None
     with path.open(encoding="utf-8") as stream:
         for line in stream:
             if not line.strip():
                 continue
-            event = _EVENT.validate_json(line)
+            try:
+                event = _EVENT.validate_json(line)
+            except ValueError:
+                if not any(rest.strip() for rest in stream):  # yarım son satır
+                    break
+                raise
             if isinstance(event, ContextAssembled):
                 event = context = expand_context(event, context)
             events.append(event)
@@ -151,6 +160,7 @@ def history_from_events(events: Sequence[Event]) -> list[Message]:
                 tool_calls=event.tool_calls,
                 usage=event.usage,
                 reasoning=event.reasoning,
+                provider_data=event.provider_data,
             )
             if not event.tool_calls:
                 history.append(reply)
