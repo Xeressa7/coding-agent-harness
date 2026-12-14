@@ -53,12 +53,31 @@ PRICES: dict[tuple[str, str], Entry] = {
     ("opencode-go", "glm-5.3"): Price(1.4, 0.26, 4.4),
     ("opencode-go", "deepseek-v4.1-flash"): Price(0.15, 0.003, 0.6),
     ("opencode-go", "deepseek-v4-pro"): Price(0.66, 0.022, 1.98),
+    # The cache-read price of these is not in the source: it is set to the input price, so the
+    # cost is an upper bound.
+    ("opencode-go", "kimi-k3.1-pro"): Price(2, 2, 10),
+    ("opencode-go", "kimi-k3"): Price(3, 3, 15),
+    ("opencode-go", "qwen3.8-max"): Price(2, 2, 6),
+    ("opencode-go", "minimax-m4"): Price(0.8, 0.8, 3.1),
+    ("opencode-go", "glm-5.3-flash"): Price(0.15, 0.15, 0.5),
+    ("opencode-go", "qwen3.8-flash"): Price(0.15, 0.15, 0.47),
     ("openai", "gpt-5.5"): Tiered(Price(5, 0.5, 30), 272_000, Price(10, 1, 45)),
+    ("openai", "gpt-6.3-astra"): Price(8, 8, 40),
+    ("openai", "gpt-6-astra"): Price(10, 10, 50),
+    ("openai", "gpt-6.2-sol"): Price(2, 2, 10),
+    ("openai", "gpt-6.1-terra"): Price(1, 1, 5),
     ("openai", "gpt-6-luna"): Tiered(Price(0.1, 0.01, 0.5), 272_000, Price(0.2, 0.02, 0.75)),
     ("deepseek", "deepseek-flash"): Price(0.15, 0.003, 0.6),
     ("deepseek", "deepseek-v4-flash"): Price(0.15, 0.003, 0.6),
     ("deepseek", "deepseek-v4-pro"): Price(0.66, 0.022, 1.98),
 }
+
+
+def price_provider(provider: str | None) -> str | None:
+    """Table key of a provider: the ChatGPT plan serves the OpenAI models, priced as `openai`.
+
+    Only for comparing and estimating; the plan itself is not billed per token."""
+    return "openai" if provider == "chatgpt" else provider
 
 
 def price_of(provider: str | None, model: str | None) -> Price | None:
