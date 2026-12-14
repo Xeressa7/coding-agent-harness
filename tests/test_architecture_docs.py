@@ -82,8 +82,8 @@ def test_write_creates_from_template_and_keeps_everything_outside_blocks(project
     first = run("write", doc, ".", cwd=project)
     assert "şablondan kuruldu" in first.stdout
     text = doc.read_text(encoding="utf-8")
-    assert "## 12. Sözlük" in text and "app_api -->|2| app_db" not in text
-    assert "app_api -->|1| app_db" in text and "Base <|-- User" in text
+    assert "## 12. Sözlük" in text and "n_app__api -->|2| n_app__db" not in text
+    assert "n_app__api -->|1| n_app__db" in text and "Base <|-- User" in text
     assert "Api --> Store : store" in text and "`app.db` 1" in text  # relation, TODO count
 
     note = "Uygulama kullanıcıları selamlar (kullanıcı, 2026-11-29)."
@@ -96,7 +96,7 @@ def test_write_creates_from_template_and_keeps_everything_outside_blocks(project
 
     updated = doc.read_text(encoding="utf-8")
     assert "güncellendi" in second.stdout and "components" in second.stdout
-    assert note in updated and "app_cache -->|1| app_db" in updated
+    assert note in updated and "n_app__cache -->|1| n_app__db" in updated
 
 
 FLOW = "```mermaid\nsequenceDiagram\n    actor Kullanici\n    Kullanici->>Api: istek\n```"
@@ -152,7 +152,8 @@ def test_hand_edited_block_is_reported(project: Path) -> None:
     fill(doc, "Açık soru: ana akış.")
     text = doc.read_text(encoding="utf-8")
     doc.write_text(
-        text.replace("app_api -->|1| app_db", "app_api -->|1| app_models_x"), encoding="utf-8"
+        text.replace("n_app__api -->|1| n_app__db", "n_app__api -->|1| n_app__models_x"),
+        encoding="utf-8",
     )
 
     out = run("check", doc, ".", cwd=project).stdout
@@ -210,8 +211,8 @@ def test_tour_orders_entry_points_then_fan_in_with_docstrings(shop: Path) -> Non
         "`shop.store`",
         "`shop.util.fmt`",
     ]
-    assert "| 1 | `shop.core` | 3 | Order rules. |" in tour  # only the first docstring line
-    assert "| 3 | `shop.util.fmt` | 1 | Money formatting. |" in tour
+    assert "| 1 | `shop.core` | 3 | 0 | Order rules. |" in tour  # only the first docstring line
+    assert "| 3 | `shop.util.fmt` | 1 | 0 | Money formatting. |" in tour
     assert "`shop.cli`" not in "".join(rows)  # nothing imports cli
 
 
@@ -231,10 +232,10 @@ def test_tour_is_deterministic_and_keeps_text_outside(shop: Path) -> None:
 def test_package_diagram_nests_subpackages_and_counts_imports(shop: Path) -> None:
     packages = block(written(shop), "packages")
 
-    assert 'subgraph shop__sg["shop"]' in packages
-    assert 'shop_util["util<br/>2 modül"]' in packages
-    assert "shop__self -->|1| shop_util" in packages  # web → util.fmt
-    assert "shop_util -->|" not in packages  # util imports nothing
+    assert 'subgraph n_shop__sg["shop"]' in packages
+    assert 'n_shop__util["util<br/>2 modül"]' in packages
+    assert "n_shop__self -->|1| n_shop__util" in packages  # web → util.fmt
+    assert "n_shop__util -->|" not in packages  # util imports nothing
 
 
 def test_class_diagram_shows_composition_association_and_caps_size(tmp_path: Path) -> None:
@@ -260,9 +261,7 @@ def test_class_diagram_shows_composition_association_and_caps_size(tmp_path: Pat
     assert "12 sınıf daha gösterilmedi" in component and "`Leaf12`, +2" in component
 
 
-def test_data_classes_collapse_and_overview_keeps_relations_among_top_only(
-    tmp_path: Path,
-) -> None:
+def test_data_classes_stay_out_of_overview_and_are_listed_per_component(tmp_path: Path) -> None:
     pkg = tmp_path / "dd"
     pkg.mkdir()
     (pkg / "__init__.py").write_text("", encoding="utf-8")
@@ -280,9 +279,9 @@ def test_data_classes_collapse_and_overview_keeps_relations_among_top_only(
     text = block(written(tmp_path), "classes")
     overview, component = text.split("#### dd.model")
 
-    assert "class Point {\n        +3 alan\n    }" in overview  # collapsed to a count
-    assert "Plain --> Point : p" in overview
-    assert "class Point" not in component and "class Smart {" in component  # has a method
+    assert "class Plain" in overview and "class Smart" in overview  # has behavior
+    assert "class Point" not in overview and "--> Point" not in overview
+    assert "class Point" not in component and "class Smart {" in component
     assert "Veri sınıfları (alan sayısı): `Color` (0), `Point` (3)" in component
 
 
@@ -338,7 +337,7 @@ def test_sequence_requires_module_import_inside_one_component(tmp_path: Path) ->
     fill(doc, "```mermaid\nsequenceDiagram\n    Alpha->>Beta: run()\n```")
 
     out = run("check", doc, ".", cwd=tmp_path)
-    assert "`x.sub.a` modülü `x.sub.b` modülünü import etmiyor" in out.stdout
+    assert "`x.sub.a` ile `x.sub.b` arasında import yok" in out.stdout
 
     (tmp_path / "x" / "sub" / "a.py").write_text(
         "from x.sub.b import Beta\n\n\nclass Alpha:\n    pass\n", "utf-8"
