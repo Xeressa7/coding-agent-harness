@@ -41,7 +41,10 @@ from openhood.tools.skill import discover_skills
 pytestmark = pytest.mark.anyio
 
 TASK = "Bu projenin mimari dokümanını hazırla."
-TODAY = date.today().isoformat()
+
+
+def today() -> str:
+    return date.today().isoformat()
 
 
 @pytest.fixture(autouse=True)
@@ -226,8 +229,8 @@ def interactive_questions() -> list[Any]:
 def answered_fill(root: Path, history: object) -> AssistantMessage:
     doc = complete(doc_of(root))
     lines = (
-        f"Hedef giriş süresi 30 sn. (kullanıcı, {TODAY})\n\n"
-        f"Durum dosyada tutuluyor. (kullanıcı, {TODAY})\n"
+        f"Hedef giriş süresi 30 sn. (kullanıcı, {today()})\n\n"
+        f"Durum dosyada tutuluyor. (kullanıcı, {today()})\n"
     )
     doc = doc.replace("## 1. Giriş ve hedefler\n", f"## 1. Giriş ve hedefler\n\n{lines}", 1)
     return use(call("write_file", "w1", path=dc.DOC, content=doc))
@@ -262,7 +265,7 @@ async def test_interactive_answers_become_user_tagged_text(project: Path) -> Non
     assert ledger[0]["answer"] == "Doğru"
     assert state["asked"] == 5 and state["check"]["status"] == "GEÇTİ"
     doc = doc_of(project)
-    assert dc.strip_generated(doc).count(f"(kullanıcı, {TODAY})") == 2
+    assert dc.strip_generated(doc).count(f"(kullanıcı, {today()})") == 2
     assert "| kalite |" in doc and "| 30 sn |" in doc
 
 
@@ -454,7 +457,7 @@ async def test_without_the_ask_tool_every_gap_is_an_open_question(project: Path)
 def lying_doc(root: Path, history: object) -> AssistantMessage:
     doc = complete(doc_of(root))
     lie = (
-        f"Hedef 30 sn. (kullanıcı, {TODAY})\n\nKaynak yok. (belge: docs/adr/001.md)\n\n"
+        f"Hedef 30 sn. (kullanıcı, {today()})\n\nKaynak yok. (belge: docs/adr/001.md)\n\n"
         "Performans önemli. (çıkarım)\n"
     )
     doc = doc.replace("## 1. Giriş ve hedefler\n", f"## 1. Giriş ve hedefler\n\n{lie}", 1)
@@ -753,3 +756,21 @@ def test_the_answer_text_for_each_case(project: Path) -> None:
     guide.allows(ask("[kalite] `x` kaç sn?", "1 sn", "2 sn"))
     assert guide.answer("q", dc.SKIP_OPTION).content.startswith("No answer.")
     assert guide.question_options(("a", "bilmiyorum", "b")) == ("a", "b", dc.SKIP_OPTION)
+
+
+# --- /design command ---------------------------------------------------------------
+
+
+async def test_design_command_needs_the_layer_and_sets_the_flag(tmp_path: Path) -> None:
+    from test_commands import make_session
+
+    from openhood.cli import copy
+    from openhood.core.anatomy import get_preset
+
+    session, _ = make_session(tmp_path)
+    assert (await session.run("/design")).text == copy.DESIGN_OFF
+
+    session.anatomy = get_preset("files+design_guide")
+    reply = await session.run("/design bir şey")
+    assert reply.task == "bir şey" and session.agent.design_next is True
+    assert (await session.run("/design")).task == copy.DESIGN_TASK
