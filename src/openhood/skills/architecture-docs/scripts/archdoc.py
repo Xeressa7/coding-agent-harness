@@ -1091,6 +1091,238 @@ def glossary_block(facts: Facts) -> str:
     return "\n".join(rows)
 
 
+# ------------------------------------------------------------------------------ borç ve kararlar
+
+MAX_BIGGEST = 5
+MAX_UNTESTED = 10
+DEP_FILES = ("pyproject.toml", "package.json", "requirements*.txt", "pom.xml", "go.mod")
+DECISION_DIRS = {"adr", "adrs", "decisions"}
+MAX_DECISION_FILES = 30
+MAX_DEP_COMMITS = 8
+MAX_DEP_CHANGES = 6
+
+
+def test_files(root: Path) -> list[Path]:
+    """Python test files: under a test directory or named `test_*.py` / `*_test.py`."""
+    found: list[Path] = []
+    for path in sorted(root.rglob("*.py"), key=lambda p: p.relative_to(root).as_posix()):
+        parts = path.relative_to(root).parts
+        if any(p in SKIP_DIRS or p.startswith(".") for p in parts[:-1]):
+            continue
+        if any(p in TEST_DIRS for p in parts[:-1]) or re.fullmatch(r"test_.*|.*_test", path.stem):
+            found.append(path)
+    return found
+
+
+def tested_modules(facts: Facts) -> set[str] | None:
+    """Modules some test file imports (`import a.b`, `from a import b`); None: no tests."""
+    files = test_files(facts.root)
+    if not files:
+        return None
+    known = set(facts.modules)
+    seen: set[str] = set()
+    for path in files:
+        try:
+            tree = ast.parse(path.read_text(encoding="utf-8", errors="replace"))
+        except (SyntaxError, ValueError):
+            continue
+        for node in ast.walk(tree):
+            names: list[str] = []
+            if isinstance(node, ast.Import):
+                names = [a.name for a in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+                names = [node.module] + [f"{node.module}.{a.name}" for a in node.names]
+            for name in names:
+                if name in known:
+                    seen.add(name)
+    return seen
+
+
+def untested_modules(facts: Facts) -> list[ModuleInfo] | None:
+    """Modules no test file imports, biggest first (heuristic); None when there are no tests."""
+    seen = tested_modules(facts)
+    if seen is None:
+        return None
+    rest = [
+        m
+        for m in facts.modules.values()
+        if m.name not in seen and not m.path.endswith("__init__.py") and (m.functions or m.classes)
+    ]
+    return sorted(rest, key=lambda m: (-m.lines, m.name))
+
+
+def debt_block(facts: Facts) -> str:
+    todos = todo_counts(facts)
+    out = [
+        "TODO/FIXME/HACK sayısı: "
+        + (", ".join(f"`{c}` {n}" for c, n in sorted(todos.items())) or "yok")
+    ]
+    _, _, pkg_edges = package_graph(facts)
+    cycles = [
+        ("Paket", g, pkg_edges)
+        for g in import_cycles(pkg_edges)
+    ] + [
+        ("Bileşen", g, facts.component_edges())
+        for g in import_cycles(facts.component_edges())
+        if len(g) > 1
+    ]
+    out += ["", "**Import döngüleri** (paketler/bileşenler arası):", ""]
+    seen: set[str] = set()
+    for kind, group, edges in cycles:
+        line = f"- {kind}: {cycle_description(group, edges)}"
+        if line not in seen:
+            seen.add(line)
+            out.append(line)
+    if not seen:
+        out.append("- yok")
+    modules = sorted(facts.modules.values(), key=lambda m: (-m.lines, m.name))
+    out += ["", "**En büyük modüller (satır):**", "", "| Modül | Satır |", "|---|---|"]
+    out += [f"| `{m.name}` | {m.lines} |" for m in modules[:MAX_BIGGEST]]
+    comps = facts.components()
+    sizes = {c: sum(m.lines for m in mods) for c, mods in comps.items()}
+    total = sum(sizes.values()) or 1
+    out += ["", "**Kod payı (bileşen başına satır):**", "", "| Bileşen | Satır | Pay |", "|---|---|---|"]
+    for comp, lines in sorted(sizes.items(), key=lambda item: (-item[1], item[0])):
+        out.append(f"| `{comp}` | {lines} | %{round(100 * lines / total)} |")
+    out += ["", "**Testi olmayan modüller** (sezgisel: hiçbir test dosyası import etmiyor):", ""]
+    rest = untested_modules(facts)
+    if rest is None:
+        out.append("- Test dosyası bulunamadı.")
+    elif not rest:
+        out.append("- yok")
+    else:
+        out.append(f"- Toplam {len(rest)}; en büyükleri:")
+        out += [f"  - `{m.name}` ({m.lines} satır)" for m in rest[:MAX_UNTESTED]]
+    return "\n".join(out)
+
+
+def _title(path: Path) -> str:
+    try:
+        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            if line.startswith("# "):
+                return line[2:].strip()
+    except OSError:
+        pass
+    return ""
+
+
+def decision_files(root: Path) -> list[Path]:
+    """ADR-style files: adr/decisions folders, `*.adr.md`, `ADR-*.md`, `.memory/decisions`."""
+    found: list[Path] = []
+    for folder, dirs, files in os.walk(root):
+        dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS and (not d.startswith(".") or d == ".memory"))
+        rel = Path(folder).relative_to(root)
+        for name in sorted(files):
+            if not name.lower().endswith(".md"):
+                continue
+            in_dir = any(p.lower() in DECISION_DIRS for p in rel.parts)
+            if in_dir or name.lower().endswith(".adr.md") or re.match(r"adr-.*\.md$", name, re.I):
+                if name.lower() != "readme.md":
+                    found.append(Path(folder) / name)
+    return sorted(found, key=lambda p: p.relative_to(root).as_posix())[:MAX_DECISION_FILES]
+
+
+def _dependency_changes(diff: str) -> list[str]:
+    """`+name`, `-name`, `~name` out of a `git show -U0` diff of dependency files."""
+    added: dict[str, str] = {}
+    removed: dict[str, str] = {}
+    current = ""
+    for line in diff.splitlines():
+        if line.startswith("diff --git"):
+            current = line.rsplit(" b/", 1)[-1]
+            continue
+        if not line or line[0] not in "+-" or line.startswith(("+++", "---")):
+            continue
+        sign, body = line[0], line[1:].strip().rstrip(",")
+        found: re.Match[str] | None
+        if current.endswith(".txt"):
+            found = re.fullmatch(r"([A-Za-z][\w.\-]*)\s*([<>=!~\[].*)?", body)
+        elif current.endswith("package.json"):
+            found = re.fullmatch(r'"(@?[\w./\-]+)":\s*"([^"]*)"', body)
+        elif current.endswith("pom.xml"):
+            found = re.fullmatch(r"<artifactId>([^<]+)</artifactId>()", body)
+        elif current.endswith("go.mod"):
+            found = re.fullmatch(r"(?:require\s+)?([\w.\-]+/[\w./\-]+)\s+(v\S+)(?:\s*//.*)?", body)
+        else:
+            found = re.fullmatch(r"[\"']([A-Za-z][\w.\-]*)([^\"']*)[\"']", body)
+        if found:
+            (added if sign == "+" else removed)[found.group(1)] = found.group(2) or ""
+    changes = [f"+{n}" for n in sorted(added) if n not in removed]
+    changes += [f"-{n}" for n in sorted(removed) if n not in added]
+    changes += [f"~{n}" for n in sorted(added) if n in removed and added[n] != removed[n]]
+    return changes
+
+
+def dependency_commits(root: Path) -> list[str]:
+    specs = [f":(glob)**/{n}" for n in DEP_FILES]
+    log = git(
+        root, "log", "--no-merges", "-n", str(MAX_DEP_COMMITS),
+        "--format=%h %ad %s", "--date=short", "--", *specs,
+    )  # fmt: skip
+    rows: list[str] = []
+    for line in log.splitlines():
+        sha = line.split(" ", 1)[0]
+        diff = git(root, "show", "--format=", "-U0", sha, "--", *specs)
+        changes = _dependency_changes(diff)
+        shown = ", ".join(f"`{c}`" for c in changes[:MAX_DEP_CHANGES])
+        more = f", +{len(changes) - MAX_DEP_CHANGES}" if len(changes) > MAX_DEP_CHANGES else ""
+        rows.append(f"- {markdown_safe(line)}" + (f" — {shown}{more}" if shown else ""))
+    return rows
+
+
+def decisions_block(facts: Facts) -> str:
+    root = facts.root
+    files = decision_files(root)
+    out = ["**Karar kayıtları (dosya):**", ""]
+    for path in files:
+        title = _title(path)
+        rel = path.relative_to(root).as_posix()
+        out.append(f"- `{rel}`" + (f" — {_short(title)}" if title else ""))
+    if not files:
+        out.append("- yok")
+    out += ["", "**Bağımlılık dosyasını değiştiren commit'ler** (teknoloji seçimi ipucu):", ""]
+    commits = dependency_commits(root)
+    out += commits or ["- yok" if git(root, "rev-parse", "HEAD") else "- git yok"]
+    if not files:
+        out += ["", "Açık soru: kararların nedeni (karar kaydı yok; commit'ler yalnız ne olduğunu söyler)."]
+    return "\n".join(out)
+
+
+def runtime_constraints(root: Path) -> list[str]:
+    """Language/runtime constraints from the manifests, each with its source file."""
+    found: list[str] = []
+
+    def read(name: str) -> str:
+        path = root / name
+        return path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
+
+    if pyproject := read("pyproject.toml"):
+        try:
+            import tomllib
+
+            data = tomllib.loads(pyproject)
+        except (ImportError, ValueError):
+            data = {}
+        if version := data.get("project", {}).get("requires-python"):
+            found.append(f"Python `{version}` (pyproject: requires-python)")
+    if version := read(".python-version").strip():
+        found.append(f"Python `{version}` (.python-version)")
+    if package := read("package.json"):
+        found.append("Node.js paketi (package.json)")
+        node = re.search(r'"engines"\s*:\s*\{[^}]*"node"\s*:\s*"([^"]+)"', package)
+        if node:
+            found[-1] = f"Node.js `{node.group(1)}` (package.json: engines)"
+    if version := read(".nvmrc").strip():
+        found.append(f"Node.js `{version}` (.nvmrc)")
+    if mod := re.search(r"^go\s+(\S+)", read("go.mod"), re.MULTILINE):
+        found.append(f"Go `{mod.group(1)}` (go.mod)")
+    if pom := re.search(
+        r"<(?:java\.version|maven\.compiler\.(?:release|source))>([^<]+)<", read("pom.xml")
+    ):
+        found.append(f"Java `{pom.group(1)}` (pom.xml)")
+    return found
+
+
 # ------------------------------------------------------------------------------ bloklar
 
 
@@ -1118,14 +1350,17 @@ def blocks(facts: Facts) -> dict[str, str]:
     deploy_lines += [f"- Doğrudan çalışan modül: `{p}`" for p in mains[:10]]
     deploy_lines += [f"- Dosya: `{p}`" for p in deployment_files(root)]
     third = external_packages(facts)[:15]
-    todos = todo_counts(facts)
-    log = git(root, "log", "--no-merges", "-n", "15", "--format=%h %ad %s", "--date=short")
     return {
         "header": (
             f"> Koddan üretildi: commit `{commit}`, {date.today().isoformat()}. "
             "`gen` blokları her `archdoc.py write` ile yenilenir; elle düzenleme bloğun dışına."
         ),
-        "constraints": ("Bağımlılıklar (pyproject): " + (", ".join(f"`{d}`" for d in deps) or "—")),
+        "constraints": (
+            "Dil ve çalışma zamanı: "
+            + ("; ".join(runtime_constraints(root)) or "—")
+            + "\n\nBağımlılıklar (pyproject): "
+            + (", ".join(f"`{d}`" for d in deps) or "—")
+        ),
         "external-packages": (
             "Kodun import ettiği dış paketler (dış sistemlere köprü adayları): "
             + (", ".join(f"`{n}` ({c})" for n, c in third) or "—")
@@ -1137,13 +1372,8 @@ def blocks(facts: Facts) -> dict[str, str]:
         "glossary": glossary_block(facts),
         "deployment": "\n".join(deploy_lines)
         or "_Giriş noktası ya da dağıtım dosyası bulunamadı._",
-        "git-decisions": "Son commit'ler (karar adayları):\n\n```text\n"
-        + (log or "git yok")
-        + "\n```",
-        "debt": (
-            "TODO/FIXME/HACK sayısı: "
-            + (", ".join(f"`{c}` {n}" for c, n in sorted(todos.items())) or "yok")
-        ),
+        "git-decisions": decisions_block(facts),
+        "debt": debt_block(facts),
     }
 
 

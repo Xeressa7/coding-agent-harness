@@ -900,3 +900,76 @@ def test_import_cycles_are_found_deterministically() -> None:
     edges = Counter({("a", "b"): 1, ("b", "c"): 1, ("c", "a"): 2, ("c", "d"): 1, ("e", "f"): 1})
     assert module.import_cycles(edges) == [["a", "b", "c"]]
     assert module.import_cycles(Counter({("a", "b"): 1})) == []
+
+
+def _git(root: Path, *args: str) -> None:
+    subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *args],
+        cwd=root,
+        check=True,
+        capture_output=True,
+    )
+
+
+def test_debt_lists_cycles_biggest_modules_share_and_untested_modules(tmp_path: Path) -> None:
+    pkg = tmp_path / "d"
+    (pkg / "a").mkdir(parents=True)
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "a" / "__init__.py").write_text("from d.b import helper\n", encoding="utf-8")
+    (pkg / "b.py").write_text(
+        "from d.a.deep import go\n\n\ndef helper():\n    return go()  # TODO: x\n", encoding="utf-8"
+    )
+    (pkg / "a" / "deep.py").write_text(
+        "import d.b\n\n\ndef go():\n    return d.b.helper() + 1\n" + "# pad\n" * 40,
+        encoding="utf-8",
+    )
+    (pkg / "c.py").write_text("def solo():\n    return 1\n\n\ndef two():\n    return 2 + solo()\n")
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_b.py").write_text("import d.b\nfrom d import c\n", encoding="utf-8")
+    debt = block(written(tmp_path), "debt")
+
+    assert "TODO/FIXME/HACK sayısı: `d.b` 1" in debt
+    assert "- Paket: `d` ↔ `d.a` (d→a 1, a→d 2)" in debt
+    assert "- Bileşen: `d.a` ↔ `d.b` (a→b 2, b→a 1)" in debt
+    assert "| `d.a.deep` | 46 |" in debt and debt.index("`d.a.deep`") < debt.index("`d.c`")
+    assert "| `d.a` | 48 | %79 |" in debt
+    untested = debt.split("Testi olmayan modüller")[1]
+    assert "`d.a.deep` (46 satır)" in untested and "`d.b`" not in untested
+    assert "`d.c`" not in untested
+
+
+def test_debt_says_so_without_tests(shop: Path) -> None:
+    assert "Test dosyası bulunamadı." in block(written(shop), "debt")
+
+
+def test_git_decisions_list_decision_files_and_dependency_commits(tmp_path: Path) -> None:
+    (tmp_path / "docs/adr").mkdir(parents=True)
+    (tmp_path / "docs/adr/0001-sqlite.md").write_text("# SQLite seç\n\nNeden: basit.\n", encoding="utf-8")
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname = "x"\nrequires-python = ">=3.11"\ndependencies = [\n  "httpx>=0.27",\n  "old",\n]\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "x.py").write_text("print(1)\n", encoding="utf-8")
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-q", "-m", "ilk")
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname = "x"\nrequires-python = ">=3.11"\ndependencies = [\n  "httpx>=0.28",\n  "rich",\n]\n',
+        encoding="utf-8",
+    )
+    _git(tmp_path, "commit", "-q", "-am", "bağımlılık değişti")
+    (tmp_path / "x.py").write_text("print(2)\n", encoding="utf-8")
+    _git(tmp_path, "commit", "-q", "-am", "yalnız kod")
+
+    text = written(tmp_path)
+    decisions = block(text, "git-decisions")
+    assert "`docs/adr/0001-sqlite.md` — SQLite seç" in decisions
+    assert "bağımlılık değişti" in decisions and "`+rich`" in decisions and "`-old`" in decisions
+    assert "`~httpx`" in decisions and "yalnız kod" not in decisions
+    assert "Açık soru: kararların nedeni" not in decisions
+    assert "Python `>=3.11` (pyproject: requires-python)" in block(text, "constraints")
+
+
+def test_git_decisions_without_records_asks_for_the_reasons(shop: Path) -> None:
+    decisions = block(written(shop), "git-decisions")
+    assert "- yok" in decisions and "Açık soru: kararların nedeni" in decisions
