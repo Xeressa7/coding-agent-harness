@@ -75,7 +75,7 @@ bileşen için tek cümle sorumluluk yaz (çıkarım). -->
 ### 5.3 Sınıflar (UML)
 
 <!-- Önce genel bakış (en çok başvurulan sınıflar), sonra bileşen başına en fazla 5 sınıf; veri
-sınıfları alan sayısıyla listelenir. Kalıtım `<|--`, bileşim `*--` (kurucuda yaratılan), ilişki `-->` (tip ek açıklaması). -->
+sınıfları alan sayısıyla listelenir. Kalıtım `<|--`, bileşim `*--` (kurucuda yaratılan), ilişki oklu çizgi (tip ek açıklaması). -->
 
 <!-- gen:classes -->
 <!-- /gen:classes -->

@@ -6,6 +6,7 @@ Yalnız standart kütüphane; hangi harness ya da model çalıştırırsa çalı
     python3 archdoc.py facts [proje]             koddan çıkan olgular (model okusun)
     python3 archdoc.py write <doküman> [proje]   yoksa şablondan kurar, üretilen blokları yeniler
     python3 archdoc.py check <doküman> [proje]   bayat blok, boş bölüm, kodda olmayan ok
+    python3 archdoc.py render <doküman> [çıktı.html] [--project AD] [--pdf]   HTML rapor
 
 Üretilen bloklar `<!-- gen:ad -->` … `<!-- /gen:ad -->` arasındadır ve her `write`ta baştan
 yazılır; dokümanın geri kalanı (kullanıcının cevapları, modelin yazdıkları) hiç değişmez.
@@ -14,9 +15,13 @@ yazılır; dokümanın geri kalanı (kullanıcının cevapları, modelin yazdık
 
 from __future__ import annotations
 
+import argparse
 import ast
 import builtins
+import html
+import os
 import re
+import shutil
 import subprocess
 import sys
 from collections import Counter, defaultdict
@@ -702,7 +707,7 @@ def class_overview(facts: Facts) -> str:
         :OVERVIEW_CLASSES
     ]
     chosen = {c.qname for c in top}
-    lines = ["#### Genel bakış: en çok başvurulan sınıflar", "", "```mermaid", "classDiagram"]
+    lines = ["#### Genel bakış: en çok başvurulan sınıflar", "", "```mermaid", "classDiagram", "    direction LR"]
     for cls in sorted(top, key=lambda c: c.qname):
         lines += _box(facts, cls, 2, 3)
     for cls in sorted(top, key=lambda c: c.qname):
@@ -1359,15 +1364,118 @@ def summary(facts: Facts) -> str:
     return "\n".join(out)
 
 
+REPORT_TEMPLATE = Path(__file__).resolve().parent.parent / "references" / "report-template.html"
+_PLACEHOLDER = re.compile(r"\{\{(MARKDOWN|PROJECT|COMMIT|DATE)\}\}")
+
+
+def encode_markdown(markdown: str) -> str:
+    """Keep `</script` and `<!--` out of the script element; the page reverses it."""
+    return re.sub(r"<(?=[/!\\])", lambda m: "<\\", markdown)
+
+
+def fill_report(template: str, markdown: str, project: str, commit: str, day: str) -> str:
+    values = {
+        "MARKDOWN": encode_markdown(markdown),
+        "PROJECT": html.escape(project, quote=True),
+        "COMMIT": html.escape(commit, quote=True),
+        "DATE": html.escape(day, quote=True),
+    }
+    # One pass: placeholder-looking text inside the Markdown is never expanded.
+    return _PLACEHOLDER.sub(lambda m: values[m.group(1)], template)
+
+
+def project_name(root: Path) -> str:
+    pyproject = root / "pyproject.toml"
+    if pyproject.is_file():
+        found = re.search(
+            r'^\s*name\s*=\s*["\']([^"\']+)["\']',
+            pyproject.read_text(encoding="utf-8", errors="replace"),
+            re.MULTILINE,
+        )
+        if found:
+            return found.group(1)
+    return root.resolve().name
+
+
+def find_browser() -> str | None:
+    """A Chromium-family browser for headless printing, or None."""
+    for name in ("msedge", "chrome", "chromium", "chromium-browser", "google-chrome"):
+        if found := shutil.which(name):
+            return found
+    roots = [os.environ.get(k) for k in ("PROGRAMFILES(X86)", "PROGRAMFILES", "LOCALAPPDATA")]
+    for base in filter(None, roots):
+        for rel in (
+            "Microsoft/Edge/Application/msedge.exe",
+            "Google/Chrome/Application/chrome.exe",
+        ):
+            if (Path(base) / rel).is_file():
+                return str(Path(base) / rel)
+    return None
+
+
+def print_pdf(page: Path, pdf: Path) -> bool:
+    browser = find_browser()
+    if browser is None:
+        print("PDF üretilemedi: Chromium/Edge/Chrome bulunamadı; HTML hazır, tarayıcıdan yazdırın.")
+        return False
+    command = [
+        browser,
+        "--headless=new",
+        "--disable-gpu",
+        "--no-pdf-header-footer",
+        f"--print-to-pdf={pdf.resolve()}",
+        "--virtual-time-budget=20000",
+        page.resolve().as_uri(),
+    ]
+    try:
+        subprocess.run(command, capture_output=True, timeout=120, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    if pdf.is_file():
+        print(pdf)
+        return True
+    print("PDF üretilemedi: tarayıcı çıktı vermedi; HTML hazır.")
+    return False
+
+
+def render(argv: list[str]) -> int:
+    options = argparse.ArgumentParser(prog="archdoc.py render")
+    options.add_argument("doc", type=Path)
+    options.add_argument("out", type=Path, nargs="?")
+    options.add_argument("--project")
+    options.add_argument("--pdf", action="store_true")
+    args = options.parse_args(argv)
+    if not args.doc.is_file():
+        print(f"doküman yok: {args.doc}")
+        return 2
+    root = Path.cwd()
+    out = args.out or args.doc.with_suffix(".html")
+    page = fill_report(
+        REPORT_TEMPLATE.read_text(encoding="utf-8"),
+        args.doc.read_text(encoding="utf-8"),
+        args.project or project_name(root),
+        git(root, "rev-parse", "--short", "HEAD") or "-",
+        date.today().isoformat(),
+    )
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(page, encoding="utf-8", newline="\n")
+    print(out)
+    if args.pdf:
+        print_pdf(out, out.with_suffix(".pdf"))
+    return 0
+
+
 def main(argv: list[str]) -> int:
     for stream in (sys.stdout, sys.stderr):  # Windows consoles default to a legacy codepage
         reconfigure = getattr(stream, "reconfigure", None)
         if reconfigure is not None:
             reconfigure(encoding="utf-8")
-    if not argv or argv[0] not in {"facts", "write", "check"}:
+    if not argv or argv[0] not in {"facts", "write", "check", "render"}:
         print(__doc__)
         return 2
     command, rest = argv[0], argv[1:]
+    if command == "render":
+        return render(rest)
     if command == "facts":
         print(summary(collect(Path(rest[0] if rest else "."))))
         return 0

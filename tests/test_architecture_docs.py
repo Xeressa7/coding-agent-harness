@@ -1,6 +1,7 @@
 """Yerleşik `architecture-docs` skill'i: olgular, üretilen bloklar, ok denetimi."""
 
 import importlib.util
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -611,3 +612,68 @@ def test_reading_order_prefers_behavior_near_entry_over_constant_tables(tmp_path
     tour = block(written(tmp_path), "tour")
 
     assert tour.index("`rd.core`") < tour.index("`rd.strings`")  # 5 importers, but only data
+
+
+def _load_script():
+    spec = importlib.util.spec_from_file_location("archdoc_under_test", SCRIPT)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _decode_like_page(embedded: str) -> str:
+    return embedded.replace("<\\", "<")  # page: text.replace(/<\\/g, "<")
+
+
+def test_render_fills_placeholders_and_keeps_markdown_lossless(tmp_path: Path) -> None:
+    md = (
+        "# T\n{{PROJECT}} {{DATE}}\n<script>x</script>\n<!-- c -->\n</script>\n"
+        "yol <\\ ve <\\\\ ve $1 \\1\n"
+    )
+    doc = tmp_path / "README.md"
+    doc.write_text(md, encoding="utf-8", newline="\n")
+    done = run("render", doc, "--project", "A&<b>\"x", cwd=tmp_path)
+    assert done.returncode == 0, done.stderr
+    out = tmp_path / "README.html"
+    assert done.stdout.strip() == str(out)
+    raw = out.read_bytes()
+    assert b"\r" not in raw
+    page = raw.decode("utf-8")
+    assert "A&amp;&lt;b&gt;&quot;x" in page and "A&<b>" not in page
+    # the template's own placeholders are gone; the Markdown's copies survive
+    assert "{{COMMIT}}" not in page and "{{MARKDOWN}}" not in page
+    assert "{{PROJECT}} {{DATE}}" in page
+    start = page.index('<script type="text/markdown" id="source"')
+    body = page[page.index(">", start) + 1 : page.index("</script>", start)]
+    assert "</script" not in body and "<!--" not in body
+    assert _decode_like_page(body).strip("\n") == md.strip("\n")
+
+
+def test_render_pdf_without_browser_still_writes_html(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    module = _load_script()
+    monkeypatch.setattr(module, "find_browser", lambda: None)
+    monkeypatch.chdir(tmp_path)
+    doc = tmp_path / "d.md"
+    doc.write_text("# x\n", encoding="utf-8")
+    assert module.render([str(doc), "--pdf"]) == 0
+    printed = capsys.readouterr().out
+    assert (tmp_path / "d.html").is_file() and not (tmp_path / "d.pdf").exists()
+    assert "PDF üretilemedi" in printed
+
+
+def test_template_comments_have_no_inner_close() -> None:
+    template = (SKILL_DIR / "references" / "arc42-template.md").read_text(encoding="utf-8")
+    comments = re.findall(r"<!--(.*?)-->", template, re.DOTALL)
+    assert comments and all("-->" not in c and "<!--" not in c for c in comments)
+    assert "-->" not in re.sub(r"<!--.*?-->", "", template, flags=re.DOTALL)
+
+
+def test_class_overview_wraps_with_direction(tmp_path: Path) -> None:
+    pkg = tmp_path / "p"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "m.py").write_text("class A:\n    pass\n\n\nclass B:\n    a: A\n", encoding="utf-8")
+    assert "classDiagram\n    direction LR\n" in block(written(tmp_path), "classes")

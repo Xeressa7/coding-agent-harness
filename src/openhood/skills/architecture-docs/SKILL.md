@@ -72,6 +72,10 @@ onun mutlak yolu; Windows'ta `python3` yerine `python`. **Bütün komutları pro
    değildir ama listede kod adı sandığın bir şey varsa adı düzelt.
 7. **Bitir.** Kısa rapor: doküman yolu, dolu bölümler, kaç `Açık soru` kaldı (en önemli 3'ü),
    doğrulama sonucu. Dokümanı commit etme; kullanıcı karar verir.
+8. **Rapor.** `check` geçtikten sonra `python3 M render docs/architecture/README.md --pdf`
+   (`--project AD` ile proje adı verilir). HTML'i dokümanın yanına yazar; yolunu (PDF üretildiyse
+   onu da) kullanıcıya söyle. Diyagramlar CDN'den çizilir, rapor internet ister; çevrimdışıysa
+   diyagram kaynağı metin olarak görünür. Tarayıcı yoksa `--pdf` uyarır, HTML yine üretilir.
 
 ## Güncelleme (doküman zaten varsa)
 
