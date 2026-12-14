@@ -54,7 +54,13 @@ from openhood.cli.commands import (
     refine_picker,
 )
 from openhood.cli.complexity import ANATOMY_BY_COMPLEXITY, classify_complexity, effort_for
-from openhood.cli.eval_report import result_line, summary_table, task_table
+from openhood.cli.eval_report import (
+    headroom_table,
+    model_cost_table,
+    result_line,
+    summary_table,
+    task_table,
+)
 from openhood.cli.headless import OUTPUT_FORMATS, STOP_REASONS, exit_code, result_object
 from openhood.cli.inspector import (
     code_blocks_summary,
@@ -112,6 +118,7 @@ from openhood.core.events import (
     ToolFinished,
     ToolStarted,
 )
+from openhood.core.headroom import headroom
 from openhood.core.instructions import (
     Instructions,
     build_instructions,
@@ -119,6 +126,7 @@ from openhood.core.instructions import (
     user_section,
 )
 from openhood.core.permissions import PermissionMode
+from openhood.core.roles import RoleRouter, Target, parse_config
 from openhood.core.session_log import SessionLogger, list_sessions, read_session
 from openhood.environments.live_client import (
     LiveError,
@@ -359,6 +367,7 @@ def chat_session(
         max_steps=config.max_steps,
         checkpoints=checkpoints,
         subagent_args=settings.subagent_args,
+        role_config=parse_config(settings.roles, settings.role_budgets, settings.plan),
     )
 
 
@@ -1464,9 +1473,45 @@ def replay(path: Annotated[Path, typer.Argument(help=copy.HELP_ARG_LOG)]) -> Non
 
 def show_eval(results: list[TaskResult]) -> None:
     console.print()
-    console.print(summary_table(summarize(results)))
+    summaries = summarize(results)
+    console.print(summary_table(summaries))
+    if (costs := model_cost_table(summaries)) is not None:
+        console.print(costs)
     if len({r.task_id for r in results}) > 1 or len({r.variant for r in results}) > 1:
         console.print(task_table(results))
+
+
+def role_factory(config: RunConfig, http: httpx.AsyncClient) -> Callable[[], RoleRouter]:
+    """A fresh role router per eval run: its own ledger and spending, the saved role settings."""
+    settings = load_settings()
+    parsed = parse_config(settings.roles, settings.role_budgets, settings.plan)
+    main = Target(config.provider.name, config.model, config.effort)
+    return lambda: RoleRouter(
+        parsed,
+        main=lambda: main,
+        client=lambda t: make_llm(get_provider(t.provider), t.model, t.effort, http),
+        ready=lambda name: readiness(get_provider(name)),
+    )
+
+
+def show_headroom(files: list[Path]) -> None:
+    """`eval --headroom`: oracle routing gain from existing results; no model calls."""
+    results: list[TaskResult] = []
+    for path in files:
+        try:
+            results += read_results(path)
+        except (OSError, ValueError, TypeError) as exc:
+            console.print(Text(copy.headroom_unreadable(path, exc), style="h.error"))
+            raise typer.Exit(1) from exc
+    found = headroom(results)
+    if found is None:
+        console.print(Text(copy.HEADROOM_NOTHING, style="h.warn"))
+        raise typer.Exit(1)
+    console.print(headroom_table(found))
+    if found.cost_saving is None:
+        console.print(Text(copy.HEADROOM_COST_UNKNOWN, style="h.muted"))
+    verdict = copy.HEADROOM_JUSTIFIED if found.justified else copy.HEADROOM_NOT_JUSTIFIED
+    console.print(Text(verdict, style="h.ok" if found.justified else "h.warn"))
 
 
 @app.command(name="eval", help=copy.HELP_CMD_EVAL, epilog=copy.HELP_CMD_EVAL_EPILOG)
@@ -1490,8 +1535,14 @@ def eval_command(
     only: Annotated[list[str] | None, typer.Option("--only", help=copy.HELP_OPT_EVAL_ONLY)] = None,
     report: Annotated[Path | None, typer.Option("--report", help=copy.HELP_OPT_EVAL_REPORT)] = None,
     watch_live: Annotated[bool, typer.Option("--watch", help=copy.HELP_OPT_EVAL_WATCH)] = False,
+    headroom_files: Annotated[
+        list[Path] | None, typer.Option("--headroom", help=copy.HELP_OPT_EVAL_HEADROOM)
+    ] = None,
 ) -> None:
     """Experiment: tasks × (model × layers) × repeats, scored by hidden tests."""
+    if headroom_files:
+        show_headroom(headroom_files)
+        return
     if report is not None:
         try:
             show_eval(read_results(report))
@@ -1535,6 +1586,7 @@ def eval_command(
                     provider=c.provider.name,
                     model=c.model,
                     effort=c.effort,
+                    roles=role_factory(c, http) if c.anatomy.model_roles else None,
                 )
                 for c in configs
             ]

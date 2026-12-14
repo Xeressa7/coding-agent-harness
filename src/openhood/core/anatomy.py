@@ -31,7 +31,8 @@ from openhood.tools.list_dir import ListDir
 from openhood.tools.read_file import ReadFile
 from openhood.tools.search import Search
 from openhood.tools.skill import SkillTool, discover_skills
-from openhood.tools.subagent import agent_depth, agent_tools
+from openhood.tools.subagent import Launch, agent_depth, agent_tools
+from openhood.tools.subagent_harnesses import SubagentResult
 from openhood.tools.update_plan import UpdatePlan
 from openhood.tools.write_file import WriteFile
 
@@ -138,13 +139,24 @@ class Anatomy(BaseModel):
     # Summarizing compaction (core/compaction.py): over 85% of the model window, on a context
     # overflow, and on `/compact`, the conversation becomes a summary plus the latest user messages.
     compaction: bool = False
+    # Role map (core/roles.py): compaction, prompt refinement and sub-agents may run on their own
+    # model by tier and plan quota. Off: every call uses the main model.
+    model_roles: bool = False
 
     def tool_registry(
-        self, root: Path, *, subagent_args: Mapping[str, Sequence[str]] | None = None
+        self,
+        root: Path,
+        *,
+        subagent_args: Mapping[str, Sequence[str]] | None = None,
+        subagent_launch: Callable[[str], Launch] | None = None,
+        subagent_started: Callable[[Any], None] | None = None,
+        subagent_done: Callable[[SubagentResult, Any], None] | None = None,
     ) -> ToolRegistry:
         """Açık araçları, çalışma dizinine bağlı olarak kurar.
 
-        subagent_args: extra CLI flags per harness name."""
+        subagent_args: extra CLI flags per harness name; subagent_launch: decided at each fresh
+        launch (model roles; never for a resumed session); subagent_started / subagent_done:
+        told when that child really started and, once, its result."""
         environment = LocalEnvironment(root)
         tools = [_TOOL_FACTORIES[name](root, self, environment) for name in self.tools]
         if self.ask_user:
@@ -158,6 +170,9 @@ class Anatomy(BaseModel):
                 root,
                 lambda harness: list(extra.get(harness, ())),
                 worktrees=self.subagent_worktrees,
+                launch_args=subagent_launch,
+                on_started=subagent_started,
+                on_finished=subagent_done,
             )
         return ToolRegistry(tools)
 
@@ -237,6 +252,9 @@ LAYERS: dict[str, str] = {
     "altına yazılır; modele baş, son ve dosya yolu gider (ortayı kesmenin yerine geçer)",
     "hooks": "settings.json'daki PreToolUse/PostToolUse kabuk kancaları; PreToolUse çıkış kodu 2 "
     "çağrıyı engeller",
+    "model_roles": "bağlam özeti, istek netleştirme ve alt ajan kendi modelinde çalışabilir; "
+    "kademe (güçlü/dengeli/ucuz) plan kotasına göre inip çıkar, kota dolunca ana modele döner; "
+    "ana model görev ortasında değişmez",
     "compaction": "bağlam pencerenin %85'ini aşınca, pencereye sığmayınca ve `/compact` ile "
     "konuşmayı modele özetletir; geçmiş özet + son kullanıcı mesajları olur",
 }

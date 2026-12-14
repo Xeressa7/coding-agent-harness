@@ -89,6 +89,13 @@ class Settings(BaseModel):
     # PreToolUse/PostToolUse hooks (core/hooks.py), Claude Code's JSON shape. Held here only
     # so saving other settings does not drop the user's hooks.
     hooks: dict[str, Any] = {}
+    # `model_roles` layer (core/roles.py): role -> tier ("strong" | "balanced" | "cheap") or
+    # "provider/model#effort"; per-role session caps; the plan's window and pacing thresholds.
+    # Checked by `parse_config`: a bad entry is reported and ignored, not a broken file.
+    # Typed `Any` on purpose: a wrong entry must not make the whole file unreadable.
+    roles: Any = {}
+    role_budgets: Any = {}
+    plan: Any = {}
 
 
 def load_settings(path: Path = DEFAULT_SETTINGS_PATH) -> Settings:

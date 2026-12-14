@@ -923,6 +923,7 @@ LAYER_TITLES = {
     "prompt_refine": "İstek netleştirme",
     "output_spill": "Uzun çıktı dosyası",
     "hooks": "Kancalar",
+    "model_roles": "Model rolleri",
 }
 # One sentence per layer: what it does. Menu rows show this; the long text is under the list.
 LAYER_DETAILS = {
@@ -949,6 +950,7 @@ LAYER_DETAILS = {
     "prompt_refine": "Mesajı göndermeden netleştirir",
     "output_spill": "Uzun çıktıyı dosyaya yazar",
     "hooks": "Çağrı öncesi ve sonrası komut çalıştırır",
+    "model_roles": "Yan işler kendi modelinde çalışır",
 }
 LAYER_LONG = {
     "loop_guard": "Aynı araç çağrısı art arda 3 kez gelince model uyarılır, 5'te durdurulur.",
@@ -994,6 +996,10 @@ LAYER_LONG = {
     "yazılır. Model baş, son ve dosya yolunu görür. Ortayı kesmenin yerini alır.",
     "hooks": "Araç çağrısından önce ve sonra settings.json'daki komutlar çalışır. Öndeki "
     "komut 2 koduyla çıkarsa çağrı engellenir.",
+    "model_roles": "Bağlam özeti, istek netleştirme ve alt ajan kendi modelinde çalışabilir. "
+    "Güçlü, dengeli ya da ucuz kademe plan kotasına göre inip çıkar, kota dolunca ana modele "
+    "dönülür. Ana model görev ortasında hiç değişmez. Hangi rolün hangi modelde "
+    "çalışacağı settings.json'da yazılır.",
 }
 PRESET_DETAILS = {
     "raw": "Araç yok, model yalnız yazar",
@@ -1125,6 +1131,52 @@ STATUS_PERMISSION = "İzin"
 STATUS_FOLDER = "Klasör"
 STATUS_LAYERS = "Katmanlar"
 STATUS_STYLE = "Üslup"
+STATUS_ROLES = "Roller"
+ROLE_LABELS = {"compact": "Bağlam özeti", "refine": "İstek netleştirme", "subagent": "Alt ajan"}
+TIER_LABELS = {"strong": "güçlü", "balanced": "dengeli", "cheap": "ucuz"}
+QUOTA_SOURCES = {"provider": "sağlayıcı bildirdi", "ledger": "yerel defter, oturum içi"}
+PRICE_UNKNOWN = "fiyat bilinmiyor"
+QUOTA_UNKNOWN = "kota bilinmiyor (plan bildirilmedi), yalnız oturum harcaması"
+ROLE_MAIN = "ana model"
+
+
+def status_quota(used: float | None, source: str, window: str, session_cost: float) -> str:
+    """Quota line of the Roles group: share used and where it was read from."""
+    if used is None:
+        return f"{QUOTA_UNKNOWN}: ${session_cost:.4f}"
+    where = QUOTA_SOURCES.get(source, source)
+    return f"Kota: %{used:.0f} ({where}{', ' + window if window else ''})"
+
+
+def status_role(
+    label: str,
+    model: str | None,
+    tier: str | None,
+    upgrade: bool,
+    why: str,
+    price_known: bool,
+    spent: float,
+    cap: float | None,
+) -> str:
+    """One role of the Roles group: role, tier, model (↑ when above the main model), why."""
+    parts = [f"{label} {g.CURRENT} `{model}`" if model else f"{label} {g.CURRENT} {ROLE_MAIN}"]
+    if tier and model:
+        parts.append(TIER_LABELS.get(tier, tier))
+    if upgrade:
+        parts.append(f"{g.UPGRADE} ana modelden pahalı")
+    if not price_known:
+        parts.append(PRICE_UNKNOWN)
+    if cap is not None:
+        parts.append(f"harcama ${spent:.4f} / ${cap:g}")
+    elif spent:
+        parts.append(f"harcama ${spent:.4f}")
+    parts.append(why)
+    return " · ".join(parts)
+
+
+def status_role_problem(text: str) -> str:
+    return f"{g.WARN} ayar yok sayıldı: {text}"
+
 
 # --- /tools ----------------------------------------
 TOOLS_HEADER = "| Araç | Açıklama | İzin |\n|---|---|---|\n"
@@ -1386,6 +1438,10 @@ HELP_OPT_EVAL_MAX_STEPS = "Koşu başına adım sınırı"
 HELP_OPT_EVAL_ONLY = "Yalnız adı bununla başlayan görevler"
 HELP_OPT_EVAL_REPORT = "Koşmadan var olan deneyin özetini göster"
 HELP_OPT_EVAL_WATCH = "Koşuları tarayıcıdaki panelde izle"
+HELP_OPT_EVAL_HEADROOM = (
+    "Koşmadan, var olan results.jsonl dosyalarından model yönlendirme payını hesapla "
+    "(hücre geçti = tekrarların en az yarısı geçti)"
+)
 HELP_OPT_WATCH_EVALS = "Deney kayıtlarını izle"
 HELP_OPT_WATCH_PORT = "Yerel port (0: otomatik)"
 HELP_OPT_WATCH_OPEN = "Tarayıcıda aç"
@@ -1842,6 +1898,38 @@ EVAL_COLUMNS = (
     "Soru sorulan",
 )
 EVAL_COLUMN_TASK = TASK
+EVAL_COST_TITLE = "Model başına maliyet (toplam, USD)"
+EVAL_COST_COLUMNS = ("Varyant", "Model", "Maliyet")
+HEADROOM_TITLE = "Yönlendirme payı (her görev için en ucuz geçen varyant)"
+HEADROOM_ROWS = (
+    "Karşılaştırılan görev",
+    "En iyi tek varyant",
+    "Geçme oranı: en iyi tek varyant",
+    "Geçme oranı: oracle",
+    "Maliyet: en iyi tek varyant",
+    "Maliyet: oracle",
+    "Geçme kazancı (puan)",
+    "Maliyet tasarrufu",
+    "Karşılaştırmadan çıkan görev",
+)
+HEADROOM_CAPTION = (
+    "Bir görev-varyant hücresi, tekrarların en az yarısı geçtiyse geçmiş sayılır · "
+    "maliyet tekrarların ortalaması · yalnız her varyantın koştuğu görevler karşılaştırılır"
+)
+HEADROOM_JUSTIFIED = "Karar: yönlendirme yatırımı değebilir, kazanç eşiği aşıldı"
+HEADROOM_NOT_JUSTIFIED = (
+    "Karar: yönlendirme yatırımı haklı değil, kazanç 10 puanın ve maliyet tasarrufu %30'un altında"
+)
+HEADROOM_NOTHING = "Karşılaştırılacak veri yok: her varyantın koştuğu ortak görev bulunamadı"
+HEADROOM_COST_UNKNOWN = "Maliyet bilinmiyor: yalnız geçme kazancına bakıldı"
+
+
+def headroom_dropped(tasks: Sequence[str]) -> str:
+    return ", ".join(tasks) if tasks else EVAL_NO_VALUE
+
+
+def headroom_unreadable(path: Path, error: Exception) -> str:
+    return f"{path} okunamadı: {error_text(error)}"
 
 
 def eval_run_head(task_id: str, variant: str, repeat: int) -> str:

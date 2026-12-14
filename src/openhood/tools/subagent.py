@@ -7,13 +7,14 @@ import asyncio
 import functools
 import os
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from pydantic import Field
 
 from openhood.environments.live_client import LiveError, find_live
-from openhood.environments.subagents import Subagent, SubagentTable
+from openhood.environments.subagents import LiveCall, Subagent, SubagentTable
 from openhood.environments.worktrees import create_worktree, remove_worktree
 from openhood.tools.base import StrictParams, Tool, ToolError, ToolOutput, short
 from openhood.tools.subagent_harnesses import HARNESSES, SubagentResult, build_result
@@ -37,6 +38,24 @@ def own_pid() -> int:
 
 
 ExtraArgs = Callable[[str], list[str]]
+
+
+@dataclass(frozen=True)
+class Launch:
+    """What the owner decided for one fresh launch: extra CLI flags and a token that comes back
+    with `on_started` and `on_finished` for exactly this child."""
+
+    flags: list[str] = field(default_factory=lambda: [])
+    token: Any = None
+
+
+LaunchArgs = Callable[[str], Launch]
+Started = Callable[[Any], None]  # the child really started (token of its Launch)
+Finished = Callable[[SubagentResult, Any], None]  # its result, once (token of its Launch)
+
+
+def _no_launch(harness: str) -> Launch:
+    return Launch()
 
 
 def _no_args(harness: str) -> list[str]:
@@ -63,6 +82,14 @@ def _result_of(process: Subagent) -> SubagentResult:
         process.exit_code,
         stopped=process.stopped,
     )
+
+
+def _report(process: Subagent, result: SubagentResult, done: Finished | None) -> None:
+    """Hands a finished child's result to the owner once (a live-session call is not ours)."""
+    if done is None or process.reported or isinstance(process, LiveCall):
+        return
+    process.reported = True
+    done(result, process.launch_token)
 
 
 def _header(result: SubagentResult, elapsed: float) -> str:
@@ -164,11 +191,20 @@ class AgentTool(Tool[AgentParams]):
         extra_args: ExtraArgs | None = None,
         *,
         worktrees: bool = False,
+        launch_args: LaunchArgs | None = None,
+        on_started: Started | None = None,
+        on_finished: Finished | None = None,
     ) -> None:
+        """launch_args: decided per fresh launch (not for a resumed `session_id`, which keeps
+        the model its session started with); on_started: told once the child really started;
+        on_finished: told each result once. All three get the launch's own token."""
         self._table = table
         self._root = root
         self._extra_args: ExtraArgs = extra_args or _no_args
+        self._launch_args: LaunchArgs = launch_args or _no_launch
+        self._on_started = on_started
         self._worktrees = worktrees
+        self._on_finished = on_finished
 
     def describe(self, params: AgentParams) -> str:
         follow = (
@@ -188,7 +224,10 @@ class AgentTool(Tool[AgentParams]):
             )
         if params.live_id:
             return await self._run_live(params)
-        argv = harness.argv(params.prompt, params.session_id, list(self._extra_args(harness.name)))
+        launch = Launch() if params.session_id else self._launch_args(harness.name)
+        argv = harness.argv(
+            params.prompt, params.session_id, [*launch.flags, *self._extra_args(harness.name)]
+        )
         env = {
             **os.environ,
             AGENT_DEPTH_ENV: str(agent_depth() + 1),
@@ -225,6 +264,9 @@ class AgentTool(Tool[AgentParams]):
             if cleanup is not None:
                 cleanup()
             raise ToolError(str(e)) from e
+        process.launch_token = launch.token
+        if self._on_started is not None and launch.token is not None:
+            self._on_started(launch.token)
         if params.background:
             content = (
                 f"Sub-agent {process.agent_id} ({harness.name}) started in the background. "
@@ -244,7 +286,9 @@ class AgentTool(Tool[AgentParams]):
                 },
             )
         await _wait(process, None)
-        return _output(_result_of(process), process.elapsed, note=note)
+        result = _result_of(process)
+        _report(process, result, self._on_finished)
+        return _output(result, process.elapsed, note=note)
 
     async def _run_live(self, params: AgentParams) -> ToolOutput:
         if params.harness != "openhood":
@@ -290,8 +334,9 @@ class AgentOutput(Tool[AgentOutputParams]):
     params_model = AgentOutputParams
     category = "read"
 
-    def __init__(self, table: SubagentTable) -> None:
+    def __init__(self, table: SubagentTable, on_finished: Finished | None = None) -> None:
         self._table = table
+        self._on_finished = on_finished
 
     def describe(self, params: AgentOutputParams) -> str:
         return params.agent_id or "alt ajanlar"
@@ -326,7 +371,9 @@ class AgentOutput(Tool[AgentOutputParams]):
                 summary=f"{process.agent_id} · çalışıyor",
                 details={"agent_id": process.agent_id, "harness": process.harness, "running": True},
             )
-        return _output(_result_of(process), process.elapsed, agent_id=process.agent_id)
+        result = _result_of(process)
+        _report(process, result, self._on_finished)
+        return _output(result, process.elapsed, agent_id=process.agent_id)
 
 
 class AgentStopParams(StrictParams):
@@ -367,9 +414,20 @@ def agent_tools(
     extra_args: ExtraArgs | None = None,
     *,
     worktrees: bool = False,
+    launch_args: LaunchArgs | None = None,
+    on_started: Started | None = None,
+    on_finished: Finished | None = None,
 ) -> list[Tool[Any]]:
     return [
-        AgentTool(table, root, extra_args, worktrees=worktrees),
-        AgentOutput(table),
+        AgentTool(
+            table,
+            root,
+            extra_args,
+            worktrees=worktrees,
+            launch_args=launch_args,
+            on_started=on_started,
+            on_finished=on_finished,
+        ),
+        AgentOutput(table, on_finished),
         AgentStop(table),
     ]

@@ -28,7 +28,7 @@
     agents_md: "Proje talimatı", memory: "Hafıza", code_blocks: "Kod blokları",
     test_guard: "Test koruyucusu", context_prune: "Bağlam budama", compaction: "Bağlam özeti",
     checkpoint: "Kontrol noktası", finish_check: "Bitiş kontrolü",
-    prompt_refine: "Netleştirme",
+    prompt_refine: "Netleştirme", model_roles: "Model rolleri",
     tool_call_fallback: "Araç çağrısı yakalandı",
   };
   const LAYER_HELP = {
@@ -38,6 +38,7 @@
     memory: "agent-context: görev başında not haritası, dosya okunup yazılınca o dosyayı anan notlar.",
     code_blocks: "Seviye 0: modelin cevabındaki adlı kod bloklarını Openhood dosyaya yazar.",
     test_guard: "Dosya araçlarıyla yapılan düzenleme görevden önce var olan bir test dosyasından doğrulama satırı eksiltirse Openhood bunu sonuca not olarak yazar; engellemez.",
+    model_roles: "Yan işler (bağlam özeti, netleştirme, alt ajan) kendi modelinde koşar; her karar rol, kademe, model, kota yüzdesi ve gerekçeyle kaydedilir. Ana model görev ortasında değişmez.",
     compaction: "Konuşma modele özetletilir (pencerenin %85'i, pencere taşması ya da /compact); geçmiş özet + son kullanıcı mesajları olur.",
     context_prune: "Bağlam 60k token'ı aşınca son 5 adım dışındaki araç sonuçları kısa bir notla değiştirilir; seyrek ve toplu, önbellek bir kez kırılsın diye.",
     finish_check: "Model bitirmek isteyince Openhood, model çağırmadan, olaylara bakar: son düzenlemeden sonra komut çalıştı mı, planda yarım adım var mı, test koruyucusunun uyarısı özette cevaplandı mı. Eksik varsa bir kez hatırlatır.",

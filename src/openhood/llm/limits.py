@@ -67,9 +67,11 @@ def _time(value: Any) -> datetime | None:
         return datetime.fromtimestamp(float(value), UTC)
     if isinstance(value, str):
         try:
-            return datetime.fromisoformat(value.replace("Z", "+00:00"))
+            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
         except ValueError:
             return None
+        # No offset in the text: UTC, so it can be compared with aware times.
+        return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
     return None
 
 

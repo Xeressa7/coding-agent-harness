@@ -23,12 +23,13 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import Callable, Sequence
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
 from openhood.core.agent import Agent
 from openhood.core.anatomy import Anatomy
 from openhood.core.events import (
+    ContextCompacted,
     Event,
     HarnessIntervened,
     ModelReplied,
@@ -38,6 +39,7 @@ from openhood.core.events import (
 from openhood.core.instructions import Instructions
 from openhood.core.metrics import read_stats, work_stats
 from openhood.core.permissions import PermissionManager
+from openhood.core.roles import RoleRouter
 from openhood.core.session_log import SessionLogger
 from openhood.llm.base import LLMClient
 
@@ -72,6 +74,10 @@ class TaskResult:
     repeat: int = 1
     log: str | None = None  # bu koşunun oturum kaydı (.jsonl)
     questions: int = 0  # ask_user çağrıları: ajan niyeti sordu mu (eval'de cevap gelmez)
+    # Cost of the run in USD (llm/pricing.py; None: no price known) and its split by model
+    # (`provider/model`): the main model plus any model a role used.
+    cost_usd: float | None = None
+    model_costs: dict[str, float] = field(default_factory=lambda: {})
 
     @property
     def completed(self) -> bool:
@@ -89,6 +95,8 @@ class Variant:
     provider: str | None = None  # kayda (TaskStarted) girer
     model: str | None = None
     effort: str | None = None
+    # Fresh role router per run (anatomy `model_roles`); None: every call uses the main model.
+    roles: Callable[[], RoleRouter] | None = None
 
 
 async def run_task(
@@ -102,6 +110,7 @@ async def run_task(
     provider: str | None = None,
     model: str | None = None,
     effort: str | None = None,
+    roles: RoleRouter | None = None,
 ) -> TaskResult:
     """Bir görevi geçici bir kopyada çalıştırır, bitince gizli testlerle değerlendirir."""
     task_id = task_dir.name
@@ -111,7 +120,12 @@ async def run_task(
         work = Path(raw_work)
         shutil.copytree(task_dir / "repo", work, dirs_exist_ok=True)
 
-        tools = anatomy.tool_registry(work)
+        tools = anatomy.tool_registry(
+            work,
+            subagent_launch=roles.subagent_launch if roles and anatomy.model_roles else None,
+            subagent_started=roles.subagent_started if roles and anatomy.model_roles else None,
+            subagent_done=roles.child_done if roles and anatomy.model_roles else None,
+        )
         permissions = PermissionManager(work, tools)
         for spec in tools.specs():
             permissions.grant(spec.name)
@@ -127,6 +141,7 @@ async def run_task(
             provider=provider,
             model_label=model,
             effort=effort,
+            roles=roles,
         )
 
         steps = 0
@@ -135,6 +150,7 @@ async def run_task(
         input_tokens = output_tokens = cached_tokens = 0
         has_usage = has_cache = False
         tool_calls = tool_errors = interventions = questions = 0
+        model_costs: dict[str, float] = {}
         error = ""
         seen: list[Event] = []
         try:
@@ -142,6 +158,12 @@ async def run_task(
                 seen.append(event)
                 if log is not None:
                     log.write(event)
+                if (
+                    isinstance(event, ModelReplied | ContextCompacted)
+                    and event.cost_usd is not None
+                ):
+                    key = f"{event.provider or provider or '?'}/{event.model or model or '?'}"
+                    model_costs[key] = model_costs.get(key, 0.0) + event.cost_usd
                 if isinstance(event, ModelReplied) and event.usage is not None:
                     has_usage = True
                     input_tokens += event.usage.input_tokens or 0
@@ -163,6 +185,13 @@ async def run_task(
         except Exception:
             pass  # TaskFinished(reason="error") zaten geldi; değerlendirme yine yapılır
 
+        # Refinement and sub-agent children have no cost event of their own; they are counted
+        # the same way with the layer on and off, so the totals compare.
+        for label, cost in agent.side_costs:
+            model_costs[label] = model_costs.get(label, 0.0) + cost
+        child = child_cost(seen)
+        if child:
+            model_costs["subagent"] = model_costs.get("subagent", 0.0) + child
         passed, detail = _grade(work, task_dir / "tests")
         reading = read_stats(seen)
         work = work_stats(seen)
@@ -186,7 +215,30 @@ async def run_task(
             peak_context=work.peak_context,
             log=str(log.path) if log is not None else None,
             questions=questions,
+            cost_usd=sum(model_costs.values()) if model_costs else None,
+            model_costs=model_costs,
         )
+
+
+def child_cost(events: Sequence[Event]) -> float:
+    """Sum of the sub-agent children's reported cost: from `agent` results and from
+    `agent_output` reads. A background child is read again on every poll, so a result with an
+    `agent_id` counts once."""
+    counted: set[str] = set()
+    total = 0.0
+    for event in events:
+        if not isinstance(event, ToolFinished) or event.call.name not in ("agent", "agent_output"):
+            continue
+        cost = event.details.get("total_cost_usd")
+        if not isinstance(cost, int | float) or not cost:
+            continue  # e.g. the start of a background child
+        child_id = event.details.get("agent_id")
+        if isinstance(child_id, str):
+            if child_id in counted:
+                continue
+            counted.add(child_id)
+        total += float(cost)
+    return total
 
 
 async def run_all(
@@ -240,6 +292,7 @@ async def run_matrix(
                     provider=variant.provider,
                     model=variant.model,
                     effort=variant.effort,
+                    roles=variant.roles() if variant.roles else None,
                 )
                 result = replace(result, variant=variant.label, repeat=repeat)
                 results.append(result)
@@ -292,6 +345,8 @@ class VariantSummary:
     interventions: int
     reread_ratio: float | None  # okunan satırların tekrar okunan payı
     asked: int = 0  # en az bir kez ask_user çağıran koşu sayısı
+    mean_cost_usd: float | None = None  # per run, over the runs that have a known cost
+    cost_by_model: dict[str, float] = field(default_factory=lambda: {})  # summed over all runs
 
     @property
     def pass_rate(self) -> float:
@@ -347,13 +402,23 @@ def summarize(results: Sequence[TaskResult]) -> list[VariantSummary]:
                     else None
                 ),
                 asked=sum(r.questions > 0 for r in runs),
+                mean_cost_usd=_mean([r.cost_usd for r in runs if r.cost_usd is not None]),
+                cost_by_model=_sum_costs(runs),
             )
         )
     return summaries
 
 
-def _mean(values: Sequence[int]) -> float | None:
+def _mean(values: Sequence[float]) -> float | None:
     return sum(values) / len(values) if values else None
+
+
+def _sum_costs(runs: Sequence[TaskResult]) -> dict[str, float]:
+    total: dict[str, float] = {}
+    for run in runs:
+        for model, cost in run.model_costs.items():
+            total[model] = total.get(model, 0.0) + cost
+    return total
 
 
 def _grade(work: Path, tests_dir: Path) -> tuple[bool, str]:

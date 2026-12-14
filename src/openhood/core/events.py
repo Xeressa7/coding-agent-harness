@@ -1,9 +1,9 @@
 """Çekirdek → ön yüz sözleşmesi; JSONL'de eski kayıtlar da okunabilir."""
 
 from datetime import datetime
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, ClassVar, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, SerializerFunctionWrapHandler, model_serializer
 
 from openhood.core.anatomy import Anatomy
 from openhood.core.instructions import SectionInfo
@@ -13,6 +13,17 @@ from openhood.messages import ImageAttachment, Message, TokenUsage, ToolCall, To
 class _Event(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     timestamp: datetime | None = None
+    # Later additions that stay out of the record while they are None, so a session without the
+    # layer that fills them is written exactly as before.
+    _omit_none: ClassVar[tuple[str, ...]] = ()
+
+    @model_serializer(mode="wrap")
+    def _drop_unset(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        data: dict[str, Any] = handler(self)
+        for name in self._omit_none:
+            if data.get(name) is None:
+                data.pop(name, None)
+        return data
 
 
 class TaskStarted(_Event):
@@ -61,6 +72,7 @@ class ContextCompacted(_Event):
     Resume için gereklidir; sonrasında bağlam olayı yoksa geçmiş buradan kurulur.
     """
 
+    _omit_none: ClassVar[tuple[str, ...]] = ("provider", "model")
     kind: Literal["context_compacted"] = "context_compacted"
     step: int  # 0: tur dışında (elle `/compact`)
     trigger: Literal["auto", "manual", "overflow"]
@@ -72,6 +84,9 @@ class ContextCompacted(_Event):
     duration_seconds: float | None = Field(default=None, ge=0)
     usage: TokenUsage | None = None
     cost_usd: float | None = Field(default=None, ge=0)
+    # Model that wrote the summary (`model_roles` may use another than the main model).
+    provider: str | None = None
+    model: str | None = None
 
 
 class ModelStarted(_Event):
@@ -96,6 +111,7 @@ class ModelReasoningDelta(_Event):
 
 
 class ModelReplied(_Event):
+    _omit_none: ClassVar[tuple[str, ...]] = ("provider", "model")
     kind: Literal["model_replied"] = "model_replied"
     step: int
     text: str
@@ -110,6 +126,8 @@ class ModelReplied(_Event):
     provider_data: dict[str, Any] | None = None
     # Bu çağrının maliyeti (USD, llm/pricing.py); fiyat bilinmiyorsa None, eski kayıtta yok.
     cost_usd: float | None = Field(default=None, ge=0)
+    provider: str | None = None  # model that answered; eski kayıtta None
+    model: str | None = None
 
 
 class PermissionRequested(_Event):
@@ -214,6 +232,7 @@ class HarnessIntervened(_Event):
     ayrı kayda geçer. `layer` Anatomy'deki katmanın adıdır.
     """
 
+    _omit_none: ClassVar[tuple[str, ...]] = ("data",)
     kind: Literal["harness_intervened"] = "harness_intervened"
     step: int
     layer: str
@@ -222,6 +241,9 @@ class HarnessIntervened(_Event):
     action: str
     summary: str
     call_id: str | None = None
+    # Structured fields of the decision, when the layer has more than a sentence to say
+    # (`model_roles`: role, tier, model, quota, reason).
+    data: dict[str, Any] | None = None
 
 
 class TaskFinished(_Event):

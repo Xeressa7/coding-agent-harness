@@ -81,6 +81,7 @@ from openhood.core.prompt_refine import (
     unchanged,
 )
 from openhood.core.pruning import ContextPruner
+from openhood.core.roles import Acquired, RoleRouter, Target, portable
 from openhood.core.tool_call_fallback import recover_tool_calls
 from openhood.llm import pricing
 from openhood.llm.base import (
@@ -144,6 +145,7 @@ class Agent:
         max_output: int | None = None,
         window_loader: Callable[[], Awaitable[ContextBudget | int | None]] | None = None,
         environment: str | None = None,
+        roles: RoleRouter | None = None,
     ) -> None:
         """root: harness'ın kendisinin dosya yazdığı çalışma dizini (seviye 0 kod blokları).
 
@@ -171,6 +173,9 @@ class Agent:
         if anatomy is not None and anatomy.save_code_blocks and root is None:
             raise ValueError("Kod bloklarını kaydeden anatomi bir çalışma dizini (root) ister.")
         self._model_label = model_label
+        self.side_costs: list[tuple[str, float]] = []  # (provider/model, USD) of refine calls
+        # Roles apply only with the layer on; the router is the chat's, shared across rebuilds.
+        self._roles = roles if anatomy is not None and anatomy.model_roles else None
         self._provider = provider
         self._anatomy = anatomy
         self._root = root
@@ -459,7 +464,44 @@ class Agent:
         return await self._compact(trigger, "", step=step, tokens_before=tokens_before, specs=specs)
 
     async def _call_refine(self, task: str, emit: Emit) -> Refinement:
-        return await refine(self._llm, task, self.history[1:])
+        roles = self._roles
+        if roles is None:
+            done = await refine(self._llm, task, self.history[1:])
+            self._note_side_cost(done.usage, self._provider, self._model_label)
+            return done
+        acquired = roles.acquire("refine")
+        if acquired.llm is not None:
+            try:
+                done = await refine(acquired.llm, task, self.history[1:])
+            except RefineFailed as exc:
+                # The message is still refined, on the main model; its call is booked there.
+                acquired = roles.failed(acquired, exc)
+            else:
+                roles.record(acquired, done.usage)
+                target = acquired.route.model
+                self._note_side_cost(done.usage, target.provider, target.model)
+                return done
+        done = await refine(self._llm, task, self.history[1:])
+        roles.record(acquired, done.usage)
+        self._note_side_cost(done.usage, self._provider, self._model_label)
+        return done
+
+    def _note_side_cost(
+        self, usage: TokenUsage | None, provider: str | None, model: str | None
+    ) -> None:
+        """Refinement spend for the eval total (it has no event of its own); in memory only."""
+        cost = pricing.cost_usd(provider, model, usage)
+        if cost:
+            self.side_costs.append((f"{provider}/{model}", cost))
+
+    def _book_main(self, usage: TokenUsage | None) -> None:
+        """A main-model call counts against the plan ledger (layer on only)."""
+        if self._roles is not None and self._provider and self._model_label:
+            self._roles.record_main(Target(self._provider, self._model_label), usage)
+
+    def _drain_roles(self) -> list[HarnessIntervened]:
+        """Role decisions made since the last call (compaction, refinement, sub-agent launch)."""
+        return self._roles.take_events() if self._roles is not None else []
 
     async def _window(self) -> int | None:
         """Context window of the model; asked once per turn, and only for a context big enough
@@ -486,6 +528,8 @@ class Agent:
         records the returned event; on failure the history is unchanged."""
         if self._running:
             raise RuntimeError("compact() cannot run while a turn is in progress")
+        if self._roles is not None:
+            self._roles.step = 0  # outside a turn
         return await self._compact("manual", focus)
 
     async def _compact(
@@ -500,8 +544,33 @@ class Agent:
         specs = tuple(self._tools.specs()) if specs is None else specs
         before = tokens_before if tokens_before is not None else context_tokens(self.history, specs)
         window = self._context_window
+        provider, model = self._provider, self._model_label
+        roles = self._roles
+        acquired: Acquired | None = None
+        if roles is not None:
+            await roles.refresh_quota()
+            acquired = roles.acquire("compact", before)
         try:
-            done = await compact(self._llm, self.history, specs, focus=focus, window=window)
+            done = None
+            if roles is not None and acquired is not None and acquired.llm is not None:
+                target = acquired.route.model
+                try:
+                    # One try on the role's model, no overflow retry: the next call is main's.
+                    done = await compact(
+                        acquired.llm,
+                        portable(self.history),
+                        specs,
+                        focus=focus,
+                        window=window,
+                        retry_overflow=False,
+                    )
+                    provider, model = target.provider, target.model
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:  # any role-model failure: summarize on main instead
+                    acquired = roles.failed(acquired, exc)
+            if done is None:
+                done = await compact(self._llm, self.history, specs, focus=focus, window=window)
         except CompactionFailed as exc:
             return HarnessIntervened(
                 step=step,
@@ -510,6 +579,8 @@ class Agent:
                 summary=f"özetlenemedi: {exc}",
                 timestamp=datetime.now(UTC),
             )
+        if roles is not None and acquired is not None:
+            roles.record(acquired, done.reply.usage)
         self.history[:] = done.history
         return ContextCompacted(
             step=step,
@@ -521,7 +592,9 @@ class Agent:
             messages=tuple(m for m in done.history if not isinstance(m, SystemMessage)),
             duration_seconds=done.seconds,
             usage=done.reply.usage,
-            cost_usd=pricing.cost_usd(self._provider, self._model_label, done.reply.usage),
+            cost_usd=pricing.cost_usd(provider, model, done.reply.usage),
+            provider=provider if roles is not None else None,
+            model=model if roles is not None else None,
             timestamp=datetime.now(UTC),
         )
 
@@ -564,6 +637,9 @@ class Agent:
         """Bir görevi çalıştırır; görseller (varsa) kullanıcı mesajına eklenir."""
         request = task
         refined: tuple[str, str] | None = None  # prompt_refine kaydı: (eylem, özet)
+        if self._roles is not None:
+            self._roles.step = 0
+            self._roles.kick_refresh()  # background: never holds the turn back
         if self._layers.prompt_refine and should_refine(task):
             refining = _Pumped[Refinement]()
             try:
@@ -658,6 +734,8 @@ class Agent:
                 summary=refined[1],
                 timestamp=datetime.now(UTC),
             )
+        for decision in self._drain_roles():  # refinement happened before the task started
+            yield decision
         self._running = True
         self._window_asked = self._context_window is not None
         compaction_floor = 0  # context size after the last compaction of this turn
@@ -675,6 +753,10 @@ class Agent:
                     text, images = self._steering.pop(0)
                     self.history.append(UserMessage(text=text, images=images))
                     yield Steered(step=step, text=text, images=images, timestamp=datetime.now(UTC))
+                if self._roles is not None:
+                    self._roles.step = step
+                    for decision in self._drain_roles():  # e.g. a sub-agent launched last step
+                        yield decision
                 if self._layers.compaction and not compaction_failed:
                     window = await self._window()
                     if window:
@@ -697,6 +779,8 @@ class Agent:
                                     yield note
                             outcome = compacting.value
                             assert outcome is not None
+                            for decision in self._drain_roles():
+                                yield decision
                             yield outcome
                             if isinstance(outcome, ContextCompacted):
                                 compaction_floor = outcome.tokens_after
@@ -755,6 +839,8 @@ class Agent:
                                     yield event
                             outcome = compacting.value
                             assert outcome is not None
+                            for decision in self._drain_roles():
+                                yield decision
                             yield outcome
                             if isinstance(outcome, ContextCompacted):
                                 compaction_floor = outcome.tokens_after
@@ -804,8 +890,11 @@ class Agent:
                     reasoning=reply.reasoning,
                     provider_data=reply.provider_data,
                     cost_usd=pricing.cost_usd(self._provider, self._model_label, reply.usage),
+                    provider=self._provider if self._roles else None,
+                    model=self._model_label if self._roles else None,
                     timestamp=datetime.now(UTC),
                 )
+                self._book_main(reply.usage)
                 if recovered:
                     yield HarnessIntervened(
                         step=step,
@@ -878,6 +967,8 @@ class Agent:
                     if not parallel:
                         async for event in self._settle(batch, step, tests, finish, guard):
                             yield event
+                        for decision in self._drain_roles():  # a sub-agent launched by these calls
+                            yield decision
                         batch = []
                     ticket = _Ticket(call, category, summary)
                     batch.append(ticket)
@@ -968,9 +1059,13 @@ class Agent:
                     if not parallel:
                         async for event in self._settle(batch, step, tests, finish, guard):
                             yield event
+                        for decision in self._drain_roles():  # a sub-agent launched by these calls
+                            yield decision
                         batch = []
                 async for event in self._settle(batch, step, tests, finish, guard):
                     yield event
+                for decision in self._drain_roles():  # a sub-agent launched by these calls
+                    yield decision
 
             # Adım sınırı: tur sessizce bitmesin. Araçsız son bir çağrı kapanış raporu yazar;
             # kullanıcı "noldu" diye sormak zorunda kalmaz. Adım numarası son iş adımıdır.
@@ -1020,6 +1115,8 @@ class Agent:
                             yield event
                     outcome = compacting.value
                     assert outcome is not None
+                    for decision in self._drain_roles():
+                        yield decision
                     yield outcome
                     if not isinstance(outcome, ContextCompacted):
                         raise ContextOverflowError(exc) from exc
@@ -1043,8 +1140,11 @@ class Agent:
                 duration_seconds=max(closed.seconds - closed.waited - closed.blocked, 0.0),
                 provider_data=final.provider_data,
                 cost_usd=pricing.cost_usd(self._provider, self._model_label, final.usage),
+                provider=self._provider if self._roles else None,
+                model=self._model_label if self._roles else None,
                 timestamp=datetime.now(UTC),
             )
+            self._book_main(final.usage)
         except asyncio.CancelledError:
             # Sonuçsuz kalan araç çağrıları "iptal edildi" olur: oturum aynı geçmişle sürebilsin.
             for call in open_calls(self.history):

@@ -57,6 +57,7 @@ from openhood.core.metrics import read_stats, work_stats
 from openhood.core.permissions import Decision, PermissionManager, PermissionMode
 from openhood.core.project_context import ctx_command
 from openhood.core.pruning import PRUNE_KEEP_STEPS, estimate_tokens, prune
+from openhood.core.roles import RoleConfig, RoleRouter, RoleStatus, Target
 from openhood.core.session_log import (
     SessionLogger,
     SessionSummary,
@@ -79,11 +80,13 @@ from openhood.llm.providers import PROVIDERS, Provider, readiness
 from openhood.messages import Message, UserMessage
 from openhood.tools.base import ToolRegistry, short
 from openhood.tools.skill import SkillSet, SkillTool, invocation_text
+from openhood.tools.subagent import Launch
 
 LLMFactory = Callable[[Provider, str, str | None], LLMClient]
 ModelLoader = Callable[[Provider], Awaitable[list[ModelInfo]]]
 LimitLoader = Callable[[Provider], Awaitable[list[LimitWindow]]]
 LIMIT_REFRESH_SECONDS = 60.0  # the limits endpoint is asked at most once a minute
+LIMIT_STALE_SECONDS = 300.0  # fetched limits older than this no longer steer the model roles
 PromptLoader = Callable[[Anatomy], Instructions | str]  # plain text: a single section
 # Browser login; the URL is passed to the callback only if the browser cannot be opened.
 # Returns the account e-mail.
@@ -334,6 +337,16 @@ async def close_client(llm: object) -> None:
             await closer()
 
 
+def adapter_limits(llm: object) -> list[LimitWindow]:
+    """Plan windows the adapter read from its last reply; the retry wrapper hides the adapter
+    in `inner`."""
+    for candidate in (llm, getattr(llm, "inner", None)):
+        found: list[LimitWindow] = getattr(candidate, "rate_limits", None) or []
+        if found:
+            return found
+    return []
+
+
 class ChatSession:
     """The chat's current provider, model, effort, layers, agent and log file.
 
@@ -367,6 +380,8 @@ class ChatSession:
         max_steps: int = CHAT_STEP_LIMIT,
         checkpoints: bool = True,
         subagent_args: Mapping[str, Sequence[str]] | None = None,
+        role_config: RoleConfig | None = None,
+        role_ready: Callable[[str], tuple[bool, str]] | None = None,
     ) -> None:
         """checkpoints: a snapshot before every task (`/undo`). Off for single-task runs (-p):
         nothing to undo, and the snapshot cost stays out of experiment timings."""
@@ -402,7 +417,18 @@ class ChatSession:
         self.sessions_dir = sessions_dir
         self.log = new_session_log(sessions_dir)
         self._subagent_args = subagent_args
-        self.tools: ToolRegistry = anatomy.tool_registry(root, subagent_args=subagent_args)
+        # Model roles (`model_roles` layer): the router lives as long as the chat, so spending and
+        # quota survive a model or layer change. It is idle while the layer is off.
+        self.roles = RoleRouter(
+            role_config or RoleConfig(),
+            main=lambda: Target(self.provider.name, self.model, self.effort),
+            client=lambda t: self._make_llm(PROVIDERS[t.provider], t.model, t.effort),
+            ready=role_ready or (lambda name: readiness(PROVIDERS[name])),
+            limits=self._known_limits,
+            window_of=self._role_window,
+            refresh=self._refresh_limits,
+        )
+        self.tools: ToolRegistry = self._build_tools(anatomy)
         # Grants given at startup with `--allow` ("all" included) are applied again to every new
         # permission manager (new session, resume, layer change). Session-wide grants given in
         # the chat last only as long as their manager.
@@ -413,6 +439,50 @@ class ChatSession:
         # Snapshot of the working folder before every task (core/checkpoints.py); `/undo` restores.
         self.checkpoints = self._new_checkpoints()
         self.agent = self._build_agent([])
+
+    def _build_tools(self, anatomy: Anatomy) -> ToolRegistry:
+        if not anatomy.model_roles:
+            self.roles.pending.clear()  # decisions of a layer that is now off must not surface
+        return anatomy.tool_registry(
+            self.root,
+            subagent_args=self._subagent_args,
+            subagent_launch=self._role_launch if anatomy.model_roles else None,
+            subagent_started=self.roles.subagent_started if anatomy.model_roles else None,
+            subagent_done=self.roles.child_done if anatomy.model_roles else None,
+        )
+
+    def _role_launch(self, harness: str) -> Launch:
+        """The role decision for a freshly launched sub-agent. A model the user pinned in
+        `subagent_args` (`-m x`, `--model x`, `--model=x`) is left alone: no decision at all."""
+        given = (self._subagent_args or {}).get(harness, ())
+        if any(a in ("-m", "--model") or a.startswith(("--model=", "-m")) for a in given):
+            return Launch()
+        return self.roles.subagent_launch(harness)
+
+    def _role_window(self, target: Target) -> int | None:
+        """Context window of a model from the model lists already loaded (no network)."""
+        known = next(
+            (m for m in self._models.get(target.provider, ()) if m.slug == target.model), None
+        )
+        return known.context_window if known is not None else None
+
+    def _known_limits(self) -> list[LimitWindow]:
+        """The plan windows last reported for the main provider, without a network call: the
+        adapter's own snapshot, else the fetched limits while they are not stale."""
+        agent = getattr(self, "agent", None)
+        seen = adapter_limits(getattr(agent, "llm", None))
+        if seen:
+            return seen
+        cached = self._limits
+        fresh = cached and cached[0] == self.provider.name
+        if fresh and time.monotonic() - cached[1] < LIMIT_STALE_SECONDS:
+            return cached[2]
+        return []
+
+    async def _refresh_limits(self) -> None:
+        """Loads the provider's limits when the adapter reports none (OpenCode Go...)."""
+        if not adapter_limits(self.agent.llm):
+            await self.limits()
 
     def _new_checkpoints(self) -> Checkpoints | None:
         return Checkpoints(self.root) if self._use_checkpoints else None
@@ -431,6 +501,7 @@ class ChatSession:
     def _build_agent(self, history: list[Message], environment: str | None = None) -> Agent:
         return Agent(
             llm=self._make_llm(self.provider, self.model, self.effort),
+            roles=self.roles,
             tools=self.tools,
             system_prompt=self.instructions,
             permissions=self.permissions,
@@ -633,7 +704,31 @@ class ChatSession:
         rows.append((copy.STATUS_LAYERS, status_text(self.anatomy)))
         if self.style != "default":
             rows.append((copy.STATUS_STYLE, copy.STYLE_LABELS[self.style]))
-        return "\n".join(f"- **{a}:** {b}" for a, b in rows)
+        text = "\n".join(f"- **{a}:** {b}" for a, b in rows)
+        return text + self._roles_status() if self.anatomy.model_roles else text
+
+    def _roles_status(self) -> str:
+        """The `Roller` group of /status: quota state, then role -> tier -> model per role."""
+        quota = self.roles.quota()
+        lines = [copy.status_quota(quota.used, quota.source, quota.window, self.roles.session_cost)]
+        lines += [self._role_line(item) for item in self.roles.describe()]
+        lines += [copy.status_role_problem(p) for p in self.roles.config.problems]
+        return "\n- **" + copy.STATUS_ROLES + ":**\n" + "\n".join(f"  - {x}" for x in lines)
+
+    @staticmethod
+    def _role_line(item: RoleStatus) -> str:
+        route = item.route
+        budget = item.budget
+        return copy.status_role(
+            copy.label_of(copy.ROLE_LABELS, item.role),
+            route.model.label if route.target else None,
+            route.effective_tier or route.tier,
+            route.upgrade,
+            route.fallback or route.reason,
+            route.price_known or not route.target,
+            item.spent.cost_usd,
+            budget.max_cost_usd if budget else None,
+        )
 
     def skills(self) -> SkillSet | None:
         """Skills of the open layers; None when the `skills` layer is off."""
@@ -703,7 +798,7 @@ class ChatSession:
     async def limits(self) -> list[LimitWindow]:
         """Usage limits: first what the adapter read from the last reply (ChatGPT plan), else the
         provider's limits endpoint (one request a minute at most). Empty when unknown."""
-        snapshot: list[LimitWindow] = getattr(self.agent.llm, "rate_limits", None) or []
+        snapshot = adapter_limits(self.agent.llm)
         if snapshot:
             return snapshot
         if self._load_limits is None:
@@ -1107,7 +1202,7 @@ class ChatSession:
         if picked.name != self.anatomy.name:
             self.anatomy = picked
             self.anatomy_chosen = True
-            self.tools = picked.tool_registry(self.root, subagent_args=self._subagent_args)
+            self.tools = self._build_tools(picked)
             # The tool list changed: session grants do not carry over; `--allow` is re-applied.
             self.permissions = self._new_permissions()
             self._rebuild()
@@ -1357,6 +1452,9 @@ class ChatSession:
         if on_progress is not None:
             on_progress(copy.COMPACT_PROGRESS)
         outcome = await self.agent.compact(focus)
+        if self.anatomy.model_roles:
+            for decision in self.roles.take_events():  # the role's decision comes first
+                self.log.write(decision)
         self.log.write(outcome)  # shown in the log; a resumed session continues from the summary
         if isinstance(outcome, ContextCompacted):
             return f"{compaction_summary(outcome)}\n\n{copy.COMPACT_CACHE_NOTE}"
@@ -1461,6 +1559,7 @@ class ChatSession:
         if self._closing:
             await asyncio.gather(*self._closing, return_exceptions=True)
         await close_client(self.agent.llm)
+        await self.roles.aclose()
 
     # ---------------------------------------------------------------- sessions
 

@@ -31,6 +31,7 @@ EDITED = "✎"  # file the agent changed (side panel)
 DOT = "●"  # transcript row bullet; its color says running / done / warning / error
 CHILD = "⎿"  # result line under a transcript row
 OFF = "○"  # layer or choice that is off
+UPGRADE = "↑"  # a role model that lists above the main model
 CHANGED = "≠"  # differs from the product default
 FOCUS = "❯"  # focused option in an inline prompt
 SPINNER = ("⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏")  # busy animation frames, ~10 fps
