@@ -24,6 +24,8 @@ TEMPLATE = (SKILL_DIR / "references" / "arc42-template.md").read_text(encoding="
         "sequence diagram of the login",
         "proje dokümanı lazım",
         "tasarım şeması hazırla",
+        "Write the design doc for this repo",
+        "mimari belgeyi güncelle",
     ],
 )
 def test_should_start_matches_design_requests(task: str) -> None:
@@ -136,7 +138,8 @@ def test_the_quality_gap_always_exists() -> None:
 @pytest.mark.parametrize(
     "reply",
     [None, "", "  ", "Bilmiyorum", "bilmiyorum.", "BİLMEM", "emin değilim", "Fikrim yok", "atla",
-     "Geç", "pas", "skip", "sonra", "-", "?", dc.SKIP_OPTION, "yeter", "sorma", "bu kadar"],
+     "Geç", "pas", "skip", "sonra", "-", "?", "Bilmiyorum / atla", "I don't know / skip", "yeter",
+     "sorma", "bu kadar"],
 )  # fmt: skip
 def test_classifier_treats_these_as_no_answer(reply: str | None) -> None:
     assert dc.classify_answer(reply) is None
@@ -147,6 +150,25 @@ def test_classifier_keeps_real_answers(reply: str) -> None:
     assert dc.classify_answer(reply) == reply
 
 
+@pytest.mark.parametrize(
+    "task",
+    [
+        "Fix the design flaw in the Docker build",
+        "the architecture of the parser, see its docstring",
+        "design için docker imajı hazırla",
+        "classroom paketlerini güncelle",
+    ],
+)
+def test_trigger_needs_whole_words(task: str) -> None:
+    assert not dc.should_start(task)
+
+
+def test_a_stop_request_is_the_whole_answer() -> None:
+    assert dc.classify_answer("Yeterli hız: 2 saniye") == "Yeterli hız: 2 saniye"
+    assert not dc.wants_stop("Yeterli hız: 2 saniye")
+    assert dc.wants_stop("Yeter artık!")
+
+
 def test_stop_words_end_the_interview() -> None:
     assert dc.wants_stop("Yeter, sorma")
     assert dc.wants_stop("bu kadar")
@@ -155,9 +177,21 @@ def test_stop_words_end_the_interview() -> None:
 
 def test_story_verdicts() -> None:
     assert dc.story_verdict("Doğru") == ("confirmed", None)
-    assert dc.story_verdict("evet") == ("confirmed", None)
+    assert dc.story_verdict("Evet.") == ("confirmed", None)
+    assert dc.story_verdict("Yes") == ("confirmed", None)
+    # not a bare confirmation: a correction whose text is kept
+    assert dc.story_verdict("Evet ama kullanıcılar ofis dışında") == (
+        "corrected",
+        "Evet ama kullanıcılar ofis dışında",
+    )
+    assert dc.story_verdict("Doğru, fakat tek dongle değil") == (
+        "corrected",
+        "Doğru, fakat tek dongle değil",
+    )
     assert dc.story_verdict(None) == ("unanswered", None)
-    assert dc.story_verdict("Kısmen: düzelteceğim") == ("corrected", None)
+    partial = ["Kısmen: düzelteceğim", "Yanlış: anlatayım"]
+    assert dc.story_verdict("Kısmen: düzelteceğim", partial) == ("corrected", None)
+    assert dc.story_verdict("Yanlış, ofis yok", partial) == ("corrected", "Yanlış, ofis yok")
     assert dc.story_verdict("Yalnız ofiste çalışır") == ("corrected", "Yalnız ofiste çalışır")
 
 
@@ -233,6 +267,17 @@ def test_tag_counter_counts_units_not_lines() -> None:
     assert round(stats.ratio, 2) == 0.57
 
 
+def test_tags_with_a_path_or_a_row_number_count_as_tags() -> None:
+    doc = (
+        "## 1. G\n\nA (çıkarım: app/core.py)\n\nB (belge: README.md)\n\n"
+        "C (kullanıcı #2, 2026-12-14)\n\nD (belge)\n\nE (çıkarım)\n\nF (kullanıcı)\n"
+    )
+
+    stats = dc.tag_stats(doc, "")
+
+    assert (stats.tagged, stats.total) == (5, 6)  # only the bare "(kullanıcı)" is no tag
+
+
 def test_boilerplate_from_the_template_is_not_counted() -> None:
     assert dc.tag_stats(TEMPLATE, TEMPLATE).total == 0
 
@@ -271,21 +316,42 @@ def test_y1_quality_word_needs_a_measure(project: Path) -> None:
     assert codes(doc, project) == [("Y1", 3)]
 
 
-def test_y2_user_tags_need_ledger_answers() -> None:
-    doc = "## 1. G\n\nAmaç x. (kullanıcı, 2026-12-14)\n\nAmaç y. (kullanıcı, 2026-12-01)\n"
+def test_y1_accepts_an_open_cell_anywhere_in_a_table_row_and_bare_tree_items(
+    project: Path,
+) -> None:
+    doc = (
+        "## 10. K\n\n- Güvenilirlik\n- Kurtarılabilirlik (çıkarım)\n"
+        "- Güvenilirlik çok yüksek olmalı (çıkarım)\n\n"
+        "| Kalite | Kaynak | Ortam | Yanıt | Ölçü |\n|---|---|---|---|---|\n"
+        "| Güvenilirlik | Elektrik | Normal | Açılır | Açık soru: Ölçü? |\n"
+        "| Hızlı giriş | Kullanıcı | Normal | Girer | boş |\n"
+    )
 
-    none = dc.ledger_violations(doc, [], 0, "")
+    assert codes(doc, project) == [("Y1", 5), ("Y1", 10)]
+
+
+def test_y2_user_tags_need_an_answered_row_with_that_date() -> None:
+    doc = (
+        "## 1. G\n\nAmaç x. (kullanıcı #2, 2026-12-14)\n\nAmaç y. (kullanıcı #3, 2026-12-14)\n\n"
+        "Amaç z. (kullanıcı, 2026-12-14)\n"
+    )
+
+    none = dc.ledger_violations(doc, {}, 0, "")
     assert [v.code for v in none] == ["Y2", "Y2", "Y2"]
-    one = dc.ledger_violations(doc, ["2026-12-14"], 0, "")
-    assert [v.hint for v in one] == ["(kullanıcı, 2026-12-01) has no ledger answer"]
-    assert not dc.ledger_violations(doc, ["2026-12-14", "2026-12-01"], 0, "")
+    one = dc.ledger_violations(doc, {2: "2026-12-14"}, 0, "")
+    assert [v.text for v in one] == ["(kullanıcı #3, 2026-12-14)", "(kullanıcı, 2026-12-14)"]
+    wrong_date = dc.ledger_violations(doc, {2: "2026-12-01", 3: "2026-12-14"}, 0, "")
+    assert [v.text for v in wrong_date][0] == "(kullanıcı #2, 2026-12-14)"
+    assert [
+        v.text for v in dc.ledger_violations(doc, {2: "2026-12-14", 3: "2026-12-14"}, 0, "")
+    ] == ["(kullanıcı, 2026-12-14)"]  # the bare form never has a row
 
 
 def test_ledger_needs_one_open_line_per_unanswered_question() -> None:
     doc = "## 1. G\n\nAçık soru: a?\n"
 
-    assert not dc.ledger_violations(doc, [], 1, "")
-    found = dc.ledger_violations(doc, [], 3, "")
+    assert not dc.ledger_violations(doc, {}, 1, "")
+    found = dc.ledger_violations(doc, {}, 3, "")
     assert [v.code for v in found] == ["ledger"]
 
 
@@ -376,12 +442,12 @@ def test_interview_block_goes_into_the_doc_and_is_replaced_in_place() -> None:
 
 def test_repairs_only_weaken_tags_or_show_gaps(project: Path) -> None:
     doc = (
-        "## 1. G\n\nA (kullanıcı, 2026-12-14)\n\nB (kullanıcı, 2026-11-01)\n\n"
+        "## 1. G\n\nA (kullanıcı #1, 2026-12-14)\n\nB (kullanıcı #2, 2026-12-14)\n\n"
         "C (belge: yok.md)\n\nD (belge: README.md)\n\n## 2. K\n\n<!-- kaynak: x -->\n\n"
         "## 3. L\n\nX\n"
     )
-    fixed, users = dc.repair_user_tags(doc, ["2026-12-14"])
-    assert users == 1 and "B (çıkarım)" in fixed and "A (kullanıcı, 2026-12-14)" in fixed
+    fixed, users = dc.repair_user_tags(doc, {1: "2026-12-14"})
+    assert users == 1 and "B (çıkarım)" in fixed and "A (kullanıcı #1, 2026-12-14)" in fixed
     fixed, docs = dc.repair_doc_tags(fixed, project)
     assert docs == 1 and "C (çıkarım)" in fixed and "D (belge: README.md)" in fixed
     fixed, filled = dc.fill_empty(fixed)
@@ -391,11 +457,12 @@ def test_repairs_only_weaken_tags_or_show_gaps(project: Path) -> None:
 
 def test_repair_leaves_the_interview_table_alone() -> None:
     doc = dc.set_interview_block(
-        "## 1. G\n\nA (kullanıcı, 2026-12-14)\n", [["1", "x", "q", "(kullanıcı, 2026-12-14)", "d"]]
+        "## 1. G\n\nA (kullanıcı #1, 2026-12-14)\n",
+        [["1", "x", "q", "(kullanıcı #1, 2026-12-14)", "d"]],
     )
-    fixed, users = dc.repair_user_tags(doc, [])
+    fixed, users = dc.repair_user_tags(doc, {})
 
-    assert users == 1 and "(kullanıcı, 2026-12-14) | d" in fixed
+    assert users == 1 and "(kullanıcı #1, 2026-12-14) | d" in fixed
 
 
 def test_warning_banner_sits_below_the_header_and_is_replaced() -> None:

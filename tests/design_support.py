@@ -4,6 +4,7 @@ import json
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
+from openhood.cli import copy
 from openhood.core import design_checks as dc
 from openhood.core.agent import Agent
 from openhood.core.anatomy import get_preset
@@ -161,20 +162,29 @@ def fill_step(root: Path, opens: int = 8) -> Callable[[Sequence[Message]], Assis
 
 
 def agent_for(
-    root: Path, llm: ReactiveLLM, anatomy: str = "bash+design_guide", **kwargs: object
+    root: Path,
+    llm: ReactiveLLM,
+    anatomy: str = "bash+design_guide",
+    *,
+    unattended: bool = True,
+    max_steps: int = 60,
+    **kwargs: object,
 ) -> Agent:
     preset = get_preset(anatomy)
     tools = preset.tool_registry(root)
-    return Agent(
+    agent = Agent(
         llm,
         tools,
         "talimat",
         permissions=PermissionManager(root, tools),
         anatomy=preset,
         root=root,
-        max_steps=60,
+        max_steps=max_steps,
+        design_texts=copy.DESIGN_TEXTS,
         **kwargs,  # type: ignore[arg-type]
     )
+    agent.unattended = unattended
+    return agent
 
 
 async def drive(

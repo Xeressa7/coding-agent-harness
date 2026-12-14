@@ -519,6 +519,7 @@ class ChatSession:
             checkpoints=self.checkpoints,
             window_loader=self._context_window,
             environment=environment,
+            design_texts=copy.DESIGN_TEXTS,
         )
 
     async def _context_window(self) -> ContextBudget | None:

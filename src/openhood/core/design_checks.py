@@ -6,7 +6,7 @@ deterministic repairs. The document is Turkish and so are its tags; identifiers 
 """
 
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -21,7 +21,6 @@ TAG_RATIO_MIN = 0.8
 MAX_FIELD_CHARS = 200
 MAX_LIST = 3
 MAX_QUESTION_CHARS = 300
-SKIP_OPTION = "Bilmiyorum / atla"
 OPEN_QUESTION = "Açık soru:"
 NO_INFO = "Bu bölüm için bilgi yok:"
 EMPTY_FILL = f"{OPEN_QUESTION} Bu bölüm doldurulamadı."
@@ -37,10 +36,10 @@ def fold(text: str) -> str:
 # --- trigger --------------------------------------------------------------------------------
 
 _TRIGGER = re.compile(
-    r"(mimari|architecture|arc42|uml|c4|tasarim|design).{0,40}"
-    r"(dokuman|belge|diyagram|diagram|sema|doc)"
-    r"|(sinif|siralama|sequence|class|paket|package)\s+(?:diya?gram|diagram)"
-    r"|proje\s+dokuman"
+    r"\b(?:mimari\w*|architecture|arc42|uml|c4|tasarim\w*|design)\b.{0,40}"
+    r"\b(?:dokuman\w*|belge\w*|diyagram\w*|diagrams?|sema\w*|docs?|documents?|documentation)\b"
+    r"|\b(?:sinif\w*|siralama|sequence|class|paket\w*|package)\s+(?:diyagram\w*|diagrams?)\b"
+    r"|\bproje\s+dokuman\w*"
 )
 
 
@@ -50,9 +49,13 @@ def should_start(task: str) -> bool:
 
 # --- tags and document structure --------------------------------------------------------------
 
-_TAG = r"\((?:kod|çıkarım|kullanıcı, \d{4}-\d{2}-\d{2}|belge: [^)\n]+)\)"
+_TAG = (
+    r"\((?:kod|çıkarım(?::\s*[^)\n]+)?|kullanıcı(?: #\d+)?, \d{4}-\d{2}-\d{2}"
+    r"|belge(?::\s*[^)\n]+)?)\)"
+)
 TAG_END = re.compile(_TAG + r"[\s.;:*_`|]*$")
-USER_TAG = re.compile(r"\(kullanıcı, (\d{4}-\d{2}-\d{2})\)")
+# `(kullanıcı #N, date)`: N is the interview row the user answered; the bare form has no row.
+USER_TAG = re.compile(r"\(kullanıcı(?: #(\d+))?, (\d{4}-\d{2}-\d{2})\)")
 DOC_TAG = re.compile(r"\(belge: ([^)\n]+)\)")
 _GEN = re.compile(r"<!-- gen:([\w-]+) -->.*?<!-- /gen:\1 -->", re.DOTALL)
 _COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
@@ -86,6 +89,7 @@ class Unit:
     section: str  # "1", "10", "about", "" (before the first section)
     text: str
     table: bool = False
+    item: bool = False  # a list item
 
 
 def _section_of(title: str) -> str:
@@ -106,7 +110,8 @@ def iter_units(text: str) -> list[Unit]:
     def flush() -> None:
         nonlocal paragraph
         if paragraph:
-            units.append(Unit(start, section, " ".join(p.strip() for p in paragraph)))
+            joined = " ".join(p.strip() for p in paragraph)
+            units.append(Unit(start, section, joined, item=bool(_LIST_ITEM.match(paragraph[0]))))
         paragraph = []
 
     for number, raw in enumerate(strip_generated(text).split("\n"), 1):
@@ -257,6 +262,26 @@ def _gone(root: Path, path: str) -> bool:
     return path != "yol" and not (root / path).exists()
 
 
+def _measured(unit: Unit) -> bool:
+    """A measure with a unit, or an open question (in any table cell, or the line itself)."""
+    if _MEASURE.search(unit.text) or OPEN_QUESTION in unit.text:
+        return True
+    if unit.table:
+        return any(is_open(c) for c in unit.text.strip().strip("|").split("|"))
+    return is_open(unit.text)
+
+
+def _tree_item(unit: Unit) -> bool:
+    """A short bare item of the quality tree in section 10 makes no claim."""
+    bare = TAG_END.sub("", unit.text.lstrip("-*+ 0123456789.)")).strip()
+    return (
+        unit.item
+        and unit.section == "10"
+        and len(bare.split()) <= 3
+        and not re.search(r"[.:;!?\d]", bare)
+    )
+
+
 def scan_forbidden(doc: str, root: Path, template: str) -> list[Violation]:
     """Y1-Y5 over the document (generated blocks, comments and code fences are out)."""
     stock = boilerplate(template)
@@ -267,7 +292,7 @@ def scan_forbidden(doc: str, root: Path, template: str) -> list[Violation]:
             continue
         if unit.section in {"1", "10"}:
             text = unit.text
-            if _QUALITY_WORD.search(text) and not (_MEASURE.search(text) or is_open(text)):
+            if _QUALITY_WORD.search(text) and not _measured(unit) and not _tree_item(unit):
                 found.append(
                     Violation(
                         "Y1",
@@ -307,26 +332,30 @@ def scan_forbidden(doc: str, root: Path, template: str) -> list[Violation]:
     return found
 
 
+def user_tag_ok(match: re.Match[str], rows: Mapping[int, str]) -> bool:
+    """A `(kullanıcı #N, date)` tag needs answered ledger row N with that date."""
+    number = match.group(1)
+    return number is not None and rows.get(int(number)) == match.group(2)
+
+
 def ledger_violations(
-    doc: str, answered_dates: Sequence[str], unanswered: int, template: str
+    doc: str, rows: Mapping[int, str], unanswered: int, template: str
 ) -> list[Violation]:
-    """Y2 and the question ledger: user tags need answers, unanswered questions need a line."""
+    """Y2 and the question ledger. rows: answered row number -> its date."""
     outside = strip_generated(doc)
-    tags = USER_TAG.findall(outside)
     found: list[Violation] = []
-    allowed = len(answered_dates) * 4
-    if len(tags) > allowed:
-        found.append(
-            Violation(
-                "Y2",
-                0,
-                "",
-                f"{len(tags)} (kullanıcı, …) tags but the user answered {len(answered_dates)} "
-                f"question(s) (at most {allowed}): keep only what the ledger shows",
+    for match in USER_TAG.finditer(outside):
+        if not user_tag_ok(match, rows):
+            line = outside.count("\n", 0, match.start()) + 1
+            found.append(
+                Violation(
+                    "Y2",
+                    line,
+                    match.group(0),
+                    "no answered interview row backs this tag: use (kullanıcı #N, date) with the "
+                    "row number and date from the ledger, or (çıkarım)",
+                )
             )
-        )
-    for tag_date in sorted(set(tags) - set(answered_dates)):
-        found.append(Violation("Y2", 0, "", f"(kullanıcı, {tag_date}) has no ledger answer"))
     asked_open = open_question_count(doc, template)
     if asked_open < unanswered:
         found.append(
@@ -525,16 +554,13 @@ def empty_sections(doc: str) -> list[tuple[int, str]]:
 # --- deterministic repairs -----------------------------------------------------------------------
 
 
-def repair_user_tags(doc: str, answered_dates: Sequence[str]) -> tuple[str, int]:
-    """Demote `(kullanıcı, …)` that the ledger cannot back to `(çıkarım)`; keeps the table."""
-    budget = len(answered_dates) * 4
-    count = 0
+def repair_user_tags(doc: str, rows: Mapping[int, str]) -> tuple[str, int]:
+    """Demote `(kullanıcı …)` no answered row backs to `(çıkarım)`; the table is left alone."""
     demoted = 0
 
     def swap(match: re.Match[str]) -> str:
-        nonlocal count, demoted
-        count += 1
-        if match.group(1) in answered_dates and count <= budget:
+        nonlocal demoted
+        if user_tag_ok(match, rows):
             return match.group(0)
         demoted += 1
         return "(çıkarım)"
@@ -833,11 +859,16 @@ def compute_gaps(card: Card, *, confirmed: bool) -> list[Gap]:
 
 
 _UNANSWERED = re.compile(
-    r"^(bilmiyorum(\s*/\s*atla)?|bilmem|emin degilim|fikrim yok|atla|gec|pas|skip|sonra|-|\?)$"
+    r"^(bilmiyorum(\s*/\s*atla)?|bilmem|emin degilim|fikrim yok|atla|gec|pas|skip|sonra|-|\?"
+    r"|i don'?t know(\s*/\s*skip)?|dont know|no idea)$"
 )
-_STOP = re.compile(r"^(yeter|sorma|bu kadar|yeterli|daha fazla sorma)\b")
-_CONFIRM = re.compile(r"^(dogru|evet|tamam|onay|onayliyorum)\b")
-_PARTIAL = re.compile(r"^(kismen|yanlis)\b[^\n]{0,24}$")
+# The whole answer must be a stop request ("Yeterli hız: 2 saniye" is an answer).
+_STOP = re.compile(
+    r"^(?:(?:yeter|sorma|bu kadar|yeterli|artik|daha fazla sorma|that'?s enough|stop)[\s,.!]*)+$"
+)
+_CONFIRM = re.compile(
+    r"^(dogru|evet|tamam|onay|onayliyorum|aynen|tabi|yes|yep|ok|okay|correct|right)$"
+)
 
 
 def classify_answer(reply: str | None) -> str | None:
@@ -854,16 +885,19 @@ def wants_stop(reply: str | None) -> bool:
     return reply is not None and _STOP.match(fold(reply).strip()) is not None
 
 
-def story_verdict(reply: str | None) -> tuple[str, str | None]:
-    """("confirmed" | "corrected" | "unanswered", the user's correction text or None)."""
+def story_verdict(reply: str | None, partial_labels: Sequence[str] = ()) -> tuple[str, str | None]:
+    """("confirmed" | "corrected" | "unanswered", the user's correction text or None).
+
+    Only a bare confirmation confirms; "Evet ama …" is a correction and keeps its text. A picked
+    "partly / wrong" option without any text gives ("corrected", None): ask for the details."""
     answer = classify_answer(reply)
     if answer is None:
         return "unanswered", None
-    plain = fold(answer).strip(" .!")
+    plain = re.sub(r"[.!\s]+$", "", fold(answer).strip())
     if _CONFIRM.match(plain):
         return "confirmed", None
-    if _PARTIAL.match(plain):
-        return "corrected", None  # picked "partly/wrong" without writing the correction
+    if plain in {re.sub(r"[.!\s]+$", "", fold(label)) for label in partial_labels}:
+        return "corrected", None
     return "corrected", answer
 
 

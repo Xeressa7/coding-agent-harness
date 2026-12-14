@@ -10,11 +10,15 @@ design_checks.py), araçları aşamaya göre kısar. Bu modül model çağırmaz
 """
 
 import asyncio
+import hashlib
 import json
+import os
 import re
+import shutil
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
@@ -26,7 +30,6 @@ from openhood.core.design_checks import (
     DOC,
     QUESTION_BUDGET,
     REPROMPTS,
-    SKIP_OPTION,
     STATE_DIR,
     TAG_RATIO_MIN,
     Card,
@@ -34,9 +37,10 @@ from openhood.core.design_checks import (
     Violation,
 )
 from openhood.messages import ToolCall, ToolResult
+from openhood.tools import skill as skills_module
 from openhood.tools.ask_user import question_of
 from openhood.tools.base import ToolOutput
-from openhood.tools.skill import Skill, render_skill
+from openhood.tools.skill import Skill, parse_skill, render_skill
 
 LAYER = "design_guide"
 SKILL_NAME = "architecture-docs"
@@ -44,6 +48,8 @@ Stage = Literal["facts", "story", "interview", "skeleton", "fill", "check", "ren
 MAX_FACTS_CHARS = 12_000
 MAX_LISTED = 20
 SCRIPT_TIMEOUT = 180
+GUIDE_MIN_STEPS = 150  # a guided run needs far more steps than the usual task limit
+SCOPE_EXEMPT = ("docs/architecture/", ".openhood/")
 
 _READ_TOOLS = frozenset({"read_file", "list_dir", "search", "glob"})
 # Tools the model may call per stage; everything else is refused before the permission layer.
@@ -66,6 +72,96 @@ NO_ANSWER = (
 )
 
 
+# --- texts the front end owns (user-visible; cli/copy.py supplies the Turkish ones) ---------
+
+
+@dataclass(frozen=True)
+class StoryView:
+    purpose: str
+    user: str
+    flow: str
+    constraint: str
+    type_name: str
+    proposed_type: str | None  # the model's own type, when it differs from the script's
+
+
+@dataclass(frozen=True)
+class ReportData:
+    doc: str
+    passed: bool
+    check_errors: int
+    tag_percent: int
+    open_count: int
+    user_tags: int
+    asked: int
+    answered: int
+    open_questions: tuple[str, ...]
+    render_path: str | None
+    render_error: str
+    warnings: tuple[str, ...]
+    scope: tuple[str, ...] | None  # None: could not be checked (no git)
+
+
+def _story_text(view: StoryView) -> str:
+    lines = [
+        "This is how I understood the project:",
+        f"- Purpose: {view.purpose}",
+        f"- Users: {view.user}",
+        f"- Main flow: {view.flow}",
+        f"- Key constraint: {view.constraint}",
+        f"- Type: {view.type_name}",
+    ]
+    if view.proposed_type:
+        lines.append(
+            f'  (The script said "{view.type_name}"; the model proposed "{view.proposed_type}".)'
+        )
+    return "\n".join([*lines, "Is that right?"])
+
+
+def _report_text(data: ReportData) -> str:
+    scope = "could not be checked" if data.scope is None else (", ".join(data.scope[:5]) or "none")
+    return "\n".join(
+        [
+            f"Architecture document: {data.doc}",
+            f"Check: {'PASSED' if data.passed else 'FAILED'} ({data.check_errors} errors)",
+            f"Source-tag ratio: {data.tag_percent}% - open questions: {data.open_count} - "
+            f"user tags: {data.user_tags}",
+            f"Interview: {data.asked} asked, {data.answered} answered.",
+            *(
+                ["Open questions: " + " | ".join(data.open_questions)]
+                if data.open_questions
+                else []
+            ),
+            f"Report: {data.render_path or 'not produced (' + data.render_error + ')'}",
+            "Honesty warnings: " + (" | ".join(data.warnings[:5]) or "none"),
+            f"Scope violations: {scope}",
+        ]
+    )
+
+
+@dataclass(frozen=True)
+class GuideTexts:
+    """What the user reads; the front end passes its own language (core keeps English defaults)."""
+
+    offer: str = (
+        f"Start the architecture document guide? It asks at most 7 questions and writes `{DOC}`."
+    )
+    offer_options: tuple[str, str] = ("Yes", "No, continue normally")
+    story: Callable[[StoryView], str] = _story_text
+    story_options: tuple[str, str, str] = (
+        "Correct",
+        "Partly: I will correct it",
+        "Wrong: let me explain",
+    )
+    story_fix: str = "What should be corrected? Write it briefly."
+    skip_option: str = "I don't know / skip"
+    blocked_label: str = "blocked by the guide"
+    report: Callable[[ReportData], str] = _report_text
+
+
+DEFAULT_TEXTS = GuideTexts()
+
+
 # --- what the guide hands to the agent -----------------------------------------------------
 
 
@@ -82,7 +178,7 @@ class Note:
 class Ask:
     """A question the harness itself puts to the user (the agent yields `QuestionAsked`)."""
 
-    kind: Literal["offer", "story"]
+    kind: Literal["offer", "story", "story_fix"]
     question: str
     options: tuple[str, ...]
 
@@ -121,7 +217,8 @@ LANGUAGE_LINE = (
 TAG_RULES = (
     "Source tags (every paragraph, list item and table row ends with exactly one): "
     "(çıkarım) you read code and wrote it · (belge: path) a project document says it · "
-    "(kullanıcı, YYYY-AA-GG) ONLY what the interview ledger shows the user said, with that date. "
+    "(kullanıcı #N, YYYY-AA-GG) ONLY what the user said in interview row N (the ledger below), "
+    "with that row's number and date; "
     "(kod) is reserved for generated gen blocks: never write it."
 )
 S1_PROMPT = """[design_guide S1/6 · story] Request: {request}
@@ -164,15 +261,15 @@ measure (seconds, days, percent). If there is no answer, do not guess. When the 
 done, reply "GÖRÜŞME BİTTİ".
 {language}"""
 S4_PROMPT = """[design_guide S4/6 · fill] The skeleton is ready: {doc}. Edit only this file.
-Interview ledger (use as is; write answered ones with (kullanıcı, {day}); unanswered or open \
-ones as "Açık soru: …"):
+Interview ledger (use as is; an answered row N is written with (kullanıcı #N, date); an \
+unanswered or open row as "Açık soru: …"):
 {ledger}
 {correction}Story card (from your reading, corrected by the ledger above):
 {card}
 Fill: {sections}. Type views: {views}. Tables: section 1 stakeholders \
 `Rol | Beklenti | İletişim`; section 9 `Bağlam | Karar | Durum | Sonuçlar | Elenen alternatifler` \
-with at least one row; section 10 a small quality tree, then `Kalite | Kaynak/Uyaran | Ortam | \
-Yanıt | Ölçü`; an unknown cell is "Açık soru: …". \
+with at least one row; section 10 a small quality tree (short items, each with a source \
+tag), then `Kalite | Kaynak/Uyaran | Ortam | Yanıt | Ölçü`; an unknown cell is "Açık soru: …". \
 Also: one-sentence responsibilities under the generated \
 component blocks, the 0.2 sequence diagram, 6.1 flows, 6.2 activity diagram. Diagram rule: \
 participants are class or module names from the code, every arrow a real call; if unsure read \
@@ -183,8 +280,8 @@ now; optionally "(tahmin: …)") or "Bu bölüm için bilgi yok: <why>" (the pro
 thing; not allowed in sections 1, 9, 10). Do not pad with general knowledge or filler adjectives; \
 no "(doldur)" left; do not copy the template hints; do not touch gen blocks (the interview \
 table included). In sections 1 and 10 a quality word needs a number and unit, else "Açık soru:". \
-In sections 4 and 9 a reason ("çünkü", "amacıyla", "seçildi") needs a (kullanıcı, …) or (belge: …) \
-tag; your own guess is "Açık soru: Neden …? (tahmin: …)". No commands. When done reply \
+In sections 4 and 9 a reason ("çünkü", "amacıyla", "seçildi") needs a (kullanıcı #N, …) or \
+(belge: …) tag; your own guess is "Açık soru: Neden …? (tahmin: …)". No commands. When done reply \
 "DOLDURMA BİTTİ".
 {language}"""
 S4_REPROMPT = (
@@ -196,10 +293,36 @@ For each item: read the code, fix the arrow or name to match the real call, or r
 with an "Açık soru:" line. Do not draw what the code does not have. Run no command; the harness \
 checks again. When done reply "DÜZELTME BİTTİ"."""
 CLOSING = "[design_guide · done] Give the user this summary verbatim, add nothing:\n{report}"
+STOPPED = (
+    "[design_guide · stopped] Tell the user, in their language, that the guided process stopped "
+    "and why: {reason}"
+)
 SKIPPED = (
     "[design_guide] The guided process could not start ({reason}). Do the task yourself, "
     "following this skill:\n{skill}"
 )
+
+
+def builtin_skill() -> Skill | None:
+    """The harness's own skill folder, never a project or user skill of the same name: the guide
+    runs that folder's script, and a repository must not choose what runs."""
+    path = skills_module.BUILTIN_DIR / SKILL_NAME / skills_module.SKILL_FILE
+    found = parse_skill(path, "builtin") if path.is_file() else None
+    return found if isinstance(found, Skill) else None
+
+
+def find_python() -> str | None:
+    """A real interpreter for the skill's stdlib script (a frozen build has no `sys.executable`
+    that runs scripts)."""
+    exe = sys.executable
+    if exe and not getattr(sys, "frozen", False) and "python" in Path(exe).name.lower():
+        return exe
+    return shutil.which("python3") or shutil.which("python")
+
+
+def _inside(path: str | Path, root: str | Path) -> bool:
+    a, b = os.path.normcase(os.path.realpath(path)), os.path.normcase(os.path.realpath(root))
+    return os.path.commonpath([a, b]) == b
 
 
 def _clip(text: str, limit: int) -> str:
@@ -220,7 +343,9 @@ class DesignGuide:
         today: date | None = None,
         python: str | None = None,
         pdf: bool = False,
+        texts: GuideTexts | None = None,
     ) -> None:
+        self.texts = texts or DEFAULT_TEXTS
         self.root = root.resolve()
         self.request = request
         self.skill = skill
@@ -228,7 +353,7 @@ class DesignGuide:
         self.agents_md_loaded = agents_md_loaded
         self.today = today or date.today()
         self.day = self.today.isoformat()
-        self.python = python or sys.executable
+        self.python = python or find_python()
         self.pdf = pdf
         self.script = skill.folder / "scripts" / "archdoc.py"
         self.template_path = skill.folder / "references" / "arc42-template.md"
@@ -249,14 +374,16 @@ class DesignGuide:
         self.check_status = ""
         self.check_errors: list[str] = []
         self.remaining: list[str] = []
-        self.render_note = ""
-        self.scope_violations: list[str] = []
+        self.render_path: str | None = None
+        self.render_error = ""
+        self.scope_violations: list[str] | None = []
         self.notes: list[Note] = []  # recorded while a tool call is checked (degrade)
         self._asking: str | None = None
         self._pending: tuple[int, checks.Asked] | None = None
         self._rejects: dict[str, int] = {}
         self._reprompts = {"story": 0, "fill": 0}
-        self._git_before: set[str] | None = None
+        self._git_before: dict[str, str] | None = None
+        self._story_pending: str | None = None
         self._gen_snapshot: dict[str, str] = {}
         self._views = checks.required_views(self.type_name)
         self._stage_started = time.perf_counter()
@@ -286,8 +413,9 @@ class DesignGuide:
         self.doc_path.parent.mkdir(parents=True, exist_ok=True)
         self.doc_path.write_text(text, encoding="utf-8", newline="\n")
 
-    def _answered_dates(self) -> list[str]:
-        return [e.day for e in self.ledger if e.status == "answered"]
+    def _answered_rows(self) -> dict[int, str]:
+        """Interview row number -> date, for the rows the user really answered."""
+        return {n: e.day for n, e in enumerate(self.ledger, 1) if e.status == "answered"}
 
     def _unanswered(self) -> int:
         return sum(1 for e in self.ledger if e.status != "answered")
@@ -343,61 +471,106 @@ class DesignGuide:
 
     # --- subprocesses (the skill's stdlib script) -------------------------------------------
 
-    def _run_sync(self, *args: str) -> tuple[int, str]:
-        env_args = [self.python, "-X", "utf8", str(self.script), *args]
+    def _run_blocking(self, cmd: list[str], label: str) -> tuple[int, str]:
         try:
             done = subprocess.run(
-                env_args,
+                cmd,
                 cwd=self.root,
+                stdin=subprocess.DEVNULL,
                 capture_output=True,
                 timeout=SCRIPT_TIMEOUT,
                 check=False,
             )
         except (OSError, subprocess.SubprocessError) as exc:
-            raise ScriptFailed(f"{args[0]}: {exc}") from exc
-        out = (done.stdout or b"").decode("utf-8", errors="replace")
-        err = (done.stderr or b"").decode("utf-8", errors="replace")
-        return done.returncode, (
-            out + ("\n" + err if err.strip() and done.returncode else "")
-        ).strip()
+            raise ScriptFailed(f"{label}: {exc}") from exc
+        return done.returncode, _decode(done.stdout, done.stderr, done.returncode)
 
     async def _run(self, *args: str) -> tuple[int, str]:
-        return await asyncio.to_thread(self._run_sync, *args)
+        """The skill's script in its own process; cancelling the task kills it."""
+        if self.python is None:
+            raise ScriptFailed("no python interpreter found for the skill script")
+        cmd = [self.python, "-X", "utf8", str(self.script), *args]
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                cwd=self.root,
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+        except NotImplementedError:  # an event loop without subprocess support
+            return await asyncio.to_thread(self._run_blocking, cmd, args[0])
+        except OSError as exc:
+            raise ScriptFailed(f"{args[0]}: {exc}") from exc
+        try:
+            out, err = await asyncio.wait_for(proc.communicate(), SCRIPT_TIMEOUT)
+        except TimeoutError as exc:
+            proc.kill()
+            raise ScriptFailed(f"{args[0]}: timed out") from exc
+        except BaseException:  # Esc cancels the task: do not leave the script running
+            proc.kill()
+            raise
+        return proc.returncode or 0, _decode(out, err, proc.returncode or 0)
 
-    async def _git_status(self) -> set[str] | None:
-        def run() -> set[str] | None:
+    async def _git_snapshot(self) -> dict[str, str] | None:
+        """Path -> content hash of everything git reports as changed or untracked; None without
+        git. Files already dirty at the start are compared by hash, not by name."""
+
+        def run() -> dict[str, str] | None:
             try:
                 done = subprocess.run(
-                    ["git", "status", "--porcelain"],
+                    ["git", "status", "--porcelain", "-z", "-uall"],
                     cwd=self.root,
+                    stdin=subprocess.DEVNULL,
                     capture_output=True,
-                    timeout=30,
+                    timeout=60,
                     check=False,
                 )
             except (OSError, subprocess.SubprocessError):
                 return None
             if done.returncode != 0:
                 return None
-            return {ln for ln in done.stdout.decode("utf-8", "replace").splitlines() if ln}
+            found: dict[str, str] = {}
+            parts = done.stdout.decode("utf-8", "replace").split("\0")
+            skip_next = False
+            for part in parts:
+                if skip_next:  # the origin path of a rename or copy
+                    skip_next = False
+                    continue
+                if len(part) < 4:
+                    continue
+                skip_next = part[0] in "RC" or part[1] in "RC"
+                path = part[3:]
+                found[path] = _file_hash(self.root / path)
+            return found
 
         return await asyncio.to_thread(run)
 
     # --- entry: offer, S0 --------------------------------------------------------------------
 
     async def start(self, *, offer: bool) -> Move:
-        if offer:
-            self._asking = "offer"
-            return Move(
-                question=Ask(
-                    "offer",
-                    f"Mimari doküman rehberini başlatayım mı? En çok 7 soru sorar, `{DOC}` yazar.",
-                    ("Evet", "Hayır, normal devam"),
+        try:
+            if offer:
+                self._asking = "offer"
+                return Move(
+                    question=Ask("offer", self.texts.offer, self.texts.offer_options),
                 )
-            )
-        return await self.open()
+            return await self.open()
+        except Exception as exc:
+            return self._crash(exc)
 
     async def open(self) -> Move:
         """S0: facts and type by the harness, then the S1 prompt."""
+        for rel in (DOC, STATE_DIR):  # a link or junction must not lead the writes elsewhere
+            if not _inside(self.root / rel, self.root):
+                return self._stop([], f"{rel} leads outside the project (a link or junction)")
+        if self.doc_path.exists():
+            return self._stop(
+                [],
+                f"{DOC} already exists and the guided update path is not implemented yet; "
+                "nothing was changed. Ask the user to move or delete it for a fresh guided run, "
+                "or continue without the guide",
+            )
         try:
             code, facts = await self._run("facts", ".")
             if code != 0:
@@ -412,7 +585,7 @@ class DesignGuide:
         self.type_name = str(self.type_info.get("type", "unknown"))
         self._views = checks.required_views(self.type_name)
         self.must_read = self._pick_reading()
-        self._git_before = await self._git_status()
+        self._git_before = await self._git_snapshot()
         folder = self.root / STATE_DIR
         try:
             folder.mkdir(parents=True, exist_ok=True)
@@ -511,8 +684,9 @@ class DesignGuide:
             return f"[design_guide] Only {DOC} may be written; {args.get('path')!r} is refused."
         if call.name == "skill" and (args.get("name") != SKILL_NAME or not args.get("file")):
             return (
-                f"[design_guide] The skill body is already part of the instructions; only a "
-                f"supporting file of {SKILL_NAME} may be read (file=...)."
+                f"[design_guide] The skill text is not loaded in a guided run (the stage prompts "
+                f"carry what you need); only a supporting file of {SKILL_NAME} may be read "
+                f"(name={SKILL_NAME!r}, file=...), for example references/arc42-template.md."
             )
         if call.name == "ask_user":
             return self._gate_question(call)
@@ -597,7 +771,7 @@ class DesignGuide:
     def question_options(self, options: tuple[str, ...]) -> tuple[str, ...]:
         """What the user sees: the model's options plus the harness's own skip entry."""
         kept = tuple(o for o in options if checks.classify_answer(o) is not None)
-        return (*kept, SKIP_OPTION)
+        return (*kept, self.texts.skip_option)
 
     def answer(self, question: str, reply: str | None) -> ToolOutput:
         """Result of an `ask_user` call that the gate accepted."""
@@ -609,8 +783,12 @@ class DesignGuide:
             self.ledger.append(LedgerEntry(skipped.slot, skipped.question, None, "open", self.day))
         self.queue = self.queue[index + 1 :]
         stop = checks.wants_stop(reply)
-        answer = checks.classify_answer(reply)
+        skipped_option = reply is not None and checks.fold(reply) == checks.fold(
+            self.texts.skip_option
+        )
+        answer = None if skipped_option else checks.classify_answer(reply)
         self.asked_total += 1
+        number = len(self.ledger) + 1
         self.ledger.append(
             LedgerEntry(
                 gap.slot,
@@ -626,7 +804,7 @@ class DesignGuide:
         if answer:
             text = (
                 f"The user answered: «{answer}». Write it into the document without changing its "
-                f"meaning and end the sentence with (kullanıcı, {self.day})."
+                f"meaning and end the sentence with (kullanıcı #{number}, {self.day})."
             )
         else:
             text = NO_ANSWER
@@ -669,12 +847,17 @@ class DesignGuide:
     async def receive(self, reply: str | None) -> Move:
         """The user's answer to a question the harness asked (`Move.question`)."""
         kind, self._asking = self._asking, None
-        if kind == "offer":
-            if reply is not None and checks.fold(reply).strip().startswith(("hayir", "no")):
+        try:
+            if kind == "offer":
+                if reply is not None and not checks.fold(reply).strip().startswith(("hayir", "no")):
+                    return await self.open()
                 note = Note("skip", "kullanıcı rehberi reddetti; normal devam")
                 return Move(notes=[note], abort=True, declined=True)
-            return await self.open()
-        return await self._story_received(reply)
+            if kind == "story_fix":
+                return await self._story_continue("corrected", checks.classify_answer(reply))
+            return await self._story_received(reply)
+        except Exception as exc:
+            return self._crash(exc)
 
     async def advance(self, final_text: str) -> Move:
         """The model stopped calling tools: judge the stage, move on, or ask once more."""
@@ -696,9 +879,9 @@ class DesignGuide:
 
     def _crash(self, exc: Exception) -> Move:
         self.stage = "done"
-        report = f"Rehber beklenmedik bir hatayla durdu: {type(exc).__name__}: {exc}"
+        reason = f"unexpected error {type(exc).__name__}: {exc}"
         note = Note("skip", f"rehber durdu: {type(exc).__name__}: {exc}")
-        return self._move([note], CLOSING.format(report=report))
+        return self._move([note], STOPPED.format(reason=reason))
 
     # S1 -------------------------------------------------------------------------------------
 
@@ -729,23 +912,21 @@ class DesignGuide:
         card = self.card
 
         def show(tagged: checks.Tagged) -> str:
-            return tagged.text if tagged.kind not in {"bilinmiyor", ""} else "bilinmiyor"
+            return tagged.text if tagged.kind not in {"bilinmiyor", ""} else "?"
 
-        lines = [
-            "Projeyi şöyle anladım:",
-            f"• Amaç: {show(card.purpose)}",
-            f"• Kullanıcı: {show(card.user)}",
-            f"• Ana akış: {show(card.flow)}",
-            f"• En önemli kısıt: {show(card.constraint)}",
-            f"• Tür: {self.type_name}",
-        ]
         said = card.type.text
-        if card.type.kind not in {"kod", "bilinmiyor"} and said and said != self.type_name:
-            lines.append(f'  (Betik "{self.type_name}" dedi; model "{said}" önerdi.)')
-        lines.append("Doğru mu?")
-        return Ask(
-            "story", "\n".join(lines), ("Doğru", "Kısmen: düzelteceğim", "Yanlış: anlatayım")
+        proposed = (
+            said if card.type.kind not in {"kod", "bilinmiyor"} and said != self.type_name else None
         )
+        view = StoryView(
+            show(card.purpose),
+            show(card.user),
+            show(card.flow),
+            show(card.constraint),
+            self.type_name,
+            proposed or None,
+        )
+        return Ask("story", self.texts.story(view), self.texts.story_options)
 
     def _open_all(self, card: Card) -> None:
         """No interview (no ask tool): every gap is an open question."""
@@ -755,27 +936,23 @@ class DesignGuide:
     # S2 -------------------------------------------------------------------------------------
 
     async def _story_received(self, reply: str | None) -> Move:
-        verdict, text = checks.story_verdict(reply)
+        partial = self.texts.story_options[1:]
+        verdict, text = checks.story_verdict(reply, partial)
+        if verdict == "corrected" and text is None:  # "partly / wrong" picked, nothing written
+            self._asking = "story_fix"
+            return Move(question=Ask("story_fix", self.texts.story_fix, ()))
+        return await self._story_continue(verdict, text)
+
+    async def _story_continue(self, verdict: str, text: str | None) -> Move:
         self.story_status, self.story_text = verdict, text
         self.asked_total = 1
-        story_q = "Hikâye kartı doğru mu?"
+        story_q = "Is the story card right?"
         if verdict == "unanswered":
             self.ledger.append(LedgerEntry("hikâye", story_q, None, "unanswered", self.day))
         else:
-            shown = "Doğru" if verdict == "confirmed" else (text or "Kart kısmen doğru değil")
+            shown = "Doğru" if verdict == "confirmed" else (text or "Kart doğru değil")
             self.ledger.append(LedgerEntry("hikâye", story_q, shown, "answered", self.day))
         confirmed = verdict == "confirmed"
-        if confirmed:
-            for slot, tagged, question in (
-                ("amaç", self.card.purpose, "Sistemin amacı nedir?"),
-                ("paydaş", self.card.user, "Sistemi kimler kullanıyor?"),
-            ):
-                if tagged.kind != "belge":
-                    self.ledger.append(
-                        LedgerEntry(
-                            slot, question, f"{tagged.text} (kart onaylandı)", "answered", self.day
-                        )
-                    )
         gaps = checks.compute_gaps(self.card, confirmed=confirmed)
         room = max(QUESTION_BUDGET - self.asked_total, 0)
         self.queue, cut = gaps[:room], gaps[room:]
@@ -785,10 +962,11 @@ class DesignGuide:
             f"[{g.slot}]" + (f" {g.subject}" if g.subject else "") for g in self.queue
         )
         story = {
-            "confirmed": "confirmed: the card is right.",
+            "confirmed": "confirmed: the card is right (interview row 1; card sentences may carry "
+            f"(kullanıcı #1, {self.day})).",
             "corrected": f"corrected (overrides the card): «{text}»"
             if text
-            else "the card is partly or wholly wrong; no details were given.",
+            else "the card is wrong; no details were given.",
             "unanswered": "no answer.",
         }[verdict]
         notes = [
@@ -822,7 +1000,7 @@ class DesignGuide:
             )
         return rows
 
-    async def _build_skeleton(self, notes: list[Note]) -> Move:
+    async def _build_skeleton(self, notes: list[Note], *, prompt: bool = True) -> Move:
         notes.append(self._goto("skeleton", "S2 görüşme bitti → S3 iskelet"))
         try:
             code, out = await self._run("write", DOC, ".")
@@ -838,19 +1016,18 @@ class DesignGuide:
             return self._stop(notes, f"iskelette şablon başlıkları eksik: {', '.join(absent)}")
         self._gen_snapshot = checks.gen_bodies(doc)
         notes.append(self._goto("fill", "S3 iskelet tamam → S4 doldurma"))
-        prompt = self._fill_prompt(doc)
-        return self._move(notes, prompt)
+        return self._move(notes, self._fill_prompt(doc) if prompt else None)
 
     def _stop(self, notes: list[Note], reason: str) -> Move:
         self.stage = "done"
         notes.append(Note("skip", f"rehber durdu: {reason}"))
-        return self._move(notes, CLOSING.format(report=f"Rehber durdu: {reason}"))
+        return self._move(notes, STOPPED.format(reason=reason))
 
     def _ledger_text(self) -> str:
         lines: list[str] = []
         for number, e in enumerate(self.ledger, 1):
             if e.status == "answered":
-                what = f"answered «{e.answer}» ({e.day})"
+                what = f"answered «{e.answer}» -> tag (kullanıcı #{number}, {e.day})"
             elif e.status == "unanswered":
                 what = f'asked, no answer -> write "Açık soru: {e.question}"'
             else:
@@ -883,6 +1060,11 @@ class DesignGuide:
         correction = ""
         if self.story_text:
             correction = f"User correction of the card (overrides it): «{self.story_text}»\n"
+        elif self.story_status == "confirmed":
+            correction = (
+                "The user confirmed the card: its sentences may carry "
+                f"(kullanıcı #1, {self.day}).\n"
+            )
         return S4_PROMPT.format(
             doc=DOC,
             day=self.day,
@@ -922,7 +1104,7 @@ class DesignGuide:
             ]
         found += checks.scan_forbidden(doc, self.root, self.template)
         found += checks.ledger_violations(
-            doc, self._answered_dates(), self._unanswered(), self.template
+            doc, self._answered_rows(), self._unanswered(), self.template
         )
         found += [
             Violation("headings", 0, "", f"template heading missing: ## {h}")
@@ -939,7 +1121,7 @@ class DesignGuide:
             if code == 0:
                 doc = checks.set_interview_block(self._read_doc(), self._interview_rows())
                 done.append("gen blokları yeniden üretildi")
-        doc, users = checks.repair_user_tags(doc, self._answered_dates())
+        doc, users = checks.repair_user_tags(doc, self._answered_rows())
         if users:
             done.append(f"{users} karşılıksız (kullanıcı) etiketi (çıkarım) yapıldı")
         doc, docs = checks.repair_doc_tags(doc, self.root)
@@ -992,18 +1174,48 @@ class DesignGuide:
         if not problems:
             return await self._finish(notes, passed=True)
         if self.round >= CHECK_ROUNDS:
-            await self._repair()
-            code, errors = await self._check()
-            self.check_errors = errors
-            self.remaining = [v.render() for v in self.honesty(self._read_doc())]
-            if code != 0:
-                self._write_doc(checks.set_warning(self._read_doc(), len(errors), self.day))
-            return await self._finish(notes, passed=code == 0)
+            return await self._settle(notes)
         self.round += 1
         listing = "\n".join(f"- {p}" for p in problems[:MAX_LISTED])
         prompt = S5_PROMPT.format(round=self.round, max=CHECK_ROUNDS, errors=listing)
         notes.append(Note("reprompt", f"S5 tur {self.round}/{CHECK_ROUNDS}: {len(problems)} sorun"))
         return self._move(notes, prompt)
+
+    async def _settle(self, notes: list[Note]) -> Move:
+        """No more model turns: repair, check once more, warn if it still fails, report."""
+        await self._repair()
+        code, errors = await self._check()
+        self.check_errors = errors
+        self.remaining = [v.render() for v in self.honesty(self._read_doc())]
+        if code != 0:
+            self._write_doc(checks.set_warning(self._read_doc(), len(errors), self.day))
+        return await self._finish(notes, passed=code == 0)
+
+    def _is_done(self) -> bool:
+        return self.stage == "done"
+
+    async def wrap_up(self) -> Move:
+        """The step limit hit during a guided run: finish the stages without the model, so the
+        document is never left half done."""
+        if self.stage == "done":
+            return Move()
+        try:
+            notes = [Note("stage", "adım sınırı: rehber kalan aşamaları modelsiz tamamlıyor")]
+            if self.stage in {"facts", "render"}:
+                return self._stop(notes, "the step limit was reached before the guide could write")
+            if self.stage in {"story", "interview"}:
+                if self.stage == "story":
+                    self._open_all(self.card)
+                for gap in self.queue:
+                    self.ledger.append(LedgerEntry(gap.slot, gap.question, None, "open", self.day))
+                self.queue = []
+                built = await self._build_skeleton(notes, prompt=False)
+                if self._is_done():
+                    return built
+                notes = built.notes
+            return await self._settle(notes)
+        except Exception as exc:
+            return self._crash(exc)
 
     async def _advance_check(self) -> Move:
         return await self._check_round([])
@@ -1024,14 +1236,14 @@ class DesignGuide:
             code, out = 1, str(exc)
         html = self.doc_path.with_suffix(".html")
         if code == 0 and html.is_file():
-            self.render_note = html.relative_to(self.root).as_posix()
+            self.render_path = html.relative_to(self.root).as_posix()
         else:
-            self.render_note = (
-                f"üretilemedi ({out.strip().splitlines()[-1][:120] if out.strip() else code})"
-            )
-        after = await self._git_status()
-        if self._git_before is not None and after is not None:
-            self.scope_violations = _outside(after - self._git_before)
+            self.render_error = out.strip().splitlines()[-1][:120] if out.strip() else str(code)
+        after = await self._git_snapshot()
+        if self._git_before is None or after is None:
+            self.scope_violations = None
+        else:
+            self.scope_violations = _changed_outside(self._git_before, after)
         report = self.report()
         notes.append(
             self._goto(
@@ -1045,27 +1257,38 @@ class DesignGuide:
         stats = checks.tag_stats(doc, self.template)
         asked = [e for e in self.ledger if e.status != "open"]
         answered = [e for e in self.ledger if e.status == "answered"]
-        first = checks.open_questions(doc, self.template)
-        lines = [
-            f"Mimari doküman: {DOC}",
-            f"Doğrulama (archdoc check): {self.check_status}"
-            + (f" · {len(self.check_errors)} hata" if self.check_errors else ""),
-            f"Kaynak etiketi oranı: %{round(stats.ratio * 100)} · Açık soru: "
-            f"{checks.open_question_count(doc, self.template)} · (kullanıcı) etiketi: "
-            f"{len(checks.USER_TAG.findall(checks.strip_generated(doc)))}",
-            f"Görüşme: {len(asked)} soru sorulandı, {len(answered)} cevaplandı.",
-        ]
-        if first:
-            lines.append("Açık sorular: " + " · ".join(f"{i}. {q}" for i, q in enumerate(first, 1)))
-        lines.append(f"Rapor: {self.render_note}")
-        lines.append(
-            "Dürüstlük uyarıları: " + (" | ".join(self.remaining[:5]) if self.remaining else "yok")
+        return self.texts.report(
+            ReportData(
+                doc=DOC,
+                passed=self.check_status == "GEÇTİ",
+                check_errors=len(self.check_errors),
+                tag_percent=round(stats.ratio * 100),
+                open_count=checks.open_question_count(doc, self.template),
+                user_tags=len(checks.USER_TAG.findall(checks.strip_generated(doc))),
+                asked=len(asked),
+                answered=len(answered),
+                open_questions=tuple(checks.open_questions(doc, self.template)),
+                render_path=self.render_path,
+                render_error=self.render_error,
+                warnings=tuple(self.remaining),
+                scope=None if self.scope_violations is None else tuple(self.scope_violations),
+            )
         )
-        lines.append(
-            "Kapsam ihlali: "
-            + (", ".join(self.scope_violations[:5]) if self.scope_violations else "yok")
-        )
-        return "\n".join(lines)
+
+
+def _decode(out: bytes | None, err: bytes | None, code: int) -> str:
+    text = (out or b"").decode("utf-8", errors="replace")
+    extra = (err or b"").decode("utf-8", errors="replace")
+    return (text + ("\n" + extra if extra.strip() and code else "")).strip()
+
+
+def _file_hash(path: Path) -> str:
+    try:
+        if path.stat().st_size > 5_000_000:
+            return f"size:{path.stat().st_size}"
+        return hashlib.sha1(path.read_bytes()).hexdigest()
+    except OSError:
+        return "gone"
 
 
 def _arguments(call: ToolCall) -> dict[str, Any]:
@@ -1076,17 +1299,10 @@ def _arguments(call: ToolCall) -> dict[str, Any]:
     return cast(dict[str, Any], data) if isinstance(data, dict) else {}
 
 
-def _outside(lines: set[str]) -> list[str]:
-    """`git status --porcelain` entries outside the document folder and the harness state."""
-    found: list[str] = []
-    for line in sorted(lines):
-        path = line[3:].strip().strip('"').replace("\\", "/")
-        if path.startswith(("docs/architecture/", ".openhood/")) or path in {
-            "docs/architecture",
-            "docs/",
-            "docs",
-            ".openhood",
-        }:
-            continue
-        found.append(path)
-    return found
+def _changed_outside(before: dict[str, str], after: dict[str, str]) -> list[str]:
+    """Paths new or changed since the start, outside the document folder and the harness state."""
+    return sorted(
+        path
+        for path, digest in after.items()
+        if before.get(path) != digest and not path.replace("\\", "/").startswith(SCOPE_EXEMPT)
+    )
