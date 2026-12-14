@@ -18,7 +18,7 @@ import time
 from collections import Counter
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
@@ -29,6 +29,8 @@ from openhood.cli.inspector import compaction_summary, reread_text, work_rows
 from openhood.cli.layer_menu import LayerMenu, build_menu, layer_changes, layer_names, status_text
 from openhood.cli.themes import THEME_FILE, available, palette_for, theme_name
 from openhood.cli.watch import WatchServer
+from openhood.core import capacity as gate
+from openhood.core.advisor import Advice, AdvisorInputs, advise
 from openhood.core.agent import Agent
 from openhood.core.anatomy import (
     DEFAULT_PRESET,
@@ -57,7 +59,7 @@ from openhood.core.metrics import read_stats, work_stats
 from openhood.core.permissions import Decision, PermissionManager, PermissionMode
 from openhood.core.project_context import ctx_command
 from openhood.core.pruning import PRUNE_KEEP_STEPS, estimate_tokens, prune
-from openhood.core.roles import RoleConfig, RoleRouter, RoleStatus, Target
+from openhood.core.roles import RoleConfig, RoleRouter, RoleStatus, Route, Target, parse_config
 from openhood.core.session_log import (
     SessionLogger,
     SessionSummary,
@@ -348,6 +350,24 @@ def adapter_limits(llm: object) -> list[LimitWindow]:
     return []
 
 
+class _GateWords:
+    """Words for the capacity gate: core hands over data, the catalog words it."""
+
+    def refused(self, label: str, verdict: gate.Verdict) -> str:
+        return copy.gate_refused(label, verdict)
+
+    def marks(self, verdict: gate.Verdict) -> str:
+        return copy.gate_marks(verdict)
+
+
+def _role_numbers(route: Route) -> str:
+    """Quota share of a role's model and the gate state: marks for an explicit choice."""
+    if route.marks:
+        return route.marks
+    cap = route.verdict.capacity if route.verdict else None
+    return f"{copy.capacity_numbers(cap)} · {copy.GATE_PASSED}" if cap else ""
+
+
 class ChatSession:
     """The chat's current provider, model, effort, layers, agent and log file.
 
@@ -383,6 +403,8 @@ class ChatSession:
         subagent_args: Mapping[str, Sequence[str]] | None = None,
         role_config: RoleConfig | None = None,
         role_ready: Callable[[str], tuple[bool, str]] | None = None,
+        save_roles: Callable[[dict[str, str], str | None], None] | None = None,
+        chatgpt_plan: Callable[[], str | None] | None = None,
     ) -> None:
         """checkpoints: a snapshot before every task (`/undo`). Off for single-task runs (-p):
         nothing to undo, and the snapshot cost stays out of experiment timings."""
@@ -405,6 +427,9 @@ class ChatSession:
         self._save_choice = save_choice
         self._load_limits = load_limits
         self._limits: tuple[str, float, list[LimitWindow]] | None = None  # provider, time, data
+        self._other_limits: dict[str, tuple[float, list[LimitWindow]]] = {}  # not the main one
+        self._save_roles = save_roles
+        self._chatgpt_plan = chatgpt_plan
         self._login = login
         self._open_url = open_url
         self.theme: str = palette_for(theme).name
@@ -426,8 +451,10 @@ class ChatSession:
             client=lambda t: self._make_llm(PROVIDERS[t.provider], t.model, t.effort),
             ready=role_ready or (lambda name: readiness(PROVIDERS[name])),
             limits=self._known_limits,
+            limits_of=self._known_limits_of,
             window_of=self._role_window,
             refresh=self._refresh_limits,
+            render=_GateWords(),
         )
         self.tools: ToolRegistry = self._build_tools(anatomy)
         # Grants given at startup with `--allow` ("all" included) are applied again to every new
@@ -480,10 +507,41 @@ class ChatSession:
             return cached[2]
         return []
 
+    def _known_limits_of(self, name: str) -> list[LimitWindow]:
+        """Plan windows of a provider other than the main one, while they are not stale."""
+        cached = self._other_limits.get(name)
+        if cached and time.monotonic() - cached[0] < LIMIT_STALE_SECONDS:
+            return cached[1]
+        return []
+
+    async def _limits_of(self, provider: Provider) -> list[LimitWindow]:
+        """Windows of any provider (one request a minute at most); empty when unknown."""
+        if provider.name == self.provider.name:
+            return await self.limits()
+        cached = self._other_limits.get(provider.name)
+        now = time.monotonic()
+        if cached and now - cached[0] < LIMIT_REFRESH_SECONDS:
+            return cached[1]
+        found: list[LimitWindow] = []
+        if self._load_limits is not None:
+            with contextlib.suppress(Exception):  # network or account: the quota stays unknown
+                found = await self._load_limits(provider)
+        self._other_limits[provider.name] = (now, found)
+        return found
+
     async def _refresh_limits(self) -> None:
-        """Loads the provider's limits when the adapter reports none (OpenCode Go...)."""
+        """Loads the main provider's limits when the adapter reports none (OpenCode Go...), and
+        those of every other provider an explicit role points at."""
         if not adapter_limits(self.agent.llm):
             await self.limits()
+        others = {
+            role.provider
+            for role in self.roles.config.roles.values()
+            if isinstance(role, Target) and role.provider != self.provider.name
+        }
+        for name in sorted(others):
+            if name in PROVIDERS and self.roles.ready(name)[0]:
+                await self._limits_of(PROVIDERS[name])
 
     def _new_checkpoints(self) -> Checkpoints | None:
         return Checkpoints(self.root) if self._use_checkpoints else None
@@ -732,6 +790,7 @@ class ChatSession:
             route.price_known or not route.target,
             item.spent.cost_usd,
             budget.max_cost_usd if budget else None,
+            _role_numbers(route),
         )
 
     def skills(self) -> SkillSet | None:
@@ -851,6 +910,9 @@ class ChatSession:
     async def _model(self, argument: str) -> CommandReply:
         if not argument:
             return CommandReply(picker=await self._model_picker())
+        word, *rest = argument.split()
+        if word.casefold() == "advise":
+            return await self._advise(rest)
         return await self._select_model(argument, ask_effort=False)
 
     async def _model_picker(self, only: Provider | None = None) -> Picker:
@@ -902,6 +964,95 @@ class ChatSession:
             )
         title = copy.pick_provider_models(only.name) if only else copy.PICK_MODEL
         return Picker("model", title, tuple(choices))
+
+    async def _advice(self) -> Advice:
+        """Reads the connected plans and their windows, then asks the pure advisor."""
+        ready = [p for p in PROVIDERS.values() if self.roles.ready(p.name)[0]]
+        remote = [p for p in ready if not p.local]
+        windows = await asyncio.gather(*(self._limits_of(p) for p in remote))
+        lists = await asyncio.gather(*(self._models_of(p) for p in remote), return_exceptions=True)
+        return advise(
+            AdvisorInputs(
+                connected=tuple(p.name for p in remote),
+                windows={p.name: tuple(w) for p, w in zip(remote, windows, strict=True)},
+                history=self.roles.all_history("main"),
+                side_history=self.roles.all_history("side"),
+                learned={p.name: self.roles.learned_rates(p.name) for p in remote},
+                chatgpt_plan=self._plan_of_chatgpt(),
+                plan=self.roles.config.plan,
+                now=self.roles.now(),
+                served={
+                    p.name: tuple(m.slug for m in found)
+                    for p, found in zip(remote, lists, strict=True)
+                    if not isinstance(found, BaseException)
+                },
+            )
+        )
+
+    def _plan_of_chatgpt(self) -> tuple[str, str] | None:
+        """The ChatGPT plan type: the user's setting first, else the login token's claim."""
+        declared = self.roles.config.plan.chatgpt
+        if declared:
+            return declared, "settings"
+        found = self._chatgpt_plan() if self._chatgpt_plan is not None else None
+        return (found, "token") if found else None
+
+    async def _advise(self, args: list[str]) -> CommandReply:
+        """`/model advise`: shows a role map. `apply` writes it (and with `main` switches the
+        main model); the harness never applies it on its own."""
+        action = args[0].casefold() if args else ""
+        if action not in ("", "apply") or (action == "apply" and args[1:] not in ([], ["main"])):
+            return CommandReply(copy.ADVISE_USAGE)
+        advice = await self._advice()
+        if not advice.inputs["connected"]:
+            return CommandReply(copy.ADVISE_NOTHING)
+        if action == "":
+            self._log_advice(advice, "shown")
+            when = self.roles.now().astimezone()
+            text = copy.advise_panel(advice, when, self.anatomy.model_roles)
+            return CommandReply(text, view="panel", title=copy.ADVISE_TITLE)
+        roles = advice.role_map()
+        if not roles:
+            return CommandReply(copy.ADVISE_APPLY_NOTHING)
+        want_main = args[1:] == ["main"] and advice.leader is not None
+        main = advice.leader.label if want_main and advice.leader else None
+        switched_note = ""
+        before = (self.provider, self.model, self.effort, self.model_chosen)
+        if main:
+            # Switch first: when it fails nothing is saved and the role map stays as it was.
+            switched = await self._select_model(main, ask_effort=False)
+            provider, _, model = main.partition("/")
+            if (self.provider.name, self.model) != (provider, model):
+                return CommandReply(f"{copy.ADVISE_SWITCH_FAILED}: {switched.text}".rstrip(": "))
+            switched_note = switched.text
+        try:
+            if self._save_roles is not None:
+                self._save_roles(roles, main)
+        except OSError as exc:
+            if main:  # keep the state consistent: the main model goes back where it was
+                self.provider, self.model, self.effort, self.model_chosen = before
+                self._rebuild()
+                with contextlib.suppress(OSError):
+                    self._save()
+            return CommandReply(f"{copy.ADVISE_SAVE_FAILED}: {copy.error_text(exc)}")
+        parsed = parse_config(roles)
+        self.roles.config = replace(self.roles.config, roles=parsed.roles)
+        self._log_advice(advice, "apply main" if main else "apply")
+        note = copy.advise_applied(roles, main)
+        return CommandReply(f"{note}\n{switched_note}" if switched_note else note)
+
+    def _log_advice(self, advice: Advice, choice: str) -> None:
+        leader = advice.leader.label if advice.leader else "-"
+        self.log.write(
+            HarnessIntervened(
+                step=0,
+                layer="model_roles",
+                action="advise",
+                summary=copy.advise_summary(choice, leader, advice.role_map()),
+                data=advice.event_data(choice),
+                timestamp=datetime.now(UTC),
+            )
+        )
 
     async def _select_model(self, value: str, *, ask_effort: bool) -> CommandReply:
         """`provider/model` or a model name of this provider.

@@ -139,6 +139,7 @@ from openhood.environments.live_client import (
 from openhood.llm.base import LLMClient, LLMError, ModelInfo
 from openhood.llm.chatgpt_auth import DEFAULT_PATH as CHATGPT_CREDENTIALS
 from openhood.llm.chatgpt_auth import AuthError, login
+from openhood.llm.chatgpt_auth import plan_type as chatgpt_plan_type
 from openhood.llm.limits import fetch_limits
 from openhood.llm.providers import (
     PROVIDERS,
@@ -357,6 +358,8 @@ def chat_session(
         load_prompt=personal_instructions(settings) if personal else build_instructions,
         sessions_dir=sessions_dir(root),
         save_choice=remember,
+        save_roles=remember_roles,
+        chatgpt_plan=chatgpt_plan_type,
         login=chatgpt_login,
         open_url=open_in_browser,
         theme=settings.theme,
@@ -389,6 +392,17 @@ def personal_instructions(settings: Settings) -> Callable[[Anatomy], Instruction
 
 def open_in_browser(url: str) -> None:
     typer.launch(url)
+
+
+def remember_roles(roles: dict[str, str], main: str | None) -> None:
+    """`/model advise apply`: the accepted role map (and main model) become saved settings."""
+    saved = load_settings()
+    merged = {**(saved.roles if isinstance(saved.roles, dict) else {}), **roles}
+    update: dict[str, Any] = {"roles": merged}
+    if main is not None:
+        provider, _, model = main.partition("/")
+        update |= {"provider": provider, "model": model, "effort": None}
+    save_settings(saved.model_copy(update=update))
 
 
 def remember(session: ChatSession) -> None:

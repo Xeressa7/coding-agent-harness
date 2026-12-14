@@ -17,10 +17,14 @@ düşünce (reasoning block), izin (permission; never "onay"), bitti / durduruld
 import os
 import re
 from collections.abc import Iterable, Mapping, Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 
 from openhood.cli import glyphs as g
+from openhood.core import capacity as gate
+from openhood.core.advisor import Advice, RoleAdvice
 from openhood.core.design_guide import GuideTexts, ReportData, StoryView
+from openhood.llm import pricing
 from openhood.llm.base import CUT_OFF_PREFIX
 
 # --- Glossary: how things end ---------------------------------------------------------------
@@ -1170,6 +1174,7 @@ def status_role(
     price_known: bool,
     spent: float,
     cap: float | None,
+    numbers: str = "",
 ) -> str:
     """One role of the Roles group: role, tier, model (↑ when above the main model), why."""
     parts = [f"{label} {g.CURRENT} `{model}`" if model else f"{label} {g.CURRENT} {ROLE_MAIN}"]
@@ -1183,8 +1188,44 @@ def status_role(
         parts.append(f"harcama ${spent:.4f} / ${cap:g}")
     elif spent:
         parts.append(f"harcama ${spent:.4f}")
+    if numbers:
+        parts.append(numbers)
     parts.append(why)
     return " · ".join(parts)
+
+
+SOURCE_TAGS = {
+    "measured": "ölçüm",
+    "provider": "sağlayıcı",
+    "docs": "belge",
+    "estimate": "tahmin",
+    "unknown": "bilinmiyor",
+}
+
+
+def tag(kind: str) -> str:
+    """Where a number comes from, as a bracket: ölçüm (this session's tasks), sağlayıcı (live
+    reply), belge (dated docs table), tahmin (reference task or estimate), bilinmiyor."""
+    return f"[{SOURCE_TAGS[kind]}]"
+
+
+def capacity_numbers(cap: gate.Capacity) -> str:
+    """One task's share of the plan and how many tasks the plan holds, each with its source."""
+    # A learned budget was measured in this session: say so, whatever the task cost is.
+    mark = tag("measured" if cap.learned else cap.source)
+    share = gate.fmt_pct(cap.window_pct[cap.base])
+    if cap.base == "ay":
+        text = f"görev başı ~%{share} aylık {mark}, ayda ~{cap.tasks_full:.0f} görev {mark}"
+    else:
+        window = WINDOW_NAMES.get(cap.base, f"{cap.base} penceresi")
+        text = f"görev başı ~%{share} {window} {mark}, pencerede ~{cap.tasks_full:.0f} görev {mark}"
+    return f"{text} ({LEARNED_BUDGET})" if cap.learned else text
+
+
+LEARNED_BUDGET = "pencere bütçesi bu oturumda öğrenildi"
+
+
+GATE_PASSED = "kapıdan geçti"
 
 
 def status_role_problem(text: str) -> str:
@@ -2112,3 +2153,197 @@ LIVE_UNKNOWN_SENDER = "bilinmeyen"
 # --- Watch server (plain-text answers a browser may show) ----------------------------------------
 WATCH_NO_LOG = "Kayıt yok"
 WATCH_NOT_FOUND = "Bulunamadı"
+
+
+# --- /model advise ----------------------------------------
+ADVISE_TITLE = "Model önerisi"
+ADVISE_USAGE = "Kullanım: `/model advise` önerir, `/model advise apply` roller ayarını yazar."
+ADVISE_NOTHING = "Bağlı sağlayıcı yok. `/connect` ile bir plan ya da anahtar ekle."
+ADVISE_NO_LEADER = "Lider için uygun model yok."
+ADVISE_NO_SIDE = "Yan işler için uygun model yok."
+ADVISE_HEAD_ROLES = "Öneri"
+ADVISE_HEAD_HARD = "Zor iş için elle seç"
+ADVISE_HEAD_EXCLUDED = "Önerilmedi"
+ADVISE_HOW = (
+    "Uygula: `/model advise apply` (roller) · `/model advise apply main` (ana model dahil)."
+)
+ADVISE_LAYER_OFF = "Model rolleri katmanı kapalı. `/anatomy` ile aç, yoksa roller çalışmaz."
+ADVISE_ROLE_LABELS = {"main": "Lider", **ROLE_LABELS}
+WINDOW_NAMES = {"5 saat": "5 saatlik pencere", "hafta": "haftalık pencere", "ay": "aylık pencere"}
+WINDOW_OF = {
+    "5 saat": "5 saatlik pencerenin",
+    "hafta": "haftalık pencerenin",
+    "ay": "aylık pencerenin",
+}
+QUOTA_UNKNOWN_SHORT = "kota bilinmiyor"
+GATE_NOT_APPLIED = "kapı uygulanmadı: plan kapasitesi bilinmiyor"
+GATE_MARK_REFUSED = "kapıdan geçmezdi"
+ADVISE_APPLY_NOTHING = "Uygulanacak öneri yok."
+ADVISE_SAVE_FAILED = "Ayar yazılamadı"
+ADVISE_SWITCH_FAILED = "Ana model değişmedi, hiçbir ayar yazılmadı"
+LIST_PRICE_NOTE = "liste fiyatı"
+SUBSCRIPTION_NOTE = "abonelikte faturalanmaz"
+CHATGPT_PLAN_SOURCES = {"settings": "ayar", "token": "giriş belirteci"}
+
+
+def advise_sources(date: str) -> str:
+    return (
+        f"Kaynak etiketleri: ölçüm (bu oturumun görevleri), sağlayıcı (canlı yanıt), "
+        f"belge (OpenCode Go belgeleri, models.dev, DeepSeek fiyat sayfası, {date}), "
+        f"tahmin (referans görev), bilinmiyor."
+    )
+
+
+def _window_name(label: str) -> str:
+    return WINDOW_NAMES.get(label, f"{label} penceresi")
+
+
+def _ratio(value: float) -> str:
+    return f"{value:.0f}" if value >= 10 else f"{value:.1f}"
+
+
+def _stamp(moment: datetime) -> str:
+    """Local time with the UTC time beside it: rules like DeepSeek's peak hours are in UTC."""
+    local = moment.astimezone()
+    utc = moment.astimezone(UTC)
+    return f"{local:%H:%M} (UTC {utc:%H:%M})"
+
+
+def advise_reason(reason: gate.Reason, verdict: gate.Verdict, *, lead: bool = True) -> str:
+    cap = verdict.capacity
+    match reason.kind:
+        case "window":
+            month = ""
+            if lead and cap is not None and cap.month_pct is not None:
+                month = f"tek görev ≈ aylık %{gate.fmt_pct(cap.month_pct)} {tag(cap.source)}, "
+            elif lead:
+                month = "tek görev "
+            area = WINDOW_OF.get(reason.window, f"{reason.window} penceresinin")
+            return (
+                f"{month}{area} %{gate.fmt_pct(reason.value)}'i "
+                f"(eşik %{gate.fmt_pct(reason.limit)})"
+            )
+        case "unknown":
+            return (
+                f"kota bilinmiyor ve tek görev ≈ aylık %{gate.fmt_pct(reason.value)} "
+                f"(bilinmeyende en çok %{gate.fmt_pct(reason.limit)})"
+            )
+        case "leader":
+            return (
+                f"ay sonuna ~{reason.value:.0f} görev kalır (lider için en az {reason.limit:.0f})"
+            )
+        case "full":
+            return f"plan penceresi %{reason.value:.0f} dolu (eşik %{reason.limit:.0f})"
+        case "deprecated":
+            return "kullanımdan kalkmış"
+        case "superseded":
+            what = "kota payı" if cap else "fiyatı"
+            return (
+                f"aynı hatta daha yeni {reason.by} var ({reason.released}), "
+                f"{what} ~{_ratio(reason.ratio)}× daha düşük {tag('docs')}"
+            )
+
+
+def _reasons_text(verdict: gate.Verdict) -> str:
+    parts: list[str] = []
+    seen_window = False
+    for r in verdict.reasons:
+        parts.append(advise_reason(r, verdict, lead=not seen_window))
+        seen_window = seen_window or r.kind == "window"
+    return ", ".join(parts)
+
+
+def gate_refused(label: str, verdict: gate.Verdict) -> str:
+    """Role reason when the gate keeps a tier model out."""
+    return f"{label} kapıdan geçmedi: {_reasons_text(verdict)}"
+
+
+def gate_marks(verdict: gate.Verdict) -> str:
+    """Numbers next to an explicit choice; what the gate would have said."""
+    parts: list[str] = []
+    if verdict.capacity is not None:
+        parts.append(capacity_numbers(verdict.capacity))
+    if verdict.quota_unknown:
+        parts.append(f"{QUOTA_UNKNOWN_SHORT} {tag('unknown')}")
+    if verdict.reasons:
+        parts.append(f"{GATE_MARK_REFUSED}: {_reasons_text(verdict)}")
+    return " · ".join(parts)
+
+
+def _advise_why(item: RoleAdvice, plan: tuple[str, str] | None = None) -> str:
+    cap = item.verdict.capacity
+    parts: list[str] = []
+    if cap is not None:
+        parts.append(capacity_numbers(cap))
+    elif item.list_usd is not None:
+        note = (
+            f"{LIST_PRICE_NOTE}, {SUBSCRIPTION_NOTE}"
+            if item.target.provider == "chatgpt"
+            else LIST_PRICE_NOTE
+        )
+        parts.append(f"referans görev ≈ ${item.list_usd:.2f} {tag('estimate')} ({note})")
+    if item.peak:
+        parts.append(f"zirve saati {pricing.PEAK_MULTIPLIER:g}× fiyat {tag('docs')}")
+    if item.used is not None:
+        parts.append(f"{_window_name(item.used_label)} %{item.used:.0f} dolu {tag('provider')}")
+    else:
+        parts.append(f"{QUOTA_UNKNOWN_SHORT} {tag('unknown')}")
+    if item.verdict.capacity is None and item.role == "main":
+        parts.append(GATE_NOT_APPLIED)
+    if plan is not None and item.target.provider == "chatgpt":
+        kind = CHATGPT_PLAN_SOURCES.get(plan[1], plan[1])
+        parts.append(f"ChatGPT {plan[0].capitalize()} planı ({kind})")
+    return " · ".join(parts)
+
+
+def advise_panel(advice: Advice, when: datetime, layer_on: bool) -> str:
+    lines = [
+        f"**{ADVISE_TITLE}** · {when.astimezone():%d.%m} {_stamp(when)}",
+        "",
+        f"**{ADVISE_HEAD_ROLES}**",
+    ]
+    rows: list[tuple[str, RoleAdvice | None]] = [("main", advice.leader)]
+    rows += [(role, advice.roles.get(role)) for role in ("compact", "refine", "subagent")]
+    for role, item in rows:
+        label = ADVISE_ROLE_LABELS[role]
+        if item is None:
+            missing = ADVISE_NO_LEADER if role == "main" else ADVISE_NO_SIDE
+            lines.append(f"- {label}: {missing}")
+        else:
+            lines.append(
+                f"- {label} {g.CURRENT} `{item.label}` · {_advise_why(item, advice.chatgpt_plan)}"
+            )
+    if advice.peak is not None:
+        flash = pricing.price_of("deepseek", "deepseek-flash")
+        end = f"{_stamp(advice.peak.ends)}'e kadar " if advice.peak.ends else ""
+        prices = (
+            f": flash ${flash.input * advice.peak.multiplier:.2f}/"
+            f"${flash.output * advice.peak.multiplier:.2f} {tag('docs')}"
+            if flash
+            else ""
+        )
+        lines += [
+            "",
+            f"{g.WARN} DeepSeek API {end}zirve fiyatında{prices}, normalin "
+            f"{advice.peak.multiplier:g} katı.",
+        ]
+    if advice.hard:
+        lines += ["", f"**{ADVISE_HEAD_HARD}**"]
+        lines += [f"- `{h.label}` · {_advise_why(h, advice.chatgpt_plan)}" for h in advice.hard]
+    if advice.excluded:
+        lines += ["", f"**{ADVISE_HEAD_EXCLUDED}**"]
+        lines += [f"- `{v.label}` · {_reasons_text(v)}" for v in advice.excluded]
+    lines += ["", advise_sources(str(advice.inputs["tables_dated"])), ADVISE_HOW]
+    if not layer_on:
+        lines.append(f"{g.WARN} {ADVISE_LAYER_OFF}")
+    return "\n".join(lines)
+
+
+def advise_applied(roles: Mapping[str, str], main: str | None) -> str:
+    done = ", ".join(f"{ROLE_LABELS[r]} {g.CURRENT} `{m}`" for r, m in roles.items())
+    return f"Roller yazıldı: {done}" + (f". Ana model {g.CURRENT} `{main}`" if main else "")
+
+
+def advise_summary(choice: str, leader: str, roles: Mapping[str, str]) -> str:
+    """Log line of an advice: what was done, the leader and each role's model."""
+    return f"öneri {choice} · lider {leader} · " + ", ".join(f"{r} {m}" for r, m in roles.items())
