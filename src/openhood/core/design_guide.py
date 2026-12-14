@@ -169,7 +169,11 @@ ones as "Açık soru: …"):
 {ledger}
 {correction}Story card (from your reading, corrected by the ledger above):
 {card}
-Fill: {sections}. Type views: {views}. Also: one-sentence responsibilities under the generated \
+Fill: {sections}. Type views: {views}. Tables: section 1 stakeholders \
+`Rol | Beklenti | İletişim`; section 9 `Bağlam | Karar | Durum | Sonuçlar | Elenen alternatifler` \
+with at least one row; section 10 a small quality tree, then `Kalite | Kaynak/Uyaran | Ortam | \
+Yanıt | Ölçü`; an unknown cell is "Açık soru: …". \
+Also: one-sentence responsibilities under the generated \
 component blocks, the 0.2 sequence diagram, 6.1 flows, 6.2 activity diagram. Diagram rule: \
 participants are class or module names from the code, every arrow a real call; if unsure read \
 the code; if still unsure write an "Açık soru:" line instead of drawing.

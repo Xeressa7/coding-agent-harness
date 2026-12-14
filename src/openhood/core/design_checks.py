@@ -233,7 +233,7 @@ def hint_lines(template: str) -> set[str]:
     for comment in _COMMENT.findall(_GEN.sub("", template)):
         inner = re.sub(r"^<!--\s*(?:kaynak:[^.\n]*\.\s*)?|\s*-->$", "", comment)
         for line in inner.split("\n"):
-            if len(line.strip()) >= 30:
+            if len(line.strip()) >= 30 and not line.strip().startswith("|"):  # tables are skeletons
                 found.add(line.strip())
     return found
 
@@ -249,7 +249,12 @@ def doc_paths(tag: str) -> list[str]:
 
 
 def missing_doc_paths(line: str, root: Path) -> list[str]:
-    return [p for tag in DOC_TAG.findall(line) for p in doc_paths(tag) if not (root / p).exists()]
+    return [p for tag in DOC_TAG.findall(line) for p in doc_paths(tag) if _gone(root, p)]
+
+
+def _gone(root: Path, path: str) -> bool:
+    """A path the tag names that is not on disk; the template's own "yol" is no claim."""
+    return path != "yol" and not (root / path).exists()
 
 
 def scan_forbidden(doc: str, root: Path, template: str) -> list[Violation]:
@@ -544,7 +549,7 @@ def repair_doc_tags(doc: str, root: Path) -> tuple[str, int]:
 
     def swap(match: re.Match[str]) -> str:
         nonlocal demoted
-        if all((root / p).exists() for p in doc_paths(match.group(1))):
+        if not any(_gone(root, p) for p in doc_paths(match.group(1))):
             return match.group(0)
         demoted += 1
         return "(çıkarım)"

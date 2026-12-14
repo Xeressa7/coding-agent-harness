@@ -31,7 +31,7 @@ class ReactiveLLM:
         return step(history) if callable(step) else step
 
 
-def call(name: str, call_id: str, **arguments: object) -> ToolCall:
+def call(name: str, call_id: str, /, **arguments: object) -> ToolCall:
     return ToolCall(id=call_id, name=name, arguments=json.dumps(arguments))
 
 
@@ -49,7 +49,9 @@ def make_project(root: Path) -> Path:
     (root / "README.md").write_text(
         "# Demo\n\nOpens one dongle at a time for the office.\n", encoding="utf-8"
     )
-    (root / "docs" / "plan.md").write_text("# Plan\n\nOne dongle open at a time.\n", encoding="utf-8")
+    (root / "docs" / "plan.md").write_text(
+        "# Plan\n\nOne dongle open at a time.\n", encoding="utf-8"
+    )
     (root / "pyproject.toml").write_text(
         '[project]\nname = "demo"\n[project.scripts]\ndemo = "app.core:main"\n', encoding="utf-8"
     )
@@ -128,13 +130,29 @@ def interview_questions() -> list[Step]:
     ]
 
 
+def complete(doc: str) -> str:
+    """What a minimal honest model does: open questions for placeholders, the two tables."""
+    doc = doc.replace("(doldur)", "Açık soru: yazılacak?")
+    adr = "| Bağlam | Karar | Durum | Sonuçlar | Elenen alternatifler |\n|---|---|---|---|---|\n"
+    adr += "| Durum dosyada | JSON | kabul | Açık soru: Sonuç ne? | Açık soru: Elenenler? |\n"
+    quality = "| Kalite | Kaynak/Uyaran | Ortam | Yanıt | Ölçü |\n|---|---|---|---|---|\n"
+    quality += "| Giriş | Kullanıcı | Normal | Girer | Açık soru: Ölçü nedir? |\n"
+    doc = doc.replace("## 9. Mimari kararlar\n", f"## 9. Mimari kararlar\n\n{adr}\n", 1)
+    doc = doc.replace(
+        "## 10. Kalite gereksinimleri\n", f"## 10. Kalite gereksinimleri\n\n{quality}\n", 1
+    )
+    return dc.fill_empty(doc)[0]
+
+
+READ_DOC = use(call("read_file", "rd", path=dc.DOC))
+
+
 def fill_step(root: Path, opens: int = 8) -> Callable[[Sequence[Message]], AssistantMessage]:
     """The model fills the skeleton: placeholders and empty sections become open questions."""
 
     def step(history: Sequence[Message]) -> AssistantMessage:
         path = root / dc.DOC
-        doc = path.read_text(encoding="utf-8").replace("(doldur)", "Açık soru: yazılacak?")
-        doc, _ = dc.fill_empty(doc)
+        doc = complete(path.read_text(encoding="utf-8"))
         extra = "\n".join(f"Açık soru: Soru {i}?" for i in range(opens))
         doc = doc.replace("## 1. Giriş ve hedefler\n", f"## 1. Giriş ve hedefler\n\n{extra}\n", 1)
         return use(call("write_file", "w1", path=dc.DOC, content=doc))

@@ -10,7 +10,7 @@ from openhood.tools import skill
 SKILL_DIR = Path(skill.__file__).resolve().parent.parent / "skills" / "architecture-docs"
 TEMPLATE = (SKILL_DIR / "references" / "arc42-template.md").read_text(encoding="utf-8")
 
-# --- trigger -----------------------------------------------------------------------------------
+# --- trigger -----------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -35,7 +35,7 @@ def test_should_start_ignores_other_tasks(task: str) -> None:
     assert not dc.should_start(task)
 
 
-# --- story card --------------------------------------------------------------------------------
+# --- story card --------------------------------------------------------------------------
 
 CARD = """HİKÂYE KARTI
 Amaç: Dongle'ları toplar (belge: README.md)
@@ -73,7 +73,9 @@ def test_a_valid_card_parses_without_problems(project: Path) -> None:
 def test_card_problems_name_the_bad_field(project: Path) -> None:
     bad = CARD.replace("(belge: README.md)\nKullanıcı", "(belge: docs/yok.md)\nKullanıcı")
     bad = bad.replace("Çalışanlar (çıkarım: app/core.py)", "Çalışanlar")
-    bad = bad.replace("Kısıt: Aynı anda tek dongle (belge: README.md)", "Kısıt: " + "x" * 210 + " (kod)")
+    bad = bad.replace(
+        "Kısıt: Aynı anda tek dongle (belge: README.md)", "Kısıt: " + "x" * 210 + " (kod)"
+    )
     problems = dc.card_problems(dc.parse_card(bad), project)
 
     joined = "\n".join(problems)
@@ -91,14 +93,16 @@ def test_card_needs_every_field_and_at_most_three_items(project: Path) -> None:
 
 
 def test_sanitize_turns_broken_fields_into_unknown(project: Path) -> None:
-    card = dc.parse_card(CARD.replace("(belge: README.md)\nKullanıcı", "(belge: yok.md)\nKullanıcı"))
+    card = dc.parse_card(
+        CARD.replace("(belge: README.md)\nKullanıcı", "(belge: yok.md)\nKullanıcı")
+    )
     clean = dc.sanitize_card(card, project)
 
     assert clean.purpose == dc.NOT_FOUND
     assert clean.user.kind == "çıkarım"
 
 
-# --- gaps --------------------------------------------------------------------------------------
+# --- gaps --------------------------------------------------------------------------------
 
 
 def test_gaps_follow_the_slot_order_and_skip_documented_fields(project: Path) -> None:
@@ -111,7 +115,9 @@ def test_gaps_follow_the_slot_order_and_skip_documented_fields(project: Path) ->
 
 
 def test_a_confirmed_card_answers_purpose_and_stakeholders() -> None:
-    card = dc.parse_card(CARD.replace("(belge: README.md)\nKullanıcı", "(çıkarım: app/core.py)\nKullanıcı"))
+    card = dc.parse_card(
+        CARD.replace("(belge: README.md)\nKullanıcı", "(çıkarım: app/core.py)\nKullanıcı")
+    )
 
     assert [g.slot for g in dc.compute_gaps(card, confirmed=False)][:2] == ["amaç", "paydaş"]
     assert [g.slot for g in dc.compute_gaps(card, confirmed=True)][0] == "kalite"
@@ -124,7 +130,7 @@ def test_the_quality_gap_always_exists() -> None:
     ]
 
 
-# --- answers -----------------------------------------------------------------------------------
+# --- answers -----------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -155,7 +161,7 @@ def test_story_verdicts() -> None:
     assert dc.story_verdict("Yalnız ofiste çalışır") == ("corrected", "Yalnız ofiste çalışır")
 
 
-# --- question gate -----------------------------------------------------------------------------
+# --- question gate -----------------------------------------------------------------------
 
 
 def test_a_well_formed_question_has_no_problems() -> None:
@@ -191,7 +197,7 @@ def test_the_model_cannot_offer_its_own_skip_option() -> None:
     assert asked.options == ("A", "B")
 
 
-# --- source tags -------------------------------------------------------------------------------
+# --- source tags -------------------------------------------------------------------------
 
 DOC_BODY = """# T
 
@@ -322,7 +328,7 @@ def test_y5_document_paths_must_exist(project: Path) -> None:
     assert codes(doc, project) == [("Y5", 5)]
 
 
-# --- views, headings, repairs ----------------------------------------------------------------------
+# --- views, headings, repairs ------------------------------------------------------------
 
 
 def test_view_headings_are_added_once_at_the_section_end() -> None:
@@ -341,9 +347,7 @@ def test_views_pass_with_content_or_an_open_question() -> None:
     views = dc.required_views("cli-tool")
     doc = dc.add_view_headings(TEMPLATE, views)
     assert dc.view_violations(doc, views)
-    filled = doc.replace(
-        "### 5.5 Dış yüzey\n", "### 5.5 Dış yüzey\n\nAçık soru: Hangi komutlar?\n"
-    )
+    filled = doc.replace("### 5.5 Dış yüzey\n", "### 5.5 Dış yüzey\n\nAçık soru: Hangi komutlar?\n")
     assert not dc.view_violations(filled, views)
 
 
@@ -373,7 +377,8 @@ def test_interview_block_goes_into_the_doc_and_is_replaced_in_place() -> None:
 def test_repairs_only_weaken_tags_or_show_gaps(project: Path) -> None:
     doc = (
         "## 1. G\n\nA (kullanıcı, 2026-12-14)\n\nB (kullanıcı, 2026-11-01)\n\n"
-        "C (belge: yok.md)\n\nD (belge: README.md)\n\n## 2. K\n\n<!-- kaynak: x -->\n\n## 3. L\n\nX\n"
+        "C (belge: yok.md)\n\nD (belge: README.md)\n\n## 2. K\n\n<!-- kaynak: x -->\n\n"
+        "## 3. L\n\nX\n"
     )
     fixed, users = dc.repair_user_tags(doc, ["2026-12-14"])
     assert users == 1 and "B (çıkarım)" in fixed and "A (kullanıcı, 2026-12-14)" in fixed
