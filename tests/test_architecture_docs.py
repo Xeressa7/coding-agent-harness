@@ -783,7 +783,7 @@ def test_markdown_safe_keeps_backticked_code_readable() -> None:
 def test_template_escapes_raw_html_and_hardens_links() -> None:
     page = (SKILL_DIR / "references" / "report-template.html").read_text(encoding="utf-8")
     assert "renderer: { html:" in page and "escapeRawHtml" in page
-    assert r"replace(/[\x00-\x20]/g, '')" in page and "'srcset'" in page
+    assert r"replace(/[\x00-\x20]/g, '')" in page
 
 
 def test_print_pdf_drops_stale_pdf_and_cleans_its_profile(
@@ -1085,3 +1085,13 @@ def test_activity_and_sequence_with_start_end_loop_alt_and_returns_pass_check(
     fill(doc, flow)
     out = run("check", doc, ".", cwd=project)
     assert out.returncode == 0, out.stdout
+
+
+def test_template_comment_and_url_hardening_is_present() -> None:
+    page = (SKILL_DIR / "references" / "report-template.html").read_text(encoding="utf-8")
+    assert "SAFE_COMMENT" in page and r"(?!-?>)(?:(?!--!?>)[\s\S])*-->$" in page
+    assert r"/--+!?>/g" in page  # isolateComments defuses --!> as well as -->
+    assert r"^[\\/]{2}" in page  # protocol-relative and UNC urls are external
+    assert "ALLOWED_TAGS" in page and "ALLOWED_ATTRS" in page
+    for dropped in ("poster", "background", "ping"):
+        assert f"'{dropped}'" not in page.split("const ALLOWED_ATTRS")[1].split("function scrub")[0]

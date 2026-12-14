@@ -437,8 +437,10 @@ function isolateComments(md) {
       while (j < lines.length - 1 && lines[j].indexOf('-->', j === i ? line.indexOf('<!--') + 4 : 0) < 0) j++;
       const block = lines.slice(i, j + 1).join('\n');
       const whole = /^\s*<!--([\s\S]*)-->\s*$/.exec(block);
-      // A "-->" quoted inside the comment would end it early; defuse it.
-      out.push('', whole ? '<!--' + whole[1].replace(/--+>/g, t => t.slice(0, -1) + '\u200b>') + '-->' : block, '');
+      // Browsers end a comment at "-->" and also at "--!>" or an immediate "<!-->":
+      // defuse all three so a quoted ender cannot open the markup that follows.
+      const inner = whole ? whole[1].replace(/--+!?>/g, t => t.slice(0, -1) + '\u200b>') : '';
+      out.push('', whole ? '<!--' + (/^-?>/.test(inner) ? ' ' : '') + inner + '-->' : block, '');
       i = j;
       continue;
     }
@@ -530,28 +532,49 @@ function miniMarkdown(md) {
 // Raw HTML is never trusted: marked escapes every HTML token except comments
 // (the document uses them); scrub then removes what could still run or fetch.
 const escHtml = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-const escapeRawHtml = text => text.split(/(<!--[\s\S]*?-->)/).map((part, i) => (i % 2 ? part : escHtml(part))).join('');
+// A comment survives only in its strictly valid form: not "<!-->", not "<!--->",
+// and no early "--!>" ender (browsers close a comment at any of them).
+const SAFE_COMMENT = /^<!--(?!-?>)(?:(?!--!?>)[\s\S])*-->$/;
+const escapeRawHtml = text => text
+  .split(/(<!-->|<!--->|<!--[\s\S]*?--!?>)/)
+  .map((part, i) => (i % 2 && SAFE_COMMENT.test(part) ? part : escHtml(part)))
+  .join('');
 
 function safeUrl(value, allowAny) {
   const v = value.replace(/[\x00-\x20]/g, '');
+  if (/^[\\/]{2}|^\\/.test(v)) return false; // protocol-relative or UNC: a request to another host
   const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(v);
   if (!scheme) return true; // relative link or #anchor
   return allowAny ? /^(https?|mailto)$/i.test(scheme[1]) : false;
 }
 
+// Allowlist of what Markdown can legitimately produce; anything else is unwrapped
+// (its text stays) or, for active content, removed with its children.
+const ALLOWED_TAGS = new Set(['p', 'br', 'hr', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'ul', 'ol', 'li',
+  'blockquote', 'pre', 'code', 'em', 'strong', 'del', 'a', 'img', 'table', 'thead', 'tbody', 'tfoot',
+  'tr', 'th', 'td', 'input']);
+const ALLOWED_ATTRS = {
+  a: ['href', 'title'], img: ['src', 'alt', 'title'], th: ['align', 'colspan', 'rowspan'],
+  td: ['align', 'colspan', 'rowspan'], ol: ['start', 'type'], code: ['class'], input: ['type', 'checked', 'disabled'],
+};
+
 function scrub(root) {
-  $$('script,style,iframe,object,embed,link,meta,base,form,svg,math,template', root).forEach(n => n.remove());
+  $$('script,style,iframe,object,embed,link,meta,base,form,svg,math,template,noscript,frame,frameset,applet,audio,video,source,track,canvas,button,select,textarea', root).forEach(n => n.remove());
   for (const node of $$('*', root)) {
+    const tag = node.tagName.toLowerCase();
+    if (!ALLOWED_TAGS.has(tag)) { node.replaceWith(...node.childNodes); continue; }
+    const allowed = ALLOWED_ATTRS[tag] || [];
     for (const a of [...node.attributes]) {
       const name = a.name.toLowerCase();
-      let risky = /^on/.test(name) || name === 'style' || name === 'srcset';
-      if (name === 'href' || name === 'xlink:href' || name === 'action' || name === 'formaction') {
-        risky = risky || !safeUrl(a.value, true);
-      } else if (name === 'src') {
-        risky = risky || !safeUrl(a.value, false); // images stay local: no tracking pixels
-      }
-      if (risky) node.removeAttribute(a.name);
+      let ok = allowed.includes(name);
+      if (ok && name === 'href') ok = safeUrl(a.value, true);
+      else if (ok && name === 'src') ok = safeUrl(a.value, false); // images stay local
+      else if (ok && name === 'class') ok = /^language-[\w+-]+$/.test(a.value);
+      else if (ok && tag === 'input' && name === 'type') ok = a.value === 'checkbox';
+      if (!ok) node.removeAttribute(a.name);
     }
+    if (tag === 'input' && node.getAttribute('type') !== 'checkbox') node.remove();
+    if (tag === 'img' && !node.hasAttribute('src')) node.remove();
   }
 }
 
