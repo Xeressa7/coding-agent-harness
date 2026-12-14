@@ -242,7 +242,7 @@ def test_package_diagram_nests_subpackages_and_counts_imports(shop: Path) -> Non
 
     assert 'subgraph n_shop__sg["shop"]' in packages
     assert 'n_shop__util["util<br/>2 modül"]' in packages
-    assert "n_shop__self -->|1| n_shop__util" in packages  # web → util.fmt
+    assert "n_shop__self -.->|«import» 1| n_shop__util" in packages  # web → util.fmt
     assert "n_shop__util -->|" not in packages  # util imports nothing
 
 
@@ -874,3 +874,29 @@ def test_multiplicity_reads_collections_and_optionals() -> None:
     assert m("X | None", "X") == "0..1" and m("Optional[X]", "X") == "0..1"
     assert m("list[X] | None", "X") == "*" and m("'list[X]'", "X") == "*"
     assert m("X", "X") == "" and m("int | None", "X") == ""
+
+
+def test_package_graph_uses_dashed_import_arrows_and_highlights_cycles(tmp_path: Path) -> None:
+    pkg = tmp_path / "cy"
+    for sub in ("a", "b", "c"):
+        (pkg / sub).mkdir(parents=True)
+        (pkg / sub / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "a" / "x.py").write_text("from cy.b.y import Y\n\n\nclass X:\n    y: Y\n", encoding="utf-8")
+    (pkg / "a" / "x2.py").write_text("from cy.b.y import Y\n", encoding="utf-8")
+    (pkg / "b" / "y.py").write_text("class Y:\n    pass\n\n\nfrom cy.a.x import X\n", encoding="utf-8")
+    (pkg / "c" / "z.py").write_text("from cy.a.x import X\n", encoding="utf-8")
+    text = block(written(tmp_path), "packages")
+    assert "-.->|«import» 2|" in text and "-->|" not in text
+    assert "classDef cycle" in text and "class n_cy__a,n_cy__b cycle" in text
+    assert "_Import döngüsü (kırmızı kutular): `cy.a` ↔ `cy.b` (a→b 2, b→a 1)._" in text
+    assert "n_cy__c" not in text.split("class ")[-1]  # c is not part of the cycle
+
+
+def test_import_cycles_are_found_deterministically() -> None:
+    module = _load_script()
+    from collections import Counter
+
+    edges = Counter({("a", "b"): 1, ("b", "c"): 1, ("c", "a"): 2, ("c", "d"): 1, ("e", "f"): 1})
+    assert module.import_cycles(edges) == [["a", "b", "c"]]
+    assert module.import_cycles(Counter({("a", "b"): 1})) == []

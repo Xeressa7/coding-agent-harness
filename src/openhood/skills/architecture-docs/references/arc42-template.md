@@ -36,9 +36,9 @@ Her paydaşın kaygısı hangi bölümde, hangi gösterimle karşılanır (ISO/I
 
 | Diyagram | Kutu | Ok |
 |---|---|---|
-| Paket bağımlılık grafiği (5.1) | Paket (içindeki modül sayısıyla); iç içe kutu = alt paket | Kesikli ok «import» N: kaynak paketin hedef pakete N import ifadesi |
+| Paket bağımlılık grafiği (5.1) | Paket (içindeki modül sayısıyla); iç içe kutu = alt paket | Kesikli ok «import» N: kaynak paketin hedef pakete N import ifadesi; kırmızı kutu: import döngüsündeki paket |
 | Modül bağımlılıkları (5.2) | Bileşen (modül ve satır sayısıyla) | Düz ok N: kaynak bileşenin N modülü hedef bileşeni import ediyor |
-| Sınıf diyagramı (5.3) | Sınıf; `+` public, `-` private alan ve metot; `<<interface>>` Protocol, `<<abstract>>` ABC, `<<enumeration>>` Enum | `<\|--` kalıtım, `*--` bileşim (sezgisel), oklu çizgi ilişki; `"*"` çok, `"0..1"` isteğe bağlı |
+| Sınıf diyagramı (5.3) | Sınıf; `+` public, `-` private alan ve metot; `<<interface>>` Protocol, `<<abstract>>` ABC, `<<enumeration>>` Enum | `<\|--` kalıtım, `*--` bileşim (sezgisel), oklu çizgi ilişki; `"*"` çok, `"0..1"` isteğe bağlı; bileşim sezgiseldir |
 | Sıralama diyagramı (0.2, 6.1) | Katılımcı = koddaki sınıf ya da modül; `actor` = dış kullanıcı | Düz ok çağrı, kesikli ok dönüş; `loop`/`alt` blokları gerçek döngü ve dallanma |
 | Etkinlik diyagramı (6.2) | Yuvarlak = başlangıç/bitiş, dikdörtgen = adım, eşkenar dörtgen = karar | Adımlar arası akış |
 | Bağlam ve konteyner (3, 5.4) | Sistem, konteyner (süreç, veri deposu) ya da dış sistem | Ok kullanım ya da veri yönü |

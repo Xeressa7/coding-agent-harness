@@ -922,8 +922,8 @@ def package_of(module: ModuleInfo, depth: int = MAX_PACKAGE_DEPTH) -> str:
     return ".".join((name or module.name).split(".")[:depth])
 
 
-def package_diagram(facts: Facts) -> str:
-    """UML package diagram: nested subgraphs per package, edges = imports between packages."""
+def package_graph(facts: Facts) -> tuple[dict[str, str], list[str], Counter[tuple[str, str]]]:
+    """Module → package, package list (deep as the node limit allows) and import counts."""
     pkg_of: dict[str, str] = {}
     pkgs: list[str] = []
     for depth in range(MAX_PACKAGE_DEPTH, 0, -1):  # shallower until the node count fits
@@ -931,6 +931,68 @@ def package_diagram(facts: Facts) -> str:
         pkgs = sorted(set(pkg_of.values()))
         if len(pkgs) <= MAX_PACKAGE_NODES:
             break
+    edges: Counter[tuple[str, str]] = Counter()
+    for module in facts.modules.values():
+        for target in module.imports:
+            a, b = pkg_of[module.name], pkg_of[target]
+            if a != b:
+                edges[(a, b)] += 1
+    return pkg_of, pkgs, edges
+
+
+def import_cycles(edges: Counter[tuple[str, str]]) -> list[list[str]]:
+    """Strongly connected groups (Tarjan) of two or more nodes, each sorted, in name order."""
+    graph: dict[str, list[str]] = defaultdict(list)
+    for a, b in sorted(edges):
+        graph[a].append(b)
+        graph.setdefault(b, [])
+    index: dict[str, int] = {}
+    low: dict[str, int] = {}
+    stack: list[str] = []
+    on_stack: set[str] = set()
+    found: list[list[str]] = []
+
+    def visit(node: str) -> None:
+        index[node] = low[node] = len(index)
+        stack.append(node)
+        on_stack.add(node)
+        for nxt in graph[node]:
+            if nxt not in index:
+                visit(nxt)
+                low[node] = min(low[node], low[nxt])
+            elif nxt in on_stack:
+                low[node] = min(low[node], index[nxt])
+        if low[node] == index[node]:
+            group: list[str] = []
+            while True:
+                member = stack.pop()
+                on_stack.discard(member)
+                group.append(member)
+                if member == node:
+                    break
+            if len(group) > 1:
+                found.append(sorted(group))
+
+    for node in sorted(graph):
+        if node not in index:
+            visit(node)
+    return sorted(found)
+
+
+def cycle_description(group: list[str], edges: Counter[tuple[str, str]]) -> str:
+    """`a` ↔ `b` (a→b 3, b→a 1): the import counts along the cycle's own edges."""
+    arrows = [
+        f"{a.split('.')[-1]}→{b.split('.')[-1]} {edges[(a, b)]}"
+        for a in group
+        for b in group
+        if edges[(a, b)]
+    ]
+    return " ↔ ".join(f"`{n}`" for n in group) + f" ({', '.join(arrows)})"
+
+
+def package_diagram(facts: Facts) -> str:
+    """UML package diagram: nested subgraphs per package, edges = imports between packages."""
+    pkg_of, pkgs, edges = package_graph(facts)
     children = {p for p in pkgs if any(q.startswith(p + ".") for q in pkgs)}
     own: dict[str, list[ModuleInfo]] = defaultdict(list)
     for module in facts.modules.values():
@@ -939,12 +1001,6 @@ def package_diagram(facts: Facts) -> str:
     def node(pkg: str) -> str:
         return node_id(pkg + "__self" if pkg in children else pkg)
 
-    edges: Counter[tuple[str, str]] = Counter()
-    for module in facts.modules.values():
-        for target in module.imports:
-            a, b = pkg_of[module.name], pkg_of[target]
-            if a != b:
-                edges[(a, b)] += 1
     kept = sorted(edges.items(), key=lambda item: (-item[1], item[0]))[:MAX_PACKAGE_EDGES]
     lines = ["```mermaid", "flowchart LR"]
 
@@ -970,11 +1026,18 @@ def package_diagram(facts: Facts) -> str:
         if "." in pkg and pkg.rpartition(".")[0] not in own:
             render(pkg, "    ")
     for (a, b), count in sorted(kept):
-        lines.append(f"    {node(a)} -->|{count}| {node(b)}")
+        lines.append(f"    {node(a)} -.->|«import» {count}| {node(b)}")
+    cycles = import_cycles(edges)
+    if cycles:
+        lines.append("    classDef cycle fill:#fde8e8,stroke:#c0392b,stroke-width:2px")
+        members = sorted({node(p) for group in cycles for p in group})
+        lines.append(f"    class {','.join(members)} cycle")
     lines.append("```")
     text = "\n".join(lines)
     if len(edges) > len(kept):
         text += f"\n\n_{len(edges) - len(kept)} zayıf paket ilişkisi (en az import) gösterilmedi._"
+    for group in cycles:
+        text += f"\n\n_Import döngüsü (kırmızı kutular): {cycle_description(group, edges)}._"
     return text
 
 
