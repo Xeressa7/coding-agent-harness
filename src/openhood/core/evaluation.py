@@ -189,11 +189,9 @@ async def run_task(
         # the same way with the layer on and off, so the totals compare.
         for label, cost in agent.side_costs:
             model_costs[label] = model_costs.get(label, 0.0) + cost
-        for event in seen:
-            if isinstance(event, ToolFinished) and event.call.name == "agent":
-                child = event.details.get("total_cost_usd")
-                if isinstance(child, int | float) and child:
-                    model_costs["subagent"] = model_costs.get("subagent", 0.0) + float(child)
+        child = child_cost(seen)
+        if child:
+            model_costs["subagent"] = model_costs.get("subagent", 0.0) + child
         passed, detail = _grade(work, task_dir / "tests")
         reading = read_stats(seen)
         work = work_stats(seen)
@@ -220,6 +218,27 @@ async def run_task(
             cost_usd=sum(model_costs.values()) if model_costs else None,
             model_costs=model_costs,
         )
+
+
+def child_cost(events: Sequence[Event]) -> float:
+    """Sum of the sub-agent children's reported cost: from `agent` results and from
+    `agent_output` reads. A background child is read again on every poll, so a result with an
+    `agent_id` counts once."""
+    counted: set[str] = set()
+    total = 0.0
+    for event in events:
+        if not isinstance(event, ToolFinished) or event.call.name not in ("agent", "agent_output"):
+            continue
+        cost = event.details.get("total_cost_usd")
+        if not isinstance(cost, int | float) or not cost:
+            continue  # e.g. the start of a background child
+        child_id = event.details.get("agent_id")
+        if isinstance(child_id, str):
+            if child_id in counted:
+                continue
+            counted.add(child_id)
+        total += float(cost)
+    return total
 
 
 async def run_all(

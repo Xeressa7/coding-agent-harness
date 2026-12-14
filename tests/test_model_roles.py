@@ -1027,3 +1027,81 @@ async def test_layer_off_dumps_are_byte_identical_to_the_old_shape(tmp_path: Pat
             json.loads(dumped)
             checked += 1
     assert checked >= 2
+
+
+# --- last fixes -------------------------------------------------------------------------------
+
+
+def finished(name: str, **details: object):  # noqa: ANN201
+    from openhood.core.events import ToolFinished
+    from openhood.messages import ToolCall, ToolResult
+
+    return ToolFinished(
+        call=ToolCall(id="c", name=name, arguments="{}"),
+        result=ToolResult(tool_call_id="c", content="x"),
+        details=dict(details),
+    )
+
+
+def test_background_child_cost_counts_once_however_often_it_is_polled() -> None:
+    from openhood.core.evaluation import child_cost
+
+    events = [
+        finished("agent", agent_id="a1", running=True),  # started in the background: no cost yet
+        finished("agent_output", agent_id="a1", total_cost_usd=0.2),
+        finished("agent_output", agent_id="a1", total_cost_usd=0.2),  # polled again
+        finished("agent_output", agent_id="a2", total_cost_usd=0.1),
+        finished("agent", total_cost_usd=0.3),  # a foreground child has no id
+        finished("bash", total_cost_usd=9.0),
+    ]
+    assert child_cost(events) == pytest.approx(0.6)
+
+
+async def test_closing_the_router_cancels_a_running_quota_load() -> None:
+    import asyncio
+
+    rig = Rig()
+
+    async def slow() -> None:
+        await asyncio.sleep(30)
+
+    rig.router._refresh = slow  # type: ignore[reportPrivateUsage]
+    rig.router.kick_refresh()
+    task = rig.router._refreshing  # type: ignore[reportPrivateUsage]
+    assert task is not None and not task.done()
+    await asyncio.wait_for(rig.router.aclose(), 2)
+    assert task.cancelled() or task.done()
+
+
+async def test_manual_compact_with_the_layer_off_leaves_role_decisions_alone(
+    tmp_path: Path,
+) -> None:
+    session = make_session(tmp_path, "bash+compaction")
+    session.agent.history += [UserMessage(text="fix the parser")]
+    session.agent._llm = ScriptedLLM([AssistantMessage(text="## summary")])  # type: ignore[reportPrivateUsage]
+    session.roles.pending.append(
+        HarnessIntervened(step=0, layer="model_roles", action="route", summary="x")
+    )
+    await session.run("/compact")
+    from openhood.core.session_log import read_session
+
+    assert not [
+        e for e in read_session(session.log.path) if getattr(e, "layer", "") == "model_roles"
+    ]
+
+
+async def test_turning_the_layer_off_drops_pending_decisions(tmp_path: Path) -> None:
+    session = make_session(tmp_path, "bash+model_roles")
+    session.roles.pending.append(
+        HarnessIntervened(step=0, layer="model_roles", action="route", summary="x")
+    )
+    await session.run("/anatomy bash")
+    assert session.roles.take_events() == []
+
+
+@pytest.mark.parametrize("pin", ["-mx/y", "-m=x/y", "--model=x/y"])
+def test_the_attached_model_forms_count_as_pinned(tmp_path: Path, pin: str) -> None:
+    session = make_session(
+        tmp_path, "bash+subagents+model_roles", subagent_args={"openhood": [pin]}
+    )
+    assert session._role_launch("openhood").token is None  # type: ignore[reportPrivateUsage]

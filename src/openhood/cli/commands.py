@@ -441,6 +441,8 @@ class ChatSession:
         self.agent = self._build_agent([])
 
     def _build_tools(self, anatomy: Anatomy) -> ToolRegistry:
+        if not anatomy.model_roles:
+            self.roles.pending.clear()  # decisions of a layer that is now off must not surface
         return anatomy.tool_registry(
             self.root,
             subagent_args=self._subagent_args,
@@ -453,7 +455,7 @@ class ChatSession:
         """The role decision for a freshly launched sub-agent. A model the user pinned in
         `subagent_args` (`-m x`, `--model x`, `--model=x`) is left alone: no decision at all."""
         given = (self._subagent_args or {}).get(harness, ())
-        if any(a in ("-m", "--model") or a.startswith(("--model=", "-m=")) for a in given):
+        if any(a in ("-m", "--model") or a.startswith(("--model=", "-m")) for a in given):
             return Launch()
         return self.roles.subagent_launch(harness)
 
@@ -1450,8 +1452,9 @@ class ChatSession:
         if on_progress is not None:
             on_progress(copy.COMPACT_PROGRESS)
         outcome = await self.agent.compact(focus)
-        for decision in self.roles.take_events():  # the role's decision comes first in the log
-            self.log.write(decision)
+        if self.anatomy.model_roles:
+            for decision in self.roles.take_events():  # the role's decision comes first
+                self.log.write(decision)
         self.log.write(outcome)  # shown in the log; a resumed session continues from the summary
         if isinstance(outcome, ContextCompacted):
             return f"{compaction_summary(outcome)}\n\n{copy.COMPACT_CACHE_NOTE}"

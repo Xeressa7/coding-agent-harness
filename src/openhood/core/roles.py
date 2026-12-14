@@ -619,6 +619,11 @@ class RoleRouter:
         ]
 
     async def aclose(self) -> None:
+        task, self._refreshing = self._refreshing, None
+        if task is not None and not task.done():
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
         for client in self._clients.values():
             closer = getattr(client, "aclose", None)
             if closer is not None:
