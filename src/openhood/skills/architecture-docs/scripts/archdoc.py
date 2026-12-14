@@ -73,6 +73,7 @@ MAX_PACKAGE_EDGES = 40
 TOUR_MODULES = 10
 GLOSSARY_TERMS = 15
 DOC_WIDTH = 110
+NEUTRAL_BASES = {"object", "Protocol", "Generic", "ABC"}  # add no unknown methods
 SECTION = re.compile(r"^## (\d+)\. ", re.MULTILINE)
 BLOCK = re.compile(r"<!-- gen:([\w-]+) -->\n(.*?)<!-- /gen:\1 -->", re.DOTALL)
 HINT = re.compile(r"<!--(?! /?gen:).*?-->", re.DOTALL)
@@ -754,7 +755,7 @@ def _methods_of(cls: ClassInfo, classes: dict[str, ClassInfo], seen: set[str]) -
     found = set(cls.all_methods) | set(cls.attributes)
     for base in cls.bases:
         short = re.sub(r"\[.*", "", base).split(".")[-1]
-        if short in seen or short == "object":
+        if short in seen or short in NEUTRAL_BASES:
             continue
         parent = classes.get(short)
         inherited = _methods_of(parent, classes, seen) if parent else None

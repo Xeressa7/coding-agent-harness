@@ -332,3 +332,21 @@ def test_tour_section_needs_a_flow_diagram(project: Path) -> None:
     doc.write_text(text, encoding="utf-8")
 
     assert "ana akış `sequenceDiagram`ı yok" in run("check", doc, ".", cwd=project).stdout
+
+
+def test_sequence_method_check_sees_through_protocol_bases(project: Path) -> None:
+    (project / "app" / "port.py").write_text(
+        "from typing import Protocol\n\n\nclass Port(Protocol):\n    def send(self): ...\n",
+        encoding="utf-8",
+    )
+    (project / "app" / "api.py").write_text(
+        "from app.port import Port\nfrom app.db import Store\nfrom .models import User\n"
+        "class Api:\n    port: Port\n",
+        encoding="utf-8",
+    )
+    doc = project / "docs/architecture/README.md"
+    run("write", doc, ".", cwd=project)
+    fill(doc, "```mermaid\nsequenceDiagram\n    Api->>Port: send()\n    Api->>Port: fly()\n```")
+
+    out = run("check", doc, ".", cwd=project).stdout
+    assert "`Port` sınıfında `fly()` yok" in out and "`send()` yok" not in out
