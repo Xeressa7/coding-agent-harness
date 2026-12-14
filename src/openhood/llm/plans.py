@@ -37,7 +37,7 @@ WINDOW_FRACTION: dict[str, float] = {"5 saat": 0.20, "hafta": 0.50, "ay": 1.0}
 REFERENCE_TASK = TokenUsage(input_tokens=2_400_000, cached_tokens=1_800_000, output_tokens=250_000)
 
 # Id prefixes that name a model family (the part before the version).
-FAMILIES = ("deepseek", "glm", "kimi", "qwen", "minimax", "gpt-6")
+FAMILIES = ("deepseek", "glm", "kimi", "qwen", "minimax", "gpt")
 
 DEFAULT_GATE_PCT = 20.0  # keep in step with PlanConfig.gate_window_pct
 
@@ -60,9 +60,35 @@ def month_share_pct(provider: str | None, model: str | None, task_usd: float) ->
     return None if limit is None else 100 * task_usd / limit
 
 
+_VERSION = re.compile(r"^[a-z]?\d+(?:\.\d+)*$")  # 6.2, v4.1, k3.1, m4
+_GLUED = re.compile(r"^([a-z]{2,})(\d+(?:\.\d+)*)$")  # qwen3.8
+
+
+def parse_id(model: str | None) -> tuple[str, tuple[int, ...]]:
+    """(line, version) of a model id. The line is the id without version numbers
+    (gpt-6.2-sol -> gpt-sol, glm-5.3-flash -> glm-flash, deepseek-v4-pro -> deepseek-pro); only
+    models of one line are successors of each other."""
+    words: list[str] = []
+    version: tuple[int, ...] = ()
+    for token in pricing.base_id(model).split("-"):
+        glued = _GLUED.match(token)
+        if _VERSION.match(token) or glued:
+            digits = (
+                token[len(glued.group(1)) :]
+                if glued
+                else token.lstrip("abcdefghijklmnopqrstuvwxyz")
+            )
+            if glued:
+                words.append(glued.group(1))
+            version = version or tuple(int(x) for x in digits.split("."))
+        else:
+            words.append(token)
+    return "-".join(words), version
+
+
 def family(model: str | None) -> str | None:
-    text = pricing.base_id(model)
-    return next((f for f in FAMILIES if text.startswith(f)), None)
+    line, _ = parse_id(model)
+    return next((f for f in FAMILIES if line == f or line.startswith(f + "-")), None)
 
 
 def unit_cost(provider: str, model: str) -> float | None:
@@ -85,16 +111,18 @@ class Superseded:
 
 
 def superseded(provider: str, model: str) -> Superseded | None:
-    """A newer model of the same family that costs no more: the older one is left out of
-    automatic use. Compared by quota share on plans with allowances, else by list price."""
+    """A newer model of the same LINE (family and variant: flash, pro, sol...) that costs no
+    more: the older one is left out of automatic use. Other variants never supersede it, however
+    new. Compared by quota share on plans with allowances, else by list price."""
     provider = pricing.price_provider(provider) or provider
     fam, mine = family(model), unit_cost(provider, model)
+    line = parse_id(model)[0]
     born = pricing.release_date(provider, model)
     if fam is None or mine is None or born is None:
         return None
     best: Superseded | None = None
     for other_provider, other in pricing.PRICES:
-        if other_provider != provider or other == model or family(other) != fam:
+        if other_provider != provider or other == model or parse_id(other)[0] != line:
             continue
         date, theirs = pricing.release_date(provider, other), unit_cost(provider, other)
         if date is None or theirs is None or date <= born or pricing.is_deprecated(provider, other):
@@ -104,7 +132,7 @@ def superseded(provider: str, model: str) -> Superseded | None:
     return best
 
 
-_DATED_SUFFIX = re.compile(r"-\d{4}$")
+_DATED_SUFFIX = re.compile(r"-(?:\d{8}|\d{4})$")
 
 
 def served_id(model: str, served: Sequence[str]) -> str:

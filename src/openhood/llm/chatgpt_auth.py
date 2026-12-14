@@ -35,7 +35,7 @@ from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
 import httpx
@@ -229,6 +229,24 @@ def validate_id_token(id_token: str, key: Any, client_id: str, nonce: str) -> di
 def signing_key_for(id_token: str) -> Any:
     """ID token'ı imzalayan anahtarı OpenAI'ın yayımladığı listeden (JWKS) bulur."""
     return jwt.PyJWKClient(JWKS_URL).get_signing_key_from_jwt(id_token).key
+
+
+def plan_type(path: Path = DEFAULT_PATH) -> str | None:
+    """ChatGPT plan type (plus, pro, team...) from the saved ID token's claims
+    (`https://api.openai.com/auth` -> `chatgpt_plan_type`); None when it is not there.
+    The token was verified at login: it is only read here, so the signature is not checked."""
+    try:
+        token = load_credentials(path).id_token
+        if not token:
+            return None
+        claims: dict[str, Any] = jwt.decode(token, options={"verify_signature": False})
+    except (AuthError, jwt.InvalidTokenError):
+        return None
+    auth: Any = claims.get("https://api.openai.com/auth")
+    found: Any = (
+        cast(dict[str, Any], auth).get("chatgpt_plan_type") if isinstance(auth, dict) else None
+    )
+    return found.lower() if isinstance(found, str) and found else None
 
 
 def apply_token_response(credentials: Credentials, data: dict[str, Any]) -> Credentials:

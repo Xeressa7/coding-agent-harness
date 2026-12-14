@@ -152,12 +152,12 @@ PEAK_HOURS_UTC = ((1, 4), (6, 10))  # weekdays, [start, end)
 
 
 def release_date(provider: str | None, model: str | None) -> str | None:
-    found = META.get((price_provider(provider) or "", (model or "").lower()))
+    found = META.get((price_provider(provider) or "", base_id(model)))
     return found[0] if found else None
 
 
 def is_deprecated(provider: str | None, model: str | None) -> bool:
-    found = META.get((price_provider(provider) or "", (model or "").lower()))
+    found = META.get((price_provider(provider) or "", base_id(model)))
     return bool(found and found[1] == "deprecated")
 
 
@@ -182,14 +182,23 @@ def peak_factor(provider: str | None, at: datetime | None) -> float:
     return PEAK_MULTIPLIER if at is not None and in_peak(provider, at) else 1.0
 
 
-_DATED = re.compile(r"^(.+)-\d{4}$")  # provider alias like deepseek-v4.1-flash-1214
+_PRICED_IDS = frozenset(model for _, model in PRICES)
+_DATED = re.compile(r"^(.+)-(\d{8}|\d{4})$")  # provider alias like deepseek-v4.1-flash-1214
+
+
+def _date_like(digits: str) -> bool:
+    month, day = (digits[4:6], digits[6:8]) if len(digits) == 8 else (digits[:2], digits[2:])
+    return 1 <= int(month) <= 12 and 1 <= int(day) <= 31 and (len(digits) == 4 or digits[0] in "12")
 
 
 def base_id(model: str | None) -> str:
-    """Model id without a trailing dated alias (`-1214`)."""
+    """Model id without a dated alias suffix (`-1214`, `-20261214`). Only when what is left is
+    a model this table prices: `glm-4-0520` and other unknown ids stay as they are."""
     text = (model or "").lower()
     found = _DATED.match(text)
-    return found.group(1) if found and (found.group(1)) else text
+    if found and _date_like(found.group(2)) and found.group(1) in _PRICED_IDS:
+        return found.group(1)
+    return text
 
 
 def _entry(provider: str | None, model: str | None) -> Entry | None:
