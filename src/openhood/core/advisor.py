@@ -24,7 +24,9 @@ from openhood.llm.limits import LimitWindow
 SIDE_ROLES = ("compact", "refine", "subagent")
 # Order of preference for the leader: flat-rate subscriptions and frontier APIs first. A choice
 # of the product owner's setup (ChatGPT plan leads, Go is spent on side jobs), not a measurement.
-LEADER_ORDER = ("chatgpt", "anthropic", "openai", "opencode-go", "deepseek", "opencode")
+LEADER_ORDER = ("chatgpt", "anthropic", "openai", "opencode-go", "deepseek")
+# Plans already paid for by the month: side jobs go there before any metered API.
+SUBSCRIPTIONS = ("chatgpt", "opencode-go")
 DATA_DATE = "2026-12-15"  # date of the plan-limit and price tables
 
 
@@ -32,7 +34,12 @@ DATA_DATE = "2026-12-15"  # date of the plan-limit and price tables
 class AdvisorInputs:
     connected: tuple[str, ...]  # providers with a key or login
     windows: Mapping[str, Sequence[LimitWindow]] = field(default_factory=lambda: {})
-    history: Mapping[str, Sequence[float]] = field(default_factory=lambda: {})  # label -> USD/task
+    # "provider/model" -> USD of past full tasks (main conversation) and of side pieces
+    history: Mapping[str, Sequence[float]] = field(default_factory=lambda: {})
+    side_history: Mapping[str, Sequence[float]] = field(default_factory=lambda: {})
+    # provider -> window label -> USD per 100% learned from this session (ChatGPT)
+    learned: Mapping[str, Mapping[str, float]] = field(default_factory=lambda: {})
+    chatgpt_plan: tuple[str, str] | None = None  # (plan type, "settings" | "token")
     plan: PlanConfig = field(default_factory=PlanConfig)
     now: datetime = field(default_factory=lambda: datetime.now(UTC))
     served: Mapping[str, Sequence[str]] = field(default_factory=lambda: {})  # provider -> ids
@@ -68,6 +75,7 @@ class Advice:
     hard: tuple[RoleAdvice, ...]  # models to pick by hand for a hard task
     peak: PeakNote | None
     inputs: Mapping[str, Any]
+    chatgpt_plan: tuple[str, str] | None = None
 
     def role_map(self) -> dict[str, str]:
         """The `roles` setting this advice stands for."""
@@ -113,14 +121,16 @@ def advise(inputs: AdvisorInputs) -> Advice:
         return gate.used_by_label(inputs.windows.get(provider, ()))
 
     def verdict(provider: str, model: str, leader: bool = False) -> gate.Verdict:
+        key = gate.history_key(provider, model)
         return gate.judge(
             provider,
             model,
             used_of(provider),
             gate_pct=plan.gate_window_pct,
             min_tasks=plan.min_tasks,
-            history=tuple(inputs.history.get(f"{provider}/{model}", ())),
+            history=tuple((inputs.history if leader else inputs.side_history).get(key, ())),
             leader=leader,
+            learned=inputs.learned.get(provider, {}),
         )
 
     def advice(role: str, provider: str, model: str, v: gate.Verdict) -> RoleAdvice:
@@ -159,7 +169,7 @@ def advise(inputs: AdvisorInputs) -> Advice:
             break
 
     # -- side roles: cheapest passing model across all connected providers
-    options: list[tuple[tuple[int, float], RoleAdvice]] = []
+    options: list[tuple[tuple[int, int, float], RoleAdvice]] = []
     excluded: list[gate.Verdict] = []
     for provider in connected:
         for model in _pool(provider):
@@ -168,10 +178,13 @@ def advise(inputs: AdvisorInputs) -> Advice:
                 excluded.append(found)
                 continue
             item = advice("side", provider, model, found)
-            if found.capacity is not None:
-                key = (0, found.capacity.month_pct)
+            # Prepaid plans before metered APIs; inside a group, models with a known quota share
+            # first (their quota is otherwise idle; a ChatGPT window also feeds the leader).
+            tier = 0 if provider in SUBSCRIPTIONS else 1
+            if found.capacity is not None and found.capacity.month_pct is not None:
+                key = (tier, 0, found.capacity.month_pct)
             elif item.list_usd is not None:
-                key = (1, item.list_usd)
+                key = (tier, 1, item.list_usd)
             else:
                 continue
             options.append((key, item))
@@ -205,12 +218,15 @@ def advise(inputs: AdvisorInputs) -> Advice:
             for p, ws in inputs.windows.items()
         },
         "history_tasks": {k: len(v) for k, v in inputs.history.items()},
+        "side_history_tasks": {k: len(v) for k, v in inputs.side_history.items()},
+        "learned_usd_per_100pct": {p: dict(v) for p, v in inputs.learned.items() if v},
+        "chatgpt_plan": inputs.chatgpt_plan[0] if inputs.chatgpt_plan else None,
         "gate_window_pct": plan.gate_window_pct,
         "min_tasks": plan.min_tasks,
         "now": now.astimezone(UTC).isoformat(timespec="minutes"),
         "tables_dated": DATA_DATE,
     }
-    return Advice(leader, roles, tuple(excluded), tuple(hard), peak, snapshot)
+    return Advice(leader, roles, tuple(excluded), tuple(hard), peak, snapshot, inputs.chatgpt_plan)
 
 
 def _leader_rank(provider: str) -> int:

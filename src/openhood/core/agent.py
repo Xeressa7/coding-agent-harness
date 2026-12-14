@@ -219,6 +219,7 @@ class Agent:
             self._waits = llm.waits
         self._window_asked = context_window is not None
         self._running = False
+        self._task_ok = True
         # Bir sonraki adımın başına eklenecek araya girişler (metin, görseller). Ön yüz
         # `steer()` ile doldurur; tur biterse ön yüzün sırasına kalır (burada tutulmaz).
         self._steering: list[tuple[str, tuple[ImageAttachment, ...]]] = []
@@ -737,6 +738,7 @@ class Agent:
         for decision in self._drain_roles():  # refinement happened before the task started
             yield decision
         self._running = True
+        self._task_ok = True
         self._window_asked = self._context_window is not None
         compaction_floor = 0  # context size after the last compaction of this turn
         compaction_failed = False  # one failed attempt per turn is enough
@@ -1160,6 +1162,7 @@ class Agent:
                     outcome="iptal edildi",
                     timestamp=datetime.now(UTC),
                 )
+            self._task_ok = False
             yield TaskFinished(
                 reason="cancelled",
                 steps=step,
@@ -1168,6 +1171,7 @@ class Agent:
             )
             raise
         except Exception as exc:
+            self._task_ok = False
             yield TaskFinished(
                 reason="error",
                 steps=step,
@@ -1179,7 +1183,9 @@ class Agent:
         finally:
             self._running = False
             if self._roles is not None:
-                self._roles.close_task()  # what the task cost per model feeds the capacity gate
+                self._roles.close_task(
+                    self._task_ok
+                )  # what the task cost per model feeds the capacity gate
             # Tura sığmayan araya girişler burada kalmaz: onları sıradaki tur yapar ön yüz.
             self._steering.clear()
 

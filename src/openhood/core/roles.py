@@ -46,8 +46,8 @@ DEFAULT_TIERS: dict[str, str] = {"compact": "cheap", "refine": "cheap", "subagen
 # models.dev (see llm/pricing.py); only models with a known price may be listed.
 PROFILES: dict[str, dict[str, str]] = {
     # Go is derived from per-model quota share (llm/plans.py), not list price: strong glm-5.3,
-    # balanced and cheap deepseek-v4.1-flash. deepseek-v4-pro is superseded and takes ~25x the
-    # quota share; kimi-k3.1-pro and glm-5.4 would fill >20% of a 5-hour window per task.
+    # balanced and cheap deepseek-v4.1-flash. deepseek-v4-pro takes ~25x the quota share and
+    # kimi-k3.1-pro and glm-5.4 would fill >20% of a 5-hour window per task: the gate drops them.
     "opencode-go": plans.derive_tiers("opencode-go")
     or {"strong": "glm-5.3", "balanced": "deepseek-v4.1-flash", "cheap": "deepseek-v4.1-flash"},
     "chatgpt": {"strong": "gpt-6.3-astra", "balanced": "gpt-6.2-sol", "cheap": "gpt-6-luna"},
@@ -57,14 +57,15 @@ PROFILES: dict[str, dict[str, str]] = {
         "balanced": "claude-sonnet-5-5",
         "cheap": "claude-haiku-5-5",
     },
-    # deepseek-v4-pro is older than the flash line and dearer; v4-flash is deprecated.
+    # v4-flash is deprecated: the flash line is served as deepseek-flash.
     "deepseek": {
-        "strong": "deepseek-flash",
+        "strong": "deepseek-v4-pro",
         "balanced": "deepseek-flash",
         "cheap": "deepseek-flash",
     },
 }
 
+CHATGPT_PLANS = ("plus", "pro", "team")
 Source = Literal["provider", "ledger", "unknown"]
 Action = Literal["route", "inherit", "fallback"]
 
@@ -104,6 +105,7 @@ class PlanConfig:
     exhausted: float = 100.0  # at this share, every role uses the main model
     gate_window_pct: float = 20.0  # a task may take at most this share of a window's remainder
     min_tasks: float = 30.0  # a leader model must leave room for this many tasks this month
+    chatgpt: str = ""  # ChatGPT plan type the user declares (plus, pro, team); a label only
 
 
 @dataclass(frozen=True)
@@ -202,10 +204,15 @@ def parse_config(roles: Any = None, budgets: Any = None, plan: Any = None) -> Ro
 
 
 def _parse_plan(raw: dict[str, Any], problems: list[str]) -> PlanConfig:
-    kept: dict[str, float] = {}
+    kept: dict[str, Any] = {}
     for key, value in raw.items():
         number = _number(value)
-        if key not in PlanConfig.__dataclass_fields__:
+        if key == "chatgpt":
+            if isinstance(value, str) and value.strip().lower() in CHATGPT_PLANS:
+                kept[key] = value.strip().lower()
+            else:
+                problems.append(f"plan.chatgpt: expected one of {', '.join(CHATGPT_PLANS)}")
+        elif key not in PlanConfig.__dataclass_fields__:
             problems.append(f"plan.{key}: unknown field")
         elif number is None or number <= 0:
             problems.append(f"plan.{key}: expected a positive number")
@@ -331,8 +338,10 @@ class RoleRouter:
         limits_of: Callable[[str], Sequence[LimitWindow]] = lambda provider: (),
         refresh: Callable[[], Awaitable[None]] | None = None,
         clock: Callable[[], float] = time.time,
+        render: gate.Renderer | None = None,
     ) -> None:
         self.config = config
+        self._render: gate.Renderer = render or gate.PlainRenderer()
         self._main = main
         self._client = client
         self._ready = ready
@@ -345,8 +354,12 @@ class RoleRouter:
         self._clients: dict[Target, LLMClient] = {}
         self._broken: dict[Target, str] = {}  # a model whose call failed: not tried again
         self._ledger: list[tuple[float, float]] = []  # (time, USD) of every call, main included
-        self._running: dict[str, float] = {}  # model label -> cost of the open task
-        self._tasks: dict[str, list[float]] = {}  # model label -> cost of each finished task
+        # Cost per model of the open task and of finished ones, kept apart by who spent it: the
+        # main conversation (full tasks) or side calls and sub-agent runs (small pieces).
+        self._running: dict[tuple[str, str], float] = {}  # (kind, key) -> USD
+        self._tasks: dict[tuple[str, str], list[float]] = {}
+        self._provider_usd: dict[str, float] = {}  # session spend per provider
+        self._seen: dict[tuple[str, str], list[tuple[float, float]]] = {}  # (USD, % used)
         self.spent: dict[str, Spend] = {}
         self.session_cost = 0.0
         self.pending: list[HarnessIntervened] = []  # decisions the agent has yet to publish
@@ -408,33 +421,70 @@ class RoleRouter:
             return Quota(100 * used / plan.budget_usd, "ledger", f"{plan.window_hours:g} saat")
         return Quota(None, "unknown")
 
-    def _book(self, cost: float | None, target: Target | None = None) -> None:
+    def _book(self, cost: float | None, target: Target | None = None, kind: str = "side") -> None:
         if cost:
             self._ledger.append((self._clock(), cost))
             self.session_cost += cost
             if target is not None:
-                self._running[target.label] = self._running.get(target.label, 0.0) + cost
+                key = (kind, gate.history_key(target.provider, target.model))
+                self._running[key] = self._running.get(key, 0.0) + cost
+                self._provider_usd[target.provider] = (
+                    self._provider_usd.get(target.provider, 0.0) + cost
+                )
+                if kind == "main":
+                    self._observe(target.provider)
 
     def now(self) -> datetime:
         return datetime.fromtimestamp(self._clock(), UTC)
 
-    def close_task(self) -> None:
-        """A task ended: what each model cost in it becomes history for the capacity gate."""
-        for label, cost in self._running.items():
-            self._tasks.setdefault(label, []).append(cost)
+    def close_task(self, keep: bool = True) -> None:
+        """A task ended: what each model cost in it becomes history for the capacity gate.
+        A cancelled or failed task (`keep` False) is not a sample of what a task costs."""
+        if keep:
+            for key, cost in self._running.items():
+                self._tasks.setdefault(key, []).append(cost)
         self._running.clear()
 
     def ready(self, provider: str) -> tuple[bool, str]:
         return self._ready(provider)
 
-    def all_history(self) -> dict[str, tuple[float, ...]]:
-        return {label: tuple(costs) for label, costs in self._tasks.items()}
+    def all_history(self, kind: str = "main") -> dict[str, tuple[float, ...]]:
+        return {k[1]: tuple(v) for k, v in self._tasks.items() if k[0] == kind}
 
-    def task_history(self, target: Target) -> list[float]:
-        return list(self._tasks.get(target.label, ()))
+    def task_history(self, target: Target, kind: str = "main") -> list[float]:
+        key = (kind, gate.history_key(target.provider, target.model))
+        return list(self._tasks.get(key, ()))
+
+    # -- learned plan rates (providers that publish no allowance: ChatGPT)
+
+    def _observe(self, provider: str) -> None:
+        """Pairs this session's spend on a provider with the percent its windows report."""
+        if plans.has_allowances(provider):
+            return
+        spent = self._provider_usd.get(provider, 0.0)
+        for w in self.windows(provider):
+            if w.percent is None:
+                continue
+            series = self._seen.setdefault((provider, w.label), [])
+            if series and w.percent < series[-1][1]:
+                series.clear()  # the window reset: older pairs describe another period
+            if not series or w.percent != series[-1][1]:
+                series.append((spent, w.percent))
+
+    def learned_rates(self, provider: str) -> dict[str, float]:
+        """USD per 100% of each window, from at least two observations of a rising percent."""
+        rates: dict[str, float] = {}
+        for (name, label), series in self._seen.items():
+            if name != provider or len(series) < 2:
+                continue
+            dollars, percent = series[-1][0] - series[0][0], series[-1][1] - series[0][1]
+            if dollars > 0 and percent > 0:
+                rates[label] = 100 * dollars / percent
+        return rates
 
     def verdict(self, target: Target, *, leader: bool = False) -> gate.Verdict:
-        """The plan-capacity gate for a model against its own provider's windows."""
+        """The plan-capacity gate for a model against its own provider's windows. The leader
+        is judged on full main-conversation tasks, a side job on its own side calls."""
         plan = self.config.plan
         return gate.judge(
             target.provider,
@@ -442,8 +492,9 @@ class RoleRouter:
             gate.used_by_label(self.windows(target.provider)),
             gate_pct=plan.gate_window_pct,
             min_tasks=plan.min_tasks,
-            history=self.task_history(target),
+            history=self.task_history(target, "main" if leader else "side"),
             leader=leader,
+            learned=self.learned_rates(target.provider),
         )
 
     def record_main(self, target: Target, usage: TokenUsage | None) -> None:
@@ -454,6 +505,7 @@ class RoleRouter:
                 pricing.price_provider(target.provider), target.model, usage, self.now()
             ),
             target,
+            "main",
         )
 
     def record(self, acquired: Acquired, usage: TokenUsage | None) -> None:
@@ -516,8 +568,6 @@ class RoleRouter:
         effective = tier
         if explicit is not None:
             candidate, reason = explicit, "kullanıcı ataması"
-            if explicit.provider != main.provider and not quota.known:
-                reason += f", {explicit.provider} kota bilinmiyor"
         else:
             assert tier is not None
             effective, reason = pace(tier, quota, plan)
@@ -544,14 +594,9 @@ class RoleRouter:
         if context_tokens and window and context_tokens > window * OVERSIZE:
             return stay("inherit", f"bağlam {candidate.label} penceresine sığmaz")
         verdict = self.verdict(candidate)
-        marks = ""
-        if not verdict.ok:
-            why = "; ".join(gate.short_reason(r, candidate.model) for r in verdict.reasons)
-            if explicit is None:
-                return stay("inherit", f"{candidate.label} kapıdan geçmedi: {why}")
-            marks = f"kapıdan geçmezdi: {why}"
-        if verdict.capacity is not None:
-            marks = " · ".join(x for x in (gate.capacity_text(verdict.capacity), marks) if x)
+        if not verdict.ok and explicit is None:
+            return stay("inherit", self._render.refused(candidate.label, verdict))
+        marks = self._render.marks(verdict) if explicit is not None else ""
         a, b = _rank(candidate), _rank(main)
         upgrade = a is not None and b is not None and a > b
         # A top tier on a main model of unknown price may well be an upgrade: gate it like one.
@@ -569,7 +614,7 @@ class RoleRouter:
             return stay("fallback", over, over)
         return Route(
             role, main, candidate, "route", rule, tier, effective, reason, quota,
-            None, upgrade, priced, verdict, marks if explicit else "",
+            None, upgrade, priced, verdict, marks,
         )  # fmt: skip
 
     def _over_budget(self, role: str, target: Target, quota: Quota) -> str | None:
