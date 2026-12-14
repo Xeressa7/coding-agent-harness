@@ -458,6 +458,18 @@ class Agent:
             timestamp=datetime.now(UTC),
         )
 
+    def _take_steering(self, step: int) -> list[Steered]:
+        """Messages the user sent mid-turn enter the history now (the one consistent moment)."""
+        taken: list[Steered] = []
+        while self._steering:
+            text, images = self._steering.pop(0)
+            self.history.append(UserMessage(text=text, images=images))
+            taken.append(Steered(step=step, text=text, images=images, timestamp=datetime.now(UTC)))
+        return taken
+
+    async def _guide_tick(self, guide: DesignGuide | None, step: int) -> Move | None:
+        return await guide.tick(step, self._step_cap()) if guide is not None else None
+
     def _step_cap(self) -> int:
         """The guided process needs many steps; once it is gone the usual cap applies again."""
         guided = self._guide is not None
@@ -923,10 +935,9 @@ class Agent:
             for step in self._steps():
                 # Araya giren mesajlar model çağrılmadan önce geçmişe girer: adım sınırı,
                 # araç sonuçlarının tamamlandığı ve geçmişin tutarlı olduğu tek andır.
-                while self._steering:
-                    text, images = self._steering.pop(0)
-                    self.history.append(UserMessage(text=text, images=images))
-                    yield Steered(step=step, text=text, images=images, timestamp=datetime.now(UTC))
+                for steered in self._take_steering(step):
+                    yield steered
+                guide_move = guide_move or await self._guide_tick(guide, step)
                 if guide is not None and guide_move is not None:
                     for _ in range(3):  # a question may lead to one follow-up question
                         for item in guide_move.notes:

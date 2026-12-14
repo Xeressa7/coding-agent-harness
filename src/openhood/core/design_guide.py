@@ -52,7 +52,8 @@ SCRIPT_TIMEOUT = 180
 DOC_EXISTS_NOTICE = (
     f"{DOC} already exists; the guided update path is not implemented, so the guide did not start"
 )
-GUIDE_MIN_STEPS = 150  # a guided run needs far more steps than the usual task limit
+GUIDE_MIN_STEPS = 250  # a guided run needs far more steps than the usual task limit
+FILL_STEP_SHARE = 0.6  # of the steps left when S4 starts; then S5 and S6 run with room to spare
 # The guide's own state lives outside the project; `.openhood/` is the harness's (tool output).
 SCOPE_EXEMPT = ("docs/architecture/", ".openhood/")
 MAX_SNAPSHOT_FILES = 5000  # a longer `git status` (a home-folder repo) cannot be checked
@@ -171,6 +172,7 @@ class GuideTexts:
         "Wrong: let me explain",
     )
     story_fix: str = "What should be corrected? Write it briefly."
+    story_row: str = "Is the story card right?"  # the question as the interview table shows it
     skip_option: str = "I don't know / skip"
     blocked_label: str = "blocked by the guide"
     report: Callable[[ReportData], str] = _report_text
@@ -434,6 +436,8 @@ class DesignGuide:
         self._reprompts = {"story": 0, "fill": 0}
         self._git_before: dict[str, str] | None = None
         self._story_pending: str | None = None
+        self._fill_start: int | None = None
+        self._fill_budget = 0
         self._gen_snapshot: dict[str, str] = {}
         self._views = checks.required_views(self.type_name)
         self._stage_started = time.perf_counter()
@@ -932,6 +936,25 @@ class DesignGuide:
         except Exception as exc:
             return self._crash(exc)
 
+    async def tick(self, step: int, cap: int) -> Move | None:
+        """Called before each model step: S4 gets a share of the steps left when it started. When
+        it is spent the guide moves on with whatever is written (check, repair, report)."""
+        if self.stage != "fill":
+            return None
+        if self._fill_start is None:
+            self._fill_start = step
+            self._fill_budget = int(FILL_STEP_SHARE * max(cap - step, 0))
+        if step - self._fill_start < self._fill_budget:
+            return None
+        try:
+            note = Note("degrade", f"S4 adım bütçesi doldu ({self._fill_budget}): S5'e geçiliyor")
+            self._reprompts["fill"] = REPROMPTS  # no more rounds with the model for S4
+            move = await self._advance_fill()
+            move.notes.insert(0, note)
+            return move
+        except Exception as exc:
+            return self._crash(exc)
+
     async def advance(self, final_text: str) -> Move:
         """The model stopped calling tools: judge the stage, move on, or ask once more."""
         try:
@@ -1019,7 +1042,7 @@ class DesignGuide:
     async def _story_continue(self, verdict: str, text: str | None) -> Move:
         self.story_status, self.story_text = verdict, text
         self.asked_total = 1
-        story_q = "Is the story card right?"
+        story_q = self.texts.story_row
         if verdict == "unanswered":
             self.ledger.append(LedgerEntry("hikâye", story_q, None, "unanswered", self.day))
         else:

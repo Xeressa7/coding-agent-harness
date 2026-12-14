@@ -1207,3 +1207,47 @@ async def test_the_scripts_temp_folder_is_removed_even_when_it_is_cancelled(
 
     scratch = Path(marker.read_text(encoding="utf-8"))
     assert scratch.name.startswith("openhood-guide-") and not scratch.exists()
+
+
+# --- follow-ups: localized texts, S4 step budget ----------------------------------------
+
+
+async def test_unattended_print_runs_use_the_localized_guide_texts(project: Path) -> None:
+    from test_commands import make_session
+
+    from openhood.core.anatomy import get_preset
+    from openhood.core.permissions import PermissionManager
+
+    session, _ = make_session(project)
+    session.anatomy = get_preset("bash+design_guide")
+    session.tools = session.anatomy.tool_registry(project)
+    session.permissions = PermissionManager(project, session.tools)
+    session.agent = session._build_agent([])  # pyright: ignore[reportPrivateUsage]
+    llm = ReactiveLLM(full_script(project))
+    session.agent._llm = llm  # pyright: ignore[reportPrivateUsage]
+    session.agent.unattended = True  # -p
+
+    await drive(session.agent, TASK)
+
+    doc = doc_of(project)
+    assert "Hikâye kartı doğru mu?" in doc and "Is the story card right?" not in doc
+    assert "Mimari doküman:" in last_prompt(llm)  # the report is Turkish too
+
+
+async def test_s4_gets_a_share_of_the_steps_then_s5_and_the_report_still_run(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("openhood.core.agent.GUIDE_MIN_STEPS", 20)
+    endless = [use(call("read_file", f"r{i}", path="README.md")) for i in range(10)]
+    llm = ReactiveLLM([READS, say(CARD), say("GÖRÜŞME BİTTİ"), *endless, *[say("tamam")] * 4])
+    agent = agent_for(project, llm, max_steps=20)
+
+    events = await drive(agent, TASK)
+
+    finished = events[-1]
+    assert isinstance(finished, TaskFinished) and finished.reason == "done"
+    assert finished.steps < 20  # the cap: S5 and the report ran with steps to spare
+    assert any("S4 adım bütçesi doldu" in s for s in summaries(events, "degrade"))
+    assert state_of(project)["check"]["status"] in {"GEÇTİ", "KALDI"}  # S5 ran on what existed
+    assert "Mimari doküman:" in last_prompt(llm)  # and the report was built
+    assert "Açık soru" in doc_of(project)  # empty sections were made visible

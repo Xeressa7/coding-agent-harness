@@ -1229,6 +1229,7 @@ DESIGN_OFFER = (
 DESIGN_OFFER_OPTIONS = ("Evet", "Hayır, normal devam")
 DESIGN_STORY_OPTIONS = ("Doğru", "Kısmen: düzelteceğim", "Yanlış: anlatayım")
 DESIGN_STORY_FIX = "Neyin düzelmesi gerekiyor? Kısaca yaz."
+DESIGN_STORY_ROW = "Hikâye kartı doğru mu?"
 DESIGN_SKIP_OPTION = "Bilmiyorum / atla"
 DESIGN_BLOCKED = "rehber engelledi"
 # Where the meaning of an action differs from the general list (see ACTIONS).
@@ -1284,6 +1285,7 @@ DESIGN_TEXTS = GuideTexts(
     story=design_story,
     story_options=DESIGN_STORY_OPTIONS,
     story_fix=DESIGN_STORY_FIX,
+    story_row=DESIGN_STORY_ROW,
     skip_option=DESIGN_SKIP_OPTION,
     blocked_label=DESIGN_BLOCKED,
     report=design_report,
