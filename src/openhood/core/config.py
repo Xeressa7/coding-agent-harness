@@ -8,7 +8,6 @@ import hashlib
 import json
 import os
 import re
-import subprocess
 import warnings
 from pathlib import Path
 from typing import Any, cast
@@ -41,15 +40,12 @@ def _link_dir(link: Path, target: Path) -> bool:
         if os.name != "nt":
             return False
     try:
-        done = subprocess.run(
-            ["cmd", "/c", "mklink", "/J", str(link), str(target)],
-            capture_output=True,
-            timeout=10,
-            check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired):
+        import _winapi  # Windows only
+
+        _winapi.CreateJunction(str(target), str(link))  # type: ignore[attr-defined]
+    except (ImportError, AttributeError, OSError):
         return False
-    return done.returncode == 0
+    return True
 
 
 def migrate_home(home: Path = OPENHOOD_HOME, legacy: Path = LEGACY_HOME) -> str | None:

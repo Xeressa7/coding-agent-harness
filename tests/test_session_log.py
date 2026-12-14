@@ -333,8 +333,7 @@ def test_a_torn_last_line_does_not_hide_the_events_before_it(tmp_path: Path) -> 
 def test_a_broken_line_in_the_middle_is_still_an_error(tmp_path: Path) -> None:
     path = tmp_path / "orta.jsonl"
     path.write_text(
-        '{"kind": "task_started", "task": "a"}\nbozuk\n'
-        '{"kind": "task_started", "task": "b"}\n',
+        '{"kind": "task_started", "task": "a"}\nbozuk\n{"kind": "task_started", "task": "b"}\n',
         encoding="utf-8",
     )
 

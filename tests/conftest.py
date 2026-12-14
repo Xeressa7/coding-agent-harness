@@ -1,5 +1,6 @@
 """Ortak test ayarı: hiçbir test gerçek ~/.harness klasörüne kayıt ya da ayar yazmaz/okumaz."""
 
+import os
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
@@ -21,7 +22,9 @@ def symlink() -> Callable[[str | Path, Path], None]:
         try:
             link.symlink_to(target, target_is_directory=Path(link.parent, target).is_dir())
         except OSError as error:
-            pytest.skip(f"symlinks unavailable: {error.strerror}")
+            if os.name == "nt" and getattr(error, "winerror", None) == 1314:
+                pytest.skip("symlinks need a privilege on this Windows account")
+            raise
 
     return make
 

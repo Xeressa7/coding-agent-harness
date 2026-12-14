@@ -250,19 +250,26 @@ def _path_pattern(path: Path) -> str:
     return (r"[\\/]" if os.name == "nt" else "/").join(parts)
 
 
+_REST_WIN = r"(?:[\w.~-]+|\\(?![nrt](?![\w.~-]*[\\/]))[\w.~-]+|/[\w.~-]+)*"
+
+
 def _posix_rest(match: re.Match[str]) -> str:
     return match.group(1).replace("\\", "/")
 
 
 def relativize(text: str, root: Path | None) -> str:
-    """Project paths become relative (forward slashes), other home paths `~/…`."""
+    """Project paths become relative (forward slashes), other home paths `~/…`.
+
+    On Windows both separators and any drive-letter case match; a backslash path is only
+    converted up to its first space, and `\\n`, `\\r`, `\\t` text is left alone."""
+    flags = re.IGNORECASE if os.name == "nt" else 0
     if root is not None:
         base = _path_pattern(root)
         if os.name == "nt":
-            text = re.sub(rf"(?<![\w.~-]){base}[\\/]([\w.\\/-]*)", _posix_rest, text)
-        text = re.sub(rf"(?<![\w.~-]){base}/", "", text)
-        text = re.sub(rf"(?<![\w.~-]){base}(?![\w./\\-])", ".", text)
-    return re.sub(_path_pattern(Path.home()), "~", text)
+            text = re.sub(rf"(?<![\w.~-]){base}[\\/]({_REST_WIN})", _posix_rest, text, flags=flags)
+        text = re.sub(rf"(?<![\w.~-]){base}/", "", text, flags=flags)
+        text = re.sub(rf"(?<![\w.~-]){base}(?![\w./\\-])", ".", text, flags=flags)
+    return re.sub(_path_pattern(Path.home()), "~", text, flags=flags)
 
 
 def error_text(error: BaseException | str, root: Path | None = None) -> str:

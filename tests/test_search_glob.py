@@ -39,6 +39,19 @@ def write(root: Path, rel: str, text: str = "x\n") -> Path:
     return path
 
 
+async def test_crlf_bytes_dollar_matches_and_cr_patterns_still_work(
+    tmp_path: Path, backend: str
+) -> None:
+    (tmp_path / "w.txt").write_bytes(b"foo\r\nbar\r\n")
+    search = make_search(tmp_path, backend)
+
+    dollar = await search.run(SearchParams(pattern=r"foo$"))
+    cr = await search.run(SearchParams(pattern=r"foo\r$"))
+
+    assert "w.txt:1:" in dollar.content
+    assert "nvalid" not in cr.content and "not allowed" not in cr.content  # a regex, not an error
+
+
 def touch(path: Path, mtime: float) -> None:
     os.utime(path, (mtime, mtime))
 

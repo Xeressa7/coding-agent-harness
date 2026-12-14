@@ -1,6 +1,7 @@
 """One-line chat rows for tool calls and the read-only exploration test."""
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -241,3 +242,24 @@ def test_running_row_says_what_is_running_with_a_trailing_mark() -> None:
     view = running_view(bash("pytest -q"), "", ROOT)
     assert view.state == "running" and view.verb == "Çalıştırıyor"
     assert view.plain() == f"{g.DOT} Çalıştırıyor pytest -q  {copy.RUNNING_MARK}"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="backslash paths are a Windows concern")
+def test_windows_paths_relativize_with_either_separator_and_any_drive_case() -> None:
+    root = Path("C:/work/proj")
+    assert relativize(r"C:\work\proj\src\x.py", root) == "src/x.py"
+    assert relativize(r"c:\WORK\proj/src/x.py", root) == "src/x.py"
+    assert relativize(r"fail C:\work\proj", root) == "fail ."
+    assert relativize(r"C:\work\proj-server\x", root) == r"C:\work\proj-server\x"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="backslash paths are a Windows concern")
+def test_windows_relativize_leaves_escape_text_alone() -> None:
+    root = Path("C:/work/proj")
+    assert relativize(r"C:\work\proj\a.py\nnext", root) == r"a.py\nnext"
+    assert relativize(r"C:\work\proj\a.py\n", root) == r"a.py\n"
+    assert relativize(r"C:\work\proj\my dir\x.py", root) == r"my dir\x.py"
+
+
+def test_posix_relativize_is_unchanged_by_backslash_text() -> None:
+    assert relativize(r"/work/proj/a.py\nb", ROOT) == r"a.py\nb"

@@ -51,9 +51,7 @@ def test_a_command_after_the_edit_or_a_failed_edit_is_fine() -> None:
 def test_a_failed_command_after_the_edit_is_reported_as_failed_not_missing() -> None:
     check = FinishCheck(can_run_commands=True)
     check.saw(call("edit_file"), ok(), {})
-    check.saw(
-        call("bash", "b"), ToolResult(tool_call_id="b", content="boom", is_error=True), {}
-    )
+    check.saw(call("bash", "b"), ToolResult(tool_call_id="b", content="boom", is_error=True), {})
 
     reported = check.check("bitti")
 
