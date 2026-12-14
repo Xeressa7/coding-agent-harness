@@ -127,6 +127,7 @@ from openhood.core.instructions import (
 )
 from openhood.core.permissions import PermissionMode
 from openhood.core.roles import RoleRouter, Target, parse_config
+from openhood.core.router import escalate_after_first_edit
 from openhood.core.session_log import SessionLogger, list_sessions, read_session
 from openhood.environments.live_client import (
     LiveError,
@@ -250,6 +251,7 @@ class RunConfig:
     anatomy: Anatomy
     max_steps: int = CHAT_STEP_LIMIT
     permission_mode: PermissionMode = PermissionMode.DEFAULT
+    route: bool = False  # keşif fazında ucuza düş, ilk düzenlemeden sonra yükselt (core/router.py)
 
     @property
     def label(self) -> str:
@@ -352,6 +354,7 @@ def chat_session(
         provider=config.provider,
         model=config.model,
         effort=config.effort,
+        router=escalate_after_first_edit(config.provider) if config.route else None,
         make_llm=lambda provider, model, effort: make_llm(provider, model, effort, http),
         load_models=lambda provider: list_models(provider, http),
         load_limits=lambda provider: fetch_limits(provider, http),
@@ -491,6 +494,10 @@ def root_command(
         bool,
         typer.Option("--auto", help=copy.HELP_OPT_AUTO),
     ] = False,
+    route: Annotated[
+        bool,
+        typer.Option("--route", help=copy.HELP_OPT_ROUTE),
+    ] = False,
     allow: AllowOption = None,
     permission_mode: PermissionModeOption = None,
     skip_permissions: SkipPermissionsOption = False,
@@ -547,6 +554,7 @@ def root_command(
             model, effort, anatomy_name, permission_flag(permission_mode, skip_permissions)
         ),
         max_steps=max_steps,
+        route=route,
     )
     if prompt is not None:
         command = known_command(prompt)

@@ -25,3 +25,10 @@ sessions/
 !/.wrongstack/
 /.wrongstack/*
 !/.wrongstack/project.json
+
+# research_notes spike'larının koşu çıktıları — script'ler izlenir, ürettikleri izlenmez
+research_notes/swebench_spike/repos/
+research_notes/swebench_spike/*.patch
+research_notes/swebench_spike/*.answer.txt
+research_notes/swebench_spike/*.run.log
+research_notes/router_spike/results/

@@ -1831,6 +1831,8 @@ async def test_failed_tool_row_has_a_fail_glyph_and_a_short_reason(tmp_path: Pat
 
 @pytest.mark.skipif(find_bash() is None, reason="bash yok")
 async def test_bash_row_shows_the_command_and_marks_a_nonzero_exit(tmp_path: Path) -> None:
+    # bash runs through Git Bash on Windows: a native backslash path in the command
+    # text gets eaten by its own escaping, so write it the way a model actually must.
     command = f"cd {tmp_path.as_posix()} && echo hi && exit 3"
     model = ScriptedLLM(
         [

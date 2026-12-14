@@ -40,8 +40,10 @@ from openhood.core.instructions import Instructions
 from openhood.core.metrics import read_stats, work_stats
 from openhood.core.permissions import PermissionManager
 from openhood.core.roles import RoleRouter
+from openhood.core.router import RoutingPolicy
 from openhood.core.session_log import SessionLogger
 from openhood.llm.base import LLMClient
+from openhood.llm.providers import Provider
 
 
 @dataclass(frozen=True)
@@ -78,6 +80,9 @@ class TaskResult:
     # (`provider/model`): the main model plus any model a role used.
     cost_usd: float | None = None
     model_costs: dict[str, float] = field(default_factory=lambda: {})
+    # Calls per model (`provider/model`); a single key unless the per-step router switched.
+    model_usage: dict[str, int] | None = None
+    cost_by_model_usd: dict[str, float] | None = None  # main-loop reply cost only (no side jobs)
 
     @property
     def completed(self) -> bool:
@@ -97,6 +102,10 @@ class Variant:
     effort: str | None = None
     # Fresh role router per run (anatomy `model_roles`); None: every call uses the main model.
     roles: Callable[[], RoleRouter] | None = None
+    # Adım başına yönlendirme (core/router.py); ikisi de None (varsayılan) ise bu
+    # varyant router'sız, bugünkü davranığın aynısı koşar.
+    router: RoutingPolicy | None = None
+    llm_factory: Callable[[Provider, str, str | None], LLMClient] | None = None
 
 
 async def run_task(
@@ -111,6 +120,8 @@ async def run_task(
     model: str | None = None,
     effort: str | None = None,
     roles: RoleRouter | None = None,
+    router: RoutingPolicy | None = None,
+    llm_factory: Callable[[Provider, str, str | None], LLMClient] | None = None,
 ) -> TaskResult:
     """Bir görevi geçici bir kopyada çalıştırır, bitince gizli testlerle değerlendirir."""
     task_id = task_dir.name
@@ -142,6 +153,8 @@ async def run_task(
             model_label=model,
             effort=effort,
             roles=roles,
+            router=router,
+            llm_factory=llm_factory,
         )
         agent.unattended = True  # nobody answers an evaluation run
 
@@ -154,11 +167,18 @@ async def run_task(
         model_costs: dict[str, float] = {}
         error = ""
         seen: list[Event] = []
+        model_usage: dict[str, int] = {}
+        cost_by_model: dict[str, float] = {}
         try:
             async for event in agent.run(task_text):
                 seen.append(event)
                 if log is not None:
                     log.write(event)
+                if isinstance(event, ModelReplied):
+                    key = f"{event.provider or provider or '?'}/{event.model or model or '?'}"
+                    model_usage[key] = model_usage.get(key, 0) + 1
+                    if event.cost_usd is not None:
+                        cost_by_model[key] = cost_by_model.get(key, 0.0) + event.cost_usd
                 if (
                     isinstance(event, ModelReplied | ContextCompacted)
                     and event.cost_usd is not None
@@ -214,6 +234,8 @@ async def run_task(
             first_edit_step=work.first_edit_step,
             after_last_edit=work.after_last_edit,
             peak_context=work.peak_context,
+            model_usage=model_usage or None,
+            cost_by_model_usd=cost_by_model or None,
             log=str(log.path) if log is not None else None,
             questions=questions,
             cost_usd=sum(model_costs.values()) if model_costs else None,
@@ -294,6 +316,8 @@ async def run_matrix(
                     model=variant.model,
                     effort=variant.effort,
                     roles=variant.roles() if variant.roles else None,
+                    router=variant.router,
+                    llm_factory=variant.llm_factory,
                 )
                 result = replace(result, variant=variant.label, repeat=repeat)
                 results.append(result)

@@ -79,6 +79,7 @@ async def test_agent_puts_the_cost_on_each_reply_and_the_json_result_sums_it(
 
     (reply,) = [e for e in events if isinstance(e, ModelReplied)]
     assert reply.cost_usd == pytest.approx(0.3)
+    assert reply.provider is None and reply.model is None  # unrouted: old event shape
     result = result_object(events, session_id="s", log_path=None, duration_ms=1)
     assert result["total_cost_usd"] == pytest.approx(0.3)
 
@@ -110,3 +111,5 @@ def test_old_model_replied_records_still_read() -> None:
     old = ModelReplied.model_validate({"kind": "model_replied", "step": 1, "text": "x"})
 
     assert old.cost_usd is None
+    assert old.provider is None
+    assert old.model is None

@@ -60,6 +60,7 @@ from openhood.core.permissions import Decision, PermissionManager, PermissionMod
 from openhood.core.project_context import ctx_command
 from openhood.core.pruning import PRUNE_KEEP_STEPS, estimate_tokens, prune
 from openhood.core.roles import RoleConfig, RoleRouter, RoleStatus, Route, Target, parse_config
+from openhood.core.router import RoutingPolicy
 from openhood.core.session_log import (
     SessionLogger,
     SessionSummary,
@@ -385,6 +386,7 @@ class ChatSession:
         provider: Provider,
         model: str,
         effort: str | None,
+        router: RoutingPolicy | None = None,
         make_llm: LLMFactory,
         load_models: ModelLoader,
         load_prompt: PromptLoader,
@@ -422,6 +424,7 @@ class ChatSession:
         self.model: str = model
         self.effort: str | None = effort
         self._make_llm = make_llm
+        self._router = router
         self._load_models = load_models
         self._load_prompt = load_prompt
         self._save_choice = save_choice
@@ -578,6 +581,8 @@ class ChatSession:
             window_loader=self._context_window,
             environment=environment,
             design_texts=copy.DESIGN_TEXTS,
+            router=self._router,
+            llm_factory=self._make_llm,
         )
 
     async def _context_window(self) -> ContextBudget | None:
