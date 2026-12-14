@@ -143,4 +143,5 @@ def test_output_documents_the_pass_rule_and_lists_dropped_tasks(tmp_path: Path) 
     path.write_text("\n".join(json.dumps(asdict(r)) for r in rows) + "\n", encoding="utf-8")
     result = CliRunner().invoke(app, ["eval", "--headroom", str(path)])
     assert result.exit_code == 0, result.output
-    assert "en az yarısı" in result.output and "Karşılaştırmadan çıkan" in result.output
+    flat = " ".join(result.output.split())
+    assert "en az yarısı" in flat and "Karşılaştırmadan çıkan" in flat
