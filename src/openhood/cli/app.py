@@ -126,7 +126,7 @@ from openhood.core.instructions import (
     user_section,
 )
 from openhood.core.permissions import PermissionMode
-from openhood.core.roles import parse_config
+from openhood.core.roles import RoleRouter, Target, parse_config
 from openhood.core.session_log import SessionLogger, list_sessions, read_session
 from openhood.environments.live_client import (
     LiveError,
@@ -1481,6 +1481,19 @@ def show_eval(results: list[TaskResult]) -> None:
         console.print(task_table(results))
 
 
+def role_factory(config: RunConfig, http: httpx.AsyncClient) -> Callable[[], RoleRouter]:
+    """A fresh role router per eval run: its own ledger and spending, the saved role settings."""
+    settings = load_settings()
+    parsed = parse_config(settings.roles, settings.role_budgets, settings.plan)
+    main = Target(config.provider.name, config.model, config.effort)
+    return lambda: RoleRouter(
+        parsed,
+        main=lambda: main,
+        client=lambda t: make_llm(get_provider(t.provider), t.model, t.effort, http),
+        ready=lambda name: readiness(get_provider(name)),
+    )
+
+
 def show_headroom(files: list[Path]) -> None:
     """`eval --headroom`: oracle routing gain from existing results; no model calls."""
     results: list[TaskResult] = []
@@ -1573,6 +1586,7 @@ def eval_command(
                     provider=c.provider.name,
                     model=c.model,
                     effort=c.effort,
+                    roles=role_factory(c, http) if c.anatomy.model_roles else None,
                 )
                 for c in configs
             ]

@@ -1134,7 +1134,8 @@ STATUS_STYLE = "Üslup"
 STATUS_ROLES = "Roller"
 ROLE_LABELS = {"compact": "Bağlam özeti", "refine": "İstek netleştirme", "subagent": "Alt ajan"}
 TIER_LABELS = {"strong": "güçlü", "balanced": "dengeli", "cheap": "ucuz"}
-QUOTA_SOURCES = {"provider": "sağlayıcı bildirdi", "ledger": "yerel defter"}
+QUOTA_SOURCES = {"provider": "sağlayıcı bildirdi", "ledger": "yerel defter, oturum içi"}
+PRICE_UNKNOWN = "fiyat bilinmiyor"
 QUOTA_UNKNOWN = "kota bilinmiyor (plan bildirilmedi), yalnız oturum harcaması"
 ROLE_MAIN = "ana model"
 
@@ -1153,6 +1154,7 @@ def status_role(
     tier: str | None,
     upgrade: bool,
     why: str,
+    price_known: bool,
     spent: float,
     cap: float | None,
 ) -> str:
@@ -1162,6 +1164,8 @@ def status_role(
         parts.append(TIER_LABELS.get(tier, tier))
     if upgrade:
         parts.append(f"{g.UPGRADE} ana modelden pahalı")
+    if not price_known:
+        parts.append(PRICE_UNKNOWN)
     if cap is not None:
         parts.append(f"harcama ${spent:.4f} / ${cap:g}")
     elif spent:
@@ -1435,7 +1439,8 @@ HELP_OPT_EVAL_ONLY = "Yalnız adı bununla başlayan görevler"
 HELP_OPT_EVAL_REPORT = "Koşmadan var olan deneyin özetini göster"
 HELP_OPT_EVAL_WATCH = "Koşuları tarayıcıdaki panelde izle"
 HELP_OPT_EVAL_HEADROOM = (
-    "Koşmadan, var olan results.jsonl dosyalarından model yönlendirme payını hesapla"
+    "Koşmadan, var olan results.jsonl dosyalarından model yönlendirme payını hesapla "
+    "(hücre geçti = tekrarların en az yarısı geçti)"
 )
 HELP_OPT_WATCH_EVALS = "Deney kayıtlarını izle"
 HELP_OPT_WATCH_PORT = "Yerel port (0: otomatik)"
@@ -1905,6 +1910,11 @@ HEADROOM_ROWS = (
     "Maliyet: oracle",
     "Geçme kazancı (puan)",
     "Maliyet tasarrufu",
+    "Karşılaştırmadan çıkan görev",
+)
+HEADROOM_CAPTION = (
+    "Bir görev-varyant hücresi, tekrarların en az yarısı geçtiyse geçmiş sayılır · "
+    "maliyet tekrarların ortalaması · yalnız her varyantın koştuğu görevler karşılaştırılır"
 )
 HEADROOM_JUSTIFIED = "Karar: yönlendirme yatırımı değebilir, kazanç eşiği aşıldı"
 HEADROOM_NOT_JUSTIFIED = (
@@ -1912,6 +1922,10 @@ HEADROOM_NOT_JUSTIFIED = (
 )
 HEADROOM_NOTHING = "Karşılaştırılacak veri yok: her varyantın koştuğu ortak görev bulunamadı"
 HEADROOM_COST_UNKNOWN = "Maliyet bilinmiyor: yalnız geçme kazancına bakıldı"
+
+
+def headroom_dropped(tasks: Sequence[str]) -> str:
+    return ", ".join(tasks) if tasks else EVAL_NO_VALUE
 
 
 def headroom_unreadable(path: Path, error: Exception) -> str:

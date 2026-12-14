@@ -81,7 +81,7 @@ from openhood.core.prompt_refine import (
     unchanged,
 )
 from openhood.core.pruning import ContextPruner
-from openhood.core.roles import Acquired, RoleRouter, portable
+from openhood.core.roles import Acquired, RoleRouter, Target, portable
 from openhood.core.tool_call_fallback import recover_tool_calls
 from openhood.llm import pricing
 from openhood.llm.base import (
@@ -471,13 +471,19 @@ class Agent:
             try:
                 done = await refine(acquired.llm, task, self.history[1:])
             except RefineFailed as exc:
-                roles.failed(acquired, exc)  # the message still gets refined, on the main model
+                # The message is still refined, on the main model; its call is booked there.
+                acquired = roles.failed(acquired, exc)
             else:
                 roles.record(acquired, done.usage)
                 return done
         done = await refine(self._llm, task, self.history[1:])
-        roles.record(Acquired(acquired.route, None), done.usage)
+        roles.record(acquired, done.usage)
         return done
+
+    def _book_main(self, usage: TokenUsage | None) -> None:
+        """A main-model call counts against the plan ledger (layer on only)."""
+        if self._roles is not None and self._provider and self._model_label:
+            self._roles.record_main(Target(self._provider, self._model_label), usage)
 
     def _drain_roles(self) -> list[HarnessIntervened]:
         """Role decisions made since the last call (compaction, refinement, sub-agent launch)."""
@@ -523,19 +529,30 @@ class Agent:
         before = tokens_before if tokens_before is not None else context_tokens(self.history, specs)
         window = self._context_window
         provider, model = self._provider, self._model_label
-        acquired = self._roles.acquire("compact") if self._roles is not None else None
+        roles = self._roles
+        acquired: Acquired | None = None
+        if roles is not None:
+            await roles.refresh_quota()
+            acquired = roles.acquire("compact", before)
         try:
             done = None
-            if acquired is not None and acquired.llm is not None and self._roles is not None:
+            if roles is not None and acquired is not None and acquired.llm is not None:
                 target = acquired.route.model
                 try:
+                    # One try on the role's model, no overflow retry: the next call is main's.
                     done = await compact(
-                        acquired.llm, portable(self.history), specs, focus=focus, window=window
+                        acquired.llm,
+                        portable(self.history),
+                        specs,
+                        focus=focus,
+                        window=window,
+                        retry_overflow=False,
                     )
                     provider, model = target.provider, target.model
-                except CompactionFailed as exc:
-                    self._roles.failed(acquired, exc)  # summarized again, on the main model
-                    acquired = Acquired(acquired.route, None)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:  # any role-model failure: summarize on main instead
+                    acquired = roles.failed(acquired, exc)
             if done is None:
                 done = await compact(self._llm, self.history, specs, focus=focus, window=window)
         except CompactionFailed as exc:
@@ -546,8 +563,8 @@ class Agent:
                 summary=f"özetlenemedi: {exc}",
                 timestamp=datetime.now(UTC),
             )
-        if self._roles is not None and acquired is not None:
-            self._roles.record(acquired, done.reply.usage)
+        if roles is not None and acquired is not None:
+            roles.record(acquired, done.reply.usage)
         self.history[:] = done.history
         return ContextCompacted(
             step=step,
@@ -560,8 +577,8 @@ class Agent:
             duration_seconds=done.seconds,
             usage=done.reply.usage,
             cost_usd=pricing.cost_usd(provider, model, done.reply.usage),
-            provider=provider,
-            model=model,
+            provider=provider if roles is not None else None,
+            model=model if roles is not None else None,
             timestamp=datetime.now(UTC),
         )
 
@@ -604,6 +621,9 @@ class Agent:
         """Bir görevi çalıştırır; görseller (varsa) kullanıcı mesajına eklenir."""
         request = task
         refined: tuple[str, str] | None = None  # prompt_refine kaydı: (eylem, özet)
+        if self._roles is not None:
+            self._roles.step = 0
+            await self._roles.refresh_quota()
         if self._layers.prompt_refine and should_refine(task):
             refining = _Pumped[Refinement]()
             try:
@@ -719,6 +739,7 @@ class Agent:
                     yield Steered(step=step, text=text, images=images, timestamp=datetime.now(UTC))
                 if self._roles is not None:
                     self._roles.step = step
+                    await self._roles.refresh_quota()
                     for decision in self._drain_roles():  # e.g. a sub-agent launched last step
                         yield decision
                 if self._layers.compaction and not compaction_failed:
@@ -854,14 +875,11 @@ class Agent:
                     reasoning=reply.reasoning,
                     provider_data=reply.provider_data,
                     cost_usd=pricing.cost_usd(self._provider, self._model_label, reply.usage),
-                    provider=self._provider,
-                    model=self._model_label,
+                    provider=self._provider if self._roles else None,
+                    model=self._model_label if self._roles else None,
                     timestamp=datetime.now(UTC),
                 )
-                if self._roles is not None:
-                    self._roles.record_main(
-                        pricing.cost_usd(self._provider, self._model_label, reply.usage)
-                    )
+                self._book_main(reply.usage)
                 if recovered:
                     yield HarnessIntervened(
                         step=step,
@@ -934,6 +952,8 @@ class Agent:
                     if not parallel:
                         async for event in self._settle(batch, step, tests, finish, guard):
                             yield event
+                        for decision in self._drain_roles():  # a sub-agent launched by these calls
+                            yield decision
                         batch = []
                     ticket = _Ticket(call, category, summary)
                     batch.append(ticket)
@@ -1024,9 +1044,13 @@ class Agent:
                     if not parallel:
                         async for event in self._settle(batch, step, tests, finish, guard):
                             yield event
+                        for decision in self._drain_roles():  # a sub-agent launched by these calls
+                            yield decision
                         batch = []
                 async for event in self._settle(batch, step, tests, finish, guard):
                     yield event
+                for decision in self._drain_roles():  # a sub-agent launched by these calls
+                    yield decision
 
             # Adım sınırı: tur sessizce bitmesin. Araçsız son bir çağrı kapanış raporu yazar;
             # kullanıcı "noldu" diye sormak zorunda kalmaz. Adım numarası son iş adımıdır.
@@ -1101,10 +1125,11 @@ class Agent:
                 duration_seconds=max(closed.seconds - closed.waited - closed.blocked, 0.0),
                 provider_data=final.provider_data,
                 cost_usd=pricing.cost_usd(self._provider, self._model_label, final.usage),
-                provider=self._provider,
-                model=self._model_label,
+                provider=self._provider if self._roles else None,
+                model=self._model_label if self._roles else None,
                 timestamp=datetime.now(UTC),
             )
+            self._book_main(final.usage)
         except asyncio.CancelledError:
             # Sonuçsuz kalan araç çağrıları "iptal edildi" olur: oturum aynı geçmişle sürebilsin.
             for call in open_calls(self.history):

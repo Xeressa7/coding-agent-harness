@@ -78,6 +78,12 @@ class Rig:
         return [] if self.percent is None else [LimitWindow("5 saat", self.percent)]
 
 
+def book(rig: Rig, usd: float) -> None:
+    """Books `usd` of main-model spend (glm-5.3 output is $4.4 per million tokens)."""
+    usage = TokenUsage(input_tokens=0, output_tokens=round(usd / 4.4 * 1e6))
+    rig.router.record_main(GO_MAIN, usage)
+
+
 def route_of(rig: Rig, role: str):  # noqa: ANN201
     return rig.router.resolve(role)
 
@@ -112,10 +118,18 @@ def test_default_policy_without_config_is_cheap_cheap_balanced() -> None:
     assert not any(r.upgrade for r in (compact, refine, subagent))  # all cheaper than glm-5.3
 
 
-def test_a_tier_above_the_main_model_is_marked_as_upgrade() -> None:
+def test_an_automatic_upgrade_needs_a_known_quota_below_the_step_down_line() -> None:
     rig = Rig(main=FLASH_MAIN)
+    unknown = route_of(rig, "subagent")  # balanced = deepseek-v4-pro, dearer than the flash main
+    assert unknown.target is None and unknown.action == "inherit"
+    assert "kota bilinmiyor" in unknown.reason and "ana model" in unknown.reason
+    rig.percent = 30
     route = route_of(rig, "subagent")
     assert route.target == Target("opencode-go", "deepseek-v4-pro") and route.upgrade
+    rig.percent = 70  # known, but above step_down: no upgrade either
+    assert route_of(rig, "subagent").target is None
+    rig2 = Rig(main=FLASH_MAIN, plan={"window_hours": 5, "budget_usd": 1.0})
+    assert route_of(rig2, "subagent").upgrade  # a declared plan ledger counts as known
 
 
 def test_role_whose_tier_model_is_the_main_model_inherits() -> None:
@@ -130,14 +144,16 @@ def test_provider_without_a_profile_keeps_every_role_on_main() -> None:
 
 
 def test_configured_tier_replaces_the_default() -> None:
-    rig = Rig({"compact": "strong"})
-    route = route_of(rig, "compact")
+    rig = Rig({"subagent": "strong"})
+    rig.percent = 10
+    route = route_of(rig, "subagent")
     assert route.target == Target("opencode-go", "kimi-k3.1-pro")
     assert (route.rule, route.tier) == ("configured", "strong")
 
 
 def test_chatgpt_profile_uses_the_plan_models() -> None:
     rig = Rig({"subagent": "strong"}, main=Target("chatgpt", "gpt-6.2-sol"))
+    rig.percent = 10
     assert route_of(rig, "subagent").target == Target("chatgpt", "gpt-6.3-astra")
     assert route_of(rig, "compact").target == Target("chatgpt", "gpt-6-luna")
 
@@ -198,7 +214,7 @@ def test_thresholds_are_settings() -> None:
 def test_ledger_paces_against_a_declared_plan_budget_and_forgets_old_spend() -> None:
     rig = Rig({"subagent": "strong"}, plan={"window_hours": 5, "budget_usd": 1.0})
     assert rig.router.quota() == Quota(0.0, "ledger", "5 saat")
-    rig.router.record_main(0.7)
+    book(rig, 0.7)
     quota = rig.router.quota()
     assert quota.source == "ledger" and quota.used == pytest.approx(70)
     assert route_of(rig, "subagent").effective_tier == "balanced"
@@ -209,14 +225,14 @@ def test_ledger_paces_against_a_declared_plan_budget_and_forgets_old_spend() -> 
 
 def test_without_a_plan_and_without_provider_limits_the_quota_is_unknown() -> None:
     rig = Rig()
-    rig.router.record_main(5.0)
+    book(rig, 5.0)
     assert rig.router.quota() == Quota(None, "unknown")
     assert rig.router.session_cost == pytest.approx(5.0)
 
 
 def test_provider_report_wins_over_the_ledger() -> None:
     rig = Rig(plan={"window_hours": 5, "budget_usd": 1.0})
-    rig.router.record_main(0.9)
+    book(rig, 0.9)
     rig.percent = 12
     assert rig.router.quota() == Quota(12, "provider", "5 saat")
 
@@ -248,17 +264,18 @@ def test_explicit_model_on_a_provider_that_is_not_ready_falls_back_with_the_reas
 
 
 def test_cost_budget_hit_falls_back_to_main_and_records_it() -> None:
-    rig = Rig({"compact": "strong"}, budgets={"compact": {"max_cost_usd": 0.01}})
-    first = rig.router.acquire("compact")
+    rig = Rig({"subagent": "strong"}, budgets={"subagent": {"max_cost_usd": 0.01}})
+    rig.percent = 10
+    first = rig.router.acquire("subagent")
     assert first.route.target is not None
     usage = TokenUsage(input_tokens=100_000, output_tokens=1_000)  # kimi-k3.1-pro: $0.21
     rig.router.record(first, usage)
-    second = rig.router.acquire("compact")
+    second = rig.router.acquire("subagent")
     assert second.llm is None and second.route.action == "fallback"
     assert "rol bütçesi doldu" in (second.route.fallback or "")
     event = rig.router.take_events()[-1]
     assert (event.layer, event.action) == ("model_roles", "fallback")
-    assert event.data and event.data["fallback"] and event.data["role"] == "compact"
+    assert event.data and event.data["fallback"] and event.data["role"] == "subagent"
 
 
 def test_token_budget_hit_falls_back() -> None:
@@ -314,7 +331,8 @@ def test_settings_are_validated_and_bad_entries_are_dropped() -> None:
         {"step_down": 90, "cheap_only": 80},
     )
     assert set(config.roles) == {"compact"}
-    assert not config.budgets and config.plan == PlanConfig()
+    assert set(config.budgets) == {"refine"} and config.budgets["refine"].max_tokens == 10
+    assert config.plan == PlanConfig()
     assert len(config.problems) == 6
     good = parse_config({"refine": "opencode-go/glm-5.3#low"}, {"refine": {"max_tokens": 5}}, {})
     assert good.roles["refine"] == Target("opencode-go", "glm-5.3", "low")
@@ -418,7 +436,7 @@ async def test_without_the_layer_nothing_is_routed(tmp_path: Path) -> None:
     agent = make_agent(tmp_path, main, rig, "files+compaction")
     seeded(agent)
     outcome = await agent.compact()
-    assert isinstance(outcome, ContextCompacted) and outcome.model == "glm-5.3"
+    assert isinstance(outcome, ContextCompacted) and outcome.model is None  # layer off: as before
     assert rig.built == {} and rig.router.take_events() == []
 
 
@@ -515,10 +533,10 @@ def test_subagent_tool_gets_the_flags_at_each_launch(tmp_path: Path) -> None:
     session = make_session(tmp_path, "bash+subagents+model_roles")
     tool = session.tools.get("agent")
     assert tool is not None
-    assert tool._extra_args("openhood")[:2] == ["-m", "opencode-go/deepseek-v4-pro"]  # type: ignore[attr-defined]
+    assert tool._launch_args("openhood")[:2] == ["-m", "opencode-go/deepseek-v4-pro"]  # type: ignore[attr-defined]
     off = make_session(tmp_path, "bash+subagents")
     off_tool = off.tools.get("agent")
-    assert off_tool is not None and off_tool._extra_args("openhood") == []  # type: ignore[attr-defined]
+    assert off_tool is not None and off_tool._launch_args("openhood") == []  # type: ignore[attr-defined]
 
 
 async def test_status_has_a_roles_group_with_tier_model_and_upgrade_marker(tmp_path: Path) -> None:
@@ -547,3 +565,252 @@ def test_portable_history_keeps_text_and_drops_signed_blocks() -> None:
 
 def test_acquired_is_main_when_no_client() -> None:
     assert Acquired(route_of(Rig(main=Target("ollama", "x")), "compact"), None).llm is None
+
+
+# --- review round: robustness, bookkeeping, freshness -----------------------------------------
+
+
+def test_parse_config_never_raises_on_garbage() -> None:
+    for roles, budgets, plan in [
+        ("x", [], 5),
+        ({"compact": 3, "refine": None}, {"compact": 7, "refine": {"max_tokens": 1.5}}, {"step_down": None}),  # noqa: E501
+        (None, None, {"window_hours": "5", "budget_usd": True, "exhausted": float("nan")}),
+        ({"compact": ["cheap"]}, {"subagent": {"max_tokens": 0}}, {"step_down": 90, "cheap_only": 80}),  # noqa: E501
+    ]:  # fmt: skip
+        config = parse_config(roles, budgets, plan)
+        assert config.problems and config.plan.step_down < config.plan.cheap_only
+    assert not parse_config().problems
+
+
+def test_effort_is_checked_against_the_provider_levels() -> None:
+    assert parse_config({"refine": "openai/gpt-6-luna#low"}).roles["refine"].effort == "low"  # type: ignore[union-attr]
+    bad = parse_config({"refine": "openai/gpt-6-luna#turbo"})
+    assert not bad.roles and "effort 'turbo'" in bad.problems[0]
+
+
+def test_max_tokens_must_be_a_positive_whole_number() -> None:
+    config = parse_config(budgets={"refine": {"max_tokens": 2.5}, "compact": {"max_tokens": 100.0}})
+    assert set(config.budgets) == {"compact"} and config.budgets["compact"].max_tokens == 100
+    assert len(config.problems) == 1
+
+
+def test_a_broken_roles_setting_does_not_cost_the_settings_file(tmp_path: Path) -> None:
+    from openhood.core.config import Settings, load_settings
+
+    path = tmp_path / "settings.json"
+    path.write_text(
+        '{"model": "glm-5.3", "roles": "oops", "role_budgets": [1], '
+        '"plan": {"window_hours": null}}',
+        encoding="utf-8",
+    )
+    settings = load_settings(path)
+    assert settings.model == "glm-5.3" and not (tmp_path / "settings.json.corrupt").exists()
+    assert parse_config(settings.roles, settings.role_budgets, settings.plan).problems
+    assert Settings.model_validate({"roles": {"compact": 5}}).roles == {"compact": 5}
+
+
+async def test_a_bad_plan_does_not_stop_a_chat_with_the_layer_off(tmp_path: Path) -> None:
+    session = make_session(tmp_path, "bash", role_config=parse_config(plan={"step_down": None}))
+    assert "Roller" not in (await session.run("/status")).text
+
+
+def test_explicit_model_without_a_price_is_marked() -> None:
+    rig = Rig({"refine": "openrouter/some/unlisted-model"})
+    acquired = rig.router.acquire("refine")
+    assert acquired.route.target is not None and not acquired.route.price_known
+    (event,) = rig.router.take_events()
+    assert event.data and event.data["price_known"] is False
+    assert "fiyat bilinmiyor" in event.summary
+
+
+def test_subagent_decision_builds_no_client_and_resumed_sessions_keep_their_model() -> None:
+    rig = Rig()
+    assert rig.router.subagent_flags("openhood") == ["-m", "opencode-go/deepseek-v4-pro"]
+    assert rig.router.subagent_flags("claude") == []
+    assert rig.built == {}  # decided without a client in this process
+
+
+async def test_resumed_subagent_gets_no_new_model_flag_and_the_child_cost_is_booked(
+    tmp_path: Path,
+) -> None:
+    from openhood.tools.subagent import AgentParams, AgentTool
+
+    rig = Rig(plan={"window_hours": 5, "budget_usd": 1.0})
+    seen: list[list[str]] = []
+
+    class Done:
+        agent_id, harness, prompt = "a1", "openhood", "p"
+        background = stopped = reported = False
+        finished, exit_code, elapsed, stderr = True, 0, 0.1, ""
+        stdout = (
+            '{"type": "result", "subtype": "success", "is_error": false, '
+            '"result": "ok", "total_cost_usd": 0.25}'
+        )
+
+    class Table:
+        def start(self, harness: str, prompt: str, argv: list[str], *a: object, **k: object):  # noqa: ANN201
+            seen.append(argv)
+            return Done()
+
+    tool = AgentTool(
+        Table(),  # type: ignore[arg-type]
+        tmp_path,
+        launch_args=rig.router.subagent_flags,
+        on_finished=rig.router.child_done,
+    )
+    await tool.run(AgentParams(harness="openhood", prompt="p"))
+    await tool.run(AgentParams(harness="openhood", prompt="p", session_id="s1"))
+    assert "-m" in seen[0] and "-m" not in seen[1]
+    assert rig.router.spent["subagent"].cost_usd == 0.5  # two children, $0.25 each
+    assert rig.router.quota().used == pytest.approx(50)  # the ledger saw the children's cost
+
+
+def test_a_child_that_failed_on_the_routed_model_keeps_the_role_off_it() -> None:
+    rig = Rig()
+    rig.router.subagent_flags("openhood")
+    rig.router.subagent_done(None, failed=True)
+    route = rig.router.resolve("subagent")
+    assert route.target is None and "başarısız" in (route.fallback or "")
+
+
+async def test_a_fallback_books_the_main_call_at_the_main_price(tmp_path: Path) -> None:
+    usage = TokenUsage(input_tokens=1_000_000, output_tokens=0)
+    rig = Rig()
+    main = ScriptedLLM([AssistantMessage(text="## summary", usage=usage)])
+    agent = make_agent(tmp_path, main, rig, "files+compaction+model_roles")
+    seeded(agent)
+
+    class Failing:
+        async def complete(
+            self, history: Sequence[Message], tools: Sequence[ToolSpec] = ()
+        ) -> AssistantMessage:
+            raise RuntimeError("boom")  # not an LLMError: still a fallback
+
+    rig.built[Target("opencode-go", "deepseek-v4.1-flash")] = Failing()  # type: ignore[assignment]
+    outcome = await agent.compact()
+    assert isinstance(outcome, ContextCompacted) and outcome.model == "glm-5.3"
+    assert rig.router.session_cost == pytest.approx(1.4)  # glm-5.3 input, not the flash price
+    assert "compact" not in rig.router.spent  # the role's tally holds role-model calls only
+
+
+async def test_a_role_model_overflow_is_not_retried_before_main_is_asked(tmp_path: Path) -> None:
+    rig = Rig()
+    main = ScriptedLLM([AssistantMessage(text="## summary")])
+    agent = make_agent(tmp_path, main, rig, "files+compaction+model_roles")
+    seeded(agent)
+    calls = 0
+
+    class Overflow:
+        async def complete(
+            self, history: Sequence[Message], tools: Sequence[ToolSpec] = ()
+        ) -> AssistantMessage:
+            nonlocal calls
+            calls += 1
+            raise LLMError("context_length_exceeded", status=400)
+
+    rig.built[Target("opencode-go", "deepseek-v4.1-flash")] = Overflow()  # type: ignore[assignment]
+    await agent.compact()
+    assert calls == 1 and len(main.received) == 1
+
+
+def test_compact_stays_on_main_when_the_cache_makes_main_cheaper() -> None:
+    rig = Rig(main=Target("opencode-go", "deepseek-v4-pro"))  # cache read 0.022 against 0.15 cold
+    route = route_of(rig, "compact")
+    assert route.target is None and "önbellek" in route.reason
+    explicit = Rig(
+        {"compact": "opencode-go/deepseek-v4.1-flash"},
+        main=Target("opencode-go", "deepseek-v4-pro"),
+    )
+    assert route_of(explicit, "compact").target is not None  # the user's choice is kept
+
+
+def test_a_context_that_does_not_fit_the_role_model_stays_on_main() -> None:
+    rig = Rig()
+    rig.router._window_of = lambda target: 10_000  # type: ignore[reportPrivateUsage]
+    assert rig.router.resolve("compact", 20_000).target is None
+    assert rig.router.resolve("compact", 2_000).target is not None
+
+
+def test_chatgpt_main_spend_is_booked_at_the_openai_price() -> None:
+    rig = Rig(main=Target("chatgpt", "gpt-6.2-sol"), plan={"window_hours": 5, "budget_usd": 1.0})
+    rig.router.record_main(
+        Target("chatgpt", "gpt-6.2-sol"), TokenUsage(input_tokens=0, output_tokens=10_000)
+    )
+    assert rig.router.quota().used == pytest.approx(10)  # $0.10 of a $1 plan
+
+
+def test_a_window_that_already_reset_does_not_steer() -> None:
+    from datetime import UTC, datetime, timedelta
+
+    rig = Rig({"subagent": "strong"})
+    past = datetime.fromtimestamp(rig.now, UTC) - timedelta(minutes=1)
+    rig._limits = lambda: [LimitWindow("5 saat", 95, past)]  # type: ignore[method-assign]
+    assert rig.router.quota().source == "unknown"
+
+
+async def test_quota_refresh_is_bounded_and_not_retried_straight_after_a_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+
+    from openhood.core import roles
+
+    monkeypatch.setattr(roles, "REFRESH_TIMEOUT", 0.05)
+    calls = 0
+
+    async def slow() -> None:
+        nonlocal calls
+        calls += 1
+        await asyncio.sleep(5)
+
+    rig = Rig()
+    rig.router._refresh = slow  # type: ignore[reportPrivateUsage]
+    await rig.router.refresh_quota()  # times out quietly
+    await rig.router.refresh_quota()  # inside the back-off: not called again
+    assert calls == 1 and rig.router.quota().source == "unknown"
+    rig.now += roles.REFRESH_EVERY + 1
+    await rig.router.refresh_quota()
+    assert calls == 2
+
+
+async def test_layer_off_logs_keep_their_old_shape(tmp_path: Path) -> None:
+    from openhood.core.events import ModelReplied
+
+    main = ScriptedLLM([AssistantMessage(text="ok")])
+    agent = make_agent(tmp_path, main, Rig(), "files")
+    events = [e async for e in agent.run("say ok")]
+    replied = next(e for e in events if isinstance(e, ModelReplied))
+    assert (
+        '"model"' not in replied.model_dump_json() and '"provider"' not in replied.model_dump_json()
+    )
+    assert (
+        '"data"'
+        not in HarnessIntervened(step=0, layer="x", action="y", summary="z").model_dump_json()
+    )
+
+
+async def test_eval_run_with_roles_counts_refine_spend_by_model(tmp_path: Path) -> None:
+    from openhood.core.evaluation import run_task
+
+    task = tmp_path / "001-t"
+    (task / "repo").mkdir(parents=True)
+    (task / "tests").mkdir()
+    (task / "task.md").write_text("please fix the calculator divide bug", encoding="utf-8")
+    (task / "tests" / "test_ok.py").write_text(
+        "def test_ok():\n    assert True\n", encoding="utf-8"
+    )
+    rig = Rig()
+    flash = rig._client(Target("opencode-go", "deepseek-v4.1-flash"))
+    flash._replies.append(  # type: ignore[reportPrivateUsage]
+        AssistantMessage(
+            text="Fix the divide bug\n=== ENGLISH ===\nFix the calculator divide bug now",
+            usage=TokenUsage(input_tokens=1_000_000, output_tokens=0),
+        )
+    )
+    main = ScriptedLLM([AssistantMessage(text="done")])
+    result = await run_task(
+        task, main, get_preset("files+prompt_refine+model_roles"), "talimat",
+        provider="opencode-go", model="glm-5.3", roles=rig.router,
+    )  # fmt: skip
+    assert len(flash.received) == 1  # the eval arm really used the role
+    assert result.model_costs["opencode-go/deepseek-v4.1-flash"] == pytest.approx(0.15)

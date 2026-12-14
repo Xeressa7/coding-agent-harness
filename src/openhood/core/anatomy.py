@@ -32,6 +32,7 @@ from openhood.tools.read_file import ReadFile
 from openhood.tools.search import Search
 from openhood.tools.skill import SkillTool, discover_skills
 from openhood.tools.subagent import agent_depth, agent_tools
+from openhood.tools.subagent_harnesses import SubagentResult
 from openhood.tools.update_plan import UpdatePlan
 from openhood.tools.write_file import WriteFile
 
@@ -148,11 +149,13 @@ class Anatomy(BaseModel):
         *,
         subagent_args: Mapping[str, Sequence[str]] | None = None,
         subagent_flags: Callable[[str], list[str]] | None = None,
+        subagent_done: Callable[[SubagentResult], None] | None = None,
     ) -> ToolRegistry:
         """Açık araçları, çalışma dizinine bağlı olarak kurar.
 
         subagent_args: extra CLI flags per harness name; subagent_flags: flags decided at each
-        launch (model roles), put before the static ones."""
+        fresh launch (model roles, never a resumed session); subagent_done: told each child's
+        result once."""
         environment = LocalEnvironment(root)
         tools = [_TOOL_FACTORIES[name](root, self, environment) for name in self.tools]
         if self.ask_user:
@@ -164,11 +167,10 @@ class Anatomy(BaseModel):
             tools += agent_tools(
                 environment.subagents,
                 root,
-                lambda harness: [
-                    *(subagent_flags(harness) if subagent_flags else ()),
-                    *extra.get(harness, ()),
-                ],
+                lambda harness: list(extra.get(harness, ())),
                 worktrees=self.subagent_worktrees,
+                launch_args=subagent_flags,
+                on_finished=subagent_done,
             )
         return ToolRegistry(tools)
 

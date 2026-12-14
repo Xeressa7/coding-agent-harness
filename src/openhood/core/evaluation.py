@@ -39,6 +39,7 @@ from openhood.core.events import (
 from openhood.core.instructions import Instructions
 from openhood.core.metrics import read_stats, work_stats
 from openhood.core.permissions import PermissionManager
+from openhood.core.roles import RoleRouter
 from openhood.core.session_log import SessionLogger
 from openhood.llm.base import LLMClient
 
@@ -94,6 +95,8 @@ class Variant:
     provider: str | None = None  # kayda (TaskStarted) girer
     model: str | None = None
     effort: str | None = None
+    # Fresh role router per run (anatomy `model_roles`); None: every call uses the main model.
+    roles: Callable[[], RoleRouter] | None = None
 
 
 async def run_task(
@@ -107,6 +110,7 @@ async def run_task(
     provider: str | None = None,
     model: str | None = None,
     effort: str | None = None,
+    roles: RoleRouter | None = None,
 ) -> TaskResult:
     """Bir görevi geçici bir kopyada çalıştırır, bitince gizli testlerle değerlendirir."""
     task_id = task_dir.name
@@ -116,7 +120,11 @@ async def run_task(
         work = Path(raw_work)
         shutil.copytree(task_dir / "repo", work, dirs_exist_ok=True)
 
-        tools = anatomy.tool_registry(work)
+        tools = anatomy.tool_registry(
+            work,
+            subagent_flags=roles.subagent_flags if roles and anatomy.model_roles else None,
+            subagent_done=roles.child_done if roles and anatomy.model_roles else None,
+        )
         permissions = PermissionManager(work, tools)
         for spec in tools.specs():
             permissions.grant(spec.name)
@@ -132,6 +140,7 @@ async def run_task(
             provider=provider,
             model_label=model,
             effort=effort,
+            roles=roles,
         )
 
         steps = 0
@@ -175,6 +184,9 @@ async def run_task(
         except Exception:
             pass  # TaskFinished(reason="error") zaten geldi; değerlendirme yine yapılır
 
+        if roles is not None and anatomy.model_roles:
+            for _role, label, cost in roles.spend_log:  # refinement and sub-agents: no event
+                model_costs[label] = model_costs.get(label, 0.0) + cost
         passed, detail = _grade(work, task_dir / "tests")
         reading = read_stats(seen)
         work = work_stats(seen)
@@ -254,6 +266,7 @@ async def run_matrix(
                     provider=variant.provider,
                     model=variant.model,
                     effort=variant.effort,
+                    roles=variant.roles() if variant.roles else None,
                 )
                 result = replace(result, variant=variant.label, repeat=repeat)
                 results.append(result)

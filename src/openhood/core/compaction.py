@@ -223,6 +223,7 @@ async def compact(
     *,
     focus: str = "",
     window: int | None = None,
+    retry_overflow: bool = True,
 ) -> Compaction:
     """Summarizes `history` and returns the replacement history; `history` is not changed."""
     base = close_open_calls(history)
@@ -231,7 +232,7 @@ async def compact(
         try:
             reply = await _ask(llm, base, specs, focus)
         except LLMError as exc:
-            if not is_context_overflow(exc):
+            if not retry_overflow or not is_context_overflow(exc):
                 raise
             # Does not fit even for the summary: stub old tool results and ask once more.
             shrunk, count, _ = prune(base, 1)

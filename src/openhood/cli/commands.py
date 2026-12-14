@@ -85,6 +85,7 @@ LLMFactory = Callable[[Provider, str, str | None], LLMClient]
 ModelLoader = Callable[[Provider], Awaitable[list[ModelInfo]]]
 LimitLoader = Callable[[Provider], Awaitable[list[LimitWindow]]]
 LIMIT_REFRESH_SECONDS = 60.0  # the limits endpoint is asked at most once a minute
+LIMIT_STALE_SECONDS = 300.0  # fetched limits older than this no longer steer the model roles
 PromptLoader = Callable[[Anatomy], Instructions | str]  # plain text: a single section
 # Browser login; the URL is passed to the callback only if the browser cannot be opened.
 # Returns the account e-mail.
@@ -423,6 +424,8 @@ class ChatSession:
             client=lambda t: self._make_llm(PROVIDERS[t.provider], t.model, t.effort),
             ready=role_ready or (lambda name: readiness(PROVIDERS[name])),
             limits=self._known_limits,
+            window_of=self._role_window,
+            refresh=self._refresh_limits,
         )
         self.tools: ToolRegistry = self._build_tools(anatomy)
         # Grants given at startup with `--allow` ("all" included) are applied again to every new
@@ -441,28 +444,40 @@ class ChatSession:
             self.root,
             subagent_args=self._subagent_args,
             subagent_flags=self._role_flags if anatomy.model_roles else None,
+            subagent_done=self.roles.child_done if anatomy.model_roles else None,
         )
 
     def _role_flags(self, harness: str) -> list[str]:
-        """CLI flags that put a launched openhood sub-agent on its role's model. A model the
-        user pinned in `subagent_args`, and other harnesses (claude), are left alone."""
-        pinned = {"-m", "--model"} & set((self._subagent_args or {}).get(harness, ()))
-        if harness != "openhood" or pinned:
+        """Flags for a freshly launched sub-agent; a model the user pinned in `subagent_args`
+        is left alone."""
+        if {"-m", "--model"} & set((self._subagent_args or {}).get(harness, ())):
             return []
-        target = self.roles.acquire("subagent").route.target
-        if target is None:
-            return []
-        flags = ["-m", target.label]
-        return [*flags, "--effort", target.effort] if target.effort else flags
+        return self.roles.subagent_flags(harness)
+
+    def _role_window(self, target: Target) -> int | None:
+        """Context window of a model from the model lists already loaded (no network)."""
+        known = next(
+            (m for m in self._models.get(target.provider, ()) if m.slug == target.model), None
+        )
+        return known.context_window if known is not None else None
 
     def _known_limits(self) -> list[LimitWindow]:
-        """The plan windows last reported for the main provider, without a network call."""
+        """The plan windows last reported for the main provider, without a network call: the
+        adapter's own snapshot, else the fetched limits while they are not stale."""
         agent = getattr(self, "agent", None)
         seen = adapter_limits(getattr(agent, "llm", None))
         if seen:
             return seen
         cached = self._limits
-        return cached[2] if cached and cached[0] == self.provider.name else []
+        fresh = cached and cached[0] == self.provider.name
+        if fresh and time.monotonic() - cached[1] < LIMIT_STALE_SECONDS:
+            return cached[2]
+        return []
+
+    async def _refresh_limits(self) -> None:
+        """Loads the provider's limits when the adapter reports none (OpenCode Go...)."""
+        if not adapter_limits(self.agent.llm):
+            await self.limits()
 
     def _new_checkpoints(self) -> Checkpoints | None:
         return Checkpoints(self.root) if self._use_checkpoints else None
@@ -705,6 +720,7 @@ class ChatSession:
             route.effective_tier or route.tier,
             route.upgrade,
             route.fallback or route.reason,
+            route.price_known or not route.target,
             item.spent.cost_usd,
             budget.max_cost_usd if budget else None,
         )

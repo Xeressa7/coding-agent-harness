@@ -128,3 +128,19 @@ def test_eval_headroom_prints_the_table_and_the_verdict_without_model_calls(
 def test_verdict_text_names_the_real_thresholds() -> None:
     assert f"{MIN_PASS_GAIN:.0f} puan" in copy.HEADROOM_NOT_JUSTIFIED
     assert f"%{MIN_COST_SAVING * 100:.0f}" in copy.HEADROOM_NOT_JUSTIFIED
+
+
+def test_a_free_best_variant_saves_nothing_and_dropped_tasks_are_reported() -> None:
+    results = [row("a", "x", True, 0.0), row("a", "y", True, 0.0), row("b", "x", True, 0.0)]
+    found = headroom(results)
+    assert found is not None and found.best_cost == 0.0 and found.cost_saving == 0.0
+    assert found.dropped == ("b",)  # only variant x ran it
+
+
+def test_output_documents_the_pass_rule_and_lists_dropped_tasks(tmp_path: Path) -> None:
+    rows = [row("a", "x", True, 1.0), row("a", "y", True, 0.1), row("b", "x", True, 1.0)]
+    path = tmp_path / "results.jsonl"
+    path.write_text("\n".join(json.dumps(asdict(r)) for r in rows) + "\n", encoding="utf-8")
+    result = CliRunner().invoke(app, ["eval", "--headroom", str(path)])
+    assert result.exit_code == 0, result.output
+    assert "en az yarısı" in result.output and "Karşılaştırmadan çıkan" in result.output
