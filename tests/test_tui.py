@@ -1663,7 +1663,7 @@ async def test_status_reports_the_live_session_id(tmp_path: Path, run_home: Path
         status = await fetch_status(live_entry(app, run_home))
 
         assert status is not None and status["session_id"] == app.session_log.path.stem
-        assert status["busy"] is False and status["root"] == str(tmp_path)
+        assert status["busy"] is False and status["root"] == tmp_path.as_posix()
         assert app.live is not None
         assert any(f"Canlı kanal açık: {app.live.live_id}" in m for m in toasts(app))
         assert app.live.live_id not in str(app.query_one("#welcome", Static).render())
@@ -1815,7 +1815,9 @@ async def test_failed_tool_row_has_a_fail_glyph_and_a_short_reason(tmp_path: Pat
 
 @pytest.mark.skipif(find_bash() is None, reason="bash yok")
 async def test_bash_row_shows_the_command_and_marks_a_nonzero_exit(tmp_path: Path) -> None:
-    command = f"cd {tmp_path} && echo hi && exit 3"
+    # bash runs through Git Bash on Windows: a native backslash path in the command
+    # text gets eaten by its own escaping, so write it the way a model actually must.
+    command = f"cd {tmp_path.as_posix()} && echo hi && exit 3"
     model = ScriptedLLM(
         [
             calls(("c1", "bash", {"command": "echo selam"})),

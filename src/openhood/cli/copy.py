@@ -244,12 +244,21 @@ _CUT_OFF = re.compile(rf"^{re.escape(CUT_OFF_PREFIX)} \((\w+)\)")
 
 
 def relativize(text: str, root: Path | None) -> str:
-    """Project paths become relative, other home paths `~/…`."""
+    """Project paths become relative, other home paths `~/…`.
+
+    Text may carry either slash form: a raw exception or a model-given absolute
+    path uses the OS's own separator (`\\` on Windows), while code built on
+    `Path.as_posix()` always uses `/`. Both forms of `root`/home are matched so
+    relativizing isn't silently a no-op on Windows.
+    """
     if root is not None:
-        base = re.escape(root.as_posix())
-        text = re.sub(rf"(?<![\w.~-]){base}/", "", text)
-        text = re.sub(rf"(?<![\w.~-]){base}(?![\w./-])", ".", text)
-    return text.replace(Path.home().as_posix(), "~")
+        for base in dict.fromkeys((re.escape(root.as_posix()), re.escape(str(root)))):
+            text = re.sub(rf"(?<![\w.~-]){base}[/\\]", "", text)
+            text = re.sub(rf"(?<![\w.~-]){base}(?![\w./\\-])", ".", text)
+    home = Path.home()
+    for h in dict.fromkeys((home.as_posix(), str(home))):
+        text = text.replace(h, "~")
+    return text
 
 
 def error_text(error: BaseException | str, root: Path | None = None) -> str:

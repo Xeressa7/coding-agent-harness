@@ -315,13 +315,16 @@ def test_find_rg_prefers_path_then_bundled_script(
     other.mkdir()
     monkeypatch.setattr("sysconfig.get_path", lambda key: str(bundled))
 
+    # Windows' PATHEXT lookup in shutil.which can return the extension in its own
+    # casing (rg.EXE) rather than the file's actual name (rg.exe) — same binary,
+    # so the comparison is case-insensitive there.
     monkeypatch.setenv("PATH", str(tmp_path / "empty"))
-    assert find_rg() == str(bundled / name)  # bundled wheel script
+    assert (find_rg() or "").lower() == str(bundled / name).lower()  # bundled wheel script
 
     (other / name).write_text("")
     (other / name).chmod(0o755)
     monkeypatch.setenv("PATH", str(other))
-    assert find_rg() == str(other / name)  # PATH wins
+    assert (find_rg() or "").lower() == str(other / name).lower()  # PATH wins
 
     (bundled / name).unlink()
     monkeypatch.setenv("PATH", str(tmp_path / "empty"))
