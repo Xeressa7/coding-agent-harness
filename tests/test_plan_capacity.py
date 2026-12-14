@@ -8,14 +8,15 @@ from typing import Any
 import pytest
 
 from openhood.cli import copy
-from openhood.cli.commands import ChatSession
+from openhood.cli.commands import ChatSession, _GateWords
 from openhood.core import capacity as gate
-from openhood.core.advisor import AdvisorInputs, advise
+from openhood.core.advisor import LEADER_ORDER, AdvisorInputs, advise
 from openhood.core.anatomy import get_preset
 from openhood.core.config import Settings
 from openhood.core.events import HarnessIntervened
 from openhood.core.roles import PROFILES, PlanConfig, RoleRouter, Target, parse_config
 from openhood.llm import plans, pricing
+from openhood.llm.base import ModelInfo
 from openhood.llm.limits import LimitWindow
 from openhood.llm.providers import get_provider
 from openhood.llm.scripted import ScriptedLLM
@@ -85,8 +86,8 @@ def test_gate_lets_glm_and_flash_through_and_stops_glm_54_and_v4_pro() -> None:
     assert judge("glm-5.3", leader=True).ok
     assert judge("deepseek-v4.1-flash", leader=True).ok
     assert not judge("glm-5.4").ok
-    pro = judge("deepseek-v4-pro")
-    assert not pro.ok and {r.kind for r in pro.reasons} >= {"window", "superseded"}
+    pro = judge("deepseek-v4-pro")  # ~6%/month: the gate stops it, recency does not
+    assert not pro.ok and {r.kind for r in pro.reasons} == {"window"}
 
 
 def test_gate_uses_the_remaining_window_not_the_whole_one() -> None:
@@ -101,20 +102,23 @@ def test_leader_needs_room_for_min_tasks_this_month() -> None:
     assert judge("glm-5.3", go_used(month=75)).ok  # a side job is not held to it
 
 
-def test_history_median_replaces_the_reference_task() -> None:
-    estimate = gate.task_estimate(GO, "glm-5.3", [1.0, 9.0, 2.0])
-    assert estimate == (2.0, False)
-    ref = gate.task_estimate(GO, "glm-5.3")
-    assert ref is not None and ref[1] is True
-    cheap = judge("kimi-k3.1-pro", history=[0.3, 0.4])  # this user's tasks are small on kimi
+def test_history_needs_three_samples_before_it_replaces_the_reference_task() -> None:
+    assert gate.task_estimate(GO, "glm-5.3", [1.0, 9.0, 2.0]) == (2.0, "measured")
+    two = gate.task_estimate(GO, "glm-5.3", [0.1, 0.2])
+    assert two is not None and two[1] == "estimate" and two[0] == pytest.approx(2.41, abs=0.02)
+    assert not judge("kimi-k3.1-pro", history=[0.3]).ok  # one cheap piece does not clear kimi
+    assert not judge("kimi-k3.1-pro", history=[0.3, 0.4]).ok
+    cheap = judge("kimi-k3.1-pro", history=[0.3, 0.4, 0.35])
     assert cheap.ok and cheap.capacity is not None and not cheap.capacity.estimated
 
 
-def test_capacity_text_has_the_per_task_numbers() -> None:
+def test_capacity_numbers_carry_their_source() -> None:
     v = judge("glm-5.3")
     assert v.capacity is not None
-    text = gate.capacity_text(v.capacity)
-    assert "görev başı ~%1.2 aylık" in text and "ayda ~83 görev" in text and "tahmin" in text
+    text = copy.capacity_numbers(v.capacity)
+    assert text == "görev başı ~%1.2 aylık [tahmin], ayda ~83 görev [tahmin]"
+    measured = judge("glm-5.3", history=[2.0, 2.0, 2.0]).capacity
+    assert measured is not None and "[ölçüm]" in copy.capacity_numbers(measured)
 
 
 # --- recency ----------------------------------------------------------------------------------
@@ -128,23 +132,55 @@ def test_models_carry_release_date_and_status() -> None:
     assert pricing.price_of(GO, "glm-5.4") is not None  # added from models.dev
 
 
-def test_older_model_is_superseded_by_a_newer_one_of_the_family_that_costs_no_more() -> None:
-    newer = plans.superseded(GO, "deepseek-v4-pro")
-    assert newer is not None
-    assert (newer.by, newer.released) == ("deepseek-v4.1-flash", "2026-12-14")
-    assert newer.ratio > 20  # roughly 25x lower quota share
-    assert plans.superseded(GO, "glm-5.3") is None  # glm-5.4 is newer but takes far more quota
+def test_ids_split_into_a_line_and_a_version() -> None:
+    assert plans.parse_id("gpt-6.2-sol") == ("gpt-sol", (6, 2))
+    assert plans.parse_id("glm-5.3-flash") == ("glm-flash", (5, 3))
+    assert plans.parse_id("deepseek-v4.1-flash") == ("deepseek-flash", (4, 1))
+    assert plans.parse_id("deepseek-v4-pro") == ("deepseek-pro", (4,))
+    assert plans.parse_id("qwen3.8-max") == ("qwen-max", (3, 8))
+    assert plans.parse_id("kimi-k3.1-pro") == ("kimi-pro", (3, 1))
+    assert plans.parse_id("deepseek-v4.1-flash-1214") == ("deepseek-flash", (4, 1))
+
+
+def test_a_newer_model_of_the_same_line_that_costs_no_more_supersedes() -> None:
+    newer = plans.superseded("openai", "gpt-6-sol")
+    assert newer is not None and (newer.by, newer.released) == ("gpt-6.2-sol", "2026-11-17")
+    astra = plans.superseded("openai", "gpt-6-astra")
+    assert astra is not None and astra.by == "gpt-6.3-astra"
+    assert plans.superseded("openai", "gpt-6.2-sol") is None  # nothing newer on its line
+
+
+def test_other_variants_never_supersede_whatever_their_date() -> None:
+    # deepseek-v4.1-flash (2026-12-14) is newer and far cheaper, but it is another line
+    assert plans.superseded(GO, "deepseek-v4-pro") is None
+    assert plans.superseded("deepseek", "deepseek-v4-pro") is None
+    # qwen3.8-flash is newer and cheaper than qwen3.8-max; glm-5.3-flash than glm-5.3
+    assert plans.superseded(GO, "qwen3.8-max") is None
+    assert plans.superseded(GO, "glm-5.3") is None
     assert plans.superseded(GO, "deepseek-v4.1-flash") is None
-    assert plans.superseded("deepseek", "deepseek-v4-pro") is not None  # by list price
+
+
+def test_a_future_cheaper_luna_does_not_take_the_other_chatgpt_tiers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setitem(pricing.PRICES, ("openai", "gpt-6.4-luna"), pricing.Price(0.05, 0.005, 0.2))
+    monkeypatch.setitem(pricing.META, ("openai", "gpt-6.4-luna"), ("2026-12-30", None))
+    for tier_model in ("gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra"):
+        assert plans.superseded("openai", tier_model) is None, tier_model
+        assert gate.judge("chatgpt", tier_model, {}, **GATE).ok
+    old_luna = plans.superseded("openai", "gpt-6-luna")  # its own line: this one is replaced
+    assert old_luna is not None and old_luna.by == "gpt-6.4-luna"
+    advice = advise(AdvisorInputs(("chatgpt",), now=NOON))
+    assert advice.leader is not None and advice.leader.target.model == "gpt-6.2-sol"
 
 
 def test_superseded_model_is_excluded_with_a_reason_that_names_the_newer_one() -> None:
-    v = judge("deepseek-v4-pro")
+    v = gate.judge("openai", "gpt-6-sol", {}, **GATE)
     (reason,) = [r for r in v.reasons if r.kind == "superseded"]
-    assert reason.by == "deepseek-v4.1-flash" and reason.released == "2026-12-14"
+    assert reason.by == "gpt-6.2-sol" and reason.released == "2026-11-17"
     text = copy.advise_reason(reason, v)
-    assert "aynı ailede daha yeni deepseek-v4.1-flash var (2026-12-14)" in text
-    assert "kota payı" in text and "daha düşük" in text
+    assert "aynı hatta daha yeni gpt-6.2-sol var (2026-11-17)" in text
+    assert "fiyatı ~1.0× daha düşük [belge]" in text
 
 
 def test_deprecated_model_is_excluded() -> None:
@@ -161,6 +197,17 @@ def test_dated_alias_the_provider_serves_wins_and_is_priced_like_its_base() -> N
         GO, "deepseek-v4.1-flash"
     )
     assert plans.allowance(GO, "deepseek-v4.1-flash-1214") == 100.0
+    assert pricing.release_date(GO, "deepseek-v4.1-flash-1214") == "2026-12-14"
+    assert pricing.is_deprecated("deepseek", "deepseek-v4-flash-20261214")
+
+
+def test_only_date_like_suffixes_of_priced_models_are_stripped() -> None:
+    assert pricing.base_id("deepseek-v4.1-flash-1214") == "deepseek-v4.1-flash"
+    assert pricing.base_id("deepseek-v4.1-flash-20261214") == "deepseek-v4.1-flash"
+    assert pricing.base_id("glm-4-0520") == "glm-4-0520"  # glm-4 is not a priced model
+    assert pricing.base_id("deepseek-v4.1-flash-9999") == "deepseek-v4.1-flash-9999"
+    assert pricing.base_id("gpt-6-luna-1399") == "gpt-6-luna-1399"  # not a date
+    assert pricing.price_of("openai", "glm-4-0520") is None
 
 
 # --- DeepSeek peak hours ----------------------------------------------------------------------
@@ -215,6 +262,7 @@ class Rig:
             limits=lambda: self.windows.get("chatgpt", []),
             limits_of=lambda name: self.windows.get(name, []),
             clock=lambda: self.now,
+            render=_GateWords(),
         )
 
 
@@ -244,19 +292,19 @@ def test_unknown_quota_of_another_provider_still_allows_the_explicit_role() -> N
     rig = Rig({"compact": f"{GO}/deepseek-v4.1-flash"})
     route = rig.router.resolve("compact")
     assert route.target == Target(GO, "deepseek-v4.1-flash") and not route.quota.known
-    assert "kota bilinmiyor" in route.reason
     event = rig.router.event(route)
     assert "kota bilinmiyor" in event.summary and event.data["quota_provider"] == GO  # type: ignore[index]
+    assert route.verdict is not None and route.verdict.quota_unknown
 
 
 def test_explicit_choice_is_never_blocked_but_carries_the_numbers() -> None:
     rig = Rig({"subagent": f"{GO}/kimi-k3.1-pro", "refine": f"{GO}/deepseek-v4-pro"})
     kimi = rig.router.resolve("subagent")
     assert kimi.target == Target(GO, "kimi-k3.1-pro") and kimi.action == "route"
-    assert "görev başı ~%6" in kimi.marks and "kapıdan geçmezdi" in kimi.marks
+    assert "görev başı ~%6.8 aylık [tahmin]" in kimi.marks and "kapıdan geçmezdi" in kimi.marks
     assert kimi.marks in rig.router.event(kimi).summary
     pro = rig.router.resolve("refine")
-    assert pro.target is not None and "daha yeni deepseek-v4.1-flash" in pro.marks
+    assert pro.target is not None and "kapıdan geçmezdi" in pro.marks
 
 
 def test_an_automatic_tier_that_fails_the_gate_stays_on_main() -> None:
@@ -268,16 +316,18 @@ def test_an_automatic_tier_that_fails_the_gate_stays_on_main() -> None:
     assert ok.verdict.capacity is not None and ok.verdict.ok
 
 
-def test_task_history_comes_from_closed_tasks() -> None:
+def test_task_history_comes_from_closed_tasks_and_skips_cancelled_ones() -> None:
     rig = Rig()
+    glm = Target(GO, "glm-5.3")
     usage = TokenUsage(input_tokens=0, output_tokens=1_000_000)
-    rig.router.record_main(Target(GO, "glm-5.3"), usage)  # $4.40
-    assert rig.router.task_history(Target(GO, "glm-5.3")) == []  # the task is still open
+    rig.router.record_main(glm, usage)  # $4.40
+    assert rig.router.task_history(glm) == []  # the task is still open
     rig.router.close_task()
-    assert rig.router.task_history(Target(GO, "glm-5.3")) == [pytest.approx(4.4)]
-    v = rig.router.verdict(Target(GO, "glm-5.3"))
-    assert v.capacity is not None and not v.capacity.estimated
-    assert v.capacity.month_pct == pytest.approx(2.2)
+    rig.router.record_main(glm, usage)
+    rig.router.close_task(keep=False)  # cancelled: not a sample
+    assert rig.router.task_history(glm) == [pytest.approx(4.4)]
+    cap = rig.router.verdict(glm).capacity
+    assert cap is not None and cap.source == "estimate"  # one sample is not enough yet
 
 
 def test_plan_thresholds_are_settings_with_defaults() -> None:
@@ -285,6 +335,7 @@ def test_plan_thresholds_are_settings_with_defaults() -> None:
     cfg = parse_config(None, None, {"gate_window_pct": 50, "min_tasks": 10})
     assert not cfg.problems and cfg.plan.gate_window_pct == 50 and cfg.plan.min_tasks == 10
     rig = Rig({"subagent": f"{GO}/kimi-k3.1-pro"}, plan={"gate_window_pct": 50})
+    rig.windows = {GO: [LimitWindow(label, 0) for label in ("5 saat", "hafta", "ay")]}
     assert "kapıdan geçmezdi" not in rig.router.resolve("subagent").marks  # 34% < 50%
 
 
@@ -330,17 +381,40 @@ def test_advice_with_unknown_quota_still_recommends_and_says_so() -> None:
     advice = advise(owner_inputs(windows={}))
     assert advice.leader is not None and advice.leader.used is None
     panel = copy.advise_panel(advice, NOON, layer_on=True)
-    assert copy.USED_UNKNOWN in panel
-    assert "kimi-k3.1-pro" in panel  # excluded on the reference task alone
+    assert f"{copy.QUOTA_UNKNOWN_SHORT} [bilinmiyor]" in panel
+    assert "kimi-k3.1-pro" in panel and "kota bilinmiyor ve tek görev" in panel
+    assert advice.role_map()["compact"] == f"{GO}/deepseek-v4.1-flash"  # small enough: passes
+    assert {h.label for h in advice.hard} == {"chatgpt/gpt-6.3-astra", f"{GO}/glm-5.3"}
 
 
-def test_advice_panel_shows_numbers_reasons_and_the_apply_hint() -> None:
+def test_unknown_windows_are_unknown_not_empty() -> None:
+    assert gate.used_by_label([LimitWindow("5 saat", None)]) == {}
+    flash = gate.judge(GO, "deepseek-v4.1-flash", {}, **GATE)
+    glm = gate.judge(GO, "glm-5.3", {}, **GATE)
+    assert flash.ok and flash.quota_unknown and glm.ok and glm.quota_unknown  # < 2% a month
+    kimi = gate.judge(GO, "kimi-k3.1-pro", {}, **GATE)
+    assert {r.kind for r in kimi.reasons} == {"window", "unknown"}
+    assert not gate.judge(GO, "glm-5.4", {}, **GATE).ok
+    known = judge("glm-5.3")
+    assert known.ok and not known.quota_unknown
+
+
+def test_advice_panel_shows_numbers_reasons_sources_and_the_apply_hint() -> None:
     panel = copy.advise_panel(advise(owner_inputs()), NOON, layer_on=False)
-    assert "`chatgpt/gpt-6.2-sol`" in panel and "5 saatlik pencere %12 dolu" in panel
-    assert "görev başı ~%0.25 aylık" in panel
-    assert "tek görev ≈ aylık %6.8, 5 saatlik pencerenin %34'i (eşik %19)" in panel
+    lines = {line.split("·")[0].strip(): line for line in panel.splitlines()}
+    leader = next(line for line in panel.splitlines() if line.startswith("- Lider"))
+    assert "`chatgpt/gpt-6.2-sol`" in leader
+    assert "5 saatlik pencere %12 dolu [sağlayıcı]" in leader
+    assert "referans görev ≈ $3.88 [tahmin] (liste fiyatı, abonelikte faturalanmaz)" in leader
+    assert copy.GATE_NOT_APPLIED in leader  # ChatGPT publishes no plan capacity
+    assert lines
+    assert "görev başı ~%0.25 aylık [tahmin], ayda ~407 görev [tahmin]" in panel
+    assert "aylık pencere %36 dolu [sağlayıcı]" in panel
+    assert "tek görev ≈ aylık %6.8 [tahmin], 5 saatlik pencerenin %34'i (eşik %19)" in panel
     assert panel.count("tek görev ≈ aylık %16") == 1  # glm-5.4 fails three windows, one lead
-    assert "aynı ailede daha yeni deepseek-v4.1-flash var (2026-12-14)" in panel
+    assert "deepseek-v4-pro" in panel and "aynı hatta" not in panel  # v4-pro: gate, not recency
+    assert "OpenCode Go belgeleri, models.dev, DeepSeek fiyat sayfası, 2026-12-15" in panel
+    assert "(UTC 12:00)" in panel
     assert "/model advise apply" in panel and copy.ADVISE_LAYER_OFF in panel
 
 
@@ -350,8 +424,74 @@ def test_peak_note_appears_for_the_direct_deepseek_key() -> None:
     assert advice.peak is not None and advice.peak.ends is not None
     assert advice.roles["compact"].peak
     panel = copy.advise_panel(advice, nine_forty, layer_on=True)
-    assert "10:00 UTC'ye kadar zirve fiyatında" in panel and "$0.30/$1.20" in panel
+    assert "(UTC 10:00)'e kadar zirve fiyatında" in panel  # local time, UTC beside it
+    assert "(UTC 09:40)" in panel.splitlines()[0]
+    assert "$0.30/$1.20 [belge]" in panel
     assert advise(AdvisorInputs(("deepseek",), now=NOON)).peak is None
+
+
+def test_side_roles_prefer_prepaid_plans_over_metered_apis() -> None:
+    both = advise(AdvisorInputs(("deepseek", GO), now=NOON))
+    assert both.role_map()["compact"] == f"{GO}/deepseek-v4.1-flash"
+    chat = advise(AdvisorInputs(("anthropic", "chatgpt"), now=NOON))
+    assert chat.role_map()["compact"].startswith("chatgpt/")  # a prepaid plan before Anthropic
+    metered = advise(AdvisorInputs(("openai", "deepseek"), now=NOON))
+    assert metered.role_map()["compact"].startswith("deepseek/")  # by list price among metered
+    assert "opencode" not in LEADER_ORDER
+
+
+def test_chatgpt_leader_gate_applies_only_with_a_learned_window_rate() -> None:
+    base = advise(AdvisorInputs(("chatgpt",), now=NOON))
+    assert base.leader is not None and base.leader.verdict.capacity is None
+    # one task (~$3.88 list) would be 77% of a window that holds $5: far past the gate
+    tight = advise(AdvisorInputs(("chatgpt",), now=NOON, learned={"chatgpt": {"5 saat": 5.0}}))
+    assert tight.leader is None and any(
+        v.label == "chatgpt/gpt-6.2-sol" and v.reasons for v in tight.excluded
+    )
+    roomy = advise(AdvisorInputs(("chatgpt",), now=NOON, learned={"chatgpt": {"5 saat": 100.0}}))
+    assert roomy.leader is not None and roomy.leader.verdict.capacity is not None
+    assert roomy.leader.verdict.capacity.learned
+
+
+def test_chatgpt_plan_type_is_shown_but_gives_no_limits() -> None:
+    advice = advise(AdvisorInputs(("chatgpt",), now=NOON, chatgpt_plan=("plus", "token")))
+    panel = copy.advise_panel(advice, NOON, layer_on=True)
+    assert "ChatGPT Plus planı (giriş belirteci)" in panel and copy.GATE_NOT_APPLIED in panel
+    assert advice.leader is not None and advice.leader.verdict.capacity is None
+    assert parse_config(None, None, {"chatgpt": "pro"}).plan.chatgpt == "pro"
+    assert parse_config(None, None, {"chatgpt": "gold"}).problems
+
+
+def test_router_learns_the_window_rate_from_spend_against_reported_percent() -> None:
+    rig = Rig()
+    sol = Target("chatgpt", "gpt-6.2-sol")
+    usage = TokenUsage(input_tokens=0, output_tokens=100_000)  # $1.00 at $10 per million
+    for percent in (10, 12, 14):
+        rig.windows = {"chatgpt": [LimitWindow("5 saat", percent)]}
+        rig.router.record_main(sol, usage)
+    assert rig.router.learned_rates("chatgpt") == {"5 saat": pytest.approx(100 / 2 * 1.0 * 1)}
+    rig.windows = {"chatgpt": [LimitWindow("5 saat", 3)]}  # the window reset
+    rig.router.record_main(sol, usage)
+    assert rig.router.learned_rates("chatgpt") == {}  # a single observation is not a rate
+    verdict = rig.router.verdict(sol, leader=True)
+    assert verdict.capacity is None  # nothing learned: the gate is not applied
+
+
+def test_leader_history_is_main_tasks_only() -> None:
+    rig = Rig()
+    glm = Target(GO, "glm-5.3")
+    rig.router.config = parse_config({"compact": f"{GO}/glm-5.3"})
+    usage = TokenUsage(input_tokens=0, output_tokens=10_000)
+    for _ in range(3):  # three cheap SIDE calls on glm-5.3 (a compaction, say)
+        acquired = rig.router.acquire("compact")
+        rig.router.record(acquired, usage)
+        rig.router.close_task()
+    assert rig.router.task_history(glm, "side") == [pytest.approx(0.044)] * 3
+    assert rig.router.task_history(glm) == []
+    leader = rig.router.verdict(glm, leader=True)
+    assert leader.capacity is not None and leader.capacity.source == "estimate"
+    side = rig.router.verdict(glm)
+    assert side.capacity is not None and side.capacity.source == "measured"
 
 
 def test_advice_prefers_the_id_the_provider_serves() -> None:
@@ -373,8 +513,20 @@ async def _no_models() -> list:  # type: ignore[type-arg]
     return []
 
 
+def _models(*slugs: str):  # noqa: ANN202
+    async def load(provider: Any) -> list[ModelInfo]:
+        return (
+            [ModelInfo(slug=x, display_name=x) for x in slugs] if provider.name == "chatgpt" else []
+        )
+
+    return load
+
+
 def advise_session(
-    tmp_path: Path, saved: list[Any], main: tuple[str, str] = ("chatgpt", "gpt-6.2-sol")
+    tmp_path: Path,
+    saved: list[Any],
+    main: tuple[str, str] = ("chatgpt", "gpt-6.2-sol"),
+    models: Any = None,
 ) -> ChatSession:
     reports = {
         "chatgpt": [LimitWindow("5 saat", 12)],
@@ -391,7 +543,7 @@ def advise_session(
         model=main[1],
         effort=None,
         make_llm=lambda provider, name, effort: ScriptedLLM([]),
-        load_models=lambda provider: _no_models(),
+        load_models=models or (lambda provider: _no_models()),
         load_prompt=lambda anatomy: "talimat",
         load_limits=load_limits,
         sessions_dir=tmp_path / "logs",
@@ -427,6 +579,48 @@ async def test_model_advise_apply_writes_the_roles_and_keeps_the_main_model(
     (event,) = [e for e in _logged(session) if isinstance(e, HarnessIntervened)]
     assert (event.data or {})["choice"] == "apply"
     assert (await session.run("/model advise nope")).text == copy.ADVISE_USAGE
+
+
+async def test_apply_main_switches_first_and_saves_nothing_when_the_switch_fails(
+    tmp_path: Path,
+) -> None:
+    saved: list[Any] = []
+    session = advise_session(tmp_path, saved, main=("chatgpt", "gpt-6-luna"), models=_models())
+    reply = await session.run("/model advise apply main")
+    assert saved == [] and session.model == "gpt-6-luna"
+    assert session.roles.config.roles == {} and copy.ADVISE_SWITCH_FAILED in reply.text
+    ok = advise_session(
+        tmp_path, saved, main=("chatgpt", "gpt-6-luna"), models=_models("gpt-6.2-sol")
+    )
+    await ok.run("/model advise apply main")
+    assert ok.model == "gpt-6.2-sol"
+    (roles, main) = saved[0]
+    assert main == "chatgpt/gpt-6.2-sol" and "compact" in roles
+
+
+def test_plan_type_is_read_from_the_saved_id_token(tmp_path: Path) -> None:
+    import jwt
+
+    from openhood.llm.chatgpt_auth import Credentials, plan_type, save_credentials
+
+    path = tmp_path / "chatgpt.json"
+    assert plan_type(path) is None  # no login yet
+    claims = {"https://api.openai.com/auth": {"chatgpt_plan_type": "Plus"}}
+    token = jwt.encode(claims, "k" * 32, algorithm="HS256")
+    save_credentials(Credentials(host_id="h", id_token=token), path)
+    assert plan_type(path) == "plus"
+    save_credentials(
+        Credentials(host_id="h", id_token=jwt.encode({}, "k" * 32, algorithm="HS256")), path
+    )
+    assert plan_type(path) is None  # the claim is not there: nothing is assumed
+
+
+def test_core_gate_and_advisor_carry_no_user_text() -> None:
+    import re
+
+    root = Path(__file__).resolve().parents[1] / "src" / "openhood" / "core"
+    for name in ("capacity.py", "advisor.py"):
+        assert not re.search("[şığüöçŞİĞÜÖÇ]", (root / name).read_text(encoding="utf-8")), name
 
 
 def test_remember_roles_merges_into_the_saved_settings(monkeypatch: pytest.MonkeyPatch) -> None:
