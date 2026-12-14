@@ -154,6 +154,9 @@ class QuestionAsked(_Event):
     call_id: str
     question: str
     options: tuple[str, ...] = ()
+    # True while a guided process (design_guide) is asking: front ends ask it even in bypass mode.
+    guided: bool | None = None
+    _omit_none: ClassVar[tuple[str, ...]] = ("guided",)
 
 
 class Steered(_Event):

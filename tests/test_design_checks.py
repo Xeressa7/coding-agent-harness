@@ -275,7 +275,8 @@ def test_tags_with_a_path_or_a_row_number_count_as_tags() -> None:
 
     stats = dc.tag_stats(doc, "")
 
-    assert (stats.tagged, stats.total) == (5, 6)  # only the bare "(kullanıcı)" is no tag
+    # a bare "(belge)" (no path) and a bare "(kullanıcı)" are no tags
+    assert (stats.tagged, stats.total) == (4, 6)
 
 
 def test_boilerplate_from_the_template_is_not_counted() -> None:
@@ -339,10 +340,28 @@ def test_y1_accepts_an_open_cell_anywhere_in_a_table_row_and_bare_tree_items(
         "- Güvenilirlik çok yüksek olmalı (çıkarım)\n\n"
         "| Kalite | Kaynak | Ortam | Yanıt | Ölçü |\n|---|---|---|---|---|\n"
         "| Güvenilirlik | Elektrik | Normal | Açılır | Açık soru: Ölçü? |\n"
-        "| Hızlı giriş | Kullanıcı | Normal | Girer | boş |\n"
+        "| Hızlı giriş | Kullanıcı | Normal | Çok hızlı girer | Açık soru: Ölçü? |\n"
+        "| Giriş | Kullanıcı | Normal | Girer | Çok hızlı çalışır |\n"
+        "| Giriş | Kullanıcı | Normal | 2 sn içinde hızlı girer | Açık soru: Ölçü? |\n"
     )
 
-    assert codes(doc, project) == [("Y1", 5), ("Y1", 10)]
+    # per cell: a bare name needs nothing; a claim cell needs its own measure or open question
+    assert codes(doc, project) == [("Y1", 5), ("Y1", 10), ("Y1", 11)]
+
+
+def test_a_bare_belge_tag_has_no_path_and_is_repaired(project: Path) -> None:
+    fixed, n = dc.repair_doc_tags("A (belge) B (belge: README.md) C (belge: yok.md)", project)
+
+    assert n == 2 and fixed == "A (çıkarım) B (belge: README.md) C (çıkarım)"
+
+
+def test_loose_stop_words_count_only_for_a_yes_no_question() -> None:
+    assert dc.classify_answer("yeterli") == "yeterli"  # an answer to "how fast?"
+    assert not dc.wants_stop("yeterli")
+    assert dc.wants_stop("yeterli", yes_no=True)
+    assert dc.wants_stop("yeter")  # a clear stop works for any question
+    assert dc.is_yes_no(["Evet", "Hayır"]) and not dc.is_yes_no(["Evet", "Belki"])
+    assert not dc.is_yes_no([])
 
 
 def test_y2_user_tags_need_an_answered_row_with_that_date() -> None:

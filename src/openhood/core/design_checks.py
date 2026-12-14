@@ -50,7 +50,7 @@ def should_start(task: str) -> bool:
 
 _TAG = (
     r"\((?:kod|çıkarım(?::\s*[^)\n]+)?|kullanıcı(?: #\d+)?, \d{4}-\d{2}-\d{2}"
-    r"|belge(?::\s*[^)\n]+)?)\)"
+    r"|belge: [^)\n]+)\)"
 )
 TAG_END = re.compile(_TAG + r"[\s.;:*_`|]*$")
 # `(kullanıcı #N, date)`: N is the interview row the user answered; the bare form has no row.
@@ -233,7 +233,7 @@ _MEASURE = re.compile(
     re.IGNORECASE,
 )
 _CAUSAL = re.compile(r"çünkü|nedeniyle|amacıyla|tercih edil|seçil", re.IGNORECASE)
-_SOURCED = re.compile(r"\((?:kullanıcı|belge)\b")
+_SOURCED = re.compile(r"\(kullanıcı(?: #\d+)?,|\(belge: ")
 _PLACEHOLDER = re.compile(r"\(doldur\)|\bTBD\b|^[\s>*_\-\d.)]*(?:\*\*)?TODO\b")
 
 
@@ -267,13 +267,26 @@ def _gone(root: Path, path: str) -> bool:
     return path != "yol" and not (root / path).exists()
 
 
-def _measured(unit: Unit) -> bool:
-    """A measure with a unit, or an open question (in any table cell, or the line itself)."""
-    if _MEASURE.search(unit.text) or OPEN_QUESTION in unit.text:
-        return True
+def _bare(text: str) -> bool:
+    """A short bare name (no sentence): it makes no claim."""
+    plain = TAG_END.sub("", text.lstrip("-*+ 0123456789.)")).strip()
+    return len(plain.split()) <= 3 and not re.search(r"[.:;!?\d]", plain)
+
+
+def _unmeasured(unit: Unit) -> bool:
+    """A quality word without its own measure or open question. In a table row every cell
+    stands alone: a name cell may be bare, a claim cell needs its own number or `Açık soru`."""
     if unit.table:
-        return any(is_open(c) for c in unit.text.strip().strip("|").split("|"))
-    return is_open(unit.text)
+        cells = [c.strip() for c in unit.text.strip().strip("|").split("|")]
+        return any(
+            _QUALITY_WORD.search(c)
+            and not (_MEASURE.search(c) or OPEN_QUESTION in c)
+            and not (i == 0 and _bare(c))  # only the name column may be a bare name
+            for i, c in enumerate(cells)
+        )
+    if not _QUALITY_WORD.search(unit.text):
+        return False
+    return not (_MEASURE.search(unit.text) or OPEN_QUESTION in unit.text)
 
 
 def _tree_item(unit: Unit) -> bool:
@@ -297,7 +310,7 @@ def scan_forbidden(doc: str, root: Path, template: str) -> list[Violation]:
             continue
         if unit.section in {"1", "10"}:
             text = unit.text
-            if _QUALITY_WORD.search(text) and not _measured(unit) and not _tree_item(unit):
+            if _unmeasured(unit) and not _tree_item(unit):
                 found.append(
                     Violation(
                         "Y1",
@@ -576,6 +589,7 @@ def repair_user_tags(doc: str, rows: Mapping[int, str]) -> tuple[str, int]:
 
 
 def repair_doc_tags(doc: str, root: Path) -> tuple[str, int]:
+    """Demote `(belge: path)` whose path is gone, and a bare `(belge)` that names none."""
     demoted = 0
 
     def swap(match: re.Match[str]) -> str:
@@ -585,7 +599,9 @@ def repair_doc_tags(doc: str, root: Path) -> tuple[str, int]:
         demoted += 1
         return "(çıkarım)"
 
-    return DOC_TAG.sub(swap, doc), demoted
+    fixed = DOC_TAG.sub(swap, doc)
+    fixed, bare = re.subn(r"\(belge\)", "(çıkarım)", fixed)
+    return fixed, demoted + bare
 
 
 def fill_empty(doc: str) -> tuple[str, int]:
@@ -869,8 +885,11 @@ _UNANSWERED = re.compile(
 )
 # The whole answer must be a stop request ("Yeterli hız: 2 saniye" is an answer).
 _STOP = re.compile(
-    r"^(?:(?:yeter|sorma|bu kadar|yeterli|artik|daha fazla sorma|that'?s enough|stop)[\s,.!]*)+$"
+    r"^(?:(?:yeter|sorma|bu kadar|artik|daha fazla sorma|that'?s enough|stop)[\s,.!]*)+$"
 )
+# One loose word ("yeterli" can be an answer) ends the interview only for a yes/no question.
+_WEAK_STOP = re.compile(r"^(?:yeterli|tamam yeter|enough)[\s,.!]*$")
+_YES_NO = {"evet", "hayir", "yes", "no", "var", "yok"}
 _CONFIRM = re.compile(
     r"^(dogru|evet|tamam|onay|onayliyorum|aynen|tabi|yes|yep|ok|okay|correct|right)$"
 )
@@ -886,8 +905,15 @@ def classify_answer(reply: str | None) -> str | None:
     return reply.strip()
 
 
-def wants_stop(reply: str | None) -> bool:
-    return reply is not None and _STOP.match(fold(reply).strip()) is not None
+def is_yes_no(options: Sequence[str]) -> bool:
+    return bool(options) and {fold(o).strip(" .!?") for o in options} <= _YES_NO
+
+
+def wants_stop(reply: str | None, *, yes_no: bool = False) -> bool:
+    if reply is None:
+        return False
+    plain = fold(reply).strip()
+    return _STOP.match(plain) is not None or (yes_no and _WEAK_STOP.match(plain) is not None)
 
 
 def story_verdict(reply: str | None, partial_labels: Sequence[str] = ()) -> tuple[str, str | None]:
