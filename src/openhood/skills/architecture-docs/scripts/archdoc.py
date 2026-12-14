@@ -2017,15 +2017,15 @@ def _column(header: list[str], name: str) -> int | None:
 
 
 def check_decisions(content: str) -> list[str]:
-    """Section 9 (Nygard ADR table): one row with a Bağlam and a real Karar, or an open question."""
+    """Section 9 (Nygard ADR table): one row with a Bağlam and a Karar (an open question is
+    a valid value), or an open question in the section."""
     for header, rows in table_rows(content):
         context, decision = _column(header, "Bağlam"), _column(header, "Karar")
         if context is None or decision is None:
             continue
         for row in rows:
             if max(context, decision) < len(row) and row[context] and row[decision]:
-                if not row[decision].startswith(OPEN_QUESTION):
-                    return []
+                return []  # `Açık soru: …` counts as a filled Karar
         return ["9. bölüm: ADR satırı yok (Bağlam ve Karar dolu bir satır ya da `Açık soru:`)"]
     if OPEN_QUESTION in content:
         return []

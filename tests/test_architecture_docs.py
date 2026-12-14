@@ -725,7 +725,8 @@ def test_check_enforces_adr_quality_and_placeholder_rules(project: Path) -> None
         doc.write_text(base.replace(old, new), encoding="utf-8")
         return run("check", doc, ".", cwd=project).stdout
 
-    assert "ADR satırı yok" in check("| SQLite |", "| Açık soru: seçim |")
+    assert "ADR satırı yok" in check("| SQLite |", "|  |")
+    assert "ADR" not in check("| SQLite |", "| Açık soru: seçim |")
     assert "ADR tablosu yok" in check("| Bağlam | Karar |", "| Foo | Bar |")
     assert "yer tutucu" in check("## 12. Sözlük\n", "## 12. Sözlük\n\n(doldur)\n")
     with_table = base.replace(
