@@ -43,9 +43,11 @@ onun mutlak yolu; Windows'ta `python3` yerine `python`. **Bütün komutları pro
    - Bölüm 6.1: en önemli 1-3 akış için `sequenceDiagram`. Katılımcı adları **koddaki** sınıf ya
      da modül adı olsun (`participant Agent`); dış aktör `actor Kullanici`. Her ok gerçek bir
      çağrıya dayansın: emin değilsen kodu oku. `ad()` biçimli etiketin metodu çağrılan sınıfta
-     olmalı; arayan modül çağırılanı import etmeli (`check` ikisini de denetler).
+     olmalı; arayan modül çağırılanı import etmeli (`check` ikisini de denetler). Yalnız ters
+     yönde import varsa ok geri dönüş (kesikli `-->>`) olmalı; dolaylı çağrıyı gerçek yoluyla çiz.
    - Bölüm 6.2: ana döngünün etkinlik diyagramı: `flowchart TD`, ilk satır `%% activity`, karar
-     düğümleri `{...}`. Koddaki adları `ad()` ya da `Sinif.metot()` yaz; `check` varlığını ister.
+     düğümleri `{...}`. Koddaki adları `ad()`, `Sinif.metot()` ya da `modul.islev()` yaz; `check`
+     varlığını ister (yazım hatası hata; `asyncio.` gibi kütüphane çağrıları yalnız not düşer).
    - Paket (5.1), bileşen (5.2) ve sınıf (5.3) diyagramları koddan gelir: elle çizme. Sınıf
      diyagramında `<|--` kalıtım, `*--` bileşim, `-->` ilişkidir; büyükse en çok başvurulanlar
      gösterilir, gerisi listelenir. 5.3 genel bakış diyagramıyla açılır (en çok başvurulan ~14

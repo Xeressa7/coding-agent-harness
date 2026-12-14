@@ -1,5 +1,6 @@
 """Yerleşik `architecture-docs` skill'i: olgular, üretilen bloklar, ok denetimi."""
 
+import importlib.util
 import subprocess
 import sys
 from pathlib import Path
@@ -305,7 +306,7 @@ def test_glossary_ranks_classes_by_references(shop: Path) -> None:
     assert "| `Order` | 5 | `shop.core` | A customer order. |" in glossary
 
 
-def test_sequence_checks_methods_and_module_imports(project: Path, shop: Path) -> None:
+def test_sequence_checks_methods_and_module_imports(project: Path) -> None:
     doc = project / "docs/architecture/README.md"
     run("write", doc, ".", cwd=project)
     fill(doc, "```mermaid\nsequenceDiagram\n    Api->>Store: save()\n    Api->>Store: purge()\n```")
@@ -387,3 +388,226 @@ def test_sequence_method_check_sees_through_protocol_bases(project: Path) -> Non
 
     out = run("check", doc, ".", cwd=project).stdout
     assert "`Port` sınıfında `fly()` yok" in out and "`send()` yok" not in out
+
+
+def tree(root: Path, files: dict[str, str]) -> Path:
+    for name, text in files.items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    for folder in {p.parent for p in root.rglob("*.py")} - {root}:
+        init = folder / "__init__.py"
+        if not init.exists():
+            init.write_text("", encoding="utf-8")
+    return root
+
+
+def check_flow(root: Path, diagram: str) -> str:
+    """Write the doc, put `diagram` into section 6, run check; returns its output."""
+    doc = root / "doc.md"
+    doc.unlink(missing_ok=True)
+    run("write", doc, ".", cwd=root)
+    fill(doc, diagram)
+    return run("check", doc, ".", cwd=root).stdout
+
+
+def seq(*lines: str) -> str:
+    return "```mermaid\nsequenceDiagram\n" + "\n".join(f"    {x}" for x in lines) + "\n```"
+
+
+def test_old_doc_without_tour_sections_keeps_text_and_passes_check(project: Path) -> None:
+    doc = project / "old.md"
+    doc.write_text(
+        "# Eski\n\n<!-- gen:header -->\n<!-- /gen:header -->\n\n## 1. Giriş ve hedefler\n\n"
+        "Elle yazıldı (kullanıcı, 2026-11-01).\n\n## 5. Yapı taşları\n\n"
+        "<!-- gen:components -->\n<!-- /gen:components -->\n",
+        encoding="utf-8",
+    )
+
+    run("write", doc, ".", cwd=project)
+    out = run("check", doc, ".", cwd=project).stdout
+
+    text = doc.read_text(encoding="utf-8")
+    assert "Elle yazıldı (kullanıcı, 2026-11-01)." in text and "gen:tour" not in text
+    assert "ana akış" not in out and "GEÇTİ" in out
+
+
+def test_reexports_resolve_to_the_defining_module(tmp_path: Path) -> None:
+    tree(
+        tmp_path,
+        {
+            "p/__init__.py": "from .dbm import Db\n",
+            "p/dbm.py": "class Db:\n    def run(self):\n        pass\n",
+            "p/storage/__init__.py": "from .sqlite import Store\n",
+            "p/storage/sqlite.py": "class Store:\n    def save(self):\n        pass\n",
+            "p/svc.py": "from p.storage import Store\n\n\ndef go():\n    Store().save()\n",
+            "p/top.py": "from p import Db\n\n\ndef go():\n    Db().run()\n",
+        },
+    )
+    ok = check_flow(tmp_path, seq("svc->>Store: save()", "top->>Db: run()"))
+    assert "GEÇTİ" in ok and "import yok" not in ok
+
+    bad = check_flow(tmp_path, seq("svc->>Store: fly()", "top->>Db: fly()"))
+    assert "`Store` sınıfında `fly()` yok" in bad and "`Db` sınıfında `fly()` yok" in bad
+
+
+def test_duplicate_class_names_are_told_apart_by_imports(tmp_path: Path) -> None:
+    tree(
+        tmp_path,
+        {
+            "store/jobs.py": "class JobOutput:\n    def read(self):\n        pass\n",
+            "tools/jobs.py": "class JobOutput:\n    def tail(self):\n        pass\n",
+            "tools/user.py": "from tools.jobs import JobOutput\n\n\nx: JobOutput\n",
+            "lonely/main.py": "x = 1\n",
+        },
+    )
+    out = check_flow(
+        tmp_path,
+        seq("user->>JobOutput: tail()", "user->>JobOutput: read()", "main->>JobOutput: read()"),
+    )
+
+    assert "`JobOutput` sınıfında `read()` yok" in out
+    assert out.count("HATA: diyagram") == 1  # tail() is fine; `main` is ambiguous: skipped
+    glossary = block(written(tmp_path), "glossary")
+    assert "`store.jobs`" in glossary and "`tools.jobs`" in glossary  # two distinct rows
+
+
+def test_external_base_with_the_same_name_makes_methods_unknown(tmp_path: Path) -> None:
+    tree(
+        tmp_path,
+        {
+            "a/client.py": "import httpx\n\n\nclass Client(httpx.Client):\n    pass\n",
+            "b/use.py": "from a.client import Client\n\n\nx: Client\n",
+            "c/other.py": "x = 1\n",
+        },
+    )
+    out = check_flow(tmp_path, seq("use->>Client: get()"))
+
+    assert "HATA: diyagram" not in out
+
+
+def test_sequence_labels_come_only_from_participants_and_actors_are_not_classes(
+    project: Path,
+) -> None:
+    out = check_flow(
+        project,
+        seq(
+            "actor Store",
+            "participant Api",
+            "Api->>Store: purge()",  # Store is an actor here: not the class
+            "Api->>User: User(Store)",  # `Store` in the label must not rename User
+        ),
+    )
+
+    assert "HATA: diyagram" not in out, out
+
+
+def test_sequence_detection_survives_init_directive_and_checks_every_call(project: Path) -> None:
+    body = "%%{init: {'theme': 'neutral'}}%%\nsequenceDiagram\n    Api->>Store: save(); purge()\n"
+    out = check_flow(project, f"```mermaid\n{body}```")
+    assert "`Store` sınıfında `purge()` yok" in out and "`save()` yok" not in out
+
+    nested = check_flow(project, seq("Api->>Store: save(purge(1))", "Api->>Store: çağır(x)"))
+    assert "`purge()` yok" not in nested  # argument, not a call on Store
+    assert "`çağır()` yok" in nested and "`ağır()`" not in nested  # whole unicode identifier
+
+
+def test_reverse_import_is_only_a_note_for_solid_arrows(project: Path) -> None:
+    # app.api imports app.db; so Store -> Api points against the import
+    solid = check_flow(project, seq("Store->>Api: handle()"))
+    assert "HATA: diyagram" not in solid and "yalnız ters yönde import var" in solid
+
+    dashed = check_flow(project, seq("Store-->>Api: handle()"))
+    assert "HATA: diyagram" not in dashed and "ters yönde" not in dashed
+
+    both = check_flow(project, seq("Store<<->>Api: handle()"))
+    assert "HATA: diyagram" not in both
+
+
+def test_package_participant_may_call_re_exported_class_methods(tmp_path: Path) -> None:
+    tree(
+        tmp_path,
+        {
+            "p/storage/__init__.py": "from .sqlite import Store\n",
+            "p/storage/sqlite.py": "class Store:\n    def save(self):\n        pass\n",
+            "p/svc.py": "from p import storage\n\n\nx = storage\n",
+            "p/other.py": "x = 1\n",
+        },
+    )
+    out = check_flow(tmp_path, seq("svc->>p.storage: save()", "svc->>p.storage: nope()"))
+
+    assert "`p.storage` modülünde `nope()` yok" in out and "`save()` yok" not in out
+
+
+def test_activity_prefixes_are_checked_against_classes_modules_and_libraries(
+    project: Path,
+) -> None:
+    (project / "app" / "util.py").write_text("def helper():\n    pass\n", encoding="utf-8")
+    api = project / "app" / "api.py"
+    api.write_text("from app import util\n" + api.read_text(encoding="utf-8"), encoding="utf-8")
+    flow = (
+        "```mermaid\nflowchart TD\n    %% activity\n"
+        '    A["Store.save()"] --> B["util.helper()"]\n'
+        '    B --> C["asyncio.sleep()"]\n    C --> D["len()"]\n```'
+    )
+    ok = check_flow(project, flow)
+    assert "HATA: diyagram" not in ok and "asyncio.sleep()" in ok  # library call: only a note
+
+    typo = check_flow(project, flow.replace("Store.save()", "Stor.save()"))
+    assert "etkinlik: `Stor.save()` kodda yok" in typo
+    wrong = check_flow(project, flow.replace("util.helper()", "util.nothere()"))
+    assert "etkinlik: `util.nothere()` kodda yok" in wrong
+    assert "len()" not in check_flow(project, flow.replace("Store.save()", "Store.nope()"))
+
+
+def test_activity_edges_keep_the_import_check(project: Path) -> None:
+    (project / "app" / "lone.py").write_text(
+        "class Lone:\n    def go(self):\n        pass\n", "utf-8"
+    )
+    base = '```mermaid\nflowchart TD\n    %% activity\n    A["Store.save()"] --> B["{}"]\n```'
+    # db and models are both imported by app.api (it drives them): fine
+    assert "HATA: diyagram" not in check_flow(project, base.format("User.greet()"))
+    # nothing imports both db and lone: flagged
+    out = check_flow(project, base.format("Lone.go()"))
+    assert "`app.db` ile `app.lone` arasında import yok" in out
+
+
+def test_node_ids_are_prefixed_and_dots_do_not_collide() -> None:
+    spec = importlib.util.spec_from_file_location("archdoc_under_test", SCRIPT)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["archdoc_under_test"] = module
+    spec.loader.exec_module(module)
+
+    assert module.node_id("end") == "n_end" and module.node_id("graph") == "n_graph"
+    assert module.node_id("a.b") != module.node_id("a_b")
+
+
+def test_package_diagram_collapses_when_there_are_too_many_nodes(tmp_path: Path) -> None:
+    files = {f"top/sub{i:02d}/m.py": "x = 1\n" for i in range(40)}
+    files["top/main.py"] = "import top.sub00.m\n"
+    tree(tmp_path, files)
+
+    packages = block(written(tmp_path), "packages")
+
+    assert packages.count('["') + packages.count("\n    subgraph") <= 31
+    assert "sub00" not in packages  # collapsed to a shallower level
+
+
+def test_reading_order_prefers_behavior_near_entry_over_constant_tables(tmp_path: Path) -> None:
+    files = {
+        "rd/app.py": "from rd import core, strings\n\n\ndef main():\n    core.go()\n",
+        "rd/core.py": "def go():\n    print(1)\n\n\ndef more():\n    print(2)\n",
+        "rd/strings.py": 'GREETING = "hi"\n\n\ndef hello():\n    return "hi"\n',
+        "rd/a.py": "from rd import core, strings\n",
+        "rd/b.py": "from rd import strings\n",
+        "rd/c.py": "from rd import strings\n",
+        "rd/d.py": "from rd import strings\n",
+    }
+    tree(tmp_path, files)
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname = "rd"\n[project.scripts]\nrd = "rd.app:main"\n', encoding="utf-8"
+    )
+    tour = block(written(tmp_path), "tour")
+
+    assert tour.index("`rd.core`") < tour.index("`rd.strings`")  # 5 importers, but only data
