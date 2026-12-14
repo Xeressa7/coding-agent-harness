@@ -35,6 +35,7 @@ class Headroom:
     pass_gain: float  # oracle minus best, in pass-points
     cost_saving: float | None  # share of the best variant's cost the oracle saves; None: unknown
     justified: bool
+    dropped: tuple[str, ...] = ()  # tasks left out: not every variant ran them
 
 
 def cells(results: Sequence[TaskResult]) -> list[Cell]:
@@ -91,7 +92,10 @@ def headroom(results: Sequence[TaskResult]) -> Headroom | None:
             oracle_cost += min(priced)
     n = len(common)
     gain = 100 * (solved - best_passed) / n
-    saving = 1 - oracle_cost / best_cost if oracle_cost is not None and best_cost else None
+    saving: float | None = None
+    if oracle_cost is not None and best_cost is not None:
+        # A best variant that costs nothing leaves nothing to save.
+        saving = 1 - oracle_cost / best_cost if best_cost else 0.0
     justified = gain >= MIN_PASS_GAIN or (saving or 0.0) >= MIN_COST_SAVING
     return Headroom(
         tasks=n,
@@ -103,4 +107,5 @@ def headroom(results: Sequence[TaskResult]) -> Headroom | None:
         pass_gain=gain,
         cost_saving=saving,
         justified=justified,
+        dropped=tuple(sorted({c.task for c in all_cells} - common)),
     )

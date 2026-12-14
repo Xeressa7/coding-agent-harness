@@ -112,6 +112,7 @@ def model_cost_table(summaries: Sequence[VariantSummary]) -> Table | None:
 def headroom_table(found: Headroom) -> Table:
     """The oracle against the best single variant, as label/value rows."""
     table = Table(title=copy.HEADROOM_TITLE, title_justify="left", show_header=False)
+    table.caption = copy.HEADROOM_CAPTION
     table.add_column()
     table.add_column(justify="right")
     saving = copy.EVAL_NO_VALUE if found.cost_saving is None else percent(found.cost_saving)
@@ -124,6 +125,7 @@ def headroom_table(found: Headroom) -> Table:
         format_cost(found.oracle_cost),
         f"{found.pass_gain:+.0f}",
         saving,
+        copy.headroom_dropped(found.dropped),
     )
     for label, value in zip(copy.HEADROOM_ROWS, values, strict=True):
         table.add_row(label, value)
