@@ -65,8 +65,13 @@ DEPLOY_PATTERNS = (
     "requirements*.txt",
 )
 MAX_COMPONENTS = 15
-MAX_CLASSES_PER_DIAGRAM = 12
-MAX_CLASS_DIAGRAMS = 8
+MAX_CLASSES_PER_DIAGRAM = 5
+MAX_CLASS_DIAGRAMS = 3
+OVERVIEW_CLASSES = 14
+MAX_DATA_LISTED = 12
+MAX_ATTRS = 4
+MAX_METHODS = 3
+DATA_BASES = {"NamedTuple", "TypedDict", "Enum", "IntEnum", "StrEnum", "Flag", "BaseModel"}
 MAX_HIDDEN_LISTED = 10
 MAX_PACKAGE_DEPTH = 3
 MAX_PACKAGE_EDGES = 40
@@ -95,6 +100,7 @@ class ClassInfo:
     doc: str = ""  # first docstring line
     all_methods: list[str] = field(default_factory=lambda: list[str]())  # incl. private
     composed: set[str] = field(default_factory=lambda: set[str]())  # attrs built in __init__
+    data_marker: bool = False  # dataclass / NamedTuple / TypedDict / Enum / pydantic
 
 
 @dataclass
@@ -171,6 +177,24 @@ class Facts:
                 for ref in _type_refs(kind, set(classes)) - {cls.name}:
                     refs[ref] += 1
         return refs
+
+    def data_classes(self) -> set[str]:
+        """Pure data classes: data marker (or only data bases) and no non-dunder methods."""
+        classes = self.classes()
+        pure = {
+            n for n, c in classes.items() if not any(not m.startswith("__") for m in c.all_methods)
+        }
+        data = {n for n in pure if classes[n].data_marker}
+        changed = True
+        while changed:  # subclasses of a data class that add no behavior
+            changed = False
+            for name in sorted(pure - data):
+                bases = [re.sub(r"\[.*", "", b).split(".")[-1] for b in classes[name].bases]
+                only_data = all(b in data or b in NEUTRAL_BASES for b in bases)
+                if bases and only_data and any(b in data for b in bases):
+                    data.add(name)
+                    changed = True
+        return data
 
     def classes(self) -> dict[str, ClassInfo]:
         found: dict[str, ClassInfo] = {}
@@ -252,8 +276,21 @@ def _class_info(node: ast.ClassDef, module: str) -> ClassInfo:
                             attributes.setdefault(target.attr.lstrip("_"), kind)
     bases = [ast.unparse(b) for b in node.bases]
     doc = _first_line(ast.get_docstring(node))
+    decorators = " ".join(ast.unparse(d) for d in node.decorator_list)
+    marker = "dataclass" in decorators or any(
+        re.sub(r"\[.*", "", b).split(".")[-1] in DATA_BASES for b in bases
+    )
     return ClassInfo(
-        node.name, module, bases, methods, attributes, node.lineno, doc, all_methods, composed
+        node.name,
+        module,
+        bases,
+        methods,
+        attributes,
+        node.lineno,
+        doc,
+        all_methods,
+        composed,
+        marker,
     )
 
 
@@ -369,6 +406,20 @@ def entry_points(root: Path) -> list[tuple[str, str]]:
     return found
 
 
+def entry_aliases(root: Path) -> list[tuple[str, str]]:
+    """Entry points grouped by target: ("`a` (takma ad: `b`)", target)."""
+    grouped: dict[str, list[str]] = {}
+    for name, target in entry_points(root):
+        grouped.setdefault(target, []).append(name)
+    rows: list[tuple[str, str]] = []
+    for target, names in grouped.items():
+        text = f"`{names[0]}`"
+        if len(names) > 1:
+            text += " (takma ad: " + ", ".join(f"`{n}`" for n in names[1:]) + ")"
+        rows.append((text, target))
+    return rows
+
+
 def dependencies(root: Path) -> list[str]:
     pyproject = root / "pyproject.toml"
     if not pyproject.is_file():
@@ -441,76 +492,110 @@ def _type_refs(annotation: str, names: set[str]) -> set[str]:
     return {t for t in re.findall(r"[A-Za-z_]\w*", annotation) if t in names}
 
 
+def _box(cls: ClassInfo, data: bool, attrs: int, methods: int) -> list[str]:
+    if data:  # data class: name and a field count only
+        count = f"        +{len(cls.attributes)} alan" if cls.attributes else ""
+        return [f"    class {cls.name} {{", count, "    }"] if count else [f"    class {cls.name}"]
+    lines = [f"    class {cls.name} {{"]
+    for attr, kind in list(cls.attributes.items())[:attrs]:
+        member = _member_type(kind)
+        lines.append(f"        +{attr}: {member}" if member else f"        +{attr}")
+    if len(cls.attributes) > attrs:
+        lines.append(f"        +… +{len(cls.attributes) - attrs} alan")
+    lines += [f"        +{m}()" for m in cls.methods[:methods]]
+    if len(cls.methods) > methods:
+        lines.append(f"        +… +{len(cls.methods) - methods} metot()")
+    return [*lines, "    }"] if len(lines) > 1 else [f"    class {cls.name}"]
+
+
+def _relations(
+    cls: ClassInfo, names: set[str], only: set[str] | None = None
+) -> list[tuple[str, str]]:
+    """(mermaid line, other class) for inheritance, composition and association."""
+    found: list[tuple[str, str]] = []
+    for base in cls.bases:
+        short = re.sub(r"\[.*", "", base).split(".")[-1]
+        if short in names and (only is None or short in only):
+            found.append((f"    {short} <|-- {cls.name}", short))
+    links: dict[str, tuple[str, str]] = {}  # ref → (arrow, attribute)
+    for attr, kind in cls.attributes.items():
+        arrow = "*--" if attr in cls.composed else "-->"
+        for ref in _type_refs(kind, names) - {cls.name}:
+            if (only is None or ref in only) and (
+                ref not in links or (arrow == "*--" and links[ref][0] != "*--")
+            ):
+                links[ref] = (arrow, attr)
+    found += [
+        (f"    {cls.name} {a} {ref} : {attr}", ref) for ref, (a, attr) in sorted(links.items())
+    ]
+    return found
+
+
+def class_overview(facts: Facts) -> str:
+    """One diagram of the most referenced classes, relations only among them."""
+    classes = facts.classes()
+    refs = facts.class_refs()
+    data = facts.data_classes()
+    public = [c for c in classes.values() if not c.name.startswith("_")]
+    top = sorted(public, key=lambda c: (-refs[c.name], c.name))[:OVERVIEW_CLASSES]
+    chosen = {c.name for c in top}
+    lines = ["#### Genel bakış: en çok başvurulan sınıflar", "", "```mermaid", "classDiagram"]
+    for cls in sorted(top, key=lambda c: c.name):
+        lines += _box(cls, cls.name in data, 3, 4)
+    for cls in sorted(top, key=lambda c: c.name):
+        lines += [line for line, _ in _relations(cls, set(classes), chosen)]
+    lines.append("```")
+    return "\n".join(lines)
+
+
 def class_diagrams(facts: Facts) -> str:
     classes = facts.classes()
     names = set(classes)
     incoming = facts.class_refs()
-    parts: list[str] = []
+    data = facts.data_classes()
+    if not classes:
+        return "_Sınıf bulunamadı._"
+    parts: list[str] = [class_overview(facts)]
     groups = [
         (comp, [c for m in mods for c in m.classes if not c.name.startswith("_")])
         for comp, mods in facts.components().items()
     ]
     groups = [(comp, cls) for comp, cls in groups if cls]
-    groups.sort(key=lambda g: -sum(incoming[c.name] + 1 for c in g[1]))
-    for comp, members in groups[:MAX_CLASS_DIAGRAMS]:
+    groups.sort(key=lambda g: (-sum(incoming[c.name] + 1 for c in g[1]), g[0]))
+    shown_groups = [g for g in groups if any(c.name not in data for c in g[1])]
+    for comp, everything in shown_groups[:MAX_CLASS_DIAGRAMS]:
+        members = list({c.name: c for c in everything if c.name not in data}.values())
         members.sort(key=lambda c: (-(incoming[c.name] + len(c.methods)), c.name))
         shown = members[:MAX_CLASSES_PER_DIAGRAM]
         shown_names = {c.name for c in shown}
         lines = [f"#### {comp}", "", "```mermaid", "classDiagram"]
         for cls in shown:
-            lines.append(f"    class {cls.name} {{")
-            for attr, kind in list(cls.attributes.items())[:4]:
-                member = _member_type(kind)
-                lines.append(f"        +{attr}: {member}" if member else f"        +{attr}")
-            if len(cls.attributes) > 4:
-                lines.append(f"        +…{len(cls.attributes) - 4} alan daha")
-            for method in cls.methods[:6]:
-                lines.append(f"        +{method}()")
-            if len(cls.methods) > 6:
-                lines.append(f"        +…{len(cls.methods) - 6} metot daha()")
-            lines.append("    }")
-        # Başka bileşenin sınıfı da ilişkisiyle görünsün: gövdesiz kutu + bileşen etiketi.
-        visiting: dict[str, str] = {}
-        for cls in shown:
-            for base in cls.bases:
-                short = re.sub(r"\[.*", "", base).split(".")[-1]
-                if short in names:
-                    lines.append(f"    {short} <|-- {cls.name}")
-                    if short not in shown_names:
-                        visiting[short] = facts.component(classes[short].module)
-            links: dict[str, tuple[str, str]] = {}  # ref → (arrow, attribute)
-            for attr, kind in cls.attributes.items():
-                arrow = "*--" if attr in cls.composed else "-->"
-                for ref in _type_refs(kind, names) - {cls.name}:
-                    if ref not in links or (arrow == "*--" and links[ref][0] != "*--"):
-                        links[ref] = (arrow, attr)
-            for ref, (arrow, attr) in sorted(links.items()):
-                if arrow == "*--":  # composition: whole on the left
-                    lines.append(f"    {cls.name} *-- {ref} : {attr}")
-                else:
-                    lines.append(f"    {cls.name} --> {ref} : {attr}")
-                if ref not in shown_names:
-                    visiting[ref] = facts.component(classes[ref].module)
-        for name, comp in sorted(visiting.items()):
-            lines.append(f'    class {name}["{name} ({comp})"]')
+            lines += _box(cls, False, MAX_ATTRS, MAX_METHODS)
+        lines += [line for cls in shown for line, _ in _relations(cls, names, shown_names)]
         lines.append("```")
-        hidden = len(members) - len(shown)
-        if hidden > 0:
-            rest = [c.name for c in members[MAX_CLASSES_PER_DIAGRAM:]]
-            more = f", +{len(rest) - MAX_HIDDEN_LISTED}" if len(rest) > MAX_HIDDEN_LISTED else ""
-            names_text = ", ".join(f"`{n}`" for n in rest[:MAX_HIDDEN_LISTED]) + more
-            lines.append(
-                f"\n_{hidden} sınıf daha gösterilmedi (en çok başvurulanlar): {names_text}._"
+        hidden = [c.name for c in members[MAX_CLASSES_PER_DIAGRAM:]]
+        if hidden:
+            more = (
+                f", +{len(hidden) - MAX_HIDDEN_LISTED}" if len(hidden) > MAX_HIDDEN_LISTED else ""
             )
+            listed = ", ".join(f"`{n}`" for n in hidden[:MAX_HIDDEN_LISTED]) + more
+            lines.append(
+                f"\n_{len(hidden)} sınıf daha gösterilmedi (en çok başvurulanlar): {listed}._"
+            )
+        plain = sorted((c for c in everything if c.name in data), key=lambda c: c.name)
+        if plain:
+            listed = ", ".join(f"`{c.name}` ({len(c.attributes)})" for c in plain[:MAX_DATA_LISTED])
+            more = f", +{len(plain) - MAX_DATA_LISTED}" if len(plain) > MAX_DATA_LISTED else ""
+            lines.append(f"\n_Veri sınıfları (alan sayısı): {listed}{more}._")
         parts.append("\n".join(lines))
-    skipped = groups[MAX_CLASS_DIAGRAMS:]
+    skipped = [g[0] for g in groups if g not in shown_groups[:MAX_CLASS_DIAGRAMS]]
     if skipped:
         parts.append(
-            f"_{len(skipped)} bileşenin sınıfları gösterilmedi: "
-            + ", ".join(f"`{c}`" for c, _ in sorted(skipped))
+            f"_{len(skipped)} bileşenin sınıfları ayrıca gösterilmedi: "
+            + ", ".join(f"`{c}`" for c in sorted(skipped))
             + "._"
         )
-    return "\n\n".join(parts) if parts else "_Sınıf bulunamadı._"
+    return "\n\n".join(parts)
 
 
 def _short(text: str) -> str:
@@ -578,13 +663,13 @@ def tour_block(facts: Facts) -> str:
     known = set(facts.modules)
     entries: list[str] = []
     entry_modules: set[str] = set()
-    for i, (name, target) in enumerate(entry_points(facts.root), 1):
+    for i, (names, target) in enumerate(entry_aliases(facts.root), 1):
         module = _resolve(target.split(":")[0], known)
         info = facts.modules.get(module or "")
         if module:
             entry_modules.add(module)
         doc = f" — {_short(info.doc)}" if info and info.doc else ""
-        entries.append(f"{i}. Komut `{name}` → `{target}`{doc}")
+        entries.append(f"{i}. Komut {names} → `{target}`{doc}")
     for module in sorted(facts.modules.values(), key=lambda m: m.path):
         if module.main_guard and module.name not in entry_modules and len(entries) < 5:
             doc = f" — {_short(module.doc)}" if module.doc else ""
@@ -647,9 +732,8 @@ def blocks(facts: Facts) -> dict[str, str]:
         "| Bileşen | Modül | Satır | Kullandıkları | Kullananlar |\n|---|---|---|---|---|\n"
         + "\n".join(rows)
     )
-    eps = entry_points(root)
     mains = sorted(m.path for m in facts.modules.values() if m.main_guard)
-    deploy_lines = [f"- Komut `{n}` → `{t}`" for n, t in eps]
+    deploy_lines = [f"- Komut {n} → `{t}`" for n, t in entry_aliases(root)]
     deploy_lines += [f"- Doğrudan çalışan modül: `{p}`" for p in mains[:10]]
     deploy_lines += [f"- Dosya: `{p}`" for p in deployment_files(root)]
     third = external_packages(facts)[:15]
@@ -983,7 +1067,7 @@ def summary(facts: Facts) -> str:
         classes = ", ".join(c.name for c in module.classes[:8])
         out.append(f"- {module.path} ({module.lines}){': ' + classes if classes else ''}")
     out.append("\n## Giriş noktaları")
-    out += [f"- {n} → {t}" for n, t in entry_points(facts.root)] or ["- yok"]
+    out += [f"- {n} → {t}" for n, t in entry_aliases(facts.root)] or ["- yok"]
     out += [f"- __main__: {m.path}" for m in facts.modules.values() if m.main_guard][:10]
     out.append("\n## Okuma sırası (çok modülün dayandığı yerler)")
     fan = facts.fan_in()

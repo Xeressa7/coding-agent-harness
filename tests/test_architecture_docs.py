@@ -84,9 +84,7 @@ def test_write_creates_from_template_and_keeps_everything_outside_blocks(project
     text = doc.read_text(encoding="utf-8")
     assert "## 12. Sözlük" in text and "app_api -->|2| app_db" not in text
     assert "app_api -->|1| app_db" in text and "Base <|-- User" in text
-    assert (
-        "Api --> Store" in text and 'class Store["Store (app.db)"]' in text and "`app.db` 1" in text
-    )  # ilişki ve TODO sayısı
+    assert "Api --> Store : store" in text and "`app.db` 1" in text  # relation, TODO count
 
     note = "Uygulama kullanıcıları selamlar (kullanıcı, 2026-11-29)."
     doc.write_text(
@@ -254,10 +252,50 @@ def test_class_diagram_shows_composition_association_and_caps_size(tmp_path: Pat
     (pkg / "b.py").write_text("import big.model\n", encoding="utf-8")
 
     text = block(written(tmp_path), "classes")
+    overview, component = text.split("#### big")
 
-    assert text.count("    class Leaf") + text.count("    class Car") + 1 <= 12 + 1
-    assert "    Car *-- Hub : engine" in text and "Leaf00 --> Hub : hub" in text
-    assert "5 sınıf daha gösterilmedi" in text and "`Leaf14`" in text  # the rest is listed
+    assert overview.count("    class ") == 14  # OVERVIEW_CLASSES of 17
+    assert component.count("    class ") == 5  # MAX_CLASSES_PER_DIAGRAM
+    assert "    Car *-- Hub : engine" in overview and "Leaf00 --> Hub : hub" in overview
+    assert "12 sınıf daha gösterilmedi" in component and "`Leaf12`, +2" in component
+
+
+def test_data_classes_collapse_and_overview_keeps_relations_among_top_only(
+    tmp_path: Path,
+) -> None:
+    pkg = tmp_path / "dd"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "model.py").write_text(
+        "from dataclasses import dataclass\nfrom enum import Enum\n\n\n"
+        "@dataclass\nclass Point:\n    x: int\n    y: int\n    z: int\n\n\n"
+        "class Color(Enum):\n    RED = 1\n\n\n"
+        "@dataclass\nclass Smart:\n    a: int\n\n    def go(self):\n        pass\n\n\n"
+        "class Plain:\n    p: Point\n\n    def draw(self):\n        pass\n",
+        encoding="utf-8",
+    )
+    for name in ("a", "b"):
+        (pkg / f"{name}.py").write_text("from dd.model import Point, Plain\n", encoding="utf-8")
+
+    text = block(written(tmp_path), "classes")
+    overview, component = text.split("#### dd.model")
+
+    assert "class Point {\n        +3 alan\n    }" in overview  # collapsed to a count
+    assert "Plain --> Point : p" in overview
+    assert "class Point" not in component and "class Smart {" in component  # has a method
+    assert "Veri sınıfları (alan sayısı): `Color` (0), `Point` (3)" in component
+
+
+def test_entry_points_with_the_same_target_share_one_row(shop: Path) -> None:
+    pyproject = shop / "pyproject.toml"
+    pyproject.write_text(
+        pyproject.read_text(encoding="utf-8") + 'sh = "shop.cli:main"\n', encoding="utf-8"
+    )
+    text = written(shop)
+
+    assert "Komut `shop` (takma ad: `sh`) → `shop.cli:main`" in block(text, "tour")
+    assert block(text, "tour").count("shop.cli:main") == 1
+    assert "- Komut `shop` (takma ad: `sh`) → `shop.cli:main`" in block(text, "deployment")
 
 
 def test_glossary_ranks_classes_by_references(shop: Path) -> None:

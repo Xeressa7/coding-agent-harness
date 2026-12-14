@@ -48,7 +48,8 @@ onun mutlak yolu; Windows'ta `python3` yerine `python`. **Bütün komutları pro
      düğümleri `{...}`. Koddaki adları `ad()` ya da `Sinif.metot()` yaz; `check` varlığını ister.
    - Paket (5.1), bileşen (5.2) ve sınıf (5.3) diyagramları koddan gelir: elle çizme. Sınıf
      diyagramında `<|--` kalıtım, `*--` bileşim, `-->` ilişkidir; büyükse en çok başvurulanlar
-     gösterilir, gerisi listelenir.
+     gösterilir, gerisi listelenir. 5.3 genel bakış diyagramıyla açılır (en çok başvurulan ~14
+     sınıf); veri sınıfları (dataclass, Enum…) kutu yerine altta alan sayısıyla listelenir.
    - Bölüm 7: C4 Seviye 2 (çalışan süreçler, veri depoları) gerekiyorsa `flowchart`.
 5. **Kullanıcıya sor.** Bölüm 1, 2 (organizasyon kısıtları), 9 (kararların nedeni), 10 ve 12'de
    koddan çıkmayanları sor. Kurallar:
