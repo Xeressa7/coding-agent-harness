@@ -1,0 +1,1212 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="generator" content="openhood architecture-docs">
+<title>{{PROJECT}} — Mimari Doküman</title>
+<!--
+  Report template for the architecture-docs skill.
+
+  Placeholders (each wrapped in double curly braces): PROJECT, COMMIT, DATE, MARKDOWN.
+
+  Filling rules for the generator:
+  1. PROJECT, COMMIT and DATE land in HTML text and attribute values:
+     HTML-escape them (& < > ").
+  2. MARKDOWN lands inside a <script type="text/markdown"> element. The HTML
+     parser ends that element at the first "</script" and changes state at
+     "<!--", so neither may appear verbatim. Encode the Markdown by inserting
+     a backslash after every "<" that is followed by "/", "!" or "\":
+         python:  re.sub(r"<(?=[/!\\])", lambda m: "<\\", markdown)
+         js:      markdown.replace(/<(?=[\/!\\])/g, () => "<\\")
+     The page reverses it with  text.replace(/<\\/g, "<")  — lossless, because
+     an original "<\" is itself encoded to "<\\". Do NOT HTML-escape the
+     Markdown; script content is raw text.
+  3. Substitute all placeholders in ONE pass (regex with a function replacer),
+     so a placeholder-looking string inside the Markdown is never expanded and
+     "$" or "\" in values is not treated as a replacement pattern.
+-->
+<style>
+/* ---------- tokens ---------- */
+:root {
+  --paper: #fbfaf6;
+  --sheet: #ffffff;
+  --wash: #f3f1ea;
+  --ink: #1a2026;
+  --ink-soft: #3b4650;
+  --muted: #5b6670;
+  --rule: #d9d6cb;
+  --rule-soft: #e8e5dc;
+  --primary: #0f3b52;
+  --primary-mid: #2c5a72;
+  --primary-soft: #e5edf1;
+  --accent: #b34700;
+  --accent-ink: #8a3600;
+  --accent-soft: #fbece0;
+  --serif: Constantia, "Palatino Linotype", Palatino, "Book Antiqua", "Iowan Old Style", "Noto Serif", "Liberation Serif", Georgia, serif;
+  --sans: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", "Noto Sans", "Liberation Sans", Arial, sans-serif;
+  --mono: "Cascadia Mono", "Cascadia Code", Consolas, "SF Mono", Menlo, "DejaVu Sans Mono", "Liberation Mono", monospace;
+  --measure: 40rem;
+}
+
+/* ---------- base ---------- */
+*, *::before, *::after { box-sizing: border-box; }
+html { font-size: 103.125%; -webkit-text-size-adjust: 100%; scroll-behavior: smooth; }
+body {
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--sans);
+  font-size: 1rem;
+  line-height: 1.68;
+  text-rendering: optimizeLegibility;
+  -webkit-print-color-adjust: exact;
+  print-color-adjust: exact;
+}
+body::before { content: ""; display: block; height: 6px; background: var(--primary); border-bottom: 2px solid var(--accent); }
+a { color: var(--primary); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 0.18em; }
+a:hover { color: var(--accent-ink); }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+a:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 2px; }
+code, pre, kbd { font-family: var(--mono); }
+.skip { position: absolute; left: -999px; top: 8px; background: var(--primary); color: #fff; padding: 6px 12px; z-index: 10; }
+.skip:focus { left: 8px; }
+
+/* ---------- page grid ---------- */
+.page {
+  max-width: 1264px;
+  margin: 0 auto;
+  padding: 0 36px 96px;
+  display: grid;
+  grid-template-columns: 268px minmax(0, 1fr);
+  column-gap: 60px;
+  grid-template-areas: "cover cover" "toc doc" "toc foot";
+}
+.cover { grid-area: cover; }
+.toc { grid-area: toc; }
+.doc { grid-area: doc; min-width: 0; max-width: 876px; }
+.colophon { grid-area: foot; max-width: 876px; }
+
+/* ---------- cover ---------- */
+.cover { padding: 70px 0 0; margin-bottom: 36px; }
+.cover-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(300px, 380px); column-gap: 60px; align-items: end; }
+.cover-kicker { margin: 0; font-size: 0.72rem; font-weight: 600; letter-spacing: 0.16em; text-transform: uppercase; color: var(--accent-ink); }
+.cover-title { margin: 0.28em 0 0; font-family: var(--serif); font-weight: 400; font-size: 3.7rem; line-height: 1.04; letter-spacing: -0.012em; color: var(--primary); font-variant-numeric: lining-nums; }
+.cover-project { margin: 0.7rem 0 0; display: flex; align-items: center; gap: 14px; font-family: var(--serif); font-style: italic; font-size: 1.55rem; line-height: 1.2; color: var(--ink-soft); }
+.cover-project::before { content: ""; flex: none; width: 44px; height: 2px; background: var(--accent); }
+.control { margin: 0; border-top: 2px solid var(--primary); font-size: 0.88rem; }
+.control > div { display: grid; grid-template-columns: 6.2em 1fr; gap: 12px; align-items: baseline; padding: 7px 0; border-bottom: 1px solid var(--rule); }
+.control dt { font-size: 0.68rem; font-weight: 600; letter-spacing: 0.13em; text-transform: uppercase; color: var(--muted); }
+.control dd { margin: 0; color: var(--ink); font-variant-numeric: tabular-nums; }
+.control code { font-size: 0.86rem; }
+.badge { display: inline-block; padding: 1px 9px 2px; border: 1px solid var(--primary); border-radius: 2px; color: var(--primary); font-size: 0.76rem; font-weight: 600; letter-spacing: 0.05em; white-space: nowrap; }
+.legend { margin-top: 30px; padding: 13px 0 14px; border-top: 1px solid var(--rule); border-bottom: 1px solid var(--rule); display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 30px; font-size: 0.82rem; color: var(--ink-soft); }
+.legend-title { font-size: 0.68rem; font-weight: 600; letter-spacing: 0.13em; text-transform: uppercase; color: var(--muted); }
+.legend ul { display: contents; list-style: none; }
+.legend li { display: inline-flex; align-items: baseline; gap: 8px; }
+.print-btn { position: absolute; top: 22px; right: 36px; font: 600 0.74rem var(--sans); letter-spacing: 0.04em; color: var(--primary); background: transparent; border: 1px solid var(--rule); border-radius: 3px; padding: 5px 12px; cursor: pointer; }
+.print-btn:hover { border-color: var(--primary); background: var(--primary-soft); }
+.page { position: relative; }
+
+/* ---------- chips ---------- */
+.chip { display: inline-flex; align-items: center; gap: 0.42em; padding: 0.05em 0.62em 0.1em 0.5em; border: 1px solid; border-radius: 999px; font-family: var(--sans); font-size: 0.74rem; font-style: normal; font-weight: 600; line-height: 1.45; letter-spacing: 0.01em; white-space: nowrap; vertical-align: 0.08em; }
+.chip::before { content: ""; flex: none; width: 0.58em; height: 0.58em; border-radius: 50%; border: 1.5px solid currentColor; }
+.chip-detail { font-weight: 400; padding-left: 0.5em; border-left: 1px solid currentColor; opacity: 0.9; }
+/* verified = filled dot, inferred = half dot, told = ring: readable without colour */
+.chip-code { color: var(--primary); background: var(--primary-soft); border-color: #a9c0cc; }
+.chip-code::before { background: currentColor; }
+.chip-inferred { color: var(--accent-ink); background: var(--accent-soft); border-color: #e6bd9c; }
+.chip-inferred::before { background: linear-gradient(90deg, currentColor 50%, transparent 50%); }
+.chip-user, .chip-git { color: var(--ink-soft); background: var(--wash); border-color: var(--rule); }
+.chip-git::before { border-radius: 1px; background: currentColor; }
+
+/* ---------- table of contents ---------- */
+.toc { align-self: start; position: sticky; top: 0; max-height: 100vh; overflow-y: auto; margin-top: -22px; padding: 26px 6px 40px 0; scrollbar-width: thin; }
+.toc-title { margin: 0 0 10px; font-size: 0.68rem; font-weight: 600; letter-spacing: 0.14em; text-transform: uppercase; color: var(--muted); }
+.toc ol { list-style: none; margin: 0; padding: 0; border-left: 1px solid var(--rule); }
+.toc a { display: grid; grid-template-columns: 2.1em 1fr; column-gap: 6px; margin-left: -1px; padding: 4px 6px 4px 12px; border-left: 2px solid transparent; color: var(--ink-soft); font-size: 0.84rem; line-height: 1.35; text-decoration: none; }
+.toc a:hover { color: var(--primary); background: var(--wash); }
+.toc .toc-no { color: var(--muted); font-variant-numeric: tabular-nums; }
+.toc li.lvl2 > a { font-weight: 600; color: var(--ink); }
+.toc li.lvl2 { margin-top: 3px; }
+.toc li.lvl3 > a { font-size: 0.79rem; padding-top: 2.5px; padding-bottom: 2.5px; }
+.toc a.active { border-left-color: var(--accent); color: var(--primary); background: var(--primary-soft); }
+.toc a.active .toc-no { color: var(--accent-ink); }
+.toc-group { margin-top: 20px; }
+.toc-toggle { display: flex; align-items: center; gap: 8px; width: 100%; margin: 0 0 8px; padding: 0; border: 0; background: none; cursor: pointer; text-align: left; font: 600 0.68rem var(--sans); letter-spacing: 0.14em; text-transform: uppercase; color: var(--muted); }
+.toc-toggle::after { content: ""; width: 6px; height: 6px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(-135deg); margin-top: 3px; }
+.toc-group.collapsed .toc-toggle::after { transform: rotate(45deg); margin-top: -3px; }
+.toc-toggle .count { font-weight: 400; letter-spacing: 0; }
+.toc-group.collapsed ol { display: none; }
+.toc-group a { grid-template-columns: 3.3em 1fr; font-size: 0.79rem; }
+
+/* ---------- document body ---------- */
+.doc p, .doc ul, .doc ol, .doc blockquote, .doc .callout, .doc .placeholder { max-width: var(--measure); }
+.doc td p, .doc th p, .doc li p, .doc blockquote p, .doc .callout p, .doc .placeholder p, .doc .fig p, .doc li ul, .doc li ol { max-width: none; }
+.doc p { margin: 0 0 0.95em; }
+.doc ul, .doc ol { margin: 0 0 1em; padding-left: 1.5em; }
+.doc li { margin: 0.25em 0; }
+.doc li::marker { color: var(--muted); }
+.doc strong { font-weight: 650; }
+.doc :not(pre) > code { font-size: 0.86em; padding: 0.08em 0.28em; background: #efede4; border-radius: 3px; color: #17303d; overflow-wrap: anywhere; }
+.doc hr { border: 0; border-top: 1px solid var(--rule); margin: 2rem 0; }
+
+.preamble { padding-bottom: 6px; }
+.preamble > p:first-of-type, .preamble > .gen + p { font-family: var(--serif); font-size: 1.14rem; line-height: 1.62; color: var(--ink); }
+.preamble > p .chip { font-size: 0.72rem; }
+
+.sec { margin-top: 64px; }
+.sec-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 20px; }
+.sec-head > h2, .sec-head > h3 { flex: 1 1 auto; }
+.sec-head.lvl2, .sec > h2 { border-top: 2px solid var(--primary); padding-top: 16px; margin: 0 0 22px; }
+.sec-head.lvl3, .sec > h3 { margin: 40px 0 12px; }
+.sec-head > h2, .sec-head > h3 { margin: 0; border: 0; padding: 0; }
+.doc h2, .doc h3, .doc h4 { scroll-margin-top: 28px; font-variant-numeric: lining-nums; }
+.doc h2 { font-family: var(--serif); font-weight: 400; font-size: 2.05rem; line-height: 1.15; letter-spacing: -0.008em; color: var(--primary); display: flex; align-items: baseline; gap: 0.5em; }
+.doc h2 .sec-no { color: var(--accent); min-width: 0.9em; }
+.doc h3 { font-family: var(--serif); font-weight: 700; font-size: 1.3rem; line-height: 1.25; color: var(--ink); display: flex; align-items: baseline; gap: 0.6em; }
+.doc h3 .sec-no { font-family: var(--sans); font-weight: 600; font-size: 0.82rem; color: var(--accent-ink); letter-spacing: 0.02em; font-variant-numeric: tabular-nums; }
+.doc h4 { margin: 34px 0 12px; padding-bottom: 6px; border-bottom: 1px solid var(--rule-soft); font-family: var(--sans); font-weight: 650; font-size: 1rem; line-height: 1.3; color: var(--primary); }
+.doc h5, .doc h6 { margin: 24px 0 8px; font-size: 0.9rem; font-weight: 650; color: var(--ink-soft); }
+.sec-source { margin: 0; display: inline-flex; align-items: center; gap: 6px; flex: none; }
+.sec-source-label { font-size: 0.66rem; font-weight: 600; letter-spacing: 0.13em; text-transform: uppercase; color: var(--muted); margin-right: 2px; }
+p.lead-in { margin: 1.5em 0 0.55em; font-size: 0.95rem; color: var(--ink); }
+p.lead-in strong { font-weight: 650; }
+p.note { font-size: 0.84rem; line-height: 1.6; color: var(--muted); max-width: none; margin-bottom: 0.7em; }
+p.note em { font-style: normal; }
+p.note code { background: transparent !important; padding: 0 !important; color: var(--ink-soft) !important; }
+
+.doc blockquote { margin: 0 0 1.1em; padding: 10px 16px; border-left: 3px solid var(--primary-mid); background: var(--wash); color: var(--ink-soft); font-size: 0.9rem; }
+.doc blockquote > :last-child { margin-bottom: 0; }
+
+.placeholder { margin: 0 0 1em; padding: 11px 16px 12px; border: 1px dashed #b9b5a6; border-radius: 3px; color: var(--muted); font-size: 0.88rem; line-height: 1.55; }
+.placeholder p { margin: 0; }
+.placeholder-title { font-weight: 600; color: var(--ink-soft); }
+.placeholder-guide { margin-top: 3px !important; }
+.placeholder-guide b { font-weight: 600; }
+
+/* ---------- generated blocks ---------- */
+.gen { margin: 1.3rem 0 1.6rem; padding-left: 18px; border-left: 2px solid var(--rule); }
+.gen > :last-child { margin-bottom: 0; }
+.gen-label { display: flex; align-items: center; gap: 8px; margin: 0 0 10px !important; max-width: none !important; font-size: 0.64rem; font-weight: 600; letter-spacing: 0.14em; text-transform: uppercase; color: var(--muted); line-height: 1.4; }
+.gen-label::before { content: ""; width: 7px; height: 7px; background: var(--primary-mid); transform: rotate(45deg); flex: none; }
+.gen-label code { font-size: 0.7rem !important; letter-spacing: 0; text-transform: none; font-weight: 400; background: transparent !important; padding: 0 !important; color: var(--muted) !important; }
+.gen[data-gen="header"] { border-left: 0; padding-left: 0; }
+.gen[data-gen="header"] > .gen-label { display: none; }
+
+/* ---------- callouts ---------- */
+.callout { margin: 1.1em 0 1.2em; padding: 12px 18px 13px 16px; display: grid; grid-template-columns: auto 1fr; column-gap: 14px; background: var(--accent-soft); border: 1px solid #ecc7a8; border-left: 4px solid var(--accent); border-radius: 0 3px 3px 0; }
+.callout-icon { width: 1.5rem; height: 1.5rem; margin-top: 1px; border-radius: 50%; background: var(--accent); color: #fff; font: 700 0.95rem/1.5rem var(--serif); text-align: center; }
+.callout-label { font-size: 0.68rem; font-weight: 700; letter-spacing: 0.13em; text-transform: uppercase; color: var(--accent-ink); line-height: 1.5; }
+.callout-body { color: var(--ink); font-size: 0.95rem; }
+.callout-body > :last-child { margin-bottom: 0; }
+li.has-callout { list-style: none; margin-left: -1.5em; }
+li.has-callout .callout { margin: 0.6em 0; }
+
+/* ---------- figures ---------- */
+.fig { margin: 1.5rem 0 1.9rem; border: 1px solid var(--rule); border-radius: 3px; background: var(--sheet); break-inside: avoid; }
+.fig-canvas { padding: 22px 20px 18px; overflow-x: auto; text-align: center; }
+.fig-canvas svg { display: block; margin: 0 auto; height: auto; }
+.fig-pending { margin: 0; padding: 26px 0; font-size: 0.8rem; color: var(--muted); letter-spacing: 0.02em; }
+.fig figcaption { display: flex; align-items: baseline; gap: 12px; padding: 9px 16px 10px; border-top: 1px solid var(--rule); background: var(--paper); border-radius: 0 0 3px 3px; font-size: 0.84rem; line-height: 1.45; color: var(--ink-soft); }
+.cap-no { flex: none; font-weight: 700; color: var(--primary); font-variant-numeric: tabular-nums; }
+.cap-no::after { content: " —"; font-weight: 400; color: var(--muted); }
+.cap-text { flex: 1 1 auto; }
+.fig-zoom { flex: none; font: 600 0.68rem var(--sans); letter-spacing: 0.05em; color: var(--primary); background: var(--sheet); border: 1px solid var(--rule); border-radius: 3px; padding: 2px 9px 3px; cursor: pointer; }
+.fig-zoom:hover { border-color: var(--primary); background: var(--primary-soft); }
+html.has-zoom { overflow: hidden; }
+.fig.zoomed { position: fixed; inset: 0; z-index: 40; margin: 0; border: 0; border-radius: 0; display: flex; flex-direction: column; }
+.fig.zoomed .fig-canvas { flex: 1 1 auto; display: flex; overflow: auto; padding: 32px; }
+.fig.zoomed .fig-canvas svg { flex: none; margin: auto; width: var(--natural-width) !important; max-width: none !important; }
+.cap-kind { flex: none; font-size: 0.68rem; font-weight: 600; letter-spacing: 0.11em; text-transform: uppercase; color: var(--muted); }
+.fig-note { margin: 0 0 12px; padding: 9px 14px; text-align: left; font-size: 0.82rem; line-height: 1.5; color: var(--accent-ink); background: var(--accent-soft); border-left: 3px solid var(--accent); }
+.fig-source { margin: 0; padding: 14px 16px; text-align: left; font-size: 0.76rem; line-height: 1.55; color: var(--ink-soft); background: var(--wash); border: 1px solid var(--rule-soft); border-radius: 2px; overflow-x: auto; max-height: 26rem; }
+
+/* ---------- tables ---------- */
+.tbl { margin: 1.3rem 0 1.8rem; }
+.tbl-cap { margin: 0 0 8px !important; max-width: none !important; display: flex; align-items: baseline; gap: 12px; font-size: 0.84rem; line-height: 1.45; color: var(--ink-soft); break-after: avoid; }
+.tbl-scroll { overflow-x: auto; }
+.doc table { width: 100%; border-collapse: collapse; border-top: 2px solid var(--primary); border-bottom: 1.5px solid var(--primary); font-size: 0.86rem; line-height: 1.5; font-variant-numeric: tabular-nums lining-nums; }
+.doc th { padding: 8px 12px 7px; text-align: left; vertical-align: bottom; font-size: 0.78rem; font-weight: 650; letter-spacing: 0.02em; color: var(--primary); background: #f5f3ec; border-bottom: 1px solid var(--primary); white-space: nowrap; }
+.doc td { padding: 7px 12px; vertical-align: top; border-top: 1px solid var(--rule-soft); }
+.doc tbody tr:first-child td { border-top: 0; }
+.doc td.num, .doc th.num { text-align: right; white-space: nowrap; }
+.doc td.dash { color: var(--muted); }
+.doc td code { font-size: 0.8rem !important; padding: 0 !important; background: transparent !important; color: #17303d; overflow-wrap: normal !important; }
+.doc td:first-child code { font-weight: 600; }
+.log td:nth-child(1) code { font-weight: 400; color: var(--accent-ink) !important; }
+.log td:nth-child(2) { white-space: nowrap; color: var(--muted); }
+.log-scope { font-family: var(--mono); font-size: 0.8rem; color: var(--primary); }
+
+/* ---------- code ---------- */
+.doc pre.code { margin: 0 0 1.2em; padding: 14px 16px; overflow-x: auto; background: var(--wash); border: 1px solid var(--rule); border-radius: 3px; font-size: 0.78rem; line-height: 1.6; color: var(--ink); }
+
+/* ---------- notices & colophon ---------- */
+.notice { margin: 0 0 24px; padding: 10px 16px; font-size: 0.86rem; color: var(--accent-ink); background: var(--accent-soft); border-left: 3px solid var(--accent); }
+.colophon { margin-top: 72px; padding-top: 14px; border-top: 1px solid var(--rule); font-size: 0.78rem; color: var(--muted); display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 24px; }
+.colophon code { font-size: 0.76rem; }
+
+/* ---------- narrow screens: TOC inline ---------- */
+@media screen and (max-width: 1080px) {
+  .page { display: block; padding: 0 22px 64px; }
+  .cover { padding-top: 40px; margin-bottom: 28px; }
+  .cover-grid { grid-template-columns: 1fr; row-gap: 28px; }
+  .cover-title { font-size: clamp(2.3rem, 8vw, 3.4rem); }
+  .print-btn { right: 22px; top: 14px; }
+  .toc { position: static; max-height: none; overflow: visible; margin: 0 0 36px; padding: 18px 20px 20px; border: 1px solid var(--rule); border-radius: 3px; background: var(--sheet); }
+  .toc ol { border-left: 0; }
+  .toc a { padding-left: 4px; }
+  .toc-main > ol { columns: 2 260px; column-gap: 32px; }
+  .toc li { break-inside: avoid; }
+  .toc a.active { background: none; border-left-color: transparent; }
+  .doc, .colophon { max-width: none; }
+  .sec { margin-top: 48px; }
+  .doc h2 { font-size: 1.7rem; }
+}
+
+/* ---------- print: A4 ---------- */
+@page {
+  size: A4;
+  margin: 27mm 19mm 22mm 19mm;
+  @top-left { content: "Mimari Doküman"; font: 8pt "Segoe UI", Arial, sans-serif; color: #5b6670; vertical-align: bottom; padding-bottom: 2.5mm; margin-bottom: 6mm; border-bottom: 0.5pt solid #b9b5a6; }
+  @top-center { content: ""; margin-bottom: 6mm; border-bottom: 0.5pt solid #b9b5a6; }
+  @top-right { content: "arc42 + C4/UML"; font: 8pt "Segoe UI", Arial, sans-serif; color: #5b6670; vertical-align: bottom; padding-bottom: 2.5mm; margin-bottom: 6mm; border-bottom: 0.5pt solid #b9b5a6; }
+  @bottom-left { content: "arc42 + C4/UML"; font: 8pt "Segoe UI", Arial, sans-serif; color: #5b6670; vertical-align: top; padding-top: 3mm; }
+  @bottom-right { content: "Sayfa " counter(page) " / " counter(pages); font: 8pt "Segoe UI", Arial, sans-serif; color: #5b6670; vertical-align: top; padding-top: 3mm; }
+}
+@page :first {
+  margin: 22mm 22mm 22mm 22mm;
+  @top-left { content: none; border: 0; }
+  @top-center { content: none; border: 0; }
+  @top-right { content: none; border: 0; }
+  @bottom-left { content: none; }
+  @bottom-right { content: none; }
+}
+@media print {
+  :root { --paper: #ffffff; --measure: none; }
+  html { font-size: 10.4pt; }
+  body { background: #fff; line-height: 1.55; }
+  body::before, .print-btn, .skip, .toc-toggle::after { display: none; }
+  .page { display: block; max-width: none; margin: 0; padding: 0; }
+  a { color: inherit; text-decoration: none; }
+
+  .cover { display: flex; flex-direction: column; height: 251mm; margin: 0; padding: 0; break-after: page; border-top: 5pt solid var(--primary); }
+  .cover-grid { display: contents; }
+  .cover-main { margin-top: 62mm; }
+  .cover-title { font-size: 44pt; }
+  .cover-project { font-size: 20pt; margin-top: 6mm; }
+  .control { margin-top: auto; width: 96mm; font-size: 10pt; }
+  .legend { margin-top: 10mm; font-size: 9pt; }
+
+  .toc { position: static; max-height: none; overflow: visible; margin: 0; padding: 0; break-after: page; }
+  .toc-title, .toc-toggle { font-family: var(--serif); font-size: 20pt; font-weight: 400; letter-spacing: 0; text-transform: none; color: var(--primary); margin: 0 0 4mm; padding-top: 3mm; border-top: 1.5pt solid var(--primary); }
+  .toc ol { border-left: 0; }
+  .toc a { font-size: 10pt; padding: 1.05mm 0; grid-template-columns: 3em 1fr; border: 0; border-bottom: 0.5pt dotted #b9b5a6; background: none !important; }
+  .toc li.lvl3 > a { font-size: 9.2pt; padding-top: 0.7mm; padding-bottom: 0.7mm; padding-left: 3em; grid-template-columns: 3.2em 1fr; }
+  .toc-group { margin-top: 7mm; break-inside: avoid; }
+  .toc-toggle { font-size: 13pt; margin-bottom: 2mm; }
+  .toc-toggle .count { display: none; }
+  .toc-group.collapsed ol { display: block; }
+  .toc-group ol { columns: 2; column-gap: 10mm; }
+  .toc-group a { font-size: 8.6pt; padding: 0.8mm 0; grid-template-columns: 4em 1fr; }
+  .toc-group li { break-inside: avoid; }
+
+  .doc, .colophon { max-width: none; }
+  .sec { margin-top: 11mm; }
+  .sec.major { break-before: page; margin-top: 0; }
+  .preamble + .sec { break-before: auto; margin-top: 9mm; }
+  .doc h2 { font-size: 21pt; }
+  .doc h3 { font-size: 13.5pt; }
+  .doc h2, .doc h3, .doc h4, .sec-head, .lead-in, .gen-label, .tbl-cap { break-after: avoid; }
+  .fig, .callout, .placeholder, .doc blockquote, .doc tr { break-inside: avoid; }
+  .doc thead { display: table-header-group; }
+  .doc p, .doc li { orphans: 3; widows: 3; }
+  .fig-canvas { overflow: visible; padding: 5mm 4mm 4mm; }
+  .fig-canvas svg { max-height: 165mm; }
+  .fig-zoom { display: none; }
+  .fig.zoomed { position: static; display: block; border: 1px solid var(--rule); }
+  .fig.zoomed .fig-canvas { display: block; }
+  .fig.zoomed .fig-canvas svg { width: 100% !important; }
+  .tbl-scroll { overflow: visible; }
+  .doc table { font-size: 8.8pt; }
+  .doc th { white-space: normal; }
+  .doc pre.code, .fig-source { white-space: pre-wrap; overflow-wrap: anywhere; overflow: visible; max-height: none; }
+  .colophon { margin-top: 12mm; }
+}
+</style>
+</head>
+<body data-project="{{PROJECT}}" data-commit="{{COMMIT}}" data-date="{{DATE}}">
+<a class="skip" href="#doc">İçeriğe geç</a>
+
+<div class="page">
+  <header class="cover">
+    <button class="print-btn" type="button" id="print-btn">PDF / Yazdır</button>
+    <div class="cover-grid">
+      <div class="cover-main">
+        <p class="cover-kicker">Yazılım mimarisi dokümanı</p>
+        <h1 class="cover-title">Mimari Doküman</h1>
+        <p class="cover-project">{{PROJECT}}</p>
+      </div>
+      <dl class="control">
+        <div><dt>Commit</dt><dd><code>{{COMMIT}}</code></dd></div>
+        <div><dt>Tarih</dt><dd><time id="doc-date" datetime="{{DATE}}">{{DATE}}</time></dd></div>
+        <div><dt>Standart</dt><dd><span class="badge">arc42 + C4/UML</span></dd></div>
+        <div><dt>Kapsam</dt><dd id="doc-stats">—</dd></div>
+      </dl>
+    </div>
+    <div class="legend" aria-label="Kaynak etiketleri">
+      <span class="legend-title">Kaynak etiketleri</span>
+      <ul>
+        <li><span class="chip chip-code">kod</span> koddan çıkarıldı ve doğrulandı</li>
+        <li><span class="chip chip-inferred">çıkarım</span> kod okunarak yazıldı, doğrulanmadı</li>
+        <li><span class="chip chip-user">kullanıcı</span> ekipten öğrenildi</li>
+      </ul>
+    </div>
+  </header>
+
+  <nav class="toc" id="toc" aria-label="İçindekiler"></nav>
+
+  <main class="doc" id="doc">
+    <noscript><p class="notice">Bu doküman tarayıcıda JavaScript ile çizilir; JavaScript kapalıyken içerik görüntülenemez.</p></noscript>
+  </main>
+
+  <footer class="colophon">
+    <span>Openhood <code>architecture-docs</code> skill'i ile koddan üretilmiştir.</span>
+    <span>{{PROJECT}} · commit <code>{{COMMIT}}</code> · {{DATE}}</span>
+  </footer>
+</div>
+
+<script type="text/markdown" id="source">{{MARKDOWN}}</script>
+
+<script>
+(() => {
+'use strict';
+
+const CDN = {
+  marked: 'https://cdn.jsdelivr.net/npm/marked@18/lib/marked.umd.js',
+  mermaid: 'https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js',
+};
+const LOAD_TIMEOUT_MS = 12000;
+
+const $ = (sel, root = document) => root.querySelector(sel);
+const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
+const el = (tag, cls, text) => {
+  const n = document.createElement(tag);
+  if (cls) n.className = cls;
+  if (text != null) n.textContent = text;
+  return n;
+};
+const cssVar = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+
+function loadScript(src) {
+  return new Promise((resolve, reject) => {
+    const s = document.createElement('script');
+    const timer = setTimeout(() => reject(new Error('timeout')), LOAD_TIMEOUT_MS);
+    s.src = src;
+    s.async = true;
+    s.onload = () => { clearTimeout(timer); resolve(); };
+    s.onerror = () => { clearTimeout(timer); reject(new Error('network')); };
+    document.head.appendChild(s);
+  });
+}
+
+/* ---------- source ---------- */
+
+// Reverses the generator's "<" + backslash encoding (see the comment in <head>).
+function readSource() {
+  return $('#source').textContent.replace(/<\\/g, '<').replace(/\r\n?/g, '\n');
+}
+
+// Block comments get blank lines around them so every parser emits them as
+// stand-alone nodes instead of gluing them to a table, list or quote.
+function isolateComments(md) {
+  const lines = md.split('\n');
+  const out = [];
+  let fence = null;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const f = /^ {0,3}(`{3,}|~{3,})/.exec(line);
+    if (fence) {
+      if (f && f[1][0] === fence[0] && f[1].length >= fence.length && /^ {0,3}[`~]+\s*$/.test(line)) fence = null;
+      out.push(line);
+      continue;
+    }
+    if (f) { fence = f[1]; out.push(line); continue; }
+    if (/^ {0,3}<!--/.test(line)) {
+      let j = i;
+      while (j < lines.length - 1 && lines[j].indexOf('-->', j === i ? line.indexOf('<!--') + 4 : 0) < 0) j++;
+      const block = lines.slice(i, j + 1).join('\n');
+      const whole = /^\s*<!--([\s\S]*)-->\s*$/.exec(block);
+      // Browsers end a comment at "-->" and also at "--!>" or an immediate "<!-->":
+      // defuse all three so a quoted ender cannot open the markup that follows.
+      const inner = whole ? whole[1].replace(/--+!?>/g, t => t.slice(0, -1) + '\u200b>') : '';
+      out.push('', whole ? '<!--' + (/^-?>/.test(inner) ? ' ' : '') + inner + '-->' : block, '');
+      i = j;
+      continue;
+    }
+    out.push(line);
+  }
+  return out.join('\n');
+}
+
+// Offline fallback: covers the subset the generator writes (headings, fences,
+// pipe tables, flat lists, quotes, comments, code/bold/italic/links).
+function miniMarkdown(md) {
+  const esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const inline = s => {
+    const keep = [];
+    const stash = html => '\u0001' + (keep.push(html) - 1) + '\u0001';
+    s = s.replace(/`([^`]+)`/g, (_, c) => stash('<code>' + esc(c) + '</code>'));
+    s = esc(s)
+      .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, t, u) => '<a href="' + u + '">' + t + '</a>')
+      .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+      .replace(/(^|[\s(>])_([^_]+)_(?=$|[\s).,;:<])/g, '$1<em>$2</em>');
+    return s.replace(/\u0001(\d+)\u0001/g, (_, i) => keep[+i]);
+  };
+  const blockStart = l => /^ {0,3}(#{1,6}\s|```|~~~|>|\||[-*+]\s|\d+[.)]\s|<!--)/.test(l);
+  const cells = l => l.trim().replace(/^\||\|$/g, '').split(/(?<!\\)\|/).map(c => c.trim().replace(/\\\|/g, '|'));
+  const lines = md.split('\n');
+  const out = [];
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    let m;
+    if (!line.trim()) { i++; continue; }
+    if ((m = /^ {0,3}(`{3,}|~{3,})\s*([\w-]*)/.exec(line))) {
+      const close = new RegExp('^ {0,3}' + m[1][0] + '{' + m[1].length + ',}\\s*$');
+      const body = [];
+      i++;
+      while (i < lines.length && !close.test(lines[i])) body.push(lines[i++]);
+      i++;
+      out.push('<pre><code' + (m[2] ? ' class="language-' + m[2] + '"' : '') + '>' + esc(body.join('\n')) + '\n</code></pre>');
+      continue;
+    }
+    if (/^ {0,3}<!--/.test(line)) {
+      const body = [];
+      while (i < lines.length) { body.push(lines[i]); if (lines[i++].includes('-->')) break; }
+      out.push(body.join('\n'));
+      continue;
+    }
+    if ((m = /^ {0,3}(#{1,6})\s+(.*?)\s*#*\s*$/.exec(line))) {
+      out.push('<h' + m[1].length + '>' + inline(m[2]) + '</h' + m[1].length + '>');
+      i++;
+      continue;
+    }
+    if (/^\s*\|/.test(line) && i + 1 < lines.length && /^\s*\|?[\s:|-]*-[\s:|-]*$/.test(lines[i + 1])) {
+      const head = cells(line);
+      const rows = [];
+      i += 2;
+      while (i < lines.length && /^\s*\|/.test(lines[i])) rows.push(cells(lines[i++]));
+      out.push('<table><thead><tr>' + head.map(c => '<th>' + inline(c) + '</th>').join('') + '</tr></thead><tbody>'
+        + rows.map(r => '<tr>' + head.map((_, k) => '<td>' + inline(r[k] || '') + '</td>').join('') + '</tr>').join('')
+        + '</tbody></table>');
+      continue;
+    }
+    if (/^ {0,3}>/.test(line)) {
+      const body = [];
+      while (i < lines.length && /^ {0,3}>/.test(lines[i])) body.push(lines[i++].replace(/^ {0,3}> ?/, ''));
+      out.push('<blockquote>' + miniMarkdown(body.join('\n')) + '</blockquote>');
+      continue;
+    }
+    if ((m = /^ {0,3}([-*+]|\d+[.)])\s+/.exec(line))) {
+      const ordered = /\d/.test(m[1]);
+      const items = [];
+      while (i < lines.length) {
+        const mm = /^ {0,3}([-*+]|\d+[.)])\s+(.*)$/.exec(lines[i]);
+        if (mm && /\d/.test(mm[1]) === ordered) { items.push(mm[2]); i++; }
+        else if (items.length && /^\s{2,}\S/.test(lines[i])) { items[items.length - 1] += ' ' + lines[i].trim(); i++; }
+        else break;
+      }
+      const tag = ordered ? 'ol' : 'ul';
+      out.push('<' + tag + '>' + items.map(t => '<li>' + inline(t) + '</li>').join('') + '</' + tag + '>');
+      continue;
+    }
+    const para = [line];
+    i++;
+    while (i < lines.length && lines[i].trim() && !blockStart(lines[i])) para.push(lines[i++]);
+    out.push('<p>' + inline(para.join('\n')) + '</p>');
+  }
+  return out.join('\n');
+}
+
+// Raw HTML is never trusted: marked escapes every HTML token except comments
+// (the document uses them); scrub then removes what could still run or fetch.
+const escHtml = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+// A comment survives only in its strictly valid form: not "<!-->", not "<!--->",
+// and no early "--!>" ender (browsers close a comment at any of them).
+const SAFE_COMMENT = /^<!--(?!-?>)(?:(?!--!?>)[\s\S])*-->$/;
+const escapeRawHtml = text => text
+  .split(/(<!-->|<!--->|<!--[\s\S]*?--!?>)/)
+  .map((part, i) => (i % 2 && SAFE_COMMENT.test(part) ? part : escHtml(part)))
+  .join('');
+
+function safeUrl(value, allowAny) {
+  const v = value.replace(/[\x00-\x20]/g, '');
+  if (/^[\\/]{2}|^\\/.test(v)) return false; // protocol-relative or UNC: a request to another host
+  const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(v);
+  if (!scheme) return true; // relative link or #anchor
+  return allowAny ? /^(https?|mailto)$/i.test(scheme[1]) : false;
+}
+
+// Allowlist of what Markdown can legitimately produce; anything else is unwrapped
+// (its text stays) or, for active content, removed with its children.
+const ALLOWED_TAGS = new Set(['p', 'br', 'hr', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'ul', 'ol', 'li',
+  'blockquote', 'pre', 'code', 'em', 'strong', 'del', 'a', 'img', 'table', 'thead', 'tbody', 'tfoot',
+  'tr', 'th', 'td', 'input']);
+const ALLOWED_ATTRS = {
+  a: ['href', 'title'], img: ['src', 'alt', 'title'], th: ['align', 'colspan', 'rowspan'],
+  td: ['align', 'colspan', 'rowspan'], ol: ['start', 'type'], code: ['class'], input: ['type', 'checked', 'disabled'],
+};
+
+function scrub(root) {
+  $$('script,style,iframe,object,embed,link,meta,base,form,svg,math,template,noscript,frame,frameset,applet,audio,video,source,track,canvas,button,select,textarea', root).forEach(n => n.remove());
+  for (const node of $$('*', root)) {
+    const tag = node.tagName.toLowerCase();
+    if (!ALLOWED_TAGS.has(tag)) { node.replaceWith(...node.childNodes); continue; }
+    const allowed = ALLOWED_ATTRS[tag] || [];
+    for (const a of [...node.attributes]) {
+      const name = a.name.toLowerCase();
+      let ok = allowed.includes(name);
+      if (ok && name === 'href') ok = safeUrl(a.value, true);
+      else if (ok && name === 'src') ok = safeUrl(a.value, false); // images stay local
+      else if (ok && name === 'class') ok = /^language-[\w+-]+$/.test(a.value);
+      else if (ok && tag === 'input' && name === 'type') ok = a.value === 'checkbox';
+      if (!ok) node.removeAttribute(a.name);
+    }
+    if (tag === 'input' && node.getAttribute('type') !== 'checkbox') node.remove();
+    if (tag === 'img' && !node.hasAttribute('src')) node.remove();
+  }
+}
+
+/* ---------- structure passes ---------- */
+
+const SOURCE_KINDS = { 'kod': 'code', 'çıkarım': 'inferred', 'kullanıcı': 'user', 'git': 'git' };
+
+function chip(kind, detail) {
+  const c = el('span', 'chip chip-' + SOURCE_KINDS[kind], kind);
+  if (detail) c.appendChild(el('span', 'chip-detail', detail));
+  return c;
+}
+
+// Text with `code` spans, built from nodes so nothing is parsed as HTML.
+function appendInline(parent, text) {
+  text.split(/(`[^`]+`)/).forEach(part => {
+    if (/^`[^`]+`$/.test(part)) parent.appendChild(el('code', null, part.slice(1, -1)));
+    else if (part) parent.appendChild(document.createTextNode(part));
+  });
+}
+
+// <!-- gen:x --> … <!-- /gen:x --> become a marked wrapper.
+function wrapGenerated(root) {
+  let open = null;
+  for (const n of [...root.childNodes]) {
+    if (n.nodeType === Node.COMMENT_NODE) {
+      const t = n.data.trim();
+      const start = /^gen:([\w.-]+)$/.exec(t);
+      if (start) {
+        if (!open) {
+          open = el('div', 'gen');
+          open.dataset.gen = start[1];
+          const label = el('p', 'gen-label', 'koddan üretildi');
+          label.appendChild(el('code', null, 'gen:' + start[1]));
+          open.appendChild(label);
+          root.insertBefore(open, n);
+        }
+        n.remove();
+        continue;
+      }
+      if (/^\/gen:[\w.-]+$/.test(t)) { open = null; n.remove(); continue; }
+    }
+    if (open) open.appendChild(n);
+  }
+  $$('.gen', root).forEach(g => { if (g.children.length < 2) g.remove(); });
+}
+
+// "kaynak: a + b. guidance…" comments describe the section they sit in: the
+// sources become chips on its heading, the guidance fills an empty section.
+function readSourceComments(root) {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_COMMENT);
+  const comments = [];
+  while (walker.nextNode()) comments.push(walker.currentNode);
+  for (const c of comments) {
+    const m = /^\s*kaynak:\s*([^.]*)\.?\s*([\s\S]*)$/i.exec(c.data);
+    if (m) {
+      let top = c;
+      while (top.parentNode && top.parentNode !== root) top = top.parentNode;
+      let h = top.previousElementSibling;
+      while (h && !/^H[23]$/.test(h.tagName)) h = h.previousElementSibling;
+      if (h && !h.dataset.sources) {
+        h.dataset.sources = m[1].split(/[+,]/).map(s => s.trim().toLocaleLowerCase('tr')).filter(s => s in SOURCE_KINDS).join(',');
+        h.dataset.guide = m[2].replace(/\s+/g, ' ').trim();
+      }
+    }
+    c.remove();
+  }
+}
+
+function slug(text) {
+  const map = { 'ç': 'c', 'ğ': 'g', 'ı': 'i', 'ö': 'o', 'ş': 's', 'ü': 'u' };
+  return text.toLocaleLowerCase('tr').replace(/[çğıöşü]/g, ch => map[ch]).replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'section';
+}
+
+// Splits "5.1 Title" into number + title; numbers the headings itself when
+// the document carries none.
+function prepareHeadings(root) {
+  const heads = $$('h2,h3,h4', root);
+  const numRe = /^\s*(\d+(?:\.\d+)*)\.?\s+/;
+  const explicit = heads.some(h => numRe.test(h.textContent));
+  const used = new Set();
+  let major = 0;
+  let minor = 0;
+  for (const h of heads) {
+    const level = +h.tagName[1];
+    const first = h.firstChild;
+    const m = first && first.nodeType === Node.TEXT_NODE ? numRe.exec(first.data) : null;
+    let no = '';
+    if (m) {
+      no = m[1];
+      first.data = first.data.slice(m[0].length);
+    } else if (!explicit && level === 2) {
+      no = String(++major);
+      minor = 0;
+    } else if (!explicit && level === 3) {
+      no = major + '.' + (++minor);
+    }
+    const title = el('span', 'sec-title');
+    while (h.firstChild) title.appendChild(h.firstChild);
+    if (no) h.append(el('span', 'sec-no', no), ' ');
+    h.appendChild(title);
+    h.dataset.no = no;
+    let id = 'sec-' + (no ? no.replace(/\./g, '-') : slug(title.textContent));
+    for (let k = 2; used.has(id); k++) id = id.replace(/(--\d+)?$/, '--' + k);
+    used.add(id);
+    h.id = id;
+  }
+}
+
+function groupSections(root) {
+  let current = el('section', 'preamble');
+  const sections = [current];
+  for (const n of [...root.childNodes]) {
+    if (n.nodeType === Node.ELEMENT_NODE && n.tagName === 'H2') {
+      current = el('section', 'sec');
+      current.setAttribute('aria-labelledby', n.id);
+      sections.push(current);
+    }
+    current.appendChild(n);
+  }
+  if (!sections[0].children.length) sections.shift();
+  root.append(...sections);
+}
+
+function diagramKind(src) {
+  const first = (src.split('\n').find(l => l.trim() && !/^\s*(%%|---)/.test(l)) || '').trim();
+  if (/^sequenceDiagram/.test(first)) return 'UML sıralama diyagramı';
+  if (/^classDiagram/.test(first)) return 'UML sınıf diyagramı';
+  if (/^stateDiagram/.test(first)) return 'UML durum diyagramı';
+  if (/^erDiagram/.test(first)) return 'varlık–ilişki diyagramı';
+  if (/^C4/.test(first)) return 'C4 diyagramı';
+  if (/^(flowchart|graph)\b/.test(first)) return /^\s*%%\s*activity/m.test(src) ? 'UML etkinlik diyagramı' : 'yapı diyagramı';
+  return 'diyagram';
+}
+
+// A "hash date message" listing reads better as a table than as a code block.
+function commitLog(code) {
+  const lines = code.textContent.split('\n').filter(l => l.trim());
+  const rows = lines.map(l => /^([0-9a-f]{7,40})\s+(\d{4}-\d{2}-\d{2})\s+(.+)$/.exec(l));
+  if (!rows.length || rows.some(r => !r)) return null;
+  const table = el('table', 'log');
+  const head = table.createTHead().insertRow();
+  ['Commit', 'Tarih', 'Açıklama'].forEach(t => head.appendChild(el('th', null, t)));
+  const body = table.createTBody();
+  for (const [, hash, date, msg] of rows) {
+    const tr = body.insertRow();
+    tr.insertCell().appendChild(el('code', null, hash));
+    tr.insertCell().textContent = date;
+    const cell = tr.insertCell();
+    const scope = /^([\w./-]+):\s+(.*)$/.exec(msg);
+    if (scope) cell.append(el('span', 'log-scope', scope[1]), ' — ' + scope[2]);
+    else cell.textContent = msg;
+  }
+  return table;
+}
+
+// Figures and tables are numbered in document order and captioned with the
+// nearest heading.
+function captionBlocks(root) {
+  const figures = [];
+  const tables = [];
+  const figureTitles = new Map();
+  const tableTitles = new Map();
+  const ctx = { 2: null, 3: null, 4: null };
+  const titleOf = h => $('.sec-title', h).textContent.trim();
+  const caption = (seen, suffix) => {
+    const base = ctx[3] || ctx[2];
+    let text = base ? titleOf(base) : 'Genel';
+    if (ctx[4]) text += ' · ' + titleOf(ctx[4]);
+    if (suffix) text += ' · ' + suffix;
+    const n = (seen.get(text) || 0) + 1;
+    seen.set(text, n);
+    return n > 1 ? text + ' (' + n + ')' : text;
+  };
+  for (const node of $$('h2,h3,h4,pre,table', root)) {
+    const tag = node.tagName;
+    if (/^H[234]$/.test(tag)) {
+      const level = +tag[1];
+      ctx[level] = node;
+      for (let l = level + 1; l <= 4; l++) ctx[l] = null;
+      continue;
+    }
+    let table = tag === 'TABLE' ? node : null;
+    let suffix = '';
+    if (tag === 'PRE') {
+      const code = node.querySelector(':scope > code');
+      if (code && /\blanguage-mermaid\b/.test(code.className)) {
+        const src = code.textContent.replace(/\s+$/, '');
+        const fig = el('figure', 'fig');
+        const no = figures.length + 1;
+        fig.id = 'fig-' + no;
+        const canvas = el('div', 'fig-canvas');
+        canvas.appendChild(el('p', 'fig-pending', 'Diyagram çiziliyor…'));
+        const cap = el('figcaption');
+        const text = caption(figureTitles, '');
+        cap.append(el('span', 'cap-no', 'Şekil ' + no), el('span', 'cap-text', text), el('span', 'cap-kind', diagramKind(src)));
+        fig.append(canvas, cap);
+        node.replaceWith(fig);
+        figures.push({ no, id: fig.id, text, src, canvas, figure: fig });
+        continue;
+      }
+      table = code ? commitLog(code) : null;
+      if (!table) { node.classList.add('code'); continue; }
+      node.replaceWith(table);
+      suffix = 'commit günlüğü';
+    }
+    const no = tables.length + 1;
+    const wrap = el('div', 'tbl');
+    wrap.id = 'tbl-' + no;
+    const text = caption(tableTitles, suffix);
+    const cap = el('p', 'tbl-cap');
+    cap.append(el('span', 'cap-no', 'Tablo ' + no), el('span', 'cap-text', text));
+    const scroll = el('div', 'tbl-scroll');
+    table.replaceWith(wrap);
+    scroll.appendChild(table);
+    wrap.append(cap, scroll);
+    tables.push({ no, id: wrap.id, text });
+    alignNumericColumns(table);
+  }
+  return { figures, tables };
+}
+
+function alignNumericColumns(table) {
+  const rows = [...table.tBodies].flatMap(b => [...b.rows]);
+  const width = Math.max(0, ...rows.map(r => r.cells.length));
+  for (let c = 0; c < width; c++) {
+    const texts = rows.map(r => (r.cells[c] ? r.cells[c].textContent.trim() : ''));
+    texts.forEach((t, r) => { if (t === '—' || t === '-') rows[r].cells[c].classList.add('dash'); });
+    const numeric = texts.some(t => /\d/.test(t)) && texts.every(t => /^(?:[\d.,\s%]+|—|-|)$/.test(t));
+    if (!numeric) continue;
+    rows.forEach(r => r.cells[c] && r.cells[c].classList.add('num'));
+    const th = table.tHead && table.tHead.rows[0] && table.tHead.rows[0].cells[c];
+    if (th) th.classList.add('num');
+  }
+}
+
+// "Açık soru: …" paragraphs and list items become numbered callouts.
+function markOpenQuestions(root) {
+  const re = /^\s*Açık soru\s*:\s*/i;
+  let count = 0;
+  for (const node of $$('p, li', root)) {
+    if (node.closest('.callout, .placeholder, figure') || !re.test(node.textContent)) continue;
+    if (node.tagName === 'LI' && node.querySelector(':scope > p')) continue;
+    let first = node.firstChild;
+    if (first && first.nodeType === Node.ELEMENT_NODE && /^(STRONG|EM|B)$/.test(first.tagName) && /^\s*Açık soru\s*:?\s*$/i.test(first.textContent)) {
+      const next = first.nextSibling;
+      first.remove();
+      if (next && next.nodeType === Node.TEXT_NODE) next.data = next.data.replace(/^\s*:?\s*/, '');
+    } else if (first && first.nodeType === Node.TEXT_NODE && re.test(first.data)) {
+      first.data = first.data.replace(re, '');
+    } else {
+      continue;
+    }
+    count++;
+    const box = el('aside', 'callout');
+    box.setAttribute('role', 'note');
+    box.id = 'q-' + count;
+    const icon = el('span', 'callout-icon', '?');
+    icon.setAttribute('aria-hidden', 'true');
+    const content = el('div');
+    const body = el('div', 'callout-body');
+    content.append(el('div', 'callout-label', 'Açık soru ' + count), body);
+    box.append(icon, content);
+    if (node.tagName === 'LI') {
+      while (node.firstChild) body.appendChild(node.firstChild);
+      node.classList.add('has-callout');
+      node.appendChild(box);
+    } else {
+      const p = el('p');
+      while (node.firstChild) p.appendChild(node.firstChild);
+      body.appendChild(p);
+      node.replaceWith(box);
+    }
+  }
+  return count;
+}
+
+// (kod) (çıkarım) (kullanıcı, tarih) in running text become chips.
+function chipSourceTags(root) {
+  const re = /\((kod|çıkarım|kullanıcı|git)(?:\s*,\s*([^()]{1,48}))?\)/gi;
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+    acceptNode: n => (n.parentElement && n.parentElement.closest('code, pre, figure, .chip, .gen-label') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT),
+  });
+  const texts = [];
+  while (walker.nextNode()) texts.push(walker.currentNode);
+  for (const t of texts) {
+    re.lastIndex = 0;
+    if (!re.test(t.data)) continue;
+    re.lastIndex = 0;
+    const frag = document.createDocumentFragment();
+    let last = 0;
+    let m;
+    while ((m = re.exec(t.data))) {
+      frag.append(t.data.slice(last, m.index), chip(m[1].toLocaleLowerCase('tr'), m[2] && m[2].trim()));
+      last = re.lastIndex;
+    }
+    frag.append(t.data.slice(last));
+    const parent = t.parentNode;
+    parent.replaceChild(frag, t);
+    if (/^(STRONG|B)$/.test(parent.tagName) && parent.children.length === 1 && !parent.textContent.replace(parent.firstElementChild.textContent, '').trim()) {
+      parent.replaceWith(parent.firstElementChild);
+    }
+  }
+}
+
+function classifyParagraphs(root) {
+  for (const p of $$('p', root)) {
+    if (p.children.length !== 1 || p.textContent.trim() !== p.firstElementChild.textContent.trim()) continue;
+    const tag = p.firstElementChild.tagName;
+    if (tag === 'EM') p.classList.add('note');
+    if (tag === 'STRONG') p.classList.add('lead-in');
+  }
+}
+
+function finishSections(root) {
+  for (const sec of $$('.sec', root)) {
+    for (const h of $$(':scope > h2, :scope > h3', sec)) {
+      let n = h.nextElementSibling;
+      const deeper = n && /^H[2-4]$/.test(n.tagName) && n.tagName > h.tagName;
+      const empty = !n || (/^H[2-4]$/.test(n.tagName) && !deeper);
+      if (empty) {
+        const box = el('div', 'placeholder');
+        box.appendChild(el('p', 'placeholder-title', 'Bu bölüm henüz yazılmadı.'));
+        if (h.dataset.guide) {
+          const guide = el('p', 'placeholder-guide');
+          guide.appendChild(el('b', null, 'Beklenen içerik: '));
+          appendInline(guide, h.dataset.guide);
+          box.appendChild(guide);
+        }
+        h.after(box);
+      }
+      const kinds = (h.dataset.sources || '').split(',').filter(Boolean);
+      const head = el('div', 'sec-head lvl' + h.tagName[1]);
+      h.replaceWith(head);
+      head.appendChild(h);
+      if (kinds.length) {
+        const line = el('p', 'sec-source');
+        line.appendChild(el('span', 'sec-source-label', 'Kaynak'));
+        kinds.forEach(k => line.appendChild(chip(k)));
+        if (h.dataset.guide) line.title = h.dataset.guide;
+        head.appendChild(line);
+      }
+    }
+    // Only substantial sections open a new printed page.
+    if (sec.querySelector('.fig, table, pre') || sec.textContent.length > 900) sec.classList.add('major');
+  }
+}
+
+/* ---------- navigation ---------- */
+
+function buildToc(root, figures, tables) {
+  const nav = $('#toc');
+  const main = el('div', 'toc-main');
+  main.appendChild(el('p', 'toc-title', 'İçindekiler'));
+  const list = el('ol');
+  for (const h of $$('h2, h3', root)) {
+    const li = el('li', 'lvl' + h.tagName[1]);
+    const a = el('a');
+    a.href = '#' + h.id;
+    a.append(el('span', 'toc-no', h.dataset.no || ''), el('span', 'toc-text', $('.sec-title', h).textContent.trim()));
+    li.appendChild(a);
+    list.appendChild(li);
+  }
+  main.appendChild(list);
+  nav.appendChild(main);
+
+  const group = (title, prefix, items) => {
+    if (!items.length) return;
+    const box = el('div', 'toc-group collapsed');
+    const btn = el('button', 'toc-toggle', title + ' ');
+    btn.type = 'button';
+    btn.setAttribute('aria-expanded', 'false');
+    btn.appendChild(el('span', 'count', '(' + items.length + ')'));
+    btn.addEventListener('click', () => btn.setAttribute('aria-expanded', String(!box.classList.toggle('collapsed'))));
+    const ol = el('ol');
+    for (const item of items) {
+      const li = el('li');
+      const a = el('a');
+      a.href = '#' + item.id;
+      a.append(el('span', 'toc-no', prefix + ' ' + item.no), el('span', 'toc-text', item.text));
+      li.appendChild(a);
+      ol.appendChild(li);
+    }
+    box.append(btn, ol);
+    nav.appendChild(box);
+  };
+  group('Şekiller', 'Şekil', figures);
+  group('Tablolar', 'Tablo', tables);
+}
+
+function scrollSpy() {
+  const heads = $$('.doc h2, .doc h3');
+  const links = new Map($$('.toc-main a').map(a => [a.getAttribute('href').slice(1), a]));
+  let active = null;
+  let queued = false;
+  const update = () => {
+    queued = false;
+    let current = null;
+    for (const h of heads) {
+      if (h.getBoundingClientRect().top > 140) break;
+      current = h;
+    }
+    const link = current ? links.get(current.id) : null;
+    if (link === active) return;
+    if (active) { active.classList.remove('active'); active.removeAttribute('aria-current'); }
+    active = link;
+    if (active) {
+      active.classList.add('active');
+      active.setAttribute('aria-current', 'location');
+      const nav = $('#toc');
+      if (nav.scrollHeight > nav.clientHeight) active.scrollIntoView({ block: 'nearest' });
+    }
+  };
+  addEventListener('scroll', () => { if (!queued) { queued = true; requestAnimationFrame(update); } }, { passive: true });
+  update();
+}
+
+// The target of a deep link only exists after rendering, and moves again when
+// the diagrams above it are drawn; follow it until the reader takes over.
+function followHash() {
+  let reading = false;
+  ['wheel', 'touchstart', 'keydown', 'mousedown'].forEach(type => addEventListener(type, () => { reading = true; }, { once: true, passive: true }));
+  return () => {
+    if (reading || location.hash.length < 2) return;
+    const target = document.getElementById(decodeURIComponent(location.hash.slice(1)));
+    if (target) target.scrollIntoView({ behavior: 'instant', block: 'start' });
+  };
+}
+
+/* ---------- cover & print chrome ---------- */
+
+function fillCover(counts) {
+  const months = ['Ocak', 'Şubat', 'Mart', 'Nisan', 'Mayıs', 'Haziran', 'Temmuz', 'Ağustos', 'Eylül', 'Ekim', 'Kasım', 'Aralık'];
+  const time = $('#doc-date');
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(time.textContent.trim());
+  if (m && months[+m[2] - 1]) time.textContent = +m[3] + ' ' + months[+m[2] - 1] + ' ' + m[1];
+  const parts = [counts.sections + ' bölüm', counts.figures + ' şekil', counts.tables + ' tablo'];
+  if (counts.questions) parts.push(counts.questions + ' açık soru');
+  $('#doc-stats').textContent = parts.join(' · ');
+  $('#print-btn').addEventListener('click', () => print());
+}
+
+// Running header text for the @page margin boxes; CSS cannot read it from the DOM.
+function printHeader() {
+  const { project, commit, date } = document.body.dataset;
+  const q = s => '"' + String(s).replace(/[\\"]/g, '\\$&').replace(/\s+/g, ' ') + '"';
+  const style = document.createElement('style');
+  style.textContent = '@page { @top-left { content: ' + q(project + ' — Mimari Doküman') + '; } '
+    + '@top-right { content: ' + q('commit ' + commit + ' · ' + date) + '; } }\n'
+    + '@page :first { @top-left { content: none; } @top-right { content: none; } }';
+  document.head.appendChild(style);
+}
+
+/* ---------- diagrams ---------- */
+
+function mermaidConfig() {
+  const ink = cssVar('--ink');
+  const primary = cssVar('--primary');
+  const soft = cssVar('--primary-soft');
+  const accent = cssVar('--accent');
+  const accentSoft = cssVar('--accent-soft');
+  const line = cssVar('--ink-soft');
+  const wash = '#f7f5ee';
+  const frame = '#b3ae9d';
+  return {
+    startOnLoad: false,
+    securityLevel: 'strict',
+    theme: 'base',
+    fontFamily: cssVar('--sans'),
+    themeVariables: {
+      fontFamily: cssVar('--sans'),
+      fontSize: '14px',
+      background: '#ffffff',
+      textColor: ink,
+      lineColor: line,
+      primaryColor: soft,
+      primaryBorderColor: primary,
+      primaryTextColor: ink,
+      secondaryColor: accentSoft,
+      secondaryBorderColor: accent,
+      secondaryTextColor: ink,
+      tertiaryColor: wash,
+      tertiaryBorderColor: frame,
+      tertiaryTextColor: ink,
+      mainBkg: soft,
+      nodeBorder: primary,
+      clusterBkg: wash,
+      clusterBorder: frame,
+      titleColor: primary,
+      edgeLabelBackground: '#ffffff',
+      actorBkg: soft,
+      actorBorder: primary,
+      actorTextColor: ink,
+      actorLineColor: frame,
+      signalColor: line,
+      signalTextColor: ink,
+      labelBoxBkgColor: wash,
+      labelBoxBorderColor: frame,
+      labelTextColor: ink,
+      loopTextColor: ink,
+      noteBkgColor: accentSoft,
+      noteBorderColor: accent,
+      noteTextColor: ink,
+      activationBkgColor: accentSoft,
+      activationBorderColor: accent,
+      sequenceNumberColor: '#ffffff',
+      classText: ink,
+    },
+    // Decision nodes carry the accent; everything else stays in the primary.
+    themeCSS: '.node polygon { fill: ' + accentSoft + '; stroke: ' + accent + '; }'
+      + ' .cluster-label, .cluster-label span { font-weight: 600; color: ' + primary + '; fill: ' + primary + '; }'
+      + ' .edgeLabel, .edgeLabel p { color: ' + line + '; }'
+      + ' .classTitleText, .classTitle { font-weight: 700; }',
+    flowchart: { htmlLabels: true, curve: 'basis', useMaxWidth: true, padding: 14, nodeSpacing: 42, rankSpacing: 56 },
+    sequence: { useMaxWidth: true, mirrorActors: false, actorMargin: 64, messageMargin: 42, boxMargin: 8 },
+    class: { useMaxWidth: true },
+  };
+}
+
+// Diagrams shrink to the column; large ones get a full-size view on screen.
+function fitDiagram(f, svg) {
+  const natural = parseFloat(svg.style.maxWidth) || svg.viewBox.baseVal.width;
+  f.figure.style.setProperty('--natural-width', natural + 'px');
+  if (natural <= 760) return;
+  const btn = el('button', 'fig-zoom', 'Büyüt');
+  btn.type = 'button';
+  btn.setAttribute('aria-pressed', 'false');
+  btn.addEventListener('click', () => zoomFigure(f.figure, !f.figure.classList.contains('zoomed')));
+  f.figure.querySelector('figcaption').appendChild(btn);
+}
+
+function zoomFigure(figure, on) {
+  figure.classList.toggle('zoomed', on);
+  document.documentElement.classList.toggle('has-zoom', on);
+  const btn = figure.querySelector('.fig-zoom');
+  btn.textContent = on ? 'Kapat' : 'Büyüt';
+  btn.setAttribute('aria-pressed', String(on));
+}
+
+function showDiagramSource(fig, reason) {
+  fig.canvas.replaceChildren(el('p', 'fig-note', reason), el('pre', 'fig-source', fig.src));
+}
+
+async function renderDiagrams(figures) {
+  if (!figures.length) return;
+  try {
+    await loadScript(CDN.mermaid);
+    if (!window.mermaid) throw new Error('missing');
+  } catch {
+    figures.forEach(f => showDiagramSource(f, 'Diyagram çizilemedi: Mermaid kitaplığına ulaşılamadı (çevrimdışı olabilirsiniz). Diyagramın Mermaid kaynağı aşağıdadır; bağlantı kurulunca sayfayı yenileyin.'));
+    return;
+  }
+  window.mermaid.initialize(mermaidConfig());
+  addEventListener('keydown', e => {
+    if (e.key === 'Escape') $$('.fig.zoomed').forEach(fig => zoomFigure(fig, false));
+  });
+  for (const f of figures) {
+    try {
+      const { svg } = await window.mermaid.render('mmd-' + f.no, f.src);
+      f.canvas.innerHTML = svg;
+      const drawn = f.canvas.querySelector('svg');
+      if (drawn) {
+        drawn.setAttribute('role', 'img');
+        drawn.setAttribute('aria-label', 'Şekil ' + f.no + ': ' + f.text);
+        fitDiagram(f, drawn);
+      }
+    } catch (err) {
+      $$('#dmmd-' + f.no + ', #mmd-' + f.no).forEach(n => n.remove());
+      showDiagramSource(f, 'Diyagram çizilemedi: Mermaid kaynağı çözümlenemedi. ' + String((err && err.message) || '').split('\n')[0]);
+    }
+  }
+}
+
+/* ---------- main ---------- */
+
+async function main() {
+  const doc = $('#doc');
+  const raw = readSource();
+  if (raw.trim() === '{' + '{MARKDOWN}}') {
+    doc.appendChild(el('p', 'notice', 'Şablon henüz doldurulmamış: Markdown kaynağı yerleştirilmedi.'));
+    return;
+  }
+  const md = isolateComments(raw);
+
+  let html;
+  let offline = false;
+  try {
+    await loadScript(CDN.marked);
+    window.marked.use({ renderer: { html: token => escapeRawHtml(typeof token === 'string' ? token : token.text) } });
+    html = window.marked.parse(md, { gfm: true });
+  } catch {
+    offline = true;
+    html = miniMarkdown(md);
+  }
+
+  const tpl = document.createElement('template');
+  tpl.innerHTML = html;
+  const root = tpl.content;
+  scrub(root);
+
+  const title = [...root.children].find(n => n.tagName === 'H1');
+  if (title) title.remove();
+  wrapGenerated(root);
+  readSourceComments(root);
+  prepareHeadings(root);
+  const { figures, tables } = captionBlocks(root);
+  const questions = markOpenQuestions(root);
+  chipSourceTags(root);
+  classifyParagraphs(root);
+  groupSections(root);
+  finishSections(root);
+  const sections = $$('.sec', root).length;
+
+  if (offline) {
+    doc.appendChild(el('p', 'notice', 'Çevrimdışı görünüm: Markdown kitaplığına ulaşılamadığı için yerleşik sade çözümleyici kullanıldı; biçim küçük farklar gösterebilir.'));
+  }
+  doc.appendChild(root);
+  buildToc(doc, figures, tables);
+  fillCover({ sections, figures: figures.length, tables: tables.length, questions });
+  printHeader();
+  const toHash = followHash();
+  toHash();
+  scrollSpy();
+  await renderDiagrams(figures);
+  toHash();
+  document.documentElement.dataset.ready = 'true';
+}
+
+main().catch(err => {
+  $('#doc').appendChild(el('p', 'notice', 'Doküman çizilirken hata oluştu: ' + ((err && err.message) || err)));
+});
+})();
+</script>
+</body>
+</html>
