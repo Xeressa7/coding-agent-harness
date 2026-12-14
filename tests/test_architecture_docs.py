@@ -695,7 +695,7 @@ def test_class_overview_is_names_only_clustered_by_component(tmp_path: Path) -> 
     )
     overview = block(written(tmp_path), "classes").split("#### p")[0]
     assert "classDiagram\n    direction TB\n" in overview
-    assert "    namespace p_a {" in overview and "    namespace p_b {" in overview
+    assert "    namespace ns_p_a {" in overview and "    namespace ns_p_b {" in overview
     assert "        class A\n" in overview and "        class B\n" in overview
     assert "<<interface>> Port" in overview
     assert "    B --> A : a" in overview
@@ -746,3 +746,91 @@ def test_old_doc_without_about_section_skips_adr_and_quality_tables(project: Pat
         encoding="utf-8",
     )
     assert "GEÇTİ" in run("check", doc, ".", cwd=project).stdout
+
+
+EVIL = (
+    '"""<img src=https://tracker.example/p.png> <a href="java&#x09;script:alert(1)">x</a> '
+    '<svg><set attributeName="href" to="javascript:alert(1)"/></svg> <b style="x" onclick=y>"""'
+)
+
+
+def test_code_derived_text_is_html_escaped_in_the_markdown(tmp_path: Path) -> None:
+    pkg = tmp_path / "evil"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "a.py").write_text(f"{EVIL}\n\n\nclass K:\n    {EVIL}\n", encoding="utf-8")
+    (pkg / "b.py").write_text("from evil.a import K\n\nK()\n", encoding="utf-8")
+    text = written(tmp_path)
+    assert "<img" not in text and "<set" not in text and "<svg" not in text and "<a " not in text
+    assert "&lt;img src=https://tracker.example/p.png&gt;" in text
+
+    doc = tmp_path / "docs/architecture/README.md"
+    assert run("render", doc, "--project", "evil", cwd=tmp_path).returncode == 0
+    page = (tmp_path / "docs/architecture/README.html").read_text(encoding="utf-8")
+    start = page.index('<script type="text/markdown" id="source"')
+    body = page[page.index(">", start) + 1 : page.index("</script>", start)]
+    assert not re.search(r"<(img|set|svg|a)\b|<[^>]*\bon\w+=", body, re.IGNORECASE)
+
+
+def test_markdown_safe_keeps_backticked_code_readable() -> None:
+    module = _load_script()
+    assert module.markdown_safe("a <b> & `x<y>` ![i](http://t)") == (
+        "a &lt;b&gt; &amp; `x<y>` !\\[i\\](http://t)"
+    )
+    assert "|" not in module._short("a|b").replace("\\|", "")
+
+
+def test_template_escapes_raw_html_and_hardens_links() -> None:
+    page = (SKILL_DIR / "references" / "report-template.html").read_text(encoding="utf-8")
+    assert "renderer: { html:" in page and "escapeRawHtml" in page
+    assert r"replace(/[\x00-\x20]/g, '')" in page and "'srcset'" in page
+
+
+def test_print_pdf_drops_stale_pdf_and_cleans_its_profile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    module = _load_script()
+    page, pdf = tmp_path / "d.html", tmp_path / "d.pdf"
+    page.write_text("x", encoding="utf-8")
+    pdf.write_bytes(b"old")
+    monkeypatch.setattr(module, "find_browser", lambda: "browser")
+    seen: dict[str, object] = {}
+
+    def fake_run(command: list[str], **kwargs: object) -> None:
+        seen.update(kwargs=kwargs, command=command)
+        seen["existed"] = pdf.exists()
+
+    monkeypatch.setattr(module.subprocess, "run", fake_run)
+    assert module.print_pdf(page, pdf) is False  # browser produced nothing
+    kwargs = seen["kwargs"]
+    assert isinstance(kwargs, dict) and not kwargs.get("capture_output")
+    assert kwargs["stdout"] is module.subprocess.DEVNULL and seen["existed"] is False
+    command = seen["command"]
+    assert isinstance(command, list)
+    profile = next(a for a in command if a.startswith("--user-data-dir=")).split("=", 1)[1]
+    assert not Path(profile).exists()
+
+
+def test_project_name_reads_pyproject_with_fallbacks(tmp_path: Path) -> None:
+    module = _load_script()
+    (tmp_path / "pyproject.toml").write_text(
+        '[tool.other]\nname = "wrong"\n[project]\nversion = "1"\nname = "right"\n', encoding="utf-8"
+    )
+    assert module.project_name(tmp_path) == "right"
+    (tmp_path / "pyproject.toml").write_text('[tool.poetry]\nname = "poet"\n', encoding="utf-8")
+    assert module.project_name(tmp_path) == "poet"
+    (tmp_path / "pyproject.toml").write_text("[broken", encoding="utf-8")
+    assert module.project_name(tmp_path) == tmp_path.name
+
+
+def test_overview_namespace_never_equals_a_class_name(tmp_path: Path) -> None:
+    pkg = tmp_path / "top"
+    (pkg / "alpha").mkdir(parents=True)
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "alpha" / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "alpha" / "m.py").write_text(
+        "class alpha:\n    def go(self): ...\n\n\nclass Other:\n    a: alpha\n", encoding="utf-8"
+    )
+    (pkg / "z.py").write_text("from top.alpha.m import alpha\n\nalpha()\n", encoding="utf-8")
+    overview = block(written(tmp_path), "classes")
+    assert "namespace ns_top_alpha {" in overview and "namespace alpha" not in overview

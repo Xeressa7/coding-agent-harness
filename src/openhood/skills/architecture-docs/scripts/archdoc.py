@@ -24,6 +24,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from collections import Counter, defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -723,7 +724,7 @@ def class_overview(facts: Facts) -> str:
     for comp in sorted(clusters):
         group = sorted(clusters[comp], key=lambda c: c.qname)
         if comp:
-            space = re.sub(r"\W", "_", comp)
+            space = "ns_" + re.sub(r"\W", "_", comp)  # never equal to a class name
             lines.append(f"    namespace {space} {{")
             lines += [f"        {_ident(facts, c)[1]}" for c in group]
             lines.append("    }")
@@ -789,9 +790,26 @@ def class_diagrams(facts: Facts) -> str:
     return "\n\n".join(parts)
 
 
+def markdown_safe(text: str) -> str:
+    """Code-derived prose for Markdown: raw HTML and link/image syntax become inert text.
+    Backticked spans stay readable (the renderer escapes their content)."""
+    parts = re.split(r"(`[^`]*`)", text)
+    return "".join(
+        part
+        if i % 2
+        else part.replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace("[", "\\[")
+        .replace("]", "\\]")
+        for i, part in enumerate(parts)
+    )
+
+
 def _short(text: str) -> str:
-    text = text.replace("|", "\\|").replace("\n", " ")
-    return text if len(text) <= DOC_WIDTH else text[: DOC_WIDTH - 1].rstrip() + "…"
+    text = text.replace("\n", " ")
+    text = text if len(text) <= DOC_WIDTH else text[: DOC_WIDTH - 1].rstrip() + "…"
+    return markdown_safe(text).replace("|", "\\|")
 
 
 def package_of(module: ModuleInfo, depth: int = MAX_PACKAGE_DEPTH) -> str:
@@ -1477,21 +1495,43 @@ def fill_report(template: str, markdown: str, project: str, commit: str, day: st
 def project_name(root: Path) -> str:
     pyproject = root / "pyproject.toml"
     if pyproject.is_file():
-        found = re.search(
-            r'^\s*name\s*=\s*["\']([^"\']+)["\']',
-            pyproject.read_text(encoding="utf-8", errors="replace"),
-            re.MULTILINE,
-        )
-        if found:
-            return found.group(1)
+        try:
+            import tomllib
+
+            data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
+        except (ImportError, ValueError, OSError):
+            data = {}
+        for name in (
+            data.get("project", {}).get("name"),
+            data.get("tool", {}).get("poetry", {}).get("name"),
+        ):
+            if isinstance(name, str) and name:
+                return name
     return root.resolve().name
 
 
 def find_browser() -> str | None:
     """A Chromium-family browser for headless printing, or None."""
-    for name in ("msedge", "chrome", "chromium", "chromium-browser", "google-chrome"):
+    names = (
+        "msedge",
+        "chrome",
+        "chromium",
+        "chromium-browser",
+        "google-chrome",
+        "google-chrome-stable",
+        "microsoft-edge",
+        "microsoft-edge-stable",
+    )
+    for name in names:
         if found := shutil.which(name):
             return found
+    for mac in (
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+        "/Applications/Chromium.app/Contents/MacOS/Chromium",
+    ):
+        if Path(mac).is_file():
+            return mac
     roots = [os.environ.get(k) for k in ("PROGRAMFILES(X86)", "PROGRAMFILES", "LOCALAPPDATA")]
     for base in filter(None, roots):
         for rel in (
@@ -1508,19 +1548,30 @@ def print_pdf(page: Path, pdf: Path) -> bool:
     if browser is None:
         print("PDF üretilemedi: Chromium/Edge/Chrome bulunamadı; HTML hazır, tarayıcıdan yazdırın.")
         return False
+    pdf.unlink(missing_ok=True)  # an old PDF must not pass for this run's output
+    profile = tempfile.mkdtemp(prefix="archdoc-browser-")
     command = [
         browser,
         "--headless=new",
         "--disable-gpu",
         "--no-pdf-header-footer",
+        f"--user-data-dir={profile}",
         f"--print-to-pdf={pdf.resolve()}",
         "--virtual-time-budget=20000",
         page.resolve().as_uri(),
     ]
-    try:
-        subprocess.run(command, capture_output=True, timeout=120, check=False)
+    try:  # no captured pipes: a timed-out browser's children would keep them open on Windows
+        subprocess.run(
+            command,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=120,
+            check=False,
+        )
     except (OSError, subprocess.TimeoutExpired):
         pass
+    finally:
+        shutil.rmtree(profile, ignore_errors=True)
     if pdf.is_file():
         print(pdf)
         return True
