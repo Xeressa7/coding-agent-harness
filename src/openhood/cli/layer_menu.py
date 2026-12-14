@@ -12,7 +12,10 @@ from openhood.core.anatomy import DEFAULT_PRESET, LAYERS, Anatomy, get_preset
 
 # Group key -> its layers, in menu order. `timeout_hint` is an old name kept for saved settings.
 GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("context", ("context_prune", "compaction", "output_limit", "output_spill", "memory")),
+    (
+        "context",
+        ("context_prune", "compaction", "output_limit", "output_spill", "memory", "model_roles"),
+    ),
     (
         "tools",
         (

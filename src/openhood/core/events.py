@@ -72,6 +72,9 @@ class ContextCompacted(_Event):
     duration_seconds: float | None = Field(default=None, ge=0)
     usage: TokenUsage | None = None
     cost_usd: float | None = Field(default=None, ge=0)
+    # Model that wrote the summary (`model_roles` may use another than the main model).
+    provider: str | None = None
+    model: str | None = None
 
 
 class ModelStarted(_Event):
@@ -110,6 +113,8 @@ class ModelReplied(_Event):
     provider_data: dict[str, Any] | None = None
     # Bu çağrının maliyeti (USD, llm/pricing.py); fiyat bilinmiyorsa None, eski kayıtta yok.
     cost_usd: float | None = Field(default=None, ge=0)
+    provider: str | None = None  # model that answered; eski kayıtta None
+    model: str | None = None
 
 
 class PermissionRequested(_Event):
@@ -222,6 +227,9 @@ class HarnessIntervened(_Event):
     action: str
     summary: str
     call_id: str | None = None
+    # Structured fields of the decision, when the layer has more than a sentence to say
+    # (`model_roles`: role, tier, model, quota, reason).
+    data: dict[str, Any] | None = None
 
 
 class TaskFinished(_Event):

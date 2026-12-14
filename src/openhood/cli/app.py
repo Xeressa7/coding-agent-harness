@@ -119,6 +119,7 @@ from openhood.core.instructions import (
     user_section,
 )
 from openhood.core.permissions import PermissionMode
+from openhood.core.roles import parse_config
 from openhood.core.session_log import SessionLogger, list_sessions, read_session
 from openhood.environments.live_client import (
     LiveError,
@@ -359,6 +360,7 @@ def chat_session(
         max_steps=config.max_steps,
         checkpoints=checkpoints,
         subagent_args=settings.subagent_args,
+        role_config=parse_config(settings.roles, settings.role_budgets, settings.plan),
     )
 
 

@@ -81,6 +81,7 @@ from openhood.core.prompt_refine import (
     unchanged,
 )
 from openhood.core.pruning import ContextPruner
+from openhood.core.roles import Acquired, RoleRouter, portable
 from openhood.core.tool_call_fallback import recover_tool_calls
 from openhood.llm import pricing
 from openhood.llm.base import (
@@ -144,6 +145,7 @@ class Agent:
         max_output: int | None = None,
         window_loader: Callable[[], Awaitable[ContextBudget | int | None]] | None = None,
         environment: str | None = None,
+        roles: RoleRouter | None = None,
     ) -> None:
         """root: harness'ın kendisinin dosya yazdığı çalışma dizini (seviye 0 kod blokları).
 
@@ -171,6 +173,8 @@ class Agent:
         if anatomy is not None and anatomy.save_code_blocks and root is None:
             raise ValueError("Kod bloklarını kaydeden anatomi bir çalışma dizini (root) ister.")
         self._model_label = model_label
+        # Roles apply only with the layer on; the router is the chat's, shared across rebuilds.
+        self._roles = roles if anatomy is not None and anatomy.model_roles else None
         self._provider = provider
         self._anatomy = anatomy
         self._root = root
@@ -459,7 +463,25 @@ class Agent:
         return await self._compact(trigger, "", step=step, tokens_before=tokens_before, specs=specs)
 
     async def _call_refine(self, task: str, emit: Emit) -> Refinement:
-        return await refine(self._llm, task, self.history[1:])
+        roles = self._roles
+        if roles is None:
+            return await refine(self._llm, task, self.history[1:])
+        acquired = roles.acquire("refine")
+        if acquired.llm is not None:
+            try:
+                done = await refine(acquired.llm, task, self.history[1:])
+            except RefineFailed as exc:
+                roles.failed(acquired, exc)  # the message still gets refined, on the main model
+            else:
+                roles.record(acquired, done.usage)
+                return done
+        done = await refine(self._llm, task, self.history[1:])
+        roles.record(Acquired(acquired.route, None), done.usage)
+        return done
+
+    def _drain_roles(self) -> list[HarnessIntervened]:
+        """Role decisions made since the last call (compaction, refinement, sub-agent launch)."""
+        return self._roles.take_events() if self._roles is not None else []
 
     async def _window(self) -> int | None:
         """Context window of the model; asked once per turn, and only for a context big enough
@@ -500,8 +522,22 @@ class Agent:
         specs = tuple(self._tools.specs()) if specs is None else specs
         before = tokens_before if tokens_before is not None else context_tokens(self.history, specs)
         window = self._context_window
+        provider, model = self._provider, self._model_label
+        acquired = self._roles.acquire("compact") if self._roles is not None else None
         try:
-            done = await compact(self._llm, self.history, specs, focus=focus, window=window)
+            done = None
+            if acquired is not None and acquired.llm is not None and self._roles is not None:
+                target = acquired.route.model
+                try:
+                    done = await compact(
+                        acquired.llm, portable(self.history), specs, focus=focus, window=window
+                    )
+                    provider, model = target.provider, target.model
+                except CompactionFailed as exc:
+                    self._roles.failed(acquired, exc)  # summarized again, on the main model
+                    acquired = Acquired(acquired.route, None)
+            if done is None:
+                done = await compact(self._llm, self.history, specs, focus=focus, window=window)
         except CompactionFailed as exc:
             return HarnessIntervened(
                 step=step,
@@ -510,6 +546,8 @@ class Agent:
                 summary=f"özetlenemedi: {exc}",
                 timestamp=datetime.now(UTC),
             )
+        if self._roles is not None and acquired is not None:
+            self._roles.record(acquired, done.reply.usage)
         self.history[:] = done.history
         return ContextCompacted(
             step=step,
@@ -521,7 +559,9 @@ class Agent:
             messages=tuple(m for m in done.history if not isinstance(m, SystemMessage)),
             duration_seconds=done.seconds,
             usage=done.reply.usage,
-            cost_usd=pricing.cost_usd(self._provider, self._model_label, done.reply.usage),
+            cost_usd=pricing.cost_usd(provider, model, done.reply.usage),
+            provider=provider,
+            model=model,
             timestamp=datetime.now(UTC),
         )
 
@@ -658,6 +698,8 @@ class Agent:
                 summary=refined[1],
                 timestamp=datetime.now(UTC),
             )
+        for decision in self._drain_roles():  # refinement happened before the task started
+            yield decision
         self._running = True
         self._window_asked = self._context_window is not None
         compaction_floor = 0  # context size after the last compaction of this turn
@@ -675,6 +717,10 @@ class Agent:
                     text, images = self._steering.pop(0)
                     self.history.append(UserMessage(text=text, images=images))
                     yield Steered(step=step, text=text, images=images, timestamp=datetime.now(UTC))
+                if self._roles is not None:
+                    self._roles.step = step
+                    for decision in self._drain_roles():  # e.g. a sub-agent launched last step
+                        yield decision
                 if self._layers.compaction and not compaction_failed:
                     window = await self._window()
                     if window:
@@ -697,6 +743,8 @@ class Agent:
                                     yield note
                             outcome = compacting.value
                             assert outcome is not None
+                            for decision in self._drain_roles():
+                                yield decision
                             yield outcome
                             if isinstance(outcome, ContextCompacted):
                                 compaction_floor = outcome.tokens_after
@@ -755,6 +803,8 @@ class Agent:
                                     yield event
                             outcome = compacting.value
                             assert outcome is not None
+                            for decision in self._drain_roles():
+                                yield decision
                             yield outcome
                             if isinstance(outcome, ContextCompacted):
                                 compaction_floor = outcome.tokens_after
@@ -804,8 +854,14 @@ class Agent:
                     reasoning=reply.reasoning,
                     provider_data=reply.provider_data,
                     cost_usd=pricing.cost_usd(self._provider, self._model_label, reply.usage),
+                    provider=self._provider,
+                    model=self._model_label,
                     timestamp=datetime.now(UTC),
                 )
+                if self._roles is not None:
+                    self._roles.record_main(
+                        pricing.cost_usd(self._provider, self._model_label, reply.usage)
+                    )
                 if recovered:
                     yield HarnessIntervened(
                         step=step,
@@ -1020,6 +1076,8 @@ class Agent:
                             yield event
                     outcome = compacting.value
                     assert outcome is not None
+                    for decision in self._drain_roles():
+                        yield decision
                     yield outcome
                     if not isinstance(outcome, ContextCompacted):
                         raise ContextOverflowError(exc) from exc
@@ -1043,6 +1101,8 @@ class Agent:
                 duration_seconds=max(closed.seconds - closed.waited - closed.blocked, 0.0),
                 provider_data=final.provider_data,
                 cost_usd=pricing.cost_usd(self._provider, self._model_label, final.usage),
+                provider=self._provider,
+                model=self._model_label,
                 timestamp=datetime.now(UTC),
             )
         except asyncio.CancelledError:

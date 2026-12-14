@@ -903,6 +903,7 @@ LAYER_TITLES = {
     "prompt_refine": "İstek netleştirme",
     "output_spill": "Uzun çıktı dosyası",
     "hooks": "Kancalar",
+    "model_roles": "Model rolleri",
 }
 # One sentence per layer: what it does. Menu rows show this; the long text is under the list.
 LAYER_DETAILS = {
@@ -929,6 +930,7 @@ LAYER_DETAILS = {
     "prompt_refine": "Mesajı göndermeden netleştirir",
     "output_spill": "Uzun çıktıyı dosyaya yazar",
     "hooks": "Çağrı öncesi ve sonrası komut çalıştırır",
+    "model_roles": "Yan işler kendi modelinde çalışır",
 }
 LAYER_LONG = {
     "loop_guard": "Aynı araç çağrısı art arda 3 kez gelince model uyarılır, 5'te durdurulur.",
@@ -974,6 +976,9 @@ LAYER_LONG = {
     "yazılır. Model baş, son ve dosya yolunu görür. Ortayı kesmenin yerini alır.",
     "hooks": "Araç çağrısından önce ve sonra settings.json'daki komutlar çalışır. Öndeki "
     "komut 2 koduyla çıkarsa çağrı engellenir.",
+    "model_roles": "Bağlam özeti, istek netleştirme ve alt ajan kendi modelinde çalışabilir. "
+    "Güçlü, dengeli ya da ucuz kademe plan kotasına göre inip çıkar, kota dolunca ana modele "
+    "dönülür. Ana model görev ortasında hiç değişmez. Hangi rolün hangi modelde çalışacağı settings.json'da yazılır.",
 }
 PRESET_DETAILS = {
     "raw": "Araç yok, model yalnız yazar",
@@ -1105,6 +1110,48 @@ STATUS_PERMISSION = "İzin"
 STATUS_FOLDER = "Klasör"
 STATUS_LAYERS = "Katmanlar"
 STATUS_STYLE = "Üslup"
+STATUS_ROLES = "Roller"
+ROLE_LABELS = {"compact": "Bağlam özeti", "refine": "İstek netleştirme", "subagent": "Alt ajan"}
+TIER_LABELS = {"strong": "güçlü", "balanced": "dengeli", "cheap": "ucuz"}
+QUOTA_SOURCES = {"provider": "sağlayıcı bildirdi", "ledger": "yerel defter"}
+QUOTA_UNKNOWN = "kota bilinmiyor (plan bildirilmedi), yalnız oturum harcaması"
+ROLE_MAIN = "ana model"
+
+
+def status_quota(used: float | None, source: str, window: str, session_cost: float) -> str:
+    """Quota line of the Roles group: share used and where it was read from."""
+    if used is None:
+        return f"{QUOTA_UNKNOWN}: ${session_cost:.4f}"
+    where = QUOTA_SOURCES.get(source, source)
+    return f"Kota: %{used:.0f} ({where}{', ' + window if window else ''})"
+
+
+def status_role(
+    label: str,
+    model: str | None,
+    tier: str | None,
+    upgrade: bool,
+    why: str,
+    spent: float,
+    cap: float | None,
+) -> str:
+    """One role of the Roles group: role, tier, model (↑ when above the main model), why."""
+    parts = [f"{label} {g.CURRENT} `{model}`" if model else f"{label} {g.CURRENT} {ROLE_MAIN}"]
+    if tier and model:
+        parts.append(TIER_LABELS.get(tier, tier))
+    if upgrade:
+        parts.append(f"{g.UPGRADE} ana modelden pahalı")
+    if cap is not None:
+        parts.append(f"harcama ${spent:.4f} / ${cap:g}")
+    elif spent:
+        parts.append(f"harcama ${spent:.4f}")
+    parts.append(why)
+    return " · ".join(parts)
+
+
+def status_role_problem(text: str) -> str:
+    return f"{g.WARN} ayar yok sayıldı: {text}"
+
 
 # --- /tools ----------------------------------------
 TOOLS_HEADER = "| Araç | Açıklama | İzin |\n|---|---|---|\n"

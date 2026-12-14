@@ -138,13 +138,21 @@ class Anatomy(BaseModel):
     # Summarizing compaction (core/compaction.py): over 85% of the model window, on a context
     # overflow, and on `/compact`, the conversation becomes a summary plus the latest user messages.
     compaction: bool = False
+    # Role map (core/roles.py): compaction, prompt refinement and sub-agents may run on their own
+    # model by tier and plan quota. Off: every call uses the main model.
+    model_roles: bool = False
 
     def tool_registry(
-        self, root: Path, *, subagent_args: Mapping[str, Sequence[str]] | None = None
+        self,
+        root: Path,
+        *,
+        subagent_args: Mapping[str, Sequence[str]] | None = None,
+        subagent_flags: Callable[[str], list[str]] | None = None,
     ) -> ToolRegistry:
         """Açık araçları, çalışma dizinine bağlı olarak kurar.
 
-        subagent_args: extra CLI flags per harness name."""
+        subagent_args: extra CLI flags per harness name; subagent_flags: flags decided at each
+        launch (model roles), put before the static ones."""
         environment = LocalEnvironment(root)
         tools = [_TOOL_FACTORIES[name](root, self, environment) for name in self.tools]
         if self.ask_user:
@@ -156,7 +164,10 @@ class Anatomy(BaseModel):
             tools += agent_tools(
                 environment.subagents,
                 root,
-                lambda harness: list(extra.get(harness, ())),
+                lambda harness: [
+                    *(subagent_flags(harness) if subagent_flags else ()),
+                    *extra.get(harness, ()),
+                ],
                 worktrees=self.subagent_worktrees,
             )
         return ToolRegistry(tools)
@@ -237,6 +248,9 @@ LAYERS: dict[str, str] = {
     "altına yazılır; modele baş, son ve dosya yolu gider (ortayı kesmenin yerine geçer)",
     "hooks": "settings.json'daki PreToolUse/PostToolUse kabuk kancaları; PreToolUse çıkış kodu 2 "
     "çağrıyı engeller",
+    "model_roles": "bağlam özeti, istek netleştirme ve alt ajan kendi modelinde çalışabilir; "
+    "kademe (güçlü/dengeli/ucuz) plan kotasına göre inip çıkar, kota dolunca ana modele döner; "
+    "ana model görev ortasında değişmez",
     "compaction": "bağlam pencerenin %85'ini aşınca, pencereye sığmayınca ve `/compact` ile "
     "konuşmayı modele özetletir; geçmiş özet + son kullanıcı mesajları olur",
 }

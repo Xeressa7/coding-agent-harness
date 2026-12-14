@@ -57,6 +57,7 @@ from openhood.core.metrics import read_stats, work_stats
 from openhood.core.permissions import Decision, PermissionManager, PermissionMode
 from openhood.core.project_context import ctx_command
 from openhood.core.pruning import PRUNE_KEEP_STEPS, estimate_tokens, prune
+from openhood.core.roles import RoleConfig, RoleRouter, RoleStatus, Target
 from openhood.core.session_log import (
     SessionLogger,
     SessionSummary,
@@ -367,6 +368,8 @@ class ChatSession:
         max_steps: int = CHAT_STEP_LIMIT,
         checkpoints: bool = True,
         subagent_args: Mapping[str, Sequence[str]] | None = None,
+        role_config: RoleConfig | None = None,
+        role_ready: Callable[[str], tuple[bool, str]] | None = None,
     ) -> None:
         """checkpoints: a snapshot before every task (`/undo`). Off for single-task runs (-p):
         nothing to undo, and the snapshot cost stays out of experiment timings."""
@@ -402,7 +405,16 @@ class ChatSession:
         self.sessions_dir = sessions_dir
         self.log = new_session_log(sessions_dir)
         self._subagent_args = subagent_args
-        self.tools: ToolRegistry = anatomy.tool_registry(root, subagent_args=subagent_args)
+        # Model roles (`model_roles` layer): the router lives as long as the chat, so spending and
+        # quota survive a model or layer change. It is idle while the layer is off.
+        self.roles = RoleRouter(
+            role_config or RoleConfig(),
+            main=lambda: Target(self.provider.name, self.model, self.effort),
+            client=lambda t: self._make_llm(PROVIDERS[t.provider], t.model, t.effort),
+            ready=role_ready or (lambda name: readiness(PROVIDERS[name])),
+            limits=self._known_limits,
+        )
+        self.tools: ToolRegistry = self._build_tools(anatomy)
         # Grants given at startup with `--allow` ("all" included) are applied again to every new
         # permission manager (new session, resume, layer change). Session-wide grants given in
         # the chat last only as long as their manager.
@@ -413,6 +425,34 @@ class ChatSession:
         # Snapshot of the working folder before every task (core/checkpoints.py); `/undo` restores.
         self.checkpoints = self._new_checkpoints()
         self.agent = self._build_agent([])
+
+    def _build_tools(self, anatomy: Anatomy) -> ToolRegistry:
+        return anatomy.tool_registry(
+            self.root,
+            subagent_args=self._subagent_args,
+            subagent_flags=self._role_flags if anatomy.model_roles else None,
+        )
+
+    def _role_flags(self, harness: str) -> list[str]:
+        """CLI flags that put a launched openhood sub-agent on its role's model. A model the
+        user pinned in `subagent_args`, and other harnesses (claude), are left alone."""
+        pinned = {"-m", "--model"} & set((self._subagent_args or {}).get(harness, ()))
+        if harness != "openhood" or pinned:
+            return []
+        target = self.roles.acquire("subagent").route.target
+        if target is None:
+            return []
+        flags = ["-m", target.label]
+        return [*flags, "--effort", target.effort] if target.effort else flags
+
+    def _known_limits(self) -> list[LimitWindow]:
+        """The plan windows last reported for the main provider, without a network call."""
+        agent = getattr(self, "agent", None)
+        seen: list[LimitWindow] = getattr(getattr(agent, "llm", None), "rate_limits", None) or []
+        if seen:
+            return seen
+        cached = self._limits
+        return cached[2] if cached and cached[0] == self.provider.name else []
 
     def _new_checkpoints(self) -> Checkpoints | None:
         return Checkpoints(self.root) if self._use_checkpoints else None
@@ -431,6 +471,7 @@ class ChatSession:
     def _build_agent(self, history: list[Message], environment: str | None = None) -> Agent:
         return Agent(
             llm=self._make_llm(self.provider, self.model, self.effort),
+            roles=self.roles,
             tools=self.tools,
             system_prompt=self.instructions,
             permissions=self.permissions,
@@ -633,7 +674,30 @@ class ChatSession:
         rows.append((copy.STATUS_LAYERS, status_text(self.anatomy)))
         if self.style != "default":
             rows.append((copy.STATUS_STYLE, copy.STYLE_LABELS[self.style]))
-        return "\n".join(f"- **{a}:** {b}" for a, b in rows)
+        text = "\n".join(f"- **{a}:** {b}" for a, b in rows)
+        return text + self._roles_status() if self.anatomy.model_roles else text
+
+    def _roles_status(self) -> str:
+        """The `Roller` group of /status: quota state, then role -> tier -> model per role."""
+        quota = self.roles.quota()
+        lines = [copy.status_quota(quota.used, quota.source, quota.window, self.roles.session_cost)]
+        lines += [self._role_line(item) for item in self.roles.describe()]
+        lines += [copy.status_role_problem(p) for p in self.roles.config.problems]
+        return "\n- **" + copy.STATUS_ROLES + ":**\n" + "\n".join(f"  - {x}" for x in lines)
+
+    @staticmethod
+    def _role_line(item: RoleStatus) -> str:
+        route = item.route
+        budget = item.budget
+        return copy.status_role(
+            copy.label_of(copy.ROLE_LABELS, item.role),
+            route.model.label if route.target else None,
+            route.effective_tier or route.tier,
+            route.upgrade,
+            route.fallback or route.reason,
+            item.spent.cost_usd,
+            budget.max_cost_usd if budget else None,
+        )
 
     def skills(self) -> SkillSet | None:
         """Skills of the open layers; None when the `skills` layer is off."""
@@ -1107,7 +1171,7 @@ class ChatSession:
         if picked.name != self.anatomy.name:
             self.anatomy = picked
             self.anatomy_chosen = True
-            self.tools = picked.tool_registry(self.root, subagent_args=self._subagent_args)
+            self.tools = self._build_tools(picked)
             # The tool list changed: session grants do not carry over; `--allow` is re-applied.
             self.permissions = self._new_permissions()
             self._rebuild()
@@ -1461,6 +1525,7 @@ class ChatSession:
         if self._closing:
             await asyncio.gather(*self._closing, return_exceptions=True)
         await close_client(self.agent.llm)
+        await self.roles.aclose()
 
     # ---------------------------------------------------------------- sessions
 
