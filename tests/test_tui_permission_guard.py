@@ -133,22 +133,30 @@ async def test_session_grant_names_its_tool_and_a_reset_says_so(tmp_path: Path) 
 
 
 async def test_frame_timer_runs_only_while_a_task_runs(tmp_path: Path) -> None:
+    def timer_running(app: HarnessApp) -> bool:
+        assert app._spinner is not None
+        return app._spinner._active.is_set()
+
+    async def wait_for_timer(app: HarnessApp, pilot: Pilot[None], running: bool) -> None:
+        for _ in range(200):
+            await pilot.pause(0.02)
+            if timer_running(app) == running:
+                return
+        raise AssertionError(f"the frame timer never became running={running}")
+
     model = ControlledModel()
     app = make_app(model, tmp_path)
     async with app.run_test(size=(100, 30)) as pilot:
         await settle(pilot, 3)
-        idle_frame = app._frame
-        await asyncio.sleep(0.5)
-        assert app._frame == idle_frame  # idle: no ticks
+        assert not timer_running(app)  # idle: no ticks
         await app.submit("uzun iş")
         await asyncio.wait_for(model.entered.wait(), 5)
-        await asyncio.sleep(0.5)
-        assert app._frame > idle_frame + 2  # the task runs: the spinner turns
+        await wait_for_timer(app, pilot, True)  # the task runs: the spinner turns
         model.pieces.put_nowait(None)
         await app.wait_turn()
-        await settle(pilot, 10)
+        await wait_for_timer(app, pilot, False)
         done_frame = app._frame
-        await asyncio.sleep(0.5)
+        await settle(pilot, 10)
         assert app._frame == done_frame
 
 
