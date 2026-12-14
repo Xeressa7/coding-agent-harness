@@ -1,11 +1,13 @@
 ---
 name: architecture-docs
-description: Projenin mimari dokümanını (arc42 + C4/UML diyagramları) koddan çıkarır ya da günceller; bilineni yerleştirir, bilinmeyeni kullanıcıya sorar. "UML/mimari diyagram çıkar", "proje dokümanı yaz", "yeni gelen projeyi anlasın" isteklerinde kullan.
+description: Projenin mimari dokümanını (arc42 + yeni gelen turu + UML diyagramları) koddan çıkarır ya da günceller; bilineni yerleştirir, bilinmeyeni kullanıcıya sorar. "UML/mimari diyagram çıkar", "proje dokümanı yaz", "yeni gelen projeyi anlasın" isteklerinde kullan.
 ---
 
 # Proje dokümanı (arc42 + C4)
 
 Amaç: projeye yeni gelen birinin okuyup projeyi anlayacağı, **kodla güncel** bir mimari doküman.
+Okuyucu yeni gelen: önce "ne yapar, nereden başlarım, ana akış ne" sorularını cevapla (0. bölüm
+turu), ayrıntıyı sonra ver. Terimi ilk geçtiği yerde açıkla; kısa yaz.
 Doküman varsayılan olarak `docs/architecture/README.md`'dir (kullanıcı başka yer söylerse orası).
 
 Üç tür bilgi vardır; her cümlenin sonunda kaynağı yazılır:
@@ -33,11 +35,23 @@ onun mutlak yolu; Windows'ta `python3` yerine `python`. **Bütün komutları pro
 4. **Çıkarımları yaz** (bölüm 3, 4, 5 açıklamaları, 6, 7, 8, 11). Önce ilgili dosyaları oku;
    en çok bağımlılık alan bileşenlerden ve giriş noktasından başla. Her bileşene tek cümle
    sorumluluk. Diyagram kuralları:
+   - Bölüm 0.2 (**ana akış tek resimde**): birincil kullanım senaryosu için TEK `sequenceDiagram`,
+     kullanıcıdan giriş noktasına ve çekirdek döngüye kadar; altına 3-5 cümle. 0.1 (okuma sırası)
+     ve 0.3 (sözlük adayları) koddan gelir; 0.3'ü doğrulayıp anlamlarıyla 12. bölüme yaz.
    - Bölüm 3: C4 Seviye 1 (`flowchart`): sistem tek kutu, etrafında kullanıcılar ve dış
      sistemler. Dış sistem adaylarını `external-packages` bloğu verir (ör. `httpx` → bir HTTP API).
-   - Bölüm 6: en önemli 1-3 akış için `sequenceDiagram`. Katılımcı adları **koddaki** sınıf ya
+   - Bölüm 6.1: en önemli 1-3 akış için `sequenceDiagram`. Katılımcı adları **koddaki** sınıf ya
      da modül adı olsun (`participant Agent`); dış aktör `actor Kullanici`. Her ok gerçek bir
-     çağrıya dayansın: emin değilsen kodu oku.
+     çağrıya dayansın: emin değilsen kodu oku. `ad()` biçimli etiketin metodu çağrılan sınıfta
+     olmalı; arayan modül çağırılanı import etmeli (`check` ikisini de denetler). Yalnız ters
+     yönde import varsa ok geri dönüş (kesikli `-->>`) olmalı; dolaylı çağrıyı gerçek yoluyla çiz.
+   - Bölüm 6.2: ana döngünün etkinlik diyagramı: `flowchart TD`, ilk satır `%% activity`, karar
+     düğümleri `{...}`. Koddaki adları `ad()`, `Sinif.metot()` ya da `modul.islev()` yaz; `check`
+     varlığını ister (yazım hatası hata; `asyncio.` gibi kütüphane çağrıları yalnız not düşer).
+   - Paket (5.1), bileşen (5.2) ve sınıf (5.3) diyagramları koddan gelir: elle çizme. Sınıf
+     diyagramında `<|--` kalıtım, `*--` bileşim, `-->` ilişkidir; büyükse en çok başvurulanlar
+     gösterilir, gerisi listelenir. 5.3 genel bakış diyagramıyla açılır (en çok başvurulan ~12
+     sınıf); veri sınıfları (dataclass, Enum…) kutu yerine altta alan sayısıyla listelenir.
    - Bölüm 7: C4 Seviye 2 (çalışan süreçler, veri depoları) gerekiyorsa `flowchart`.
 5. **Kullanıcıya sor.** Bölüm 1, 2 (organizasyon kısıtları), 9 (kararların nedeni), 10 ve 12'de
    koddan çıkmayanları sor. Kurallar:
@@ -49,7 +63,9 @@ onun mutlak yolu; Windows'ta `python3` yerine `python`. **Bütün komutları pro
      yoksa: `Açık soru: …`.
    - Soru aracı yoksa soruları sonda tek listede ver, dokümana `Açık soru:` olarak yaz.
 6. **Doğrula.** `python3 M check docs/architecture/README.md .` Çıktıdaki her `HATA`yı düzelt:
-   - "kodda import yok" → oku sil ya da gerçek çağrı yolunu çiz; okları kod uydurmaz.
+   - "kodda import yok", "import etmiyor", "`X()` yok", "kodda yok" → oku/adı sil ya da gerçek
+     çağrı yolunu çiz; okları kod uydurmaz.
+   - "ana akış `sequenceDiagram`ı yok" → 0.2'yi çiz ya da `Açık soru:` yaz.
    - "boş bölüm" → doldur ya da `Açık soru:` yaz.
    - "bayat" ya da "blok farklı" → 2. adımı yeniden çalıştır.
    En çok iki tur; kalan hata varsa sonda söyle. `not:` satırları (koddan olmayan adlar) hata
@@ -62,6 +78,9 @@ onun mutlak yolu; Windows'ta `python3` yerine `python`. **Bütün komutları pro
 Kod değişti, doküman eskidi: 2. adımla blokları yenile, `check` çalıştır. Değişen bloklara
 bakarak yalnız etkilenen çıkarımları güncelle; `(kullanıcı, …)` satırlarına dokunma. Yeni çıkan
 bilinmeyenler için yalnız onları sor; eski `Açık soru`ları kullanıcı isterse yeniden sor.
+
+Eski dokümanda `tour`, `glossary`, `packages` blokları yoksa `write` onları eklemez: şablondaki
+0. bölümü ve 5.1'i dokümana elle taşı, sonra `write` çalıştır.
 
 ## Yapma
 
