@@ -16,7 +16,7 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, SerializerFunctionWrapHandler, model_serializer
 
 from openhood.environments.local import LocalEnvironment
 from openhood.tools.ask_user import AskUser
@@ -142,6 +142,17 @@ class Anatomy(BaseModel):
     # Role map (core/roles.py): compaction, prompt refinement and sub-agents may run on their own
     # model by tier and plan quota. Off: every call uses the main model.
     model_roles: bool = False
+    # Guided architecture document (core/design_guide.py): the harness runs the skill's stages
+    # (facts, story card, interview, skeleton, fill, check, report) and gates tools per stage.
+    design_guide: bool = False
+
+    @model_serializer(mode="wrap")
+    def _drop_default_guide(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        """Records of runs without the layer stay as they were written before it existed."""
+        data: dict[str, Any] = handler(self)
+        if not self.design_guide:
+            data.pop("design_guide", None)
+        return data
 
     def tool_registry(
         self,
@@ -255,6 +266,9 @@ LAYERS: dict[str, str] = {
     "model_roles": "bağlam özeti, istek netleştirme ve alt ajan kendi modelinde çalışabilir; "
     "kademe (güçlü/dengeli/ucuz) plan kotasına göre inip çıkar, kota dolunca ana modele döner; "
     "ana model görev ortasında değişmez",
+    "design_guide": "mimari doküman isteğinde skill aşamalarını harness yürütür (olgular, hikâye "
+    "kartı, en çok 7 soru, iskelet, doldurma, doğrulama, rapor); araçlar aşamaya göre kısılır, "
+    "kaynaksız iddia etiketlenir ya da Açık soru olur",
     "compaction": "bağlam pencerenin %85'ini aşınca, pencereye sığmayınca ve `/compact` ile "
     "konuşmayı modele özetletir; geçmiş özet + son kullanıcı mesajları olur",
 }

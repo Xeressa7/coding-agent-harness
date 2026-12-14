@@ -175,6 +175,13 @@ def history_from_events(events: Sequence[Event]) -> list[Message]:
             history.append(UserMessage(text=finish_note(event.summary)))  # modele giden metin
         elif (
             isinstance(event, HarnessIntervened)
+            and event.layer == "design_guide"
+            and event.data is not None
+            and isinstance(event.data.get("prompt"), str)
+        ):
+            history.append(UserMessage(text=event.data["prompt"]))  # the stage prompt
+        elif (
+            isinstance(event, HarnessIntervened)
             and event.layer == "step_limit"
             and event.action == "warn"
         ):
