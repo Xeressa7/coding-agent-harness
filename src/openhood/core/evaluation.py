@@ -22,12 +22,13 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import Callable, Sequence
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
 from openhood.core.agent import Agent
 from openhood.core.anatomy import Anatomy
 from openhood.core.events import (
+    ContextCompacted,
     Event,
     HarnessIntervened,
     ModelReplied,
@@ -71,6 +72,10 @@ class TaskResult:
     repeat: int = 1
     log: str | None = None  # bu koşunun oturum kaydı (.jsonl)
     questions: int = 0  # ask_user çağrıları: ajan niyeti sordu mu (eval'de cevap gelmez)
+    # Cost of the run in USD (llm/pricing.py; None: no price known) and its split by model
+    # (`provider/model`): the main model plus any model a role used.
+    cost_usd: float | None = None
+    model_costs: dict[str, float] = field(default_factory=lambda: {})
 
     @property
     def completed(self) -> bool:
@@ -134,6 +139,7 @@ async def run_task(
         input_tokens = output_tokens = cached_tokens = 0
         has_usage = has_cache = False
         tool_calls = tool_errors = interventions = questions = 0
+        model_costs: dict[str, float] = {}
         error = ""
         seen: list[Event] = []
         try:
@@ -141,6 +147,12 @@ async def run_task(
                 seen.append(event)
                 if log is not None:
                     log.write(event)
+                if (
+                    isinstance(event, ModelReplied | ContextCompacted)
+                    and event.cost_usd is not None
+                ):
+                    key = f"{event.provider or provider or '?'}/{event.model or model or '?'}"
+                    model_costs[key] = model_costs.get(key, 0.0) + event.cost_usd
                 if isinstance(event, ModelReplied) and event.usage is not None:
                     has_usage = True
                     input_tokens += event.usage.input_tokens or 0
@@ -185,6 +197,8 @@ async def run_task(
             peak_context=work.peak_context,
             log=str(log.path) if log is not None else None,
             questions=questions,
+            cost_usd=sum(model_costs.values()) if model_costs else None,
+            model_costs=model_costs,
         )
 
 
@@ -284,6 +298,8 @@ class VariantSummary:
     interventions: int
     reread_ratio: float | None  # okunan satırların tekrar okunan payı
     asked: int = 0  # en az bir kez ask_user çağıran koşu sayısı
+    mean_cost_usd: float | None = None  # per run, over the runs that have a known cost
+    cost_by_model: dict[str, float] = field(default_factory=lambda: {})  # summed over all runs
 
     @property
     def pass_rate(self) -> float:
@@ -339,13 +355,23 @@ def summarize(results: Sequence[TaskResult]) -> list[VariantSummary]:
                     else None
                 ),
                 asked=sum(r.questions > 0 for r in runs),
+                mean_cost_usd=_mean([r.cost_usd for r in runs if r.cost_usd is not None]),
+                cost_by_model=_sum_costs(runs),
             )
         )
     return summaries
 
 
-def _mean(values: Sequence[int]) -> float | None:
+def _mean(values: Sequence[float]) -> float | None:
     return sum(values) / len(values) if values else None
+
+
+def _sum_costs(runs: Sequence[TaskResult]) -> dict[str, float]:
+    total: dict[str, float] = {}
+    for run in runs:
+        for model, cost in run.model_costs.items():
+            total[model] = total.get(model, 0.0) + cost
+    return total
 
 
 def _grade(work: Path, tests_dir: Path) -> tuple[bool, str]:

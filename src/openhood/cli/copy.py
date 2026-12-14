@@ -1414,6 +1414,9 @@ HELP_OPT_EVAL_MAX_STEPS = "Koşu başına adım sınırı"
 HELP_OPT_EVAL_ONLY = "Yalnız adı bununla başlayan görevler"
 HELP_OPT_EVAL_REPORT = "Koşmadan var olan deneyin özetini göster"
 HELP_OPT_EVAL_WATCH = "Koşuları tarayıcıdaki panelde izle"
+HELP_OPT_EVAL_HEADROOM = (
+    "Koşmadan, var olan results.jsonl dosyalarından model yönlendirme payını hesapla"
+)
 HELP_OPT_WATCH_EVALS = "Deney kayıtlarını izle"
 HELP_OPT_WATCH_PORT = "Yerel port (0: otomatik)"
 HELP_OPT_WATCH_OPEN = "Tarayıcıda aç"
@@ -1870,6 +1873,29 @@ EVAL_COLUMNS = (
     "Soru sorulan",
 )
 EVAL_COLUMN_TASK = TASK
+EVAL_COST_TITLE = "Model başına maliyet (toplam, USD)"
+EVAL_COST_COLUMNS = ("Varyant", "Model", "Maliyet")
+HEADROOM_TITLE = "Yönlendirme payı (her görev için en ucuz geçen varyant)"
+HEADROOM_ROWS = (
+    "Karşılaştırılan görev",
+    "En iyi tek varyant",
+    "Geçme oranı: en iyi tek varyant",
+    "Geçme oranı: oracle",
+    "Maliyet: en iyi tek varyant",
+    "Maliyet: oracle",
+    "Geçme kazancı (puan)",
+    "Maliyet tasarrufu",
+)
+HEADROOM_JUSTIFIED = "Karar: yönlendirme yatırımı değebilir, kazanç eşiği aşıldı"
+HEADROOM_NOT_JUSTIFIED = (
+    "Karar: yönlendirme yatırımı haklı değil, kazanç 10 puanın ve maliyet tasarrufu %30'un altında"
+)
+HEADROOM_NOTHING = "Karşılaştırılacak veri yok: her varyantın koştuğu ortak görev bulunamadı"
+HEADROOM_COST_UNKNOWN = "Maliyet bilinmiyor: yalnız geçme kazancına bakıldı"
+
+
+def headroom_unreadable(path: Path, error: Exception) -> str:
+    return f"{path} okunamadı: {error_text(error)}"
 
 
 def eval_run_head(task_id: str, variant: str, repeat: int) -> str:

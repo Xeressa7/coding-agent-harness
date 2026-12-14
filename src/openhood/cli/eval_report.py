@@ -11,6 +11,8 @@ from rich.text import Text
 from openhood.cli import copy
 from openhood.cli import glyphs as g
 from openhood.core.evaluation import TaskResult, VariantSummary
+from openhood.core.headroom import Headroom
+from openhood.llm.pricing import format_cost
 
 
 def tokens(value: float | None) -> str:
@@ -89,4 +91,40 @@ def task_table(results: Sequence[TaskResult]) -> Table:
                 Text(f"{passed}/{len(runs)}", style=style) if runs else Text(copy.EVAL_NO_VALUE)
             )
         table.add_row(*row)
+    return table
+
+
+def model_cost_table(summaries: Sequence[VariantSummary]) -> Table | None:
+    """Cost split by model per variant; None when no run had a known cost."""
+    rows = [(s.variant, m, c) for s in summaries for m, c in s.cost_by_model.items()]
+    if not rows:
+        return None
+    table = Table(title=copy.EVAL_COST_TITLE, title_justify="left")
+    first, second, third = copy.EVAL_COST_COLUMNS
+    table.add_column(first)
+    table.add_column(second)
+    table.add_column(third, justify="right")
+    for variant, model, cost in rows:
+        table.add_row(variant, model, format_cost(cost))
+    return table
+
+
+def headroom_table(found: Headroom) -> Table:
+    """The oracle against the best single variant, as label/value rows."""
+    table = Table(title=copy.HEADROOM_TITLE, title_justify="left", show_header=False)
+    table.add_column()
+    table.add_column(justify="right")
+    saving = copy.EVAL_NO_VALUE if found.cost_saving is None else percent(found.cost_saving)
+    values = (
+        str(found.tasks),
+        found.best_variant or copy.EVAL_NO_VALUE,
+        f"%{found.best_pass:.0f}",
+        f"%{found.oracle_pass:.0f}",
+        format_cost(found.best_cost),
+        format_cost(found.oracle_cost),
+        f"{found.pass_gain:+.0f}",
+        saving,
+    )
+    for label, value in zip(copy.HEADROOM_ROWS, values, strict=True):
+        table.add_row(label, value)
     return table
