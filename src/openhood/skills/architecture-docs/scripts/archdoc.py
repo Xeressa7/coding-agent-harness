@@ -1122,6 +1122,12 @@ STOP_TERMS = {
     "The", "This", "That", "These", "With", "Bu", "Her", "Bir", "Ancak", "Ama", "Ayrıca", "Yani",
     "Not", "NOT", "TODO", "True", "False", "None", "Python", "Markdown", "Git", "GitHub",
 }  # fmt: skip
+KEY_NAMES = {
+    "ctrl", "control", "enter", "return", "shift", "alt", "tab", "esc", "escape", "cmd", "command",
+    "option", "fn", "space", "backspace", "delete", "home", "end", "pgup", "pgdn", "up", "down",
+    "left", "right", "click", "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f11",
+    "f12", "win", "meta", "super",
+}  # keyboard keys are UI tokens, not domain terms
 SENTENCE_END = ".!?:#>|-*0123456789"
 
 
@@ -1137,6 +1143,11 @@ def doc_texts(root: Path) -> dict[str, str]:
             raw = re.sub(r"```.*?```", "", raw, flags=re.DOTALL)
             texts[path.relative_to(root).as_posix()] = re.sub(r"<!--.*?-->", "", raw, flags=re.DOTALL)
     return texts
+
+
+def phrases_max(phrases: dict[str, int], word: str) -> int:
+    """Highest count among the multi-word terms that contain `word`."""
+    return max((n for p, n in phrases.items() if word in p.split()), default=0)
 
 
 def doc_terms(root: Path) -> list[tuple[str, int, list[str]]]:
@@ -1161,10 +1172,18 @@ def doc_terms(root: Path) -> list[tuple[str, int, list[str]]]:
         for term in dict.fromkeys(found):
             if term in STOP_TERMS or re.search(r"\.(md|py|toml|json|txt)$", term):
                 continue
+            if all(part.strip().lower() in KEY_NAMES for part in re.split(r"[+\s/-]+", term)):
+                continue  # `Ctrl`, `Ctrl+C`, `Shift Tab`
             # a bold phrase counts wherever it is written, not only where it is bold
             count[term] += text.count(term) if " " in term else found.count(term)
             where[term].add(name)
-    rows = [(t, n, sorted(where[t])) for t, n in count.items() if n >= 2]
+    phrases = {t: n for t, n in count.items() if " " in t}
+    words = {w: n for t, n in phrases.items() for w in t.split()}  # words of a taken-whole phrase
+    rows = [
+        (t, n, sorted(where[t]))
+        for t, n in count.items()
+        if n >= 2 and not (" " not in t and t in words and n <= phrases_max(phrases, t))
+    ]
     return sorted(rows, key=lambda r: (-r[1], r[0]))
 
 

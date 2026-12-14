@@ -1176,3 +1176,18 @@ def test_tuple_multiplicity_and_one_relation_per_attribute(tmp_path: Path) -> No
     assert "A --> B : first" in classes and 'A --> "*" B : second' in classes
     assert 'A --> "0..1" B : _third' in classes
     assert "-_third" in classes and "+first" in classes  # private keeps its real name
+
+
+def test_glossary_takes_bold_phrases_whole_and_drops_key_names(tmp_path: Path) -> None:
+    tree(tmp_path, {"k/__init__.py": "", "k/m.py": "class Order:\n    pass\n"})
+    (tmp_path / "README.md").write_text(
+        "# K\n\nBasın **Ctrl+C** ya da **Enter**; sonra `Ctrl` ve `Ctrl` ile `Tab` `Tab`.\n"
+        "Bu **Wiring Thing** önemli. Gerçekten de Wiring Thing her yerde; yine Wiring Thing.\n"
+        "Ayrıca Wiring yalnız bir kez.\n",
+        encoding="utf-8",
+    )
+    glossary = block(written(tmp_path), "glossary")
+    assert "| `Wiring Thing` (belge) | 3 |" in glossary
+    assert "`Wiring` (belge)" not in glossary and "`Thing` (belge)" not in glossary
+    for key in ("Ctrl", "Enter", "Tab", "Ctrl+C"):
+        assert f"`{key}` (belge)" not in glossary
