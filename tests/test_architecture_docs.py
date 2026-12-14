@@ -290,7 +290,8 @@ def test_data_classes_stay_out_of_overview_and_are_listed_per_component(tmp_path
     assert "class Plain" in overview and "class Smart" in overview  # has behavior
     assert "class Point" not in overview and "--> Point" not in overview
     assert "class Point" not in component and "class Smart {" in component
-    assert "Veri sınıfları (alan sayısı): `Color` (0), `Point` (3)" in component
+    assert "Veri sınıfları (alan sayısı): `Point` (3)" in component
+    assert "class Color" in component and "<<enumeration>> Color" in component  # plain enum: a box
 
 
 def test_entry_points_with_the_same_target_share_one_row(shop: Path) -> None:
@@ -859,12 +860,12 @@ def test_class_diagram_visibility_stereotypes_multiplicity_and_composition_note(
     (pkg / "n.py").write_text("from zoo.m import Zoo\n\nZoo()\n", encoding="utf-8")
     classes = block(written(tmp_path), "classes")
     box = classes[classes.index("#### zoo") :]
-    assert "-secret: int" in box
-    assert "+feed()" in box and "-clean()" in box and "-wash()" in box and "+__init__" not in box
+    assert "-_secret: int" in box
+    assert "+feed()" in box and "-_clean()" in box and "-__wash()" in box and "+__init__" not in box
     assert "<<interface>> Port" in classes and "<<abstract>> Base" in classes
     assert "<<enumeration>> Mode" in box  # per-component diagram too, not only the overview
     assert 'Keeper --> "*" Animal : animals' in classes and 'Keeper --> "*" Cage : cages' in classes
-    assert 'Keeper --> "0..1" Boss : boss' in classes and "Keeper *-- Hut : hut" in classes
+    assert 'Keeper --> "0..1" Boss : boss' in classes and "Keeper *-- Hut : __hut" in classes
     assert classes.count("_bileşim: `__init__` içinde oluşturulan alan (sezgisel)._") >= 2
 
 
@@ -1154,3 +1155,23 @@ def test_gen_block_closer_must_sit_on_its_own_line(tmp_path: Path) -> None:
     )
     found = module.BLOCK.findall(text)
     assert found == [("a", "body mentions <!-- /gen:a --> inline\nmore\n")]
+
+
+def test_tuple_multiplicity_and_one_relation_per_attribute(tmp_path: Path) -> None:
+    m = _load_script().multiplicity
+    assert m("tuple[B, ...]", "B") == "*" and m("tuple[B, int]", "B") == ""
+    assert m("tuple[B]", "B") == "" and m("tuple[int, B]", "B") == ""
+
+    pkg = tmp_path / "rel"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "m.py").write_text(
+        "class B:\n    def go(self): ...\n\n\nclass A:\n    first: B\n    second: list[B]\n"
+        "    _third: B | None\n\n    def run(self): ...\n",
+        encoding="utf-8",
+    )
+    (pkg / "n.py").write_text("from rel.m import A, B\n", encoding="utf-8")
+    classes = block(written(tmp_path), "classes")
+    assert "A --> B : first" in classes and 'A --> "*" B : second' in classes
+    assert 'A --> "0..1" B : _third' in classes
+    assert "-_third" in classes and "+first" in classes  # private keeps its real name

@@ -118,7 +118,6 @@ class ClassInfo:
     composed: set[str] = field(default_factory=lambda: set[str]())  # attrs built in __init__
     data_marker: bool = False  # dataclass / NamedTuple / TypedDict / Enum / pydantic
     private_methods: list[str] = field(default_factory=lambda: list[str]())  # `_x`, not dunders
-    private_attrs: set[str] = field(default_factory=lambda: set[str]())  # keys of `attributes`
 
     @property
     def qname(self) -> str:
@@ -319,7 +318,11 @@ class Facts:
         pure = {
             n for n, c in classes.items() if not any(not m.startswith("__") for m in c.all_methods)
         }
-        data = {n for n in pure if classes[n].data_marker}
+        data = {
+            n
+            for n in pure
+            if classes[n].data_marker and not _is_enum(classes[n])  # enums keep their box
+        }
         changed = True
         while changed:  # subclasses of a data class that add no behavior
             changed = False
@@ -368,7 +371,6 @@ def _first_line(doc: str | None) -> str:
 def _class_info(node: ast.ClassDef, module: str) -> ClassInfo:
     methods: list[str] = []
     private_methods: list[str] = []
-    private_attrs: set[str] = set()
     all_methods: list[str] = []
     composed: set[str] = set()
     attributes: dict[str, str] = {}
@@ -377,15 +379,13 @@ def _class_info(node: ast.ClassDef, module: str) -> ClassInfo:
             name = item.target.id
             if name.startswith("__") and name.endswith("__"):
                 continue  # __slots__, __all__ …
-            attributes[name.lstrip("_")] = _annotation_names(item.annotation)
-            if name.startswith("_"):
-                private_attrs.add(name.lstrip("_"))
+            attributes[name] = _annotation_names(item.annotation)
         elif isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
             all_methods.append(item.name)
             if not item.name.startswith("_"):
                 methods.append(item.name)
             elif not item.name.endswith("__"):
-                private_methods.append(item.name.lstrip("_"))
+                private_methods.append(item.name)
             if item.name == "__init__":
                 params = {a.arg: _annotation_names(a.annotation) for a in item.args.args}
                 for sub in ast.walk(item):
@@ -401,6 +401,7 @@ def _class_info(node: ast.ClassDef, module: str) -> ClassInfo:
                             isinstance(target, ast.Attribute)
                             and isinstance(target.value, ast.Name)
                             and target.value.id == "self"
+                            and not (target.attr.startswith("__") and target.attr.endswith("__"))
                         ):
                             kind = (
                                 _annotation_names(sub.annotation)
@@ -414,10 +415,8 @@ def _class_info(node: ast.ClassDef, module: str) -> ClassInfo:
                                 func = _annotation_names(value.func)
                                 if func.split(".")[-1][:1].isupper():  # kurucu: Sınıf(...)
                                     kind = func
-                                    composed.add(target.attr.lstrip("_"))
-                            attributes.setdefault(target.attr.lstrip("_"), kind)
-                            if target.attr.startswith("_"):
-                                private_attrs.add(target.attr.lstrip("_"))
+                                    composed.add(target.attr)
+                            attributes.setdefault(target.attr, kind)
     bases = [ast.unparse(b) for b in node.bases]
     doc = _first_line(ast.get_docstring(node))
     decorators = " ".join(ast.unparse(d) for d in node.decorator_list)
@@ -436,7 +435,6 @@ def _class_info(node: ast.ClassDef, module: str) -> ClassInfo:
         composed,
         marker,
         private_methods,
-        private_attrs,
     )
 
 
@@ -705,7 +703,7 @@ def _box(facts: Facts, cls: ClassInfo, attrs: int, methods: int) -> list[str]:
     lines = [head + " {"]
     for attr, kind in list(cls.attributes.items())[:attrs]:
         member = _member_type(kind)
-        sign = "-" if attr in cls.private_attrs else "+"
+        sign = "-" if attr.startswith("_") else "+"
         lines.append(f"        {sign}{attr}: {member}" if member else f"        {sign}{attr}")
     if len(cls.attributes) > attrs:
         lines.append(f"        +… +{len(cls.attributes) - attrs} alan")
@@ -723,10 +721,15 @@ STEREOTYPES = (
 )
 COMPOSITION_NOTE = "_bileşim: `__init__` içinde oluşturulan alan (sezgisel)._"
 MANY_TYPES = {
-    "list", "set", "frozenset", "tuple", "deque", "sequence", "iterable", "collection",
+    "list", "set", "frozenset", "deque", "sequence", "iterable", "collection",
     "mutablesequence", "abstractset", "mutableset",
 }  # fmt: skip
 MAP_TYPES = {"dict", "mapping", "mutablemapping", "defaultdict", "ordereddict"}
+
+
+def _is_enum(cls: ClassInfo) -> bool:
+    kinds = {re.sub(r"\[.*", "", b).split(".")[-1] for b in cls.bases}
+    return bool(kinds & dict(STEREOTYPES)["enumeration"])
 
 
 def stereotype_lines(facts: Facts, classes: list[ClassInfo]) -> list[str]:
@@ -780,6 +783,11 @@ def _multiplicity(node: ast.AST, name: str) -> str:
             return _union(parts, name)
         if base in MANY_TYPES and any(_mentions(p, name) for p in parts):
             return "*"
+        if base == "tuple":  # only the homogeneous `tuple[X, ...]` is a collection
+            homogeneous = len(parts) == 2 and isinstance(parts[1], ast.Constant)
+            if homogeneous and parts[1].value is Ellipsis and _mentions(parts[0], name):  # type: ignore[attr-defined]
+                return "*"
+            return ""
         if base in MAP_TYPES and len(parts) == 2 and _mentions(parts[1], name):
             return "*"
         for part in parts:  # Annotated[...], Final[...], ClassVar[...]
@@ -813,15 +821,16 @@ def _relations(facts: Facts, cls: ClassInfo, only: set[str] | None = None) -> li
         parent = facts.resolve_ref(base, cls.module, exclude=cls)
         if parent is not None and (only is None or parent.qname in only):
             found.append(f"    {_ident(facts, parent)[0]} <|-- {me}")
-    links: dict[str, tuple[ClassInfo, str, str]] = {}  # qname → (class, arrow, attribute)
+    links: set[tuple[str, str, str]] = set()  # (target qname, arrow, attribute)
+    targets: dict[str, ClassInfo] = {}
     for attr, kind in cls.attributes.items():
         arrow = "*--" if attr in cls.composed else "-->"
         for other in facts.type_classes(kind, cls):
-            if only is not None and other.qname not in only:
-                continue
-            if other.qname not in links or (arrow == "*--" and links[other.qname][1] != "*--"):
-                links[other.qname] = (other, arrow, attr)
-    for other, arrow, attr in (links[q] for q in sorted(links)):
+            if only is None or other.qname in only:
+                links.add((other.qname, arrow, attr))
+                targets[other.qname] = other
+    for qname, arrow, attr in sorted(links):  # one relation per attribute
+        other = targets[qname]
         many = multiplicity(cls.attributes[attr], other.name)
         target = f'"{many}" {_ident(facts, other)[0]}' if many else _ident(facts, other)[0]
         found.append(f"    {me} {arrow} {target} : {attr}")
