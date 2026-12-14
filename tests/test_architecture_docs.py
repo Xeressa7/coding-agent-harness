@@ -640,7 +640,7 @@ def test_render_fills_placeholders_and_keeps_markdown_lossless(tmp_path: Path) -
     )
     doc = tmp_path / "README.md"
     doc.write_text(md, encoding="utf-8", newline="\n")
-    done = run("render", doc, "--project", "A&<b>\"x", cwd=tmp_path)
+    done = run("render", doc, "--project", 'A&<b>"x', cwd=tmp_path)
     assert done.returncode == 0, done.stderr
     out = tmp_path / "README.html"
     assert done.stdout.strip() == str(out)
@@ -848,7 +848,8 @@ def test_class_diagram_visibility_stereotypes_multiplicity_and_composition_note(
     (pkg / "m.py").write_text(
         "from abc import ABC\nfrom enum import Enum\nfrom typing import Optional, Protocol\n\n\n"
         "class Mode(Enum):\n    A = 1\n\n    def label(self):\n        return 'a'\n\n\n"
-        "class Port(Protocol):\n    def go(self): ...\n\n\nclass Base(ABC):\n    def run(self): ...\n\n\n"
+        "class Port(Protocol):\n    def go(self): ...\n\n\n"
+        "class Base(ABC):\n    def run(self): ...\n\n\n"
         "class Animal:\n    pass\n\n\nclass Boss:\n    pass\n\n\nclass Cage:\n    pass\n\n\n"
         "class Hut:\n    pass\n\n\nclass Keeper(Base):\n    _secret: int = 0\n\n"
         "    def __init__(self):\n        self.animals: list[Animal] = []\n"
@@ -885,9 +886,13 @@ def test_package_graph_uses_dashed_import_arrows_and_highlights_cycles(tmp_path:
         (pkg / sub).mkdir(parents=True)
         (pkg / sub / "__init__.py").write_text("", encoding="utf-8")
     (pkg / "__init__.py").write_text("", encoding="utf-8")
-    (pkg / "a" / "x.py").write_text("from cy.b.y import Y\n\n\nclass X:\n    y: Y\n", encoding="utf-8")
+    (pkg / "a" / "x.py").write_text(
+        "from cy.b.y import Y\n\n\nclass X:\n    y: Y\n", encoding="utf-8"
+    )
     (pkg / "a" / "x2.py").write_text("from cy.b.y import Y\n", encoding="utf-8")
-    (pkg / "b" / "y.py").write_text("class Y:\n    pass\n\n\nfrom cy.a.x import X\n", encoding="utf-8")
+    (pkg / "b" / "y.py").write_text(
+        "class Y:\n    pass\n\n\nfrom cy.a.x import X\n", encoding="utf-8"
+    )
     (pkg / "c" / "z.py").write_text("from cy.a.x import X\n", encoding="utf-8")
     text = block(written(tmp_path), "packages")
     assert "-.->|«import» 2|" in text and "-->|" not in text
@@ -947,9 +952,12 @@ def test_debt_says_so_without_tests(shop: Path) -> None:
 
 def test_git_decisions_list_decision_files_and_dependency_commits(tmp_path: Path) -> None:
     (tmp_path / "docs/adr").mkdir(parents=True)
-    (tmp_path / "docs/adr/0001-sqlite.md").write_text("# SQLite seç\n\nNeden: basit.\n", encoding="utf-8")
+    (tmp_path / "docs/adr/0001-sqlite.md").write_text(
+        "# SQLite seç\n\nNeden: basit.\n", encoding="utf-8"
+    )
     (tmp_path / "pyproject.toml").write_text(
-        '[project]\nname = "x"\nrequires-python = ">=3.11"\ndependencies = [\n  "httpx>=0.27",\n  "old",\n]\n',
+        '[project]\nname = "x"\nrequires-python = ">=3.11"\n'
+        'dependencies = [\n  "httpx>=0.27",\n  "old",\n]\n',
         encoding="utf-8",
     )
     (tmp_path / "x.py").write_text("print(1)\n", encoding="utf-8")
@@ -957,7 +965,8 @@ def test_git_decisions_list_decision_files_and_dependency_commits(tmp_path: Path
     _git(tmp_path, "add", "-A")
     _git(tmp_path, "commit", "-q", "-m", "ilk")
     (tmp_path / "pyproject.toml").write_text(
-        '[project]\nname = "x"\nrequires-python = ">=3.11"\ndependencies = [\n  "httpx>=0.28",\n  "rich",\n]\n',
+        '[project]\nname = "x"\nrequires-python = ">=3.11"\n'
+        'dependencies = [\n  "httpx>=0.28",\n  "rich",\n]\n',
         encoding="utf-8",
     )
     _git(tmp_path, "commit", "-q", "-am", "bağımlılık değişti")
@@ -1008,7 +1017,7 @@ def test_run_block_detects_install_run_and_test_commands(tmp_path: Path) -> None
     )
     (tmp_path / "Makefile").write_text("VAR := 1\n.PHONY: lint\nlint:\n\techo\ntest-all:\n\techo\n")
     (tmp_path / "README.md").write_text(
-        "# R\n\n```bash {title=\"x\"}\n$ uv run python -m r serve  # başlat\ncd somewhere\n"
+        '# R\n\n```bash {title="x"}\n$ uv run python -m r serve  # başlat\ncd somewhere\n'
         "npm run build\npytest\n```\n\n~~~sh\nmake release-test\n~~~\n\n```python\n"
         "go test ./...\n```\n\n```\njust run it now\ngo func() test\ncargo test --all\n```\n"
         "\n````console\ndocker compose up\n````\n",
@@ -1091,8 +1100,8 @@ def test_activity_and_sequence_with_start_end_loop_alt_and_returns_pass_check(
         "    loop her istek\n        Api->>Store: save()\n        Store-->>Api: tamam\n    end\n"
         "    alt başarılı\n        Api-->>Kullanici: cevap\n    else hata\n"
         "        Api-->>Kullanici: hata\n    end\n```\n\n"
-        "```mermaid\nflowchart TD\n    %% activity\n    B([Başlangıç]) --> A[\"handle()\"]\n"
-        "    A --> D{\"save() başarılı mı?\"}\n    D -->|evet| E([Bitiş])\n    D -->|hayır| E\n```"
+        '```mermaid\nflowchart TD\n    %% activity\n    B([Başlangıç]) --> A["handle()"]\n'
+        '    A --> D{"save() başarılı mı?"}\n    D -->|evet| E([Bitiş])\n    D -->|hayır| E\n```'
     )
     fill(doc, flow)
     out = run("check", doc, ".", cwd=project)
@@ -1151,9 +1160,7 @@ def test_dependency_commits_diff_only_dependency_tables(tmp_path: Path) -> None:
 
 def test_gen_block_closer_must_sit_on_its_own_line(tmp_path: Path) -> None:
     module = _load_script()
-    text = (
-        "<!-- gen:a -->\nbody mentions <!-- /gen:a --> inline\nmore\n<!-- /gen:a -->\nafter\n"
-    )
+    text = "<!-- gen:a -->\nbody mentions <!-- /gen:a --> inline\nmore\n<!-- /gen:a -->\nafter\n"
     found = module.BLOCK.findall(text)
     assert found == [("a", "body mentions <!-- /gen:a --> inline\nmore\n")]
 

@@ -750,9 +750,12 @@ def _mentions(node: ast.AST, name: str) -> bool:
             return True
         if isinstance(sub, ast.Attribute) and sub.attr == name:
             return True
-        if isinstance(sub, ast.Constant) and isinstance(sub.value, str):
-            if re.search(rf"\b{re.escape(name)}\b", sub.value):
-                return True
+        if (
+            isinstance(sub, ast.Constant)
+            and isinstance(sub.value, str)
+            and re.search(rf"\b{re.escape(name)}\b", sub.value)
+        ):
+            return True
     return False
 
 
@@ -855,7 +858,9 @@ def class_overview(facts: Facts) -> str:
         "classDiagram",
         "    direction TB",
     ]
-    owner = {c.qname: comp for comp, mods in facts.components().items() for m in mods for c in m.classes}
+    owner = {
+        c.qname: comp for comp, mods in facts.components().items() for m in mods for c in m.classes
+    }
     clusters: dict[str, list[ClassInfo]] = defaultdict(list)
     for cls in top:
         clusters[owner.get(cls.qname, "")].append(cls)
@@ -1123,10 +1128,46 @@ STOP_TERMS = {
     "Not", "NOT", "TODO", "True", "False", "None", "Python", "Markdown", "Git", "GitHub",
 }  # fmt: skip
 KEY_NAMES = {
-    "ctrl", "control", "enter", "return", "shift", "alt", "tab", "esc", "escape", "cmd", "command",
-    "option", "fn", "space", "backspace", "delete", "home", "end", "pgup", "pgdn", "up", "down",
-    "left", "right", "click", "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f11",
-    "f12", "win", "meta", "super",
+    "ctrl",
+    "control",
+    "enter",
+    "return",
+    "shift",
+    "alt",
+    "tab",
+    "esc",
+    "escape",
+    "cmd",
+    "command",
+    "option",
+    "fn",
+    "space",
+    "backspace",
+    "delete",
+    "home",
+    "end",
+    "pgup",
+    "pgdn",
+    "up",
+    "down",
+    "left",
+    "right",
+    "click",
+    "f1",
+    "f2",
+    "f3",
+    "f4",
+    "f5",
+    "f6",
+    "f7",
+    "f8",
+    "f9",
+    "f10",
+    "f11",
+    "f12",
+    "win",
+    "meta",
+    "super",
 }  # keyboard keys are UI tokens, not domain terms
 SENTENCE_END = ".!?:#>|-*0123456789"
 
@@ -1141,7 +1182,9 @@ def doc_texts(root: Path) -> dict[str, str]:
             if "<!-- gen:" in raw:  # a generated architecture doc (maybe the target itself)
                 continue
             raw = re.sub(r"```.*?```", "", raw, flags=re.DOTALL)
-            texts[path.relative_to(root).as_posix()] = re.sub(r"<!--.*?-->", "", raw, flags=re.DOTALL)
+            texts[path.relative_to(root).as_posix()] = re.sub(
+                r"<!--.*?-->", "", raw, flags=re.DOTALL
+            )
     return texts
 
 
@@ -1275,6 +1318,10 @@ def readme_commands(root: Path) -> list[str]:
     return found[: 2 * MAX_RUN_COMMANDS]
 
 
+def _cell(command: str) -> str:
+    return command.replace("`", "").replace("|", "\\|")
+
+
 def run_block(facts: Facts) -> str:
     """How to install, run and test, read from manifests, Makefile targets and the README."""
     root = facts.root
@@ -1309,7 +1356,11 @@ def run_block(facts: Facts) -> str:
         break
     tool = data.get("tool", {})
     pytest_config = isinstance(tool, dict) and "pytest" in tool
-    if pytest_config or has("pytest.ini") or (has("pyproject.toml") and "pytest" in read("pyproject.toml")):
+    if (
+        pytest_config
+        or has("pytest.ini")
+        or (has("pyproject.toml") and "pytest" in read("pyproject.toml"))
+    ):
         rows.append(("Test", f"{prefix}pytest", "pyproject: pytest" if pytest_config else "pytest"))
     if has("package.json"):
         manager = "pnpm" if has("pnpm-lock.yaml") else "yarn" if has("yarn.lock") else "npm"
@@ -1322,24 +1373,26 @@ def run_block(facts: Facts) -> str:
     if has("Makefile"):
         targets = re.findall(r"^([A-Za-z][\w-]*)\s*:(?!=)", read("Makefile"), re.MULTILINE)
         for name in list(dict.fromkeys(targets))[:MAX_RUN_COMMANDS]:
-            rows.append(("Test" if name.startswith("test") else "Hedef", f"make {name}", "Makefile"))
+            rows.append(
+                ("Test" if name.startswith("test") else "Hedef", f"make {name}", "Makefile")
+            )
     if has("pom.xml"):
         rows += [("Derle", "mvn package", "pom.xml"), ("Test", "mvn test", "pom.xml")]
     if has("go.mod"):
         rows += [("Çalıştır", "go run .", "go.mod"), ("Test", "go test ./...", "go.mod")]
     if has("Cargo.toml"):
         rows += [("Çalıştır", "cargo run", "Cargo.toml"), ("Test", "cargo test", "Cargo.toml")]
+
     def bare(cmd: str) -> str:
         return re.sub(r"^(?:uv run|poetry run)\s+", "", cmd)
 
     have = {bare(cmd) for _, cmd, _ in rows}
     rows += [("README", cmd, "README.md") for cmd in readme_commands(root) if bare(cmd) not in have]
     if not rows:
-        return "_Kurulum/çalıştırma/test komutu koddan algılanamadı: README'ye bak ya da `Açık soru:` yaz._"
+        return "_Çalıştırma/test komutu algılanamadı: README'ye bak ya da `Açık soru:` yaz._"
     lines = ["| Amaç | Komut | Kaynak |", "|---|---|---|"]
     lines += [
-        f"| {purpose} | `{cmd.replace('`', '').replace('|', chr(92) + '|')}` | {markdown_safe(src)} |"
-        for purpose, cmd, src in rows
+        f"| {purpose} | `{_cell(cmd)}` | {markdown_safe(src)} |" for purpose, cmd, src in rows
     ]
     return "\n".join(lines)
 
@@ -1411,10 +1464,7 @@ def debt_block(facts: Facts) -> str:
         + (", ".join(f"`{c}` {n}" for c, n in sorted(todos.items())) or "yok")
     ]
     _, _, pkg_edges = package_graph(facts)
-    cycles = [
-        ("Paket", g, pkg_edges)
-        for g in import_cycles(pkg_edges)
-    ] + [
+    cycles = [("Paket", g, pkg_edges) for g in import_cycles(pkg_edges)] + [
         ("Bileşen", g, facts.component_edges())
         for g in import_cycles(facts.component_edges())
         if len(g) > 1
@@ -1434,7 +1484,13 @@ def debt_block(facts: Facts) -> str:
     comps = facts.components()
     sizes = {c: sum(m.lines for m in mods) for c, mods in comps.items()}
     total = sum(sizes.values()) or 1
-    out += ["", "**Kod payı (bileşen başına satır):**", "", "| Bileşen | Satır | Pay |", "|---|---|---|"]
+    out += [
+        "",
+        "**Kod payı (bileşen başına satır):**",
+        "",
+        "| Bileşen | Satır | Pay |",
+        "|---|---|---|",
+    ]
     for comp, lines in sorted(sizes.items(), key=lambda item: (-item[1], item[0])):
         out.append(f"| `{comp}` | {lines} | %{round(100 * lines / total)} |")
     out += ["", "**Testi olmayan modüller** (sezgisel: hiçbir test dosyası import etmiyor):", ""]
@@ -1463,15 +1519,17 @@ def decision_files(root: Path) -> list[Path]:
     """ADR-style files: adr/decisions folders, `*.adr.md`, `ADR-*.md`, `.memory/decisions`."""
     found: list[Path] = []
     for folder, dirs, files in os.walk(root):
-        dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS and (not d.startswith(".") or d == ".memory"))
+        dirs[:] = sorted(
+            d for d in dirs if d not in SKIP_DIRS and (not d.startswith(".") or d == ".memory")
+        )
         rel = Path(folder).relative_to(root)
         for name in sorted(files):
             if not name.lower().endswith(".md"):
                 continue
             in_dir = any(p.lower() in DECISION_DIRS for p in rel.parts)
-            if in_dir or name.lower().endswith(".adr.md") or re.match(r"adr-.*\.md$", name, re.I):
-                if name.lower() != "readme.md":
-                    found.append(Path(folder) / name)
+            adr_name = name.lower().endswith(".adr.md") or re.match(r"adr-.*\.md$", name, re.I)
+            if (in_dir or adr_name) and name.lower() != "readme.md":
+                found.append(Path(folder) / name)
     return sorted(found, key=lambda p: p.relative_to(root).as_posix())[:MAX_DECISION_FILES]
 
 
@@ -1492,7 +1550,9 @@ def manifest_dependencies(name: str, text: str) -> dict[str, str]:
     def add_map(items: object) -> None:
         for key, value in items.items() if isinstance(items, dict) else []:
             if key != "python":
-                found[str(key)] = str(value.get("version", "") if isinstance(value, dict) else value)
+                found[str(key)] = str(
+                    value.get("version", "") if isinstance(value, dict) else value
+                )
 
     base = name.rsplit("/", 1)[-1]
     if base == "pyproject.toml":
@@ -1585,7 +1645,10 @@ def decisions_block(facts: Facts) -> str:
     commits = dependency_commits(root)
     out += commits or ["- yok" if git(root, "rev-parse", "HEAD") else "- git yok"]
     if not files:
-        out += ["", "Açık soru: kararların nedeni (karar kaydı yok; commit'ler yalnız ne olduğunu söyler)."]
+        out += [
+            "",
+            "Açık soru: kararların nedeni (karar kaydı yok; commit'ler yalnız ne olduğunu söyler).",
+        ]
     return "\n".join(out)
 
 
@@ -2048,7 +2111,9 @@ def check_decisions(content: str) -> list[str]:
         return ["9. bölüm: ADR satırı yok (Bağlam ve Karar dolu bir satır ya da `Açık soru:`)"]
     if OPEN_QUESTION in content:
         return []
-    return ["9. bölüm: ADR tablosu yok (`Bağlam | Karar | Durum | Sonuçlar | Elenen alternatifler`)"]
+    return [
+        "9. bölüm: ADR tablosu yok (`Bağlam | Karar | Durum | Sonuçlar | Elenen alternatifler`)"
+    ]
 
 
 def check_quality(content: str) -> list[str]:
