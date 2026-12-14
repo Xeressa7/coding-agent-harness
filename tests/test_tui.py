@@ -222,6 +222,17 @@ def dialog_open(app: HarnessApp) -> bool:
     return app.permission_block is not None
 
 
+async def dialog_ready(app: HarnessApp, pilot: Pilot[None]) -> None:
+    """Waits until the request block is mounted and holds the focus: keys pressed before that go
+    to the editor, not to the block."""
+    for _ in range(100):
+        await pilot.pause()
+        block = app.permission_block
+        if block is not None and block.is_mounted and app.focused is block:
+            return
+    raise AssertionError("the permission block never took the focus")
+
+
 async def test_permission_dialog_session_grant_skips_the_second_question(tmp_path: Path) -> None:
     def write(call_id: str, text: str) -> AssistantMessage:
         arguments = f'{{"path": "not.txt", "content": "{text}"}}'
@@ -233,10 +244,7 @@ async def test_permission_dialog_session_grant_skips_the_second_question(tmp_pat
     app = make_app(model, tmp_path)
     async with app.run_test(size=(100, 30)) as pilot:
         await app.submit("yaz")
-        for _ in range(50):
-            await pilot.pause()
-            if dialog_open(app):
-                break
+        await dialog_ready(app, pilot)
         first = app.permission_block
         assert first is not None
         # Koordinata tıklamak yük altında, blok yerleşmeden ıskalayabiliyor; seçeneğe doğrudan
@@ -266,10 +274,7 @@ async def test_permission_block_long_content_keeps_options_and_keys(
     app = make_app(ScriptedLLM([]), tmp_path)
     async with app.run_test(size=size) as pilot:
         asking = asyncio.create_task(app.ask_permission(call, "uzun.md"))
-        for _ in range(50):
-            await pilot.pause()
-            if dialog_open(app):
-                break
+        await dialog_ready(app, pilot)
         await pilot.pause()
         block = app.permission_block
         assert block is not None
@@ -293,24 +298,15 @@ async def test_permission_block_long_content_keeps_options_and_keys(
         assert not dialog_open(app) and app.focused is app.query_one(ComposeInput)
 
         asking = asyncio.create_task(app.ask_permission(call))
-        for _ in range(50):
-            await pilot.pause()
-            if dialog_open(app):
-                break
+        await dialog_ready(app, pilot)
         await pilot.press("escape")
         assert await asking == "deny"
         asking = asyncio.create_task(app.ask_permission(call))
-        for _ in range(50):
-            await pilot.pause()
-            if dialog_open(app):
-                break
+        await dialog_ready(app, pilot)
         await pilot.press("o")
         assert await asking == "always"
         asking = asyncio.create_task(app.ask_permission(call))
-        for _ in range(50):
-            await pilot.pause()
-            if dialog_open(app):
-                break
+        await dialog_ready(app, pilot)
         await pilot.press("left", "enter")  # the marker moves from "Reddet" to "Oturum boyu"
         assert await asking == "always"
 
@@ -322,10 +318,7 @@ async def test_permission_block_speaks_in_verbs_and_orders_the_answers(
     app = make_app(ScriptedLLM([]), tmp_path)
     async with app.run_test(size=(100, 30)) as pilot:
         asking = asyncio.create_task(app.ask_permission(call, "a.py"))
-        for _ in range(50):
-            await pilot.pause()
-            if dialog_open(app):
-                break
+        await dialog_ready(app, pilot)
         await pilot.pause()
         block = app.permission_block
         assert block is not None
@@ -1507,11 +1500,7 @@ async def test_window_title_names_the_project_and_marks_a_running_turn(
 
 
 async def open_dialog(app: HarnessApp, pilot: Pilot[None]) -> PermissionBlock:
-    for _ in range(100):
-        await pilot.pause()
-        if dialog_open(app):
-            break
-    assert dialog_open(app)
+    await dialog_ready(app, pilot)
     return cast(PermissionBlock, app.permission_block)
 
 
