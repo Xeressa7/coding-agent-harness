@@ -24,6 +24,18 @@ Betik: bu skill'in klasöründe `scripts/archdoc.py` (yalnız standart kütüpha
 onun mutlak yolu; Windows'ta `python3` yerine `python`. **Bütün komutları proje dizininde
 (çalışma dizini) çalıştır**; skill klasörü harness'ın kendi kurulumudur, proje değildir.
 
+## Rehberli kip (`design_guide` katmanı)
+
+Katman açıksa aşamaları harness yürütür: komutları (`facts`, `type`, `write`, `check`, `render`)
+o çalıştırır, sana `[design_guide Sx]` ile başlayan istemler gelir. O zaman **yalnız o aşamanın
+işini yap**; shell yoktur, yalnız `docs/architecture/README.md` yazılabilir, izin verilmeyen aracı
+deneme. Aşamalar: S1 hikâye kartı (yalnız oku; cevabın yalnız `HİKÂYE KARTI`), S2 görüşme
+(`[konu]` önekli `ask_user`; cevapsızı `Açık soru:` yaz, tahmini cevap sayma), S4 doldurma,
+S5 düzeltme. Her paragraf, madde ve tablo satırı tek kaynak etiketiyle biter; `(kullanıcı, …)`
+yalnız görüşme defterinde cevabı olana yazılır; ölçüsüz kalite hedefi, kaynaksız gerekçe ve
+olmayan `(belge: …)` yolu yazılmaz. `gen` bloklarına (görüşme tablosu dahil) dokunma. Aşağıdaki
+akış rehbersiz çalışma içindir.
+
 ## Akış
 
 1. **Olguları al.** `python3 M facts .` — bileşenler, bağımlılıklar, sınıflar, giriş noktaları,

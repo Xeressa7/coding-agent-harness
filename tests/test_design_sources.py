@@ -15,6 +15,9 @@ from openhood.cli.themes import PALETTES, report_css, web_css, web_themes_json
 
 PACKAGE = Path(__file__).resolve().parent.parent / "src" / "openhood"
 HEX = re.compile(r"#[0-9a-fA-F]{6}\b")
+# Standalone skill assets keep their own colours: the report page is rendered in a browser, and
+# archdoc.py writes a Mermaid classDef into generated documents (neither is the terminal UI).
+SKILL_ASSETS = ("skills/*/references/*.html", "skills/architecture-docs/scripts/archdoc.py")
 STATUS_GLYPHS = {
     glyphs.OK,
     glyphs.FAIL,
@@ -42,7 +45,9 @@ def test_no_color_code_outside_the_palette_file() -> None:
     offenders = [
         f"{path.relative_to(PACKAGE)}:{n}"
         for path in PACKAGE.rglob("*")
-        if path.suffix in {".py", ".html", ".css", ".js", ".tcss"} and path.name != "themes.py"
+        if path.suffix in {".py", ".html", ".css", ".js", ".tcss"}
+        and path.name != "themes.py"
+        and not any(path.relative_to(PACKAGE).match(g) for g in SKILL_ASSETS)
         for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
         if HEX.search(line)
     ]

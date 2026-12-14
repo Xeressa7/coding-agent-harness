@@ -118,6 +118,7 @@ COMMANDS: tuple[Command, ...] = (
     _command("/tools", "agent"),
     _command("/permissions", "agent"),
     _command("/skills", "agent"),
+    _command("/design", "agent", "[request]"),
     _command("/sessions", "session"),
     _command("/resume", "session", "[query]"),
     _command("/new", "session"),
@@ -518,6 +519,7 @@ class ChatSession:
             checkpoints=self.checkpoints,
             window_loader=self._context_window,
             environment=environment,
+            design_texts=copy.DESIGN_TEXTS,
         )
 
     async def _context_window(self) -> ContextBudget | None:
@@ -655,6 +657,8 @@ class ChatSession:
                 return self._permissions(argument)
             case "/skills":
                 return CommandReply(self._skills_table(), view="panel", title=copy.WINDOW_SKILLS)
+            case "/design":
+                return self._design(argument)
             case "/usage":
                 return CommandReply(self._usage())
             case "/new":
@@ -741,6 +745,13 @@ class ChatSession:
         if skill is None:
             return CommandReply(copy.unknown_command(name, skills_off=skills is None))
         return CommandReply(task=invocation_text(skill, argument, self.root))
+
+    def _design(self, argument: str) -> CommandReply:
+        """`/design [request]`: start the guided document process without the trigger match."""
+        if not self.anatomy.design_guide:
+            return CommandReply(copy.DESIGN_OFF)
+        self.agent.design_next = True
+        return CommandReply(task=argument or copy.DESIGN_TASK)
 
     def _skills_table(self) -> str:
         skills = self.skills()

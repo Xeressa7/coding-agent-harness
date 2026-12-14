@@ -20,6 +20,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 
 from openhood.cli import glyphs as g
+from openhood.core.design_guide import GuideTexts, ReportData, StoryView
 from openhood.llm.base import CUT_OFF_PREFIX
 
 # --- Glossary: how things end ---------------------------------------------------------------
@@ -374,6 +375,7 @@ LAYER_NAMES = {
     "finish_check": "Bitiş kontrolü",
     "prompt_refine": "Netleştirme",
     "empty_reply": "Boş yanıt",
+    "design_guide": "Mimari rehber",
 }
 ACTIONS = {
     "warn": "modele hatırlatıldı",
@@ -381,13 +383,17 @@ ACTIONS = {
     "truncate": "ortası kesildi",
     "inject": "talimata eklendi",
     "recall": "sonuca not eklendi",
-    "skip": "bir şey eklenmedi",
+    "skip": "bir şey eklenmedi",  # design_guide: see GUIDE_ACTIONS
     "prune": "eski araç sonuçları çıkarıldı",
     "start": "özetleniyor",
     "wait": "bekleniyor",
     "save": "alındı · /undo ile geri dönülür",
     "rewrite": "mesaj yeniden yazıldı",
     "keep": "mesaj aynen gitti",
+    "stage": "aşama geçildi",
+    "reprompt": "modelden düzeltme istendi",
+    "degrade": "Açık soruya düşürüldü",
+    "done": "rehber bitti",
 }
 # Instruction section kinds (core/instructions.py); the order is the order in the instructions.
 SECTION_KINDS = {
@@ -728,6 +734,7 @@ COMMAND_SUMMARIES = {
     "/tools": "Açık araçları göster",
     "/permissions": "İzin kipini seç",
     "/skills": "Skill'leri listele",
+    "/design": "Mimari doküman rehberini başlat",
     "/sessions": "Geçmiş oturumları gez",
     "/resume": "Oturuma devam et",
     "/new": "Yeni oturum başlat",
@@ -924,6 +931,7 @@ LAYER_TITLES = {
     "output_spill": "Uzun çıktı dosyası",
     "hooks": "Kancalar",
     "model_roles": "Model rolleri",
+    "design_guide": "Mimari rehber",
 }
 # One sentence per layer: what it does. Menu rows show this; the long text is under the list.
 LAYER_DETAILS = {
@@ -951,6 +959,7 @@ LAYER_DETAILS = {
     "output_spill": "Uzun çıktıyı dosyaya yazar",
     "hooks": "Çağrı öncesi ve sonrası komut çalıştırır",
     "model_roles": "Yan işler kendi modelinde çalışır",
+    "design_guide": "Mimari dokümanı aşama aşama yürütür",
 }
 LAYER_LONG = {
     "loop_guard": "Aynı araç çağrısı art arda 3 kez gelince model uyarılır, 5'te durdurulur.",
@@ -1000,6 +1009,10 @@ LAYER_LONG = {
     "Güçlü, dengeli ya da ucuz kademe plan kotasına göre inip çıkar, kota dolunca ana modele "
     "dönülür. Ana model görev ortasında hiç değişmez. Hangi rolün hangi modelde "
     "çalışacağı settings.json'da yazılır.",
+    "design_guide": "Mimari doküman isteğinde (ya da /design ile) harness skill'in aşamalarını "
+    "yürütür: olgular, hikâye kartı, en çok 7 soru, iskelet, doldurma, doğrulama, rapor. "
+    "Araçlar aşamaya göre kısılır. Kaynağı belli olmayan iddia etiketlenir ya da Açık soru "
+    "olur. Cevap yoksa (-p) hiçbir şey uydurulmaz.",
 }
 PRESET_DETAILS = {
     "raw": "Araç yok, model yalnız yazar",
@@ -1205,6 +1218,76 @@ TOOL_DESCRIPTIONS = {
     "job_stop": "Arka plan işini durdurur",
 }
 TOOL_DESCRIPTION_FALLBACK = "—"
+
+# --- /design ----------------------------------------
+DESIGN_OFF = "Mimari rehber katmanı kapalı · aç: `/anatomy +design_guide`"
+DESIGN_TASK = "Bu projenin mimari dokümanını hazırla."
+DESIGN_OFFER = (
+    "Mimari doküman rehberini başlatayım mı? En çok 7 soru sorar, "
+    "`docs/architecture/README.md` yazar."
+)
+DESIGN_OFFER_OPTIONS = ("Evet", "Hayır, normal devam")
+DESIGN_STORY_OPTIONS = ("Doğru", "Kısmen: düzelteceğim", "Yanlış: anlatayım")
+DESIGN_STORY_FIX = "Neyin düzelmesi gerekiyor? Kısaca yaz."
+DESIGN_SKIP_OPTION = "Bilmiyorum / atla"
+DESIGN_BLOCKED = "rehber engelledi"
+# Where the meaning of an action differs from the general list (see ACTIONS).
+GUIDE_ACTIONS = {"skip": "rehber devreden çıktı", "done": "rehber bitti"}
+
+
+def action_label(layer: str, action: str) -> str:
+    if layer == "design_guide" and action in GUIDE_ACTIONS:
+        return GUIDE_ACTIONS[action]
+    return ACTIONS.get(action, action)
+
+
+def design_story(view: StoryView) -> str:
+    lines = [
+        "Projeyi şöyle anladım:",
+        f"{g.BULLET} Amaç: {view.purpose}",
+        f"{g.BULLET} Kullanıcı: {view.user}",
+        f"{g.BULLET} Ana akış: {view.flow}",
+        f"{g.BULLET} En önemli kısıt: {view.constraint}",
+        f"{g.BULLET} Tür: {view.type_name}",
+    ]
+    if view.proposed_type:
+        lines.append(f'  (Betik "{view.type_name}" dedi, model "{view.proposed_type}" önerdi.)')
+    return "\n".join([*lines, "Doğru mu?"])
+
+
+def design_report(data: ReportData) -> str:
+    scope = "denetlenemedi (git yok)" if data.scope is None else ", ".join(data.scope[:5]) or "yok"
+    rendered = data.render_path or f"üretilemedi ({data.render_error})"
+    lines = [
+        f"Mimari doküman: {data.doc}",
+        f"Doğrulama (archdoc check): {'GEÇTİ' if data.passed else 'KALDI'}"
+        + (f" · {data.check_errors} hata" if data.check_errors else ""),
+        f"Kaynak etiketi oranı: %{data.tag_percent} · Açık soru: {data.open_count} · "
+        f"(kullanıcı) etiketi: {data.user_tags}",
+        f"Görüşme: {data.asked} soru sorulandı, {data.answered} cevaplandı.",
+    ]
+    if data.open_questions:
+        lines.append(
+            "Açık sorular: " + " · ".join(f"{i}. {q}" for i, q in enumerate(data.open_questions, 1))
+        )
+    lines += [
+        f"Rapor: {rendered}",
+        "Dürüstlük uyarıları: " + (" | ".join(data.warnings[:5]) or "yok"),
+        f"Kapsam ihlali: {scope}",
+    ]
+    return "\n".join(lines)
+
+
+DESIGN_TEXTS = GuideTexts(
+    offer=DESIGN_OFFER,
+    offer_options=DESIGN_OFFER_OPTIONS,
+    story=design_story,
+    story_options=DESIGN_STORY_OPTIONS,
+    story_fix=DESIGN_STORY_FIX,
+    skip_option=DESIGN_SKIP_OPTION,
+    blocked_label=DESIGN_BLOCKED,
+    report=design_report,
+)
 
 # --- /skills ----------------------------------------
 SKILLS_OFF = "Skill katmanı kapalı · aç: `/anatomy +skills`"
