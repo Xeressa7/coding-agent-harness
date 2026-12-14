@@ -1,10 +1,14 @@
 """Router: faz tespiti (has_edited), kural tabanlı politika, Agent'ın opsiyonel entegrasyonu."""
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
+import httpx
 import pytest
+from typer.testing import CliRunner
 
+from openhood.cli import app as cli
 from openhood.core.agent import Agent
 from openhood.core.events import HarnessIntervened, ModelReplied
 from openhood.core.permissions import PermissionManager
@@ -148,3 +152,54 @@ async def test_agent_with_router_does_not_rebuild_when_already_on_target(
 
     assert built == 0
     assert not any(isinstance(e, HarnessIntervened) and e.layer == "router" for e in events)
+
+
+# ------------------------------------------------------------ CLI kablolaması (--route)
+
+
+def _install_fake_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`cli.make_llm`'i gerçek anahtar/ağ gerektirmeyen sahte bir fabrikayla değiştirir."""
+
+    def factory(*args: object) -> ScriptedLLM:
+        return ScriptedLLM([AssistantMessage(text="tamam")])
+
+    monkeypatch.setattr(cli, "make_llm", factory)
+
+
+async def test_route_flag_off_by_default_leaves_the_agent_without_a_router(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _install_fake_model(monkeypatch)
+    config = cli.resolve_config("opencode-go/glm-5.3", None, None)
+    async with httpx.AsyncClient() as http:
+        session = cli.chat_session(tmp_path, config, http, checkpoints=False, personal=False)
+        assert session.agent._router is None  # pyright: ignore[reportPrivateUsage]
+        await session.aclose()
+
+
+async def test_route_flag_wires_escalate_after_first_edit_into_the_agent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _install_fake_model(monkeypatch)
+    config = replace(cli.resolve_config("opencode-go/glm-5.3", None, None), route=True)
+    async with httpx.AsyncClient() as http:
+        session = cli.chat_session(tmp_path, config, http, checkpoints=False, personal=False)
+        router = session.agent._router  # pyright: ignore[reportPrivateUsage]
+        assert router is not None
+        # Aynı politika: keşif fazında ucuza düşer, düzenlemeden sonra varsayılana döner.
+        assert router(0, "keşif", 0, PROVIDERS["opencode-go"]) == ModelChoice(
+            "opencode-go", "deepseek-v4.1-flash"
+        )
+        assert router(0, "düzenleme", 0, PROVIDERS["opencode-go"]) == ModelChoice(
+            "opencode-go", "glm-5.3"
+        )
+        await session.aclose()
+
+
+def test_route_flag_is_not_restricted_to_chat_mode_unlike_auto(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    _install_fake_model(monkeypatch)
+    result = CliRunner().invoke(cli.app, ["--plain", "--route"], input="/exit\n")
+    assert result.exit_code == 0, result.output

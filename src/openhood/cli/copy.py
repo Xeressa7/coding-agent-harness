@@ -1358,6 +1358,7 @@ HELP_OPT_PRINT = (
     "4 izin reddedildi, 130 durduruldu"
 )
 HELP_OPT_AUTO = "Düşünme seviyesini ve katman paketini görevden seç (yalnız -p)"
+HELP_OPT_ROUTE = "Keşif fazında ucuz modele düş, ilk düzenlemeden sonra yükselt"
 HELP_OPT_OUTPUT_FORMAT_PRINT = "-p çıktı biçimi: text, json ya da stream-json"
 HELP_OPT_SESSION = "-p ile bu oturuma devam et (json çıktısındaki oturum kimliği)"
 HELP_OPT_IMAGE = "-p görevine görsel ekle (tekrarlanabilir: PNG, JPEG, GIF, WebP)"
