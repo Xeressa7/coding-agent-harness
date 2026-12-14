@@ -978,7 +978,8 @@ LAYER_LONG = {
     "komut 2 koduyla çıkarsa çağrı engellenir.",
     "model_roles": "Bağlam özeti, istek netleştirme ve alt ajan kendi modelinde çalışabilir. "
     "Güçlü, dengeli ya da ucuz kademe plan kotasına göre inip çıkar, kota dolunca ana modele "
-    "dönülür. Ana model görev ortasında hiç değişmez. Hangi rolün hangi modelde çalışacağı settings.json'da yazılır.",
+    "dönülür. Ana model görev ortasında hiç değişmez. Hangi rolün hangi modelde "
+    "çalışacağı settings.json'da yazılır.",
 }
 PRESET_DETAILS = {
     "raw": "Araç yok, model yalnız yazar",

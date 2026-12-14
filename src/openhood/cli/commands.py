@@ -335,6 +335,16 @@ async def close_client(llm: object) -> None:
             await closer()
 
 
+def adapter_limits(llm: object) -> list[LimitWindow]:
+    """Plan windows the adapter read from its last reply; the retry wrapper hides the adapter
+    in `inner`."""
+    for candidate in (llm, getattr(llm, "inner", None)):
+        found: list[LimitWindow] = getattr(candidate, "rate_limits", None) or []
+        if found:
+            return found
+    return []
+
+
 class ChatSession:
     """The chat's current provider, model, effort, layers, agent and log file.
 
@@ -448,7 +458,7 @@ class ChatSession:
     def _known_limits(self) -> list[LimitWindow]:
         """The plan windows last reported for the main provider, without a network call."""
         agent = getattr(self, "agent", None)
-        seen: list[LimitWindow] = getattr(getattr(agent, "llm", None), "rate_limits", None) or []
+        seen = adapter_limits(getattr(agent, "llm", None))
         if seen:
             return seen
         cached = self._limits
@@ -767,7 +777,7 @@ class ChatSession:
     async def limits(self) -> list[LimitWindow]:
         """Usage limits: first what the adapter read from the last reply (ChatGPT plan), else the
         provider's limits endpoint (one request a minute at most). Empty when unknown."""
-        snapshot: list[LimitWindow] = getattr(self.agent.llm, "rate_limits", None) or []
+        snapshot = adapter_limits(self.agent.llm)
         if snapshot:
             return snapshot
         if self._load_limits is None:
