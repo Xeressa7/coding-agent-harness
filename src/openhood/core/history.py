@@ -11,6 +11,19 @@ from openhood.messages import AssistantMessage, Message, ToolCall, ToolResult
 
 CANCELLED_RESULT = "İptal edildi: araç çalıştırılmadı."
 
+# Adım sınırına gelince modele verilen son not: tur sessizce bitmesin, kapanış raporu yazsın.
+STEP_LIMIT_NOTE = (
+    "Step limit reached; make no more tool calls and write the final report to the user: "
+    "what was done, what remains, how it was verified, what was not verified."
+)
+
+
+# Given once per turn when the model answers with no text and no tool call: not a final answer.
+EMPTY_REPLY_NOTE = (
+    "[harness] continue: your last reply was empty (no text, no tool call). Call a tool to go "
+    "on with the task, or write the final reply to the user."
+)
+
 
 def cancelled_result(call: ToolCall) -> ToolResult:
     return ToolResult(tool_call_id=call.id, content=CANCELLED_RESULT, is_error=True)

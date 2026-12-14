@@ -2,10 +2,12 @@
 
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 from typer.testing import CliRunner
 
+from openhood.cli import copy
 from openhood.cli.app import app
 from openhood.core.agent import STEP_LIMIT_NOTE
 from openhood.core.events import (
@@ -64,13 +66,13 @@ def test_demo_runs_end_to_end_and_can_be_replayed(
     result = runner.invoke(app, ["demo", "--delay", "0"])
 
     assert result.exit_code == 0, result.output
-    assert "Görev bitti" in result.output
-    assert "böyle bir dosya yok" in result.output
+    assert copy.DONE in result.output
+    assert "no such file" in result.output
 
     (log_path,) = (tmp_path / "harness-sessions").rglob("*.jsonl")
     replayed = runner.invoke(app, ["replay", str(log_path)])
     assert replayed.exit_code == 0
-    assert "Görev bitti" in replayed.output
+    assert copy.DONE in replayed.output
 
 
 def test_replay_shows_unfinished_stream_text_without_duplicating_completed_text(
@@ -89,7 +91,7 @@ def test_replay_shows_unfinished_stream_text_without_duplicating_completed_text(
     partial = runner.invoke(app, ["replay", str(partial_log.path)])
     assert partial.exit_code == 0, partial.output
     assert "kısmi yanıt" in partial.output
-    assert "Yanıt tamamlanmadı." in partial.output
+    assert copy.plain_replay_partial(1) in partial.output
 
     complete_log = SessionLogger(tmp_path / "complete.jsonl")
     for event in (
@@ -104,7 +106,7 @@ def test_replay_shows_unfinished_stream_text_without_duplicating_completed_text(
     complete = runner.invoke(app, ["replay", str(complete_log.path)])
     assert complete.exit_code == 0, complete.output
     assert complete.output.count("tam yanıt") == 1
-    assert "Yanıt tamamlanmadı." not in complete.output
+    assert copy.PLAIN_PARTIAL not in complete.output
 
 
 def growing_contexts() -> list[ContextAssembled]:
@@ -252,7 +254,7 @@ def test_resume_restores_provider_data_reasoning_and_pruning_stubs(tmp_path: Pat
     assert history == [task, asked, pruned, AssistantMessage(text="bitti", reasoning="son düşünce")]
     sent = build_request("m", [system, *history], source=source)["messages"]
     assert sent[2]["reasoning_content"] == "önce dosyayı okurum"  # DeepSeek geri ister
-    assert "bağlamdan çıkarıldı" in sent[3]["content"]  # budama notu tam metne dönmedi
+    assert "removed from the context" in sent[3]["content"]  # budama notu tam metne dönmedi
 
 
 def test_resume_closes_calls_a_cancelled_turn_left_open() -> None:
@@ -285,3 +287,56 @@ def test_resume_closes_calls_a_cancelled_turn_left_open() -> None:
         "UserMessage",
     ]
     assert isinstance(history[2], ToolResult) and history[2].tool_call_id == "c1"
+
+
+def test_resume_keeps_the_signed_blocks_of_a_cancelled_tool_turn(tmp_path: Path) -> None:
+    call = ToolCall(id="c1", name="bash", arguments="{}")
+    blocks: list[dict[str, Any]] = [
+        {"type": "thinking", "thinking": "plan", "signature": "sig-1"},
+        {"type": "tool_use", "id": "c1", "name": "bash", "input": {}},
+    ]
+    signed: dict[str, Any] = {"source": "anthropic-messages", "content": blocks}
+    log = SessionLogger(tmp_path / "iptal.jsonl")
+    events: list[Event] = [
+        TaskStarted(task="uzun iş"),
+        ContextAssembled(step=1, messages=(SystemMessage(text="t"), UserMessage(text="uzun iş"))),
+        ModelReplied(step=1, text="", tool_calls=(call,), provider_data=signed),
+        ToolFinished(
+            call=call, result=ToolResult(tool_call_id="c1", content="iptal", is_error=True)
+        ),
+        TaskFinished(reason="cancelled", steps=1),
+    ]
+    for event in events:
+        log.write(event)
+
+    history = history_from_events(read_session(log.path))
+
+    assistant = history[1]
+    assert isinstance(assistant, AssistantMessage)
+    # The signed thinking blocks must go back on the next request: Anthropic rejects a
+    # tool-use turn whose thinking blocks were dropped.
+    assert assistant.provider_data == signed
+
+
+def test_a_torn_last_line_does_not_hide_the_events_before_it(tmp_path: Path) -> None:
+    log = SessionLogger(tmp_path / "yarim.jsonl")
+    first = TaskStarted(task="ilk")
+    log.write(first)
+    # kill -9 mid-write: the last line has no newline and no closing brace.
+    log.path.write_text(
+        log.path.read_text(encoding="utf-8") + '{"kind": "task_started", "tas', encoding="utf-8"
+    )
+
+    assert read_session(log.path) == [first]
+
+
+def test_a_broken_line_in_the_middle_is_still_an_error(tmp_path: Path) -> None:
+    path = tmp_path / "orta.jsonl"
+    path.write_text(
+        '{"kind": "task_started", "task": "a"}\nbozuk\n'
+        '{"kind": "task_started", "task": "b"}\n',
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError):
+        read_session(path)

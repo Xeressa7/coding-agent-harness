@@ -13,6 +13,7 @@ from openhood.core.instructions import language_line, load_system_prompt
 from openhood.core.permissions import PermissionManager
 from openhood.llm.scripted import ScriptedLLM
 from openhood.messages import AssistantMessage, ToolCall
+from openhood.tools.file_state import FileTracker
 
 pytestmark = pytest.mark.anyio
 
@@ -101,7 +102,7 @@ def test_warns_once_per_removed_assertion_and_again_after_restore(tmp_path: Path
     assert (
         first.removed == ("expect(geriSayimMetni(undefined)).toBe('00:00');",) and first.total == 1
     )
-    assert "Değişen sözleşme" in first.message() and "a.test.js" in first.message()
+    assert "Changed contract" in first.message() and "a.test.js" in first.message()
 
     added = without.replace("  });", "    expect(yeni()).toBe(1);\n  });")
     again = run_edit(guard, tmp_path, edit("2", "a.test.js", "x", "y"), without, added)
@@ -148,6 +149,8 @@ def test_deleting_an_existing_test_file_warns(tmp_path: Path) -> None:
 
 async def run_agent(tmp_path: Path, anatomy_name: str) -> list[Event]:
     (tmp_path / "a.test.js").write_text(OLD_TEST, encoding="utf-8")
+    tracker = FileTracker.for_root(tmp_path)  # the model "read" the file; shared weakly per root
+    tracker.record((tmp_path / "a.test.js").resolve())
     anatomy = get_preset(anatomy_name)
     tools = anatomy.tool_registry(tmp_path)
     old = "    expect(geriSayimMetni(undefined)).toBe('00:00');\n"
@@ -164,7 +167,9 @@ async def run_agent(tmp_path: Path, anatomy_name: str) -> list[Event]:
         root=tmp_path,
     )
     agent.permissions.grant("edit_file")
-    return [event async for event in agent.run("düzelt")]
+    events = [event async for event in agent.run("düzelt")]
+    del tracker
+    return events
 
 
 async def test_agent_appends_note_and_records_intervention(tmp_path: Path) -> None:
@@ -174,7 +179,10 @@ async def test_agent_appends_note_and_records_intervention(tmp_path: Path) -> No
     assert [(n.layer, n.action, n.call_id) for n in notes] == [("test_guard", "warn", "c1")]
     finished = next(e for e in events if isinstance(e, ToolFinished))
     assert not finished.result.is_error  # engellemez: düzenleme yapıldı
-    assert "[harness] Bu düzenleme `a.test.js`" in finished.result.content
+    assert (
+        "[harness] This edit removed or changed 1 assertion(s) in `a.test.js`"
+        in finished.result.content
+    )
     assert "geriSayimMetni(undefined)" not in (tmp_path / "a.test.js").read_text(encoding="utf-8")
 
 

@@ -18,6 +18,7 @@ from pydantic import TypeAdapter
 
 from openhood.core.events import (
     ContextAssembled,
+    ContextCompacted,
     Event,
     HarnessIntervened,
     ModelReplied,
@@ -93,14 +94,23 @@ def expand_context(event: ContextAssembled, previous: ContextAssembled | None) -
 
 
 def read_session(path: Path) -> list[Event]:
-    """Kaydı geri okur; her satır doğru olay sınıfına oturur, bağlamlar tam hâline açılır."""
+    """Kaydı geri okur; her satır doğru olay sınıfına oturur, bağlamlar tam hâline açılır.
+
+    Append-only dosyada yalnız son satır yarım kalabilir (kill -9, güç kesintisi): o satır
+    atlanır ve ondan önceki bütün olaylar okunur. Ortadaki bozuk satır yine hatadır.
+    """
     events: list[Event] = []
     context: ContextAssembled | None = None
     with path.open(encoding="utf-8") as stream:
         for line in stream:
             if not line.strip():
                 continue
-            event = _EVENT.validate_json(line)
+            try:
+                event = _EVENT.validate_json(line)
+            except ValueError:
+                if not any(rest.strip() for rest in stream):  # yarım son satır
+                    break
+                raise
             if isinstance(event, ContextAssembled):
                 event = context = expand_context(event, context)
             events.append(event)
@@ -113,6 +123,9 @@ def history_from_events(events: Sequence[Event]) -> list[Message]:
     Son `ContextAssembled` modelin gördüğü geçmişin birebir kopyasıdır (düşünce verisi ve
     budama notları dahil); konuşma ondan başlar, sonrasındaki olaylar üstüne eklenir.
     Bağlam kaydı olmayan eski oturumlar yalnız olaylardan kurulur.
+
+    `ContextCompacted` geçmişi özet tabanlı yeni geçmişle değiştirir; ondan sonraki bağlam
+    olayı yoksa (elle `/compact` sonrası kapanan oturum) devam buradan kurulur.
 
     Yarıda kalmış adım atılır: araç istemiş ama sonuçlarının hepsini alamamış bir
     model cevabı sağlayıcıya geri gönderilemez. Böylece durdurulmuş ya da hata
@@ -134,7 +147,10 @@ def history_from_events(events: Sequence[Event]) -> list[Message]:
     waiting: set[str] = set()
 
     for event in events:
-        if isinstance(event, TaskStarted):
+        if isinstance(event, ContextCompacted):
+            pending, waiting = [], set()
+            history = list(event.messages)
+        elif isinstance(event, TaskStarted):
             pending, waiting = [], set()
             history.append(UserMessage(text=event.task, images=event.images))
         elif isinstance(event, ModelReplied):
@@ -144,6 +160,7 @@ def history_from_events(events: Sequence[Event]) -> list[Message]:
                 tool_calls=event.tool_calls,
                 usage=event.usage,
                 reasoning=event.reasoning,
+                provider_data=event.provider_data,
             )
             if not event.tool_calls:
                 history.append(reply)
@@ -162,6 +179,12 @@ def history_from_events(events: Sequence[Event]) -> list[Message]:
             and event.action == "warn"
         ):
             history.append(UserMessage(text=event.summary))  # kapanış raporu çağrısının notu
+        elif (
+            isinstance(event, HarnessIntervened)
+            and event.layer == "empty_reply"
+            and event.action == "warn"
+        ):
+            history.append(UserMessage(text=event.summary))  # the "continue" note
         elif isinstance(event, Steered):
             history.append(UserMessage(text=event.text, images=event.images))
         elif isinstance(event, ToolFinished) and event.call.id in waiting:

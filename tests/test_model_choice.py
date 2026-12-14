@@ -7,6 +7,7 @@ import pytest
 from typer.testing import CliRunner
 
 from openhood.cli import app as cli
+from openhood.cli import copy
 from openhood.core.anatomy import DEFAULT_PRESET
 from openhood.core.config import Settings, load_settings, save_settings
 from openhood.llm.base import Effort, ModelInfo
@@ -151,15 +152,15 @@ def test_choices_made_in_chat_are_saved_for_the_next_run(
     )
 
     assert result.exit_code == 0, result.output
-    assert "GPT-6-Astra" in result.output and "ne kadar düşünsün" in result.output
+    assert "GPT-6-Astra" in result.output and copy.PICK_EFFORT in result.output
     assert load_settings(saved) == Settings(
         provider="chatgpt",
         model="gpt-6-astra",
         effort="high",
         anatomy="bash",
-        theme="koyu",
-        panel="ozet",
-        thinking="katli",
+        theme="dark",
+        panel="off",
+        thinking="folded",
         style="default",
     )
     config = cli.resolve_config(None, None, None)
@@ -173,7 +174,7 @@ def test_plain_list_can_be_left_without_choosing(
     monkeypatch.setattr(cli, "make_llm", silent_model)
     result = CliRunner().invoke(cli.app, ["--plain"], input="/anatomy\n99\n\n/exit\n")
     assert result.exit_code == 0, result.output
-    assert "Listede böyle bir numara yok" in result.output
+    assert copy.PLAIN_PICK_UNKNOWN in result.output
     assert not saved.exists()  # vazgeçilen seçim kaydedilmez
 
 
@@ -203,3 +204,12 @@ def test_reasoning_summary_is_read_from_reasoning_items() -> None:
 
     assert reply.reasoning == "Önce README.\n\nSonra kod."
     assert reply.text == "Cevap"
+
+
+def test_saved_former_default_does_not_pin_the_old_anatomy(saved: Path) -> None:
+    saved.write_text('{"anatomy": "bash+tool_guidance+skills+timeout_hint"}', encoding="utf-8")
+
+    assert cli.resolve_config(None, None, None).anatomy.name == DEFAULT_PRESET
+    assert cli.resolve_config(None, None, "bash").anatomy.name == "bash"  # the flag still wins
+    saved.write_text('{"anatomy": "files"}', encoding="utf-8")
+    assert cli.resolve_config(None, None, None).anatomy.name == "files"

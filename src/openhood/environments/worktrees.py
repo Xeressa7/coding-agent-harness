@@ -15,13 +15,20 @@ hatası/zaman aşımı olursa `create_worktree` sessizce `None` döner, çağır
 düşer; `remove_worktree` hiçbir durumda raise etmez (alt ajanın arka plan toplayıcı
 thread'inden çağrılır, orayı asla düşürmemeli)."""
 
+import contextlib
+import os
+import shutil
 import subprocess
+import time
 import uuid
 from hashlib import sha256
 from pathlib import Path
 
 WORKTREES_HOME = Path.home() / ".openhood" / "worktrees"
 WORKTREE_TIMEOUT_SECONDS = 30
+# Çökmüş/öldürülmüş bir koşunun bıraktığı worktree bir hafta sonra süpürülür: canlı bir alt
+# ajan dakikalarla ölçülür, haftalık yaşta bir klasör kesinlikle sahipsizdir.
+STALE_AFTER_SECONDS = 7 * 24 * 3600
 # core/checkpoints.py ile aynı bayraklar: bakım/CRLF dönüşümü araya girmesin.
 _GIT_CONFIG = ("-c", "core.autocrlf=false", "-c", "core.safecrlf=false", "-c", "gc.auto=0")
 
@@ -44,21 +51,53 @@ def _git(root: Path, *args: str) -> str | None:
     return done.stdout.decode("utf-8", "replace")
 
 
+def _private_dir(path: Path) -> None:
+    """0700: worktree'de projenin kaynak kodu durur, umask 0755 bırakmasın."""
+    path.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with contextlib.suppress(OSError):  # POSIX modu olmayan dosya sistemi
+        path.chmod(0o700)
+
+
+def _sweep_stale(root: Path, folder: Path) -> None:
+    """Sahipsiz worktree klasörlerini süpürür, sonra git'e kalan kayıtları unutturur.
+
+    `git worktree prune` yalnız *eksik dizinlerin* kaydını siler; çökmüş bir koşunun
+    bıraktığı dolu klasörü asla silmez. Bu yüzden yaşlı klasörler burada silinir.
+    """
+    cutoff = time.time() - STALE_AFTER_SECONDS
+    if folder.is_dir():
+        for entry in folder.iterdir():
+            try:
+                if entry.is_dir() and not entry.is_symlink() and entry.stat().st_mtime < cutoff:
+                    shutil.rmtree(entry, ignore_errors=True)
+            except OSError:
+                continue
+    _git(root, "worktree", "prune")
+
+
 def create_worktree(root: Path) -> Path | None:
     """root gerçek bir git deposuysa HEAD'in ayrı (detached) bir worktree'sini açar ve
     yolunu döner; depo değilse, henüz commit yoksa ya da bir git hatası olursa None döner."""
     root = root.resolve()
     if not (root / ".git").exists():
         return None
-    _git(root, "worktree", "prune")  # önceki çökmeden kalan kayıtları temizle
+    # checkpoints/config ile aynı kural: Windows'ta harf duyarsız, POSIX'te birebir.
+    key = sha256(os.path.normcase(str(root)).encode()).hexdigest()[:16]
+    folder = WORKTREES_HOME / key
+    try:
+        _private_dir(WORKTREES_HOME)
+        _private_dir(folder)
+    except OSError:
+        return None
+    _sweep_stale(root, folder)
     head = _git(root, "rev-parse", "HEAD")
     if head is None:
         return None
-    key = sha256(str(root).lower().encode()).hexdigest()[:16]
-    target = WORKTREES_HOME / key / uuid.uuid4().hex[:8]
-    target.parent.mkdir(parents=True, exist_ok=True)
+    target = folder / uuid.uuid4().hex[:8]
     if _git(root, "worktree", "add", "--detach", str(target), head.strip()) is None:
         return None
+    with contextlib.suppress(OSError):
+        target.chmod(0o700)  # üst klasör 0700 olsa da worktree'nin kendisi de özel kalsın
     return target
 
 

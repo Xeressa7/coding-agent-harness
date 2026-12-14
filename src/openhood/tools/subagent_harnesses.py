@@ -77,7 +77,9 @@ class ClaudeHarness(Harness):
     def command(self) -> list[str]:
         found = shutil.which("claude")
         if found is None:
-            raise ToolError("`claude` komutu bulunamadı; Claude Code kurulu ve PATH'te olmalı.")
+            raise ToolError(
+                "`claude` command not found; Claude Code must be installed and on PATH."
+            )
         return [found]
 
     def argv(self, prompt: str, session_id: str | None, extra: list[str]) -> list[str]:
@@ -138,13 +140,17 @@ def build_result(
     if data is None:
         if stopped:
             return SubagentResult(harness, "stopped", False, "", exit_code=exit_code)
-        reason = "çıktı ayrıştırılamadı" if exit_code == 0 else f"süreç {exit_code} koduyla bitti"
-        error = reason + (f"; stderr sonu:\n{tail}" if tail else "")
+        reason = (
+            "output could not be parsed"
+            if exit_code == 0
+            else f"process exited with code {exit_code}"
+        )
+        error = reason + (f"; end of stderr:\n{tail}" if tail else "")
         return SubagentResult(harness, "error", True, "", error, exit_code=exit_code)
     is_error = bool(data.get("is_error"))
     error = data.get("error")
     if is_error and not error and tail:
-        error = f"stderr sonu:\n{tail}"
+        error = f"end of stderr:\n{tail}"
     usage = data.get("usage")
     log_path = data.get("log_path")
     session_id = data.get("session_id")

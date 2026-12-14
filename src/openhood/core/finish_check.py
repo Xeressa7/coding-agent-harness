@@ -12,21 +12,24 @@ devam edilince `note()` aynı metni özetten yeniden kurar (core/session_log.py)
 from collections.abc import Mapping
 from typing import cast
 
+from openhood.core.guards import CONTRACT_LINE
 from openhood.messages import ToolCall, ToolResult
-from openhood.tools.ask_user import ASSUMPTION_LINE
+from openhood.tools.ask_user import ASSUMPTION_LINE, NEEDS_DECISION_LINE
 
 _EDIT_TOOLS = frozenset({"edit_file", "write_file", "delete_file"})
 _SEPARATOR = " · "
-CONTRACT_LINE = "Değişen sözleşme"  # test koruyucusunun istediği özet satırı (core/guards.py)
+# The model may write the summary line in the user's language.
+_CONTRACT_ALIASES = (CONTRACT_LINE, "Değişen sözleşme")
+_ASSUMPTION_ALIASES = (ASSUMPTION_LINE, "Varsayım", NEEDS_DECISION_LINE, "Karar gerekli")
 
 
 def note(summary: str) -> str:
     """Modele giden hatırlatma; kayıttaki müdahale özetinden de aynısı kurulur."""
     reasons = "\n".join(f"- {reason}" for reason in summary.split(_SEPARATOR))
     return (
-        "[harness] Bitirmeden önce kontrol:\n"
+        "[harness] Check before finishing:\n"
         f"{reasons}\n"
-        "Gerekiyorsa şimdi yap; gerekmiyorsa nedenini tek cümleyle yazıp bitir."
+        "Do it now if needed; if not, say why in one sentence and finish."
     )
 
 
@@ -36,6 +39,7 @@ class FinishCheck:
     def __init__(self, *, can_run_commands: bool) -> None:
         self._can_run = can_run_commands
         self._unverified = False  # son başarılı düzenlemeden sonra komut çalışmadı
+        self._command_failed = False  # ... ya da çalıştırılan komut hata verdi
         self._open_steps: list[str] = []
         self._guard_warned = False
         self._unanswered = False  # ask_user cevapsız kaldı: varsayım özette yazılmalı
@@ -43,11 +47,15 @@ class FinishCheck:
 
     def saw(self, call: ToolCall, result: ToolResult, details: Mapping[str, object]) -> None:
         if result.is_error:
+            if call.name == "bash":
+                self._command_failed = True  # denendi ama başarısız: "hiç çalışmadı" denmez
             return
         if call.name in _EDIT_TOOLS:
             self._unverified = True
+            self._command_failed = False
         elif call.name == "bash":
             self._unverified = False  # çalıştırdığı şeyin test olup olmadığına karışılmaz
+            self._command_failed = False
         elif call.name == "update_plan":
             self._open_steps = _open_steps(details.get("steps"))
         elif call.name == "ask_user" and details.get("answered") is False:
@@ -62,21 +70,30 @@ class FinishCheck:
             return None
         reasons: list[str] = []
         if self._can_run and self._unverified:
-            reasons.append(
-                "son dosya düzenlemesinden sonra hiç komut çalıştırmadın "
-                "(test, derleme ya da en azından çalıştırma)"
-            )
+            if self._command_failed:
+                reasons.append(
+                    "the command you ran after the last file edit failed; read its output and "
+                    "fix it, or say why the failure is expected"
+                )
+            else:
+                reasons.append(
+                    "you ran no command after the last file edit (a test, a build, or at least "
+                    "running the code)"
+                )
         if self._open_steps:
             shown = ", ".join(f'"{s}"' for s in self._open_steps[:3])
-            more = f" ve {len(self._open_steps) - 3} adım daha" if len(self._open_steps) > 3 else ""
-            reasons.append(f"planda bitmemiş adım var: {shown}{more}")
-        if self._guard_warned and CONTRACT_LINE not in final_text:
+            more = f" and {len(self._open_steps) - 3} more" if len(self._open_steps) > 3 else ""
+            reasons.append(f"the plan has unfinished steps: {shown}{more}")
+        if self._guard_warned and not any(a in final_text for a in _CONTRACT_ALIASES):
             reasons.append(
-                f"test koruyucusu eski bir doğrulamanın değiştiğini söyledi; özetinde "
-                f'"{CONTRACT_LINE}: …" satırı yok'
+                "the test guard said an old assertion changed; your summary has no "
+                f'"{CONTRACT_LINE}: …" line'
             )
-        if self._unanswered and ASSUMPTION_LINE not in final_text:
-            reasons.append(f'sorun cevapsız kaldı; özetinde "{ASSUMPTION_LINE}: …" satırı yok')
+        if self._unanswered and not any(a in final_text for a in _ASSUMPTION_ALIASES):
+            reasons.append(
+                f'your question went unanswered; your summary has no "{ASSUMPTION_LINE}: …" or '
+                f'"{NEEDS_DECISION_LINE}: …" line'
+            )
         if not reasons:
             return None
         self._used = True

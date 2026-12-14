@@ -9,6 +9,7 @@ from test_tui import PNG_BYTES, ControlledModel, make_app, toasts
 from textual import events
 from textual.widgets import Static
 
+from openhood.cli import copy
 from openhood.cli.attachments import store
 from openhood.cli.compose import ComposeInput
 from openhood.cli.history import PromptHistory
@@ -152,16 +153,16 @@ async def test_editor_grows_with_its_text_within_limits(tmp_path: Path) -> None:
     async with app.run_test(size=(120, 40)) as pilot:
         editor = app.query_one(ComposeInput)
         await pilot.pause()
-        assert editor.outer_size.height == 5  # 3 lines + border
+        assert editor.outer_size.height == 1  # one line, no frame
         editor.load_text("\n".join("x" * 5 for _ in range(8)))
         await pilot.pause()
-        assert editor.outer_size.height == 10
+        assert editor.outer_size.height == 8
         editor.load_text("\n".join("x" * 5 for _ in range(40)))
         await pilot.pause()
-        assert editor.outer_size.height == 14  # capped at 12 lines
+        assert editor.outer_size.height == 12  # capped at 12 lines
         editor.load_text("")
         await pilot.pause()
-        assert editor.outer_size.height == 5
+        assert editor.outer_size.height == 1
 
 
 async def test_slash_popup_filters_moves_and_enter_runs_argumentless_commands(
@@ -247,7 +248,7 @@ async def test_ctrl_g_edits_the_draft_in_the_external_editor(
         seen.append(text)
         return "düzenlenmiş\nmetin"
 
-    monkeypatch.setattr("openhood.cli.tui.edit_text", fake)
+    monkeypatch.setattr("openhood.cli.tui.composer.edit_text", fake)
     app = make_app(ScriptedLLM([]), tmp_path)
     async with app.run_test() as pilot:
         editor = app.query_one(ComposeInput)
@@ -255,11 +256,11 @@ async def test_ctrl_g_edits_the_draft_in_the_external_editor(
         await pilot.press("ctrl+g")
         await pilot.pause()
         assert seen == ["taslak"] and editor.text == "düzenlenmiş\nmetin"
-        monkeypatch.setattr("openhood.cli.tui.edit_text", lambda text: None)
+        monkeypatch.setattr("openhood.cli.tui.composer.edit_text", lambda text: None)
         await pilot.press("ctrl+g")
         await pilot.pause()
         assert editor.text == "düzenlenmiş\nmetin"
-        assert any("Düzenleyici açılamadı" in m for m in toasts(app))
+        assert copy.TOAST_EDITOR_MISSING in toasts(app)
 
 
 async def test_up_on_an_empty_editor_pulls_the_queued_message_back(tmp_path: Path) -> None:
@@ -299,3 +300,141 @@ async def test_new_shortcuts_follow_the_keymap_file(tmp_path: Path) -> None:
         await pilot.press("f4")
         await pilot.pause()
         assert isinstance(app.screen, PickerScreen) and app.screen.picker.kind == "history"
+
+
+def chip_spans(editor: ComposeInput) -> list[tuple[int, int, int]]:
+    from openhood.cli.compose import CHIP
+
+    return [
+        (row, m.start(), m.end())
+        for row in range(editor.document.line_count)
+        for m in CHIP.finditer(editor.document.get_line(row))
+    ]
+
+
+# (text before the chip, text after it, key, cursor offset relative to the first chip, expected)
+DELETE_CASES = [
+    ("ab ", "cd", "backspace", "end", "ab cd"),
+    ("ab ", "cd", "delete", "start", "ab cd"),
+    ("ab ", "cd", "delete", "inside", "ab cd"),
+    ("ab ", "cd", "ctrl+w", "end", "ab cd"),
+    ("ab ", "cd", "ctrl+u", "end", "cd"),
+    ("", "cd", "backspace", "end", "cd"),  # chip at the very start
+    ("", "cd", "delete", "start", "cd"),
+    ("ab ", "", "ctrl+w", "end", "ab "),  # chip at the very end of the text
+    ("x\n", "y\nz", "backspace", "end", "x\ny\nz"),  # chip leads its own line
+    ("x\n", "y\nz", "delete", "start", "x\ny\nz"),
+    ("x\n", "y\nz", "ctrl+u", "end", "x\ny\nz"),
+]
+
+
+@pytest.mark.parametrize(("before", "after", "key", "where", "expected"), DELETE_CASES)
+async def test_one_key_deletes_a_chip_whole_without_touching_other_text(
+    tmp_path: Path, before: str, after: str, key: str, where: str, expected: str
+) -> None:
+    app = make_app(ScriptedLLM([]), tmp_path)
+    async with app.run_test() as pilot:
+        editor = app.query_one(ComposeInput)
+        editor.insert(before)
+        chip_image(editor, tmp_path)
+        editor.insert(after)
+        await pilot.pause()
+        row, low, high = chip_spans(editor)[0]
+        editor.move_cursor(
+            {"start": (row, low), "end": (row, high), "inside": (row, low + 4)}[where]
+        )
+        await pilot.press(key)
+        # the chip's own trailing space may remain; compare without chip debris
+        assert "Görsel" not in editor.text
+        assert not editor.attachments()
+        assert editor.text.replace(" ", "") == expected.replace(" ", "")
+        await pilot.press("ctrl+z")
+        assert len(editor.attachments()) == 1 and "[Görsel 1]" in editor.text
+
+
+async def test_two_adjacent_chips_delete_one_at_a_time(tmp_path: Path) -> None:
+    app = make_app(ScriptedLLM([]), tmp_path)
+    async with app.run_test() as pilot:
+        editor = app.query_one(ComposeInput)
+        chip_image(editor, tmp_path)
+        chip_image(editor, tmp_path)
+        await pilot.pause()
+        assert editor.text == "[Görsel 1] [Görsel 2] "
+        editor.move_cursor((0, 10))
+        await pilot.press("backspace")  # right after the first chip
+        assert editor.text == " [Görsel 2] "
+        assert [label for label, _ in editor.attachments()] == ["[Görsel 2]"]
+        await pilot.press("ctrl+z")
+        editor.move_cursor((0, 11))
+        await pilot.press("delete")  # in front of the second chip
+        assert editor.text == "[Görsel 1]  "
+        assert [label for label, _ in editor.attachments()] == ["[Görsel 1]"]
+
+
+async def test_selection_across_text_and_a_chip_deletes_all_of_it(tmp_path: Path) -> None:
+    from textual.widgets.text_area import Selection
+
+    app = make_app(ScriptedLLM([]), tmp_path)
+    async with app.run_test() as pilot:
+        editor = app.query_one(ComposeInput)
+        editor.insert("ab ")
+        chip_image(editor, tmp_path)
+        editor.insert("cd\nef")
+        await pilot.pause()
+        editor.selection = Selection((0, 1), (0, 6))  # ends inside the chip
+        await pilot.press("backspace")
+        assert editor.text == "a cd\nef" and not editor.attachments()
+        await pilot.press("ctrl+z")
+        assert len(editor.attachments()) == 1
+        editor.selection = Selection((1, 1), (0, 5))  # reversed, starts inside the chip
+        await pilot.press("delete")
+        assert editor.text == "ab f" and not editor.attachments()
+
+
+async def test_cursor_never_rests_inside_a_chip(tmp_path: Path) -> None:
+    app = make_app(ScriptedLLM([]), tmp_path)
+    async with app.run_test() as pilot:
+        editor = app.query_one(ComposeInput)
+        editor.insert("0123456789abcdef\nxy ")
+        chip_image(editor, tmp_path)
+        await pilot.pause()
+        editor.move_cursor((0, 5))
+        await pilot.press("down")  # column 5 of row 1 is inside the chip
+        row, column = editor.cursor_location
+        assert all(not (low < column < high) for r, low, high in chip_spans(editor) if r == row)
+        await pilot.press("Q")
+        assert "[Görsel 1]" in editor.text and len(editor.attachments()) == 1
+
+
+async def test_recalled_chip_text_is_atomic_and_never_inherits_the_draft_image(
+    tmp_path: Path,
+) -> None:
+    app = make_app(ScriptedLLM([]), tmp_path)
+    async with app.run_test() as pilot:
+        editor = app.query_one(ComposeInput)
+        editor.prompts.add("[Görsel 1] old")
+        chip_image(editor, tmp_path)  # the draft's own [Görsel 1]
+        editor.insert("new")
+        await pilot.pause()
+        await pilot.press("up")
+        assert editor.text == "[Görsel 1] old"
+        assert not editor.attachments()  # the draft's image does not leak into the old prompt
+        editor.move_cursor((0, 10))
+        await pilot.press("backspace")  # unbacked label still goes whole
+        assert editor.text == " old"
+        await pilot.press("down")
+        assert editor.text.endswith("new") and len(editor.attachments()) == 1
+
+
+async def test_undo_after_send_does_not_resurrect_a_chip_without_its_image(
+    tmp_path: Path,
+) -> None:
+    app = make_app(ScriptedLLM([]), tmp_path)
+    async with app.run_test() as pilot:
+        editor = app.query_one(ComposeInput)
+        chip_image(editor, tmp_path)
+        await pilot.pause()
+        editor.clear()
+        editor.clear_attachments()  # what start_turn does on send
+        await pilot.press("ctrl+z")
+        assert editor.text == ""

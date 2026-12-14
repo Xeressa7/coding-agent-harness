@@ -40,7 +40,7 @@ def test_the_inspector_and_the_experiment_report_the_same_measure() -> None:
         read("2", "a.py", {"path": "a.py", "start": 1, "end": 10}),
         TaskFinished(reason="done", steps=1),
     ]
-    assert dict(summary_items(events))["Tekrar okunan satır"] == "%50 (10 / 20)"
+    assert dict(summary_items(events))["Yinelenen okuma"] == "%50 (10 / 20)"
 
     def run(read_lines: int, again: int) -> TaskResult:
         return TaskResult(

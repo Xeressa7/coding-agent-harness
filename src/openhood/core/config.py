@@ -4,11 +4,17 @@ Değerler komut satırından ya da yapılandırma dosyasından gelir. API anahta
 ayrı dosyadadır (llm/credentials.py); bu dosyada sır yoktur.
 """
 
+import hashlib
+import json
+import os
 import re
+import warnings
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
+
+from openhood.core.anatomy import normalize_anatomy
 
 OPENHOOD_HOME = Path.home() / ".openhood"
 # Ürünün eski adı harness'tı; ayarlar, anahtarlar ve oturumlar ilk açılışta buradan taşınır.
@@ -16,6 +22,13 @@ LEGACY_HOME = Path.home() / ".harness"
 DEFAULT_SETTINGS_PATH = OPENHOOD_HOME / "settings.json"
 # Oturum kayıtları ajanın çalıştığı projeye değil buraya yazılır: harness misafirdir.
 DEFAULT_SESSIONS_HOME = OPENHOOD_HOME / "sessions"
+# Settings written before this revision may hold a former product default as `anatomy`; it is
+# read as "no choice" (see `load_settings`). Bump when `DEFAULT_PRESET` changes again.
+SETTINGS_REVISION = 2
+
+
+class SettingsWarning(UserWarning):
+    """The settings file could not be read; the defaults are used (the file is kept aside)."""
 
 
 def migrate_home(home: Path = OPENHOOD_HOME, legacy: Path = LEGACY_HOME) -> str | None:
@@ -41,7 +54,9 @@ class Settings(BaseModel):
     provider: str = "chatgpt"
     model: str = "gpt-6-luna"
     effort: str | None = None  # None: modelin kendi varsayılanı
-    anatomy: str | None = None  # None: varsayılan anatomi
+    # None: ürün varsayılanı. Yalnız kullanıcının açıkça seçtiği farklı anatomi yazılır.
+    anatomy: str | None = None
+    revision: int = SETTINGS_REVISION  # dosyada yoksa eski sürümden gelmiştir
     theme: str | None = None  # None: varsayılan renk teması (cli/themes.py)
     panel: str | None = None  # None: varsayılan sağ panel görünümü (cli/commands.py)
     thinking: str | None = None  # None: varsayılan düşünce görünümü (cli/commands.py)
@@ -62,14 +77,56 @@ class Settings(BaseModel):
 
 
 def load_settings(path: Path = DEFAULT_SETTINGS_PATH) -> Settings:
+    """Reads the settings; the file itself is never rewritten here.
+
+    A file from before `SETTINGS_REVISION` that names a former product default as anatomy
+    (`bash`, `bash+tool_guidance`, ...) would pin the old default silently: it is read as no
+    choice, so the current default applies. The next save writes the new revision, after which
+    a deliberately chosen `bash` is kept."""
     if not path.exists():
         return Settings()
-    return Settings.model_validate_json(path.read_text(encoding="utf-8"))
+    try:
+        text = path.read_text(encoding="utf-8")
+        settings = Settings.model_validate_json(text)
+        raw = cast(dict[str, Any], json.loads(text))
+    except (OSError, ValidationError, ValueError) as exc:  # torn, unreadable or hand-broken
+        return _unreadable(path, exc)
+    revision: Any = raw.get("revision", 0)
+    if not isinstance(revision, int) or revision >= SETTINGS_REVISION:
+        return settings
+    return settings.model_copy(
+        update={"anatomy": normalize_anatomy(settings.anatomy), "revision": SETTINGS_REVISION}
+    )
+
+
+def _unreadable(path: Path, error: Exception) -> Settings:
+    """Defaults for a file that does not parse. The file moves to `<name>.corrupt` so the next
+    save does not overwrite what the user may want to repair by hand."""
+    aside = path.with_name(path.name + ".corrupt")
+    try:
+        os.replace(path, aside)
+        kept = f"; the file was kept as {aside}"
+    except OSError:
+        kept = ""
+    warnings.warn(
+        f"Settings file {path} is unreadable ({type(error).__name__}); defaults are used{kept}.",
+        SettingsWarning,
+        stacklevel=3,
+    )
+    return Settings()
 
 
 def save_settings(settings: Settings, path: Path = DEFAULT_SETTINGS_PATH) -> None:
+    """Writes to a temp file next to the target, then renames: a crash or a second process
+    never leaves a half-written file behind."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(settings.model_dump_json(indent=2), encoding="utf-8")
+    temp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    try:
+        temp.write_text(settings.model_dump_json(indent=2), encoding="utf-8")
+        os.replace(temp, path)
+    except BaseException:
+        temp.unlink(missing_ok=True)
+        raise
 
 
 def find_project_root(start: Path, home: Path | None = None) -> Path:
@@ -91,9 +148,21 @@ def find_project_root(start: Path, home: Path | None = None) -> Path:
 
 
 def project_sessions_dir(root: Path, home: Path = DEFAULT_SESSIONS_HOME) -> Path:
-    r"""Bir projenin kayıt klasörü: proje yolu tek klasör adına çevrilir.
+    r"""Bir projenin kayıt klasörü: okunabilir ad + yolun kısa özeti.
 
-    C:\Users\ali\proje -> C--Users-ali-proje. Ad okunabilir kalır ve aynı adlı iki
-    proje (farklı yerlerde) karışmaz.
+    C:\Users\ali\proje -> C--Users-ali-proje-1a2b3c4d. Kısa özet şart: ad yalnız harf,
+    rakam ve `.` `_` `-` tutar; `/` ile `-` aynı çıktıya düşer ve `a/b` ile `a-b` gibi
+    yollar (ya da `proje` adlı iki ayrı proje) tek klasörü paylaşırdı. Eski kurulumun
+    özet sonekli olmayan klasörü ilk kullanımda yerinde yeniden adlandırılır.
     """
-    return home / re.sub(r"[^A-Za-z0-9_.-]", "-", str(root.resolve())).strip("-")
+    resolved = str(root.resolve())
+    slug = re.sub(r"[^A-Za-z0-9_.-]", "-", resolved).strip("-")
+    digest = hashlib.sha256(resolved.encode("utf-8")).hexdigest()[:8]
+    path = home / f"{slug}-{digest}"
+    legacy = home / slug
+    if not path.exists() and legacy.is_dir() and not legacy.is_symlink():
+        try:
+            legacy.rename(path)
+        except OSError:  # açık dosya (Windows) ya da izin: eski klasör yerinde kalır
+            return path
+    return path

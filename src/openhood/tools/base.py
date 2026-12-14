@@ -11,18 +11,45 @@ sonucun özeti (`ToolOutput.summary`: "40 satır"). Bunlar modele gitmez;
 olaylara yazılır, zaman çizelgesi ve ekranlar onları gösterir.
 """
 
+import difflib
+import json
+import os
+import shutil
+import uuid
 from abc import ABC, abstractmethod
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from functools import cache
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, ClassVar, Literal, cast
 
-from pydantic import BaseModel, ValidationError
+from pydantic import AliasChoices, BaseModel, ConfigDict, ValidationError
 
 from openhood.messages import ToolCall, ToolResult, ToolSpec
 
 # Aracın ne tür iş yaptığı; izin kuralı ve zaman çizelgesindeki şeridi bundan çıkar.
 ToolCategory = Literal["read", "search", "write", "exec", "network", "plan", "other"]
+
+
+def write_text_atomic(path: Path, text: str) -> None:
+    """Writes through a sibling temp file, then renames: a crash never leaves half a file.
+
+    An existing file keeps its mode; a new file gets the interpreter default (0666 & umask).
+    `newline=""` keeps the bytes the model wrote (no silent \\r\\n on Windows). The caller
+    hands a resolved path (`resolve_inside`), so replacing lands on the real target.
+    """
+    temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex[:8]}.tmp")
+    try:
+        with temporary.open("x", encoding="utf-8", newline="") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        if path.exists():
+            shutil.copymode(path, temporary)
+        os.replace(temporary, path)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
 
 
 class ToolError(Exception):
@@ -51,15 +78,54 @@ class ToolOutcome:
 OUTSIDE_ROOT_ALLOWED: ContextVar[bool] = ContextVar("outside_root_allowed", default=False)
 
 
-def resolve_inside(root: Path, raw: str) -> Path:
+# Credential files in the user's home: no file tool reads or writes them (bash cannot be stopped).
+_CREDENTIAL_NAMES = ("auth.json", "chatgpt.json")
+
+
+def credential_files() -> frozenset[Path]:
+    home = Path.home() / ".openhood"
+    return frozenset((home / name).resolve() for name in _CREDENTIAL_NAMES)
+
+
+def resolve_inside(root: Path, raw: str, *, follow_link: bool = True) -> Path:
     """Modelin verdiği yolu çalışma dizinine göre çözer; dışarı çıkıyorsa reddeder.
+
+    follow_link=False keeps the last path component unresolved: a symlink stays the link
+    (delete_file removes the link, not its target); the folder holding it is still resolved.
 
     Asıl izin katmanı core/permissions.py'dedir; bu, araçların kendi emniyet kemeri.
     """
-    path = (root / raw).resolve()
+    joined = root / raw
+    if not follow_link and joined.name not in ("", ".", ".."):
+        path = joined.parent.resolve() / joined.name
+    else:
+        path = joined.resolve()
     if not OUTSIDE_ROOT_ALLOWED.get() and not path.is_relative_to(root):
-        raise ToolError(f"{raw}: çalışma dizini dışında.")
+        raise ToolError(f"{raw}: outside the working directory.")
+    if path.resolve() in credential_files():
+        raise ToolError(f"{raw}: a credentials file; the file tools do not open it.")
     return path
+
+
+def split_lines(text: str) -> list[str]:
+    """Lines of `text`: only \n separates them (not \x0c, \x85 or \u2028, which splitlines()
+    also splits on), a trailing \r is dropped, and a final newline adds no empty line. This
+    is how ripgrep numbers lines, so every tool agrees on line numbers."""
+    if not text:
+        return []
+    parts = text.split("\n")
+    if parts[-1] == "":
+        parts.pop()
+    return [part[:-1] if part.endswith("\r") else part for part in parts]
+
+
+class StrictParams(BaseModel):
+    """Base of every tool's parameters: an unknown parameter is an error, not silently ignored.
+
+    `unknown_hints` maps a name models tend to use (from other harnesses) to what to use here."""
+
+    model_config = ConfigDict(extra="forbid")
+    unknown_hints: ClassVar[dict[str, str]] = {}
 
 
 class Tool[P: BaseModel](ABC):
@@ -69,6 +135,9 @@ class Tool[P: BaseModel](ABC):
     description: str
     params_model: type[P]
     category: ToolCategory = "other"
+    # False: the tool changes state even though it only reads (a job's output cursor), so the
+    # agent never runs it in parallel with other calls.
+    parallel_safe: bool = True
 
     @abstractmethod
     async def run(self, params: P) -> str | ToolOutput:
@@ -83,7 +152,7 @@ class Tool[P: BaseModel](ABC):
         return ToolSpec(
             name=self.name,
             description=self.description,
-            parameters=self.params_model.model_json_schema(),
+            parameters=slim_schema(self.params_model.model_json_schema()),
         )
 
 
@@ -119,18 +188,20 @@ class ToolRegistry:
         tool = self._tools.get(call.name)
         if tool is None:
             known = ", ".join(sorted(self._tools))
-            return _error(call, f"'{call.name}' adında araç yok. Var olanlar: {known}")
+            return _error(call, f"No tool named '{call.name}'. Available: {known}")
         try:
             params = tool.params_model.model_validate_json(call.arguments)
         except ValidationError as e:
-            return _error(call, f"Argümanlar geçersiz: {e}")
+            return _error(call, validation_message(tool.params_model, e))
+        if unknown := _unknown_parameters(tool.params_model, call.arguments):
+            return _error(call, _unknown_message(tool.params_model, unknown))
         try:
             output = await tool.run(params)
         except ToolError as e:
             return _error(call, str(e))
         except Exception as e:
             # Beklenmeyen hata da modele döner; döngü çökmez, model başka yol dener.
-            return _error(call, f"Araç beklenmedik biçimde hata verdi: {type(e).__name__}: {e}")
+            return _error(call, f"Tool failed unexpectedly: {type(e).__name__}: {e}")
         if isinstance(output, str):
             output = ToolOutput(output)
         return ToolOutcome(
@@ -148,8 +219,170 @@ def _error(call: ToolCall, message: str) -> ToolOutcome:
     )
 
 
+# ----------------------------------------------------------------------- schema and errors
+
+
+def slim_schema(schema: dict[str, Any]) -> dict[str, Any]:
+    """The JSON Schema the model sees: no `title` noise, `X | None` as an optional X, nested
+    models inlined (no `$defs`/`$ref`: strict providers choke on them)."""
+    defs = cast(dict[str, Any], schema.get("$defs", {}))
+    flat = _inline(schema, defs, ())
+    if isinstance(flat, dict) and "$defs" in flat and "$ref" not in json.dumps(flat):
+        del flat["$defs"]
+    return _slim(flat)
+
+
+def _inline(node: Any, defs: dict[str, Any], stack: tuple[str, ...]) -> Any:
+    if isinstance(node, list):
+        return [_inline(item, defs, stack) for item in cast(list[Any], node)]
+    if not isinstance(node, dict):
+        return node
+    node = cast(dict[str, Any], node)
+    ref = node.get("$ref")
+    if isinstance(ref, str) and ref.startswith("#/$defs/"):
+        name = ref.removeprefix("#/$defs/")
+        if name in defs and name not in stack:  # a recursive model keeps its $ref
+            rest = {k: v for k, v in node.items() if k != "$ref"}
+            return {**_inline(defs[name], defs, (*stack, name)), **_inline(rest, defs, stack)}
+    return {
+        key: value if key == "$defs" else _inline(value, defs, stack) for key, value in node.items()
+    }
+
+
+def _slim(node: Any, *, in_properties: bool = False) -> Any:
+    if isinstance(node, list):
+        return [_slim(item) for item in node]  # pyright: ignore[reportUnknownVariableType]
+    if not isinstance(node, dict):
+        return node
+    out: dict[str, Any] = {}
+    for key, value in node.items():  # pyright: ignore[reportUnknownVariableType]
+        if key == "title" and not in_properties and isinstance(value, str):
+            continue  # a schema keyword, not a property that happens to be called "title"
+        if key == "additionalProperties" and value is False and not in_properties:
+            continue  # unknown parameters are rejected with a hint at validation, not in the spec
+        out[key] = _slim(value, in_properties=key in ("properties", "$defs"))
+    options: Any = out.get("anyOf")
+    if isinstance(options, list) and len(cast(list[Any], options)) == 2:
+        kinds = [o for o in cast(list[Any], options) if o != {"type": "null"}]
+        if len(kinds) == 1 and isinstance(kinds[0], dict) and out.get("default", 0) is None:
+            del out["anyOf"]
+            del out["default"]  # optional because it is not in `required`
+            out = {**cast(dict[str, Any], kinds[0]), **out}
+    return out
+
+
+@cache
+def _properties(model: type[BaseModel]) -> dict[str, Any]:
+    return slim_schema(model.model_json_schema()).get("properties", {})
+
+
+def _expected(model: type[BaseModel], loc: tuple[int | str, ...]) -> str:
+    """What the parameter wants, from the slim schema: "integer >= 1", "one of a, b"."""
+    prop = _properties(model).get(str(loc[0])) if len(loc) == 1 else None
+    if not isinstance(prop, dict):
+        return "a valid value"
+    prop = cast(dict[str, Any], prop)
+    if "enum" in prop:
+        return "one of " + ", ".join(str(v) for v in prop["enum"])
+    kind = {
+        "integer": "integer",
+        "number": "number",
+        "string": "string",
+        "boolean": "boolean",
+        "array": "list",
+        "object": "object",
+    }.get(str(prop.get("type")), "a valid value")
+    low, high = prop.get("minimum"), prop.get("maximum")
+    if low is not None and high is not None:
+        return f"{kind} between {low} and {high}"
+    if low is not None:
+        return f"{kind} >= {low}"
+    if high is not None:
+        return f"{kind} <= {high}"
+    if kind == "string" and prop.get("minLength"):
+        return "non-empty string"
+    return kind
+
+
+@cache
+def _known_names(model: type[BaseModel]) -> frozenset[str]:
+    """Parameter names a call may use: field names and validation aliases."""
+    names: set[str] = set()
+    for name, info in model.model_fields.items():
+        names.add(name)
+        alias = info.validation_alias
+        if isinstance(alias, str):
+            names.add(alias)
+        elif isinstance(alias, AliasChoices):
+            names.update(c for c in alias.choices if isinstance(c, str))
+    return frozenset(names)
+
+
+def _unknown_part(model: type[BaseModel], name: str) -> str:
+    hints: dict[str, str] = getattr(model, "unknown_hints", {})
+    hint = hints.get(name)
+    if hint is None:
+        close = difflib.get_close_matches(name, sorted(_known_names(model)), n=1, cutoff=0.6)
+        hint = f"did you mean `{close[0]}`?" if close else ""
+    return f"`{name}`: unknown parameter" + (f"; {hint}" if hint else "")
+
+
+def _unknown_message(model: type[BaseModel], names: list[str]) -> str:
+    parts = [_unknown_part(model, name) for name in names]
+    valid = ", ".join(sorted(_known_names(model)))
+    return "Invalid arguments: " + "; ".join(parts) + f". Valid parameters: {valid}."
+
+
+def _unknown_parameters(model: type[BaseModel], arguments: str) -> list[str]:
+    """Names in the call that the model class does not know, for a class that does not forbid
+    extras itself (pydantic already rejects them where it does)."""
+    if model.model_config.get("extra") == "forbid":
+        return []
+    try:
+        data = json.loads(arguments)
+    except ValueError:
+        return []
+    if not isinstance(data, dict):
+        return []
+    known = _known_names(model)
+    return [str(key) for key in cast(dict[Any, Any], data) if key not in known]
+
+
+def validation_message(model: type[BaseModel], error: ValidationError) -> str:
+    """One clean line per problem: no pydantic URLs, no echo of the whole input."""
+    parts: list[str] = []
+    unknown: list[str] = []
+    for item in error.errors(include_url=False):
+        loc = tuple(item["loc"])
+        name = ".".join(str(p) for p in loc)
+        kind = item["type"]
+        if kind == "json_invalid":
+            parts.append("arguments are not valid JSON")
+        elif kind == "missing":
+            parts.append(f"`{name}`: required")
+        elif kind == "extra_forbidden":
+            if len(loc) == 1:
+                unknown.append(name)
+            else:
+                parts.append(f"`{name}`: unknown parameter")
+        elif kind == "value_error" or not loc:
+            parts.append(str(item["msg"]).removeprefix("Value error, "))
+        else:
+            parts.append(f"`{name}`: expected {_expected(model, loc)}, got {_shown(item['input'])}")
+    message = "Invalid arguments: " + "; ".join(parts)
+    if unknown:
+        extra = _unknown_message(model, unknown).removeprefix("Invalid arguments: ")
+        message = f"{message}; {extra}" if parts else f"Invalid arguments: {extra}"
+    return message
+
+
+def _shown(value: Any) -> str:
+    text = repr(value)
+    return text if len(text) <= 40 else text[:39] + "…"
+
+
 def count_lines(text: str) -> int:
-    return len(text.splitlines())
+    return len(split_lines(text))
 
 
 def short(text: str, limit: int = 80) -> str:

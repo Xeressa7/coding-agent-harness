@@ -6,7 +6,7 @@ from time import perf_counter
 
 import pytest
 
-from openhood.environments.local import LocalEnvironment, find_bash
+from openhood.environments.local import KEPT_TOKENS, LocalEnvironment, find_bash
 
 pytestmark = [
     pytest.mark.anyio,
@@ -70,18 +70,26 @@ async def test_missing_bash_is_reported(tmp_path: Path) -> None:
         await env.run("echo x", timeout_seconds=5)
 
 
-async def test_commands_do_not_inherit_provider_api_keys_but_keep_other_variables(
+async def test_commands_do_not_inherit_keys_and_tokens_but_keep_other_variables(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    for name in ("OPENAI_API_KEY", "deepseek_api_key"):
+    secret = ("OPENAI_API_KEY", "deepseek_api_key", "DB_SECRET", "ANTHROPIC_AUTH_TOKEN")
+    for name in secret:
         monkeypatch.setenv(name, "gizli")
-    for name in ("GH_TOKEN", "DB_SECRET", "EDITOR_HOME"):
-        monkeypatch.setenv(name, "kalir")
+    for name in KEPT_TOKENS:  # gh and git need these
+        monkeypatch.setenv(name, "kalir-token")
+    monkeypatch.setenv("EDITOR_HOME", "kalir")
     env = LocalEnvironment(tmp_path)
 
     result = await env.run("env", timeout_seconds=30)
     lines = {line.split("=", 1)[0] for line in result.stdout.splitlines()}
 
-    assert not lines & {"OPENAI_API_KEY", "deepseek_api_key"}
-    assert {"PATH", "GH_TOKEN", "DB_SECRET", "EDITOR_HOME"} <= lines
+    assert not lines & set(secret)
+    assert {"PATH", "EDITOR_HOME"} <= lines
+    assert lines >= KEPT_TOKENS
     assert "gizli" not in result.stdout
+
+
+def test_the_kept_tokens_are_exactly_the_forge_tokens() -> None:
+    assert {"GH_TOKEN", "GITHUB_TOKEN"} <= KEPT_TOKENS
+    assert all(name.endswith("_TOKEN") for name in KEPT_TOKENS)

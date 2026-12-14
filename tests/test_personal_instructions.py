@@ -34,11 +34,20 @@ def test_long_user_file_is_cut_and_says_so(tmp_path: Path) -> None:
     assert section is not None and section.text.endswith("[AGENTS.md cut: first 20,000 characters]")
 
 
+def test_a_non_utf8_personal_file_does_not_crash_the_session(tmp_path: Path) -> None:
+    path = tmp_path / "AGENTS.md"
+    path.write_bytes(b"Prefer pytest. T\xfcrk\xe7e talimat.")
+
+    section = user_section(path)
+
+    assert section is not None and "Prefer pytest." in section.text
+
+
 def test_own_base_file_replaces_the_package_base_but_keeps_layers(tmp_path: Path) -> None:
     mine = tmp_path / "mine.md"
     mine.write_text("You are my agent.", encoding="utf-8")
 
-    built = build_instructions(get_preset("bash+tool_guidance"), "Turkish", base_file=mine)
+    built = build_instructions(get_preset("bash+narrow_scope"), "Turkish", base_file=mine)
     assert built.sections[0].source == str(mine) and built.text().startswith("You are my agent.")
     assert [s.kind for s in built.sections] == ["base", "layer", "language"]
     raw = build_instructions(get_preset("raw"), base_file=mine)
@@ -58,7 +67,7 @@ def test_personal_loader_adds_language_and_user_file(
 
 
 def test_missing_own_base_file_is_an_error_not_a_silent_fallback(tmp_path: Path) -> None:
-    with pytest.raises(typer.BadParameter, match="system_prompt_file"):
+    with pytest.raises(typer.BadParameter, match="Talimat dosyası bulunamadı"):
         cli.personal_instructions(Settings(system_prompt_file=str(tmp_path / "yok.md")))
 
 

@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 
+from openhood.cli import copy
 from openhood.cli.attachments import (
     MAX_BYTES,
     AttachmentError,
@@ -40,15 +41,18 @@ def test_store_is_content_addressed_and_limited(tmp_path: Path) -> None:
     assert first.path == second.path and len(list(tmp_path.iterdir())) == 1
     assert first.media_type == "image/png" and first.size == len(PNG)
     assert second.name == "baska-ad.png"
-    with pytest.raises(AttachmentError, match="desteklenen bir görsel değil"):
+    with pytest.raises(AttachmentError) as unsupported:
         store(b"duz metin", "not.txt", tmp_path)
-    with pytest.raises(AttachmentError, match="sınır"):
+    assert str(unsupported.value) == copy.attach_unsupported("not.txt")
+    with pytest.raises(AttachmentError) as too_big:
         store(PNG + b"\x00" * MAX_BYTES, "dev.png", tmp_path)
+    assert str(too_big.value) == copy.attach_too_big("dev.png", "5.0 MB", "5.0 MB")
 
 
 def test_from_file_reports_unreadable_files(tmp_path: Path) -> None:
-    with pytest.raises(AttachmentError, match="okunamadı"):
+    with pytest.raises(AttachmentError) as unreadable:
         from_file(tmp_path / "yok.png", tmp_path)
+    assert str(unreadable.value) == copy.attach_unreadable("yok.png")
 
 
 def test_dropped_paths_accept_quoted_uri_and_escaped_forms(tmp_path: Path) -> None:
@@ -170,3 +174,15 @@ def test_resumed_history_keeps_the_images(image: ImageAttachment) -> None:
     restored = TaskStarted.model_validate_json(started.model_dump_json())
     history = history_from_events([restored])
     assert history == [UserMessage(text="bu ne?", images=(image,))]
+
+
+def test_chip_labels_match_the_editor_pattern() -> None:
+    import re
+
+    from openhood.cli.compose import CHIP
+
+    assert CHIP.pattern == copy.CHIP_PATTERN
+    for label in (copy.chip_image(3), copy.chip_paste(2, 12)):
+        assert re.fullmatch(copy.CHIP_PATTERN, label)
+    assert copy.chip_image(1) == "[Görsel 1]"
+    assert copy.chip_paste(1, 12) == "[Yapıştırılan metin #1 · 12 satır]"

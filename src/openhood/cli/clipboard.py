@@ -1,12 +1,11 @@
-"""Sistem panosu: terminalin kendisinden bağımsız okuma ve yazma.
+"""System clipboard: reading and writing independent of the terminal itself.
 
-Tam ekran arayüz panoya OSC 52 kaçış dizisiyle yazar; GNOME Terminal (VTE) gibi
-terminaller bu diziyi yok sayar, kopyalanan metin sessizce kaybolur. Okumada da
-terminal yalnız Ctrl+Shift+V ile gelen metni iletir; Ctrl+V uygulamanın iç
-panosunu yapıştırır. Bu modül işletim sisteminin pano araçlarını doğrudan çağırır:
-Linux'ta wl-copy/wl-paste (Wayland) ya da xclip (X11, XWayland), macOS'ta
-pbcopy/pbpaste, Windows'ta clip/PowerShell. Hiçbiri yoksa sessizce False/None döner;
-çağıran taraf kullanıcıya ne yapacağını söyler.
+The full-screen UI writes the clipboard with an OSC 52 escape sequence; terminals such as GNOME
+Terminal (VTE) ignore it and the copied text silently disappears. For reading, the terminal
+passes on only what arrives with Ctrl+Shift+V; Ctrl+V pastes the app's own clipboard. This module
+calls the operating system's clipboard tools directly: wl-copy/wl-paste (Wayland) or xclip (X11,
+XWayland) on Linux, pbcopy/pbpaste on macOS, clip/PowerShell on Windows. With none of them it
+returns False/None silently; the caller tells the user what to do.
 """
 
 import os
@@ -41,13 +40,13 @@ def _paste_commands() -> list[list[str]]:
 
 
 def copy_text(text: str) -> bool:
-    """Metni sistem panosuna yazar; yazabilen ilk araç kazanır."""
+    """Writes the text to the system clipboard; the first tool that works wins."""
     for command in _copy_commands():
         if shutil.which(command[0]) is None:
             continue
         data = text.encode("utf-16-le") if command[0] == "clip" else text.encode()
         try:
-            # wl-copy/xclip panoyu sahiplenmek için arka planda kalır; çıktısı beklenmez.
+            # wl-copy/xclip stay in the background to own the clipboard; no output is awaited.
             subprocess.run(
                 command,
                 input=data,
@@ -63,7 +62,7 @@ def copy_text(text: str) -> bool:
 
 
 def paste_text() -> str | None:
-    """Sistem panosundaki metin; araç yoksa ya da panoda metin yoksa None."""
+    """Text on the system clipboard; None without a tool or without text."""
     for command in _paste_commands():
         if shutil.which(command[0]) is None:
             continue
@@ -76,9 +75,9 @@ def paste_text() -> str | None:
 
 
 def image_type() -> str | None:
-    """Panoda görsel varsa türü (ör. image/png); yoksa ya da bilinemiyorsa None."""
+    """Type of an image on the clipboard (e.g. image/png); None when absent or unknown."""
     if sys.platform in {"win32", "darwin"}:
-        return None  # bu sistemlerde görsel okuma henüz yok
+        return None  # reading images is not supported on these systems
     listings = [["wl-paste", "--list-types"]] if _wayland() else []
     listings.append(["xclip", "-selection", "clipboard", "-t", "TARGETS", "-o"])
     for command in listings:
@@ -94,7 +93,7 @@ def image_type() -> str | None:
 
 
 def paste_image() -> bytes | None:
-    """Panodaki görselin baytları; panoda görsel yoksa ya da okunamıyorsa None."""
+    """Bytes of the image on the clipboard; None when there is none or it cannot be read."""
     kind = image_type()
     if kind is None:
         return None

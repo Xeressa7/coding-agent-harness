@@ -1,20 +1,22 @@
-"""`/deps` görünümleri ve açılış notu: bağımlılık raporlarını okunur metne çevirir.
+"""`/deps` views and the startup notice: dependency reports as readable Markdown.
 
-Varsayılan görünüm bölümlü özet (`deps_summary`), `/deps all` tam tablo (`deps_table`),
-`/deps <ad>` tek paketin ayrıntısı (`deps_detail`).
+Default view is the sectioned summary (`deps_summary`), `/deps all` the full table (`deps_table`),
+`/deps <name>` one package in detail (`deps_detail`). Texts live in cli/copy.py.
 """
 
 import re
 from collections import defaultdict
 from difflib import get_close_matches
 
+from openhood.cli import copy
+from openhood.cli import glyphs as g
 from openhood.core.dependencies import compare
 from openhood.core.dependency_lookup import Advisory, Report
 from openhood.tools.base import short
 
-SECTION_ROWS = 5  # rows shown per summary section; the rest folds into "+N daha"
+SECTION_ROWS = 5  # rows shown per summary section; the rest folds into a "+N" line
 
-# Dikkat sırası: en üstte güvenlik açığı, sonra büyük güncelleme…
+# Attention order: vulnerabilities first, then major updates...
 _ORDER = {
     "major": 1,
     "minor": 2,
@@ -25,23 +27,8 @@ _ORDER = {
     "ahead": 7,
     "current": 8,
 }
-_LABEL = {
-    "major": "büyük güncelleme",
-    "minor": "küçük güncelleme",
-    "patch": "yama",
-    "unlocked": "kurulu sürüm bilinmiyor",
-    "not-found": "katalogda yok",
-    "unknown": "sorulamadı",
-    "ahead": "kurulu > son",
-    "current": "güncel",
-}
-_GROUP = {"dev": "geliştirme", "indirect": "dolaylı", "tooling": "araç"}
-_SEVERITY = {"critical": "kritik", "high": "yüksek", "moderate": "orta", "medium": "orta"}
 _SEVERITY_RANK = {"critical": 4, "high": 3, "moderate": 2, "medium": 2, "low": 1}
-_ADVICE = (
-    "Kaynak: dosyalar, kilitler, ecosyste.ms (1 gün önbellek) · `/deps all` tam liste · "
-    "`/deps <ad>` paket · `/deps refresh` taze sorgu"
-)
+_UPDATES = {"major", "minor", "patch"}
 
 
 def _unused(report: Report) -> bool:
@@ -57,7 +44,7 @@ def _rank(report: Report) -> tuple[int, str]:
 
 def _severity_text(advisory: Advisory) -> str:
     key = advisory.severity.lower()
-    return _SEVERITY.get(key, key or "önem bilinmiyor")
+    return copy.DEPS_SEVERITY_LABELS.get(key, key or copy.DEPS_SEVERITY_UNKNOWN)
 
 
 def _severity_rank(advisory: Advisory) -> int:
@@ -87,15 +74,15 @@ def _runtime_first(report: Report) -> tuple[int, str]:
 
 def _name_cell(report: Report) -> str:
     dep = report.dependency
-    group = f" _{_GROUP[dep.group]}_" if dep.group in _GROUP else ""
-    return f"`{dep.name}`{group}"
+    group = copy.DEPS_GROUP_LABELS.get(dep.group)
+    return f"`{dep.name}`" + (f" _{group}_" if group else "")
 
 
 def _more(total: int) -> str:
-    return f"… +{total - SECTION_ROWS} daha" if total > SECTION_ROWS else ""
+    return copy.deps_more(total - SECTION_ROWS) if total > SECTION_ROWS else ""
 
 
-def _table(headers: list[str], rows: list[list[str]], total: int) -> str:
+def _table(headers: tuple[str, ...], rows: list[list[str]], total: int) -> str:
     lines = ["| " + " | ".join(headers) + " |", "|" + "---|" * len(headers)]
     lines += ["| " + " | ".join(row) + " |" for row in rows]
     table = "\n".join(lines)
@@ -109,7 +96,12 @@ def _names(reports: list[Report]) -> str:
 
 def _files(paths: list[str]) -> str:
     shown = ", ".join(f"`{p}`" for p in paths[:3])
-    return f"{shown} … +{len(paths) - 3} daha" if len(paths) > 3 else shown
+    return f"{shown} {copy.deps_more(len(paths) - 3)}" if len(paths) > 3 else shown
+
+
+def _broken(errors: list[str]) -> str:
+    """Broken manifests by file name; the parser's own message stays out of the view."""
+    return copy.deps_broken(len(errors), _files([e.split(":")[0] for e in errors]))
 
 
 def _risky_section(risky: list[Report]) -> str:
@@ -122,43 +114,38 @@ def _risky_section(risky: list[Report]) -> str:
                 _name_cell(r),
                 f"{installed} → {fixed}" if fixed else installed,
                 _severity_text(_worst(r)),
-                f"{len(r.advisories)} açık",
+                copy.deps_advisory_count(len(r.advisories)),
             ]
         )
-    table = _table(["Paket", "Kurulu → düzeltme", "Önem", "Açık"], rows, len(risky))
-    return f"### Güvenlik açığı ({len(risky)})\n\n{table}"
+    table = _table(copy.DEPS_COLUMNS_RISKY, rows, len(risky))
+    return f"### {copy.deps_section_risky(len(risky))}\n\n{table}"
 
 
 def _major_section(major: list[Report]) -> str:
     runtime = sum(r.dependency.group == "runtime" for r in major)
-    note = f" — çalışma zamanı {runtime}" if 0 < runtime < len(major) else ""
     rows = [
         [_name_cell(r), r.dependency.installed or "—", r.latest or "—"]
         for r in sorted(major, key=_runtime_first)[:SECTION_ROWS]
     ]
-    table = _table(["Paket", "Kurulu", "Son"], rows, len(major))
-    return f"### Büyük güncelleme ({len(major)}){note}\n\n{table}"
+    table = _table(copy.DEPS_COLUMNS_MAJOR, rows, len(major))
+    return f"### {copy.deps_section_major(len(major), runtime)}\n\n{table}"
 
 
 def _unused_section(unused: list[Report]) -> str:
     listing = "\n".join(f"- `{r.dependency.name}`" for r in unused[:SECTION_ROWS])
     more = f"\n\n{_more(len(unused))}" if len(unused) > SECTION_ROWS else ""
     return (
-        f"### Kullanılmıyor olabilir ({len(unused)})\n\n{listing}{more}\n\n"
-        "Hiçbir dosya import etmiyor; CLI aracı ya da eklentiyse normal."
+        f"### {copy.deps_section_unused(len(unused))}\n\n{listing}{more}\n\n{copy.DEPS_UNUSED_NOTE}"
     )
 
 
 def _count_line(reports: list[Report]) -> str:
-    count = {status: sum(r.status == status for r in reports) for status in _LABEL}
-    parts = [
-        ("Küçük/yama", count["minor"] + count["patch"]),
-        ("güncel", count["current"] + count["ahead"]),
-        ("kurulu sürüm bilinmiyor", count["unlocked"]),
-        ("sorulamadı", count["unknown"]),
-    ]
-    line = " · ".join(f"{label} {n}" for label, n in parts if n)
-    return line[:1].upper() + line[1:]
+    def count(*statuses: str) -> int:
+        return sum(r.status in statuses for r in reports)
+
+    return copy.deps_counts(
+        count("minor", "patch"), count("current", "ahead"), count("unlocked"), count("unknown")
+    )
 
 
 def _unique(reports: list[Report]) -> list[Report]:
@@ -176,18 +163,16 @@ def _unique(reports: list[Report]) -> list[Report]:
 def deps_summary(
     reports: list[Report], unparsed: list[str], errors: list[str], network: str | None
 ) -> str:
-    """Varsayılan `/deps`: dikkat sırasıyla küçük bölümler; ayrıntı `/deps all`, `/deps <ad>`."""
+    """Default `/deps`: small sections in attention order; details via `all` and `<name>`."""
     reports = _unique(reports)
     risky = [r for r in reports if r.advisories]
     major = [r for r in reports if r.status == "major"]
-    updates = sum(r.status in {"major", "minor", "patch"} for r in reports)
+    updates = sum(r.status in _UPDATES for r in reports)
     unused = sorted((r for r in reports if _unused(r)), key=_runtime_first)
     missing = sorted((r for r in reports if r.status == "not-found"), key=_runtime_first)
-    security = f"{len(risky)} pakette güvenlik açığı" if risky else "güvenlik açığı yok"
-    head = f"**{len(reports)} bağımlılık** · {security} · {updates} güncelleme ({len(major)} büyük)"
-    blocks = [head]
+    blocks = [copy.deps_head(len(reports), len(risky), updates, len(major))]
     if network:
-        blocks.append(f"⚠ {network}; önbellekte olmayanlar 'sorulamadı'.")
+        blocks.append(f"{g.ALERT} {network}")
     if risky:
         blocks.append(_risky_section(risky))
     if major:
@@ -195,16 +180,15 @@ def deps_summary(
     if unused:
         blocks.append(_unused_section(unused))
     if missing:
-        blocks.append(f"Katalogda yok ({len(missing)}): {_names(missing)}")
+        blocks.append(copy.deps_missing(len(missing), _names(missing)))
     if unparsed:
-        blocks.append(f"Okunamayan bağımlılık dosyaları (model okumalı): {_files(unparsed)}")
+        blocks.append(copy.deps_unparsed(_files(unparsed)))
     if errors:
-        broken = [e.split(":")[0] for e in errors]
-        blocks.append(f"Bozuk dosyalar ({len(errors)}): {_files(broken)}")
+        blocks.append(_broken(errors))
     counts = _count_line(reports)
     if counts:
         blocks.append(counts)
-    blocks.append(_ADVICE)
+    blocks.append(copy.DEPS_FOOTER_SUMMARY)
     return "\n\n".join(blocks)
 
 
@@ -213,7 +197,7 @@ def _canon(name: str) -> str:
 
 
 def deps_detail(reports: list[Report], query: str) -> str:
-    """Tek paketin her şeyi; bulunamazsa yakın adlar."""
+    """Everything about one package; close names when there is no match."""
     wanted = _canon(query)
     matches = [r for r in reports if _canon(r.dependency.name) == wanted]
     matches = matches or [r for r in reports if _canon(r.dependency.name).endswith(f"/{wanted}")]
@@ -221,8 +205,7 @@ def deps_detail(reports: list[Report], query: str) -> str:
         names = sorted({r.dependency.name for r in reports})
         close = [n for n in names if wanted in _canon(n)]
         close += [n for n in get_close_matches(query, names, n=5, cutoff=0.6) if n not in close]
-        hint = f" Yakın adlar: {', '.join(f'`{n}`' for n in close[:5])}." if close else ""
-        return f"`{query}` adlı bağımlılık yok.{hint} Tam liste: `/deps all`"
+        return copy.deps_not_found(query, close[:5])
     by_purl: dict[str, list[Report]] = defaultdict(list)
     for r in matches:
         by_purl[r.dependency.purl].append(r)
@@ -231,10 +214,18 @@ def deps_detail(reports: list[Report], query: str) -> str:
 
 def _used_text(report: Report) -> str:
     if report.used_in is None:
-        return "sayılmadı"
+        return copy.DEPS_NOT_COUNTED
     if _unused(report):
-        return "**0** dosya (kaldırılabilir olabilir; CLI aracı ya da eklentiyse normal)"
-    return f"{report.used_in} dosya import ediyor"
+        return copy.DEPS_UNUSED_ZERO
+    return copy.deps_used_in(report.used_in)
+
+
+def _place(report: Report) -> str:
+    dep = report.dependency
+    versions = copy.deps_declared_installed(dep.declared or "—", dep.installed or "—")
+    group = copy.DEPS_GROUP_LABELS.get(dep.group, copy.DEPS_RUNTIME)
+    status = copy.DEPS_STATUS_LABELS.get(report.status, report.status)
+    return f"- `{dep.manifest or '—'}` · {group} · {versions} · {status}"
 
 
 def _detail_block(group: list[Report]) -> str:
@@ -242,17 +233,15 @@ def _detail_block(group: list[Report]) -> str:
     lines = [f"### `{first.dependency.name}` · {first.dependency.ecosystem}"]
     if first.description:
         lines.append(first.description)
-    facts = [f"**Son sürüm:** {first.latest or '—'}", f"**Kullanım:** {_used_text(first)}"]
-    if first.deprecated:
-        facts.append(f"**Kaynağın durumu:** {first.deprecated}")
-    lines.append(" · ".join(facts))
-    places = [
-        f"- `{r.dependency.manifest or '—'}` · {_GROUP.get(r.dependency.group, 'çalışma zamanı')}"
-        f" · tanımlı {r.dependency.declared or '—'} · kurulu {r.dependency.installed or '—'}"
-        f" · {_LABEL.get(r.status, r.status)}"
-        for r in group
+    facts = [
+        f"**{copy.DEPS_FACT_LATEST}:** {first.latest or '—'}",
+        f"**{copy.DEPS_FACT_USAGE}:** {_used_text(first)}",
     ]
-    lines.append("**Bulunduğu dosyalar**\n\n" + "\n".join(places))
+    if first.deprecated:
+        facts.append(f"**{copy.DEPS_FACT_STATE}:** {first.deprecated}")
+    lines.append(" · ".join(facts))
+    places = [_place(r) for r in group]
+    lines.append(f"**{copy.DEPS_FILES_TITLE}**\n\n" + "\n".join(places))
     seen: set[tuple[str, tuple[str, ...]]] = set()
     advisories: list[Advisory] = []
     for r in group:
@@ -264,9 +253,9 @@ def _detail_block(group: list[Report]) -> str:
         rows: list[str] = []
         for a in sorted(advisories, key=lambda a: -_severity_rank(a)):
             ids = f" ({', '.join(a.ids[:2])})" if a.ids else ""
-            fix = f" · {a.fixed} düzeltir" if a.fixed else ""
+            fix = f" · {copy.deps_fixed_by(a.fixed)}" if a.fixed else ""
             rows.append(f"- **{_severity_text(a)}** · {a.title}{ids}{fix} · {a.url}")
-        lines.append(f"**Güvenlik açıkları ({len(advisories)})**\n\n" + "\n".join(rows))
+        lines.append(f"**{copy.deps_advisories_title(len(advisories))}**\n\n" + "\n".join(rows))
     return "\n\n".join(lines)
 
 
@@ -274,61 +263,53 @@ def deps_table(
     reports: list[Report], unparsed: list[str], errors: list[str], network: str | None
 ) -> str:
     risky = [r for r in reports if r.advisories]
-    updates = [r for r in reports if r.status in {"major", "minor", "patch"}]
+    updates = [r for r in reports if r.status in _UPDATES]
     major = sum(r.status == "major" for r in updates)
     unused = [r for r in reports if _unused(r)]
     missing = [r for r in reports if r.status == "not-found"]
     head = [
-        f"**{len(reports)} bağımlılık** · {len(risky)} güvenlik açığı · "
-        f"{len(updates)} güncelleme ({major} büyük) · {len(unused)} kullanılmıyor olabilir"
+        copy.deps_head(len(reports), len(risky), len(updates), major)
+        + copy.deps_head_unused(len(unused))
     ]
     if network:
-        head.append(f"⚠ {network}; önbellekte olmayanlar 'sorulamadı'.")
-    rows = [
-        "| Paket | Ne işe yarar | Kullanım | Kurulu | Son | Durum |",
-        "|---|---|---|---|---|---|",
-    ]
+        head.append(f"{g.ALERT} {network}")
+    columns = copy.DEPS_COLUMNS_FULL
+    rows = ["| " + " | ".join(columns) + " |", "|" + "---|" * len(columns)]
     for r in sorted(reports, key=_rank):
         dep = r.dependency
-        status = _LABEL.get(r.status, r.status)
+        status = copy.DEPS_STATUS_LABELS.get(r.status, r.status)
         if r.advisories:
             worst = _worst(r)
-            fix = f", {worst.fixed} düzeltir" if worst.fixed else ""
-            status = f"**{len(r.advisories)} açık** ({_severity_text(worst)}{fix}) · {status}"
+            fix = f", {copy.deps_fixed_by(worst.fixed)}" if worst.fixed else ""
+            count = copy.deps_advisory_count(len(r.advisories))
+            status = f"**{count}** ({_severity_text(worst)}{fix}) · {status}"
         if r.deprecated:
             status += f" · {r.deprecated}"
         used = "—" if r.used_in is None else ("**0**" if _unused(r) else str(r.used_in))
-        group = f" _{_GROUP[dep.group]}_" if dep.group in _GROUP else ""
         rows.append(
-            f"| `{dep.name}`{group} | {short(r.description, 60) or '—'} | {used} | "
+            f"| {_name_cell(r)} | {short(r.description, 60) or '—'} | {used} | "
             f"{dep.installed or (dep.declared or '—')} | {r.latest or '—'} | {status} |"
         )
     foot: list[str] = []
     for r in sorted(risky, key=_by_risk):
         worst = _worst(r)
         ids = f" ({', '.join(worst.ids[:2])})" if worst.ids else ""
-        more = f" · +{len(r.advisories) - 1} açık daha" if len(r.advisories) > 1 else ""
+        more = (
+            f" · {copy.deps_advisory_more(len(r.advisories) - 1)}" if len(r.advisories) > 1 else ""
+        )
         foot.append(
             f"- `{r.dependency.name}` {r.dependency.installed}: {worst.title}{ids}{more} · "
             f"`/deps {r.dependency.name}`"
         )
     if unused:
-        foot.append(
-            "Kullanım = projede import eden dosya sayısı (Python, JS/TS). **0**: import "
-            "bulunamadı, kaldırılabilir olabilir (CLI aracı ya da eklentiyse normal)."
-        )
+        foot.append(f"**0**: {copy.DEPS_UNUSED_NOTE}")
     if missing:
-        foot.append(
-            f"Katalogda olmayan {len(missing)} paket (ör. özel depo): sürümü model araştırabilir."
-        )
+        foot.append(copy.deps_missing(len(missing), _names(missing)))
     if unparsed:
-        foot.append(f"Okunamayan bağımlılık dosyaları (model okumalı): {', '.join(unparsed)}")
+        foot.append(copy.deps_unparsed(_files(unparsed)))
     if errors:
-        foot.append("Bozuk dosyalar: " + "; ".join(errors))
-    foot.append(
-        "Kaynak: dosyalar + kilitler (kurulu), ecosyste.ms (son sürüm, açıklama, açıklar; 1 gün "
-        "önbellek). Taze sorgu: `/deps refresh`."
-    )
+        foot.append(_broken(errors))
+    foot.append(copy.DEPS_FOOTER_TABLE)
     return "\n\n".join(["\n".join(head), "\n".join(rows), "\n".join(foot)])
 
 
@@ -337,7 +318,4 @@ def deps_notice(reports: list[Report]) -> str | None:
     major = sum(r.status == "major" for r in reports)
     if not risky and not major:
         return None
-    parts = ([f"{risky} bağımlılıkta güvenlik açığı"] if risky else []) + (
-        [f"{major} büyük güncelleme"] if major else []
-    )
-    return " · ".join(parts) + " · ayrıntı: /deps"
+    return copy.deps_notice(risky, major)

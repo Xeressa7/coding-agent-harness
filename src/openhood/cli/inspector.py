@@ -5,12 +5,14 @@ from collections.abc import Sequence
 from html import escape
 from pathlib import Path
 
+from openhood.cli import copy
 from openhood.cli.themes import report_css
 from openhood.cli.timeline import build_turns, render_turn
 from openhood.core.context import grouped
 from openhood.core.events import (
     CodeBlocksSaved,
     ContextAssembled,
+    ContextCompacted,
     Event,
     HarnessIntervened,
     ModelReasoningDelta,
@@ -26,88 +28,33 @@ from openhood.core.events import (
     ToolFinished,
     ToolStarted,
 )
-from openhood.core.instructions import SectionInfo
 from openhood.core.metrics import ReadStats, WorkStats, read_stats, work_stats
 from openhood.core.session_log import compact_context, read_session
 from openhood.messages import AssistantMessage, Message, ToolResult
 
-_STATUS = {
-    "done": "Tamamlandı",
-    "step_limit": "Adım sınırı",
-    "error": "Hata",
-    "cancelled": "Durduruldu",
-}
-
 
 def code_blocks_summary(event: CodeBlocksSaved) -> str:
-    """Seviye 0'da harness'ın cevaptan çıkarıp yazdığı dosyalar; bütün ön yüzler bunu yazar."""
-    parts = [
-        f"{len(event.saved)} dosya kaydedildi"
-        + (f": {', '.join(event.saved)}" if event.saved else "")
-    ]
-    if event.rejected:
-        parts.append(f"reddedilen: {', '.join(event.rejected)}")
-    if event.unnamed:
-        parts.append(f"yolsuz blok: {event.unnamed}")
-    return " · ".join(parts)
+    """Files the harness wrote out of the reply at level 0; every front end prints this."""
+    return copy.code_blocks_text(event.saved, event.rejected, event.unnamed)
 
 
-LAYER_NAMES = {
-    "loop_guard": "Takılma uyarısı",
-    "output_limit": "Çıktı sınırı",
-    "agents_md": "Proje talimatı",
-    "memory": "Hafıza",
-    "test_guard": "Test koruyucusu",
-    "context_prune": "Bağlam budama",
-    "checkpoint": "Kontrol noktası",
-    "finish_check": "Bitiş kontrolü",
-    "prompt_refine": "Netleştirme",
-}
-_ACTIONS = {
-    "warn": "modele hatırlatıldı",
-    "block": "çağrı çalıştırılmadı",
-    "truncate": "ortası kesildi, modele söylendi",
-    "inject": "sistem talimatına eklendi",
-    "recall": "sonuca not eklendi",
-    "skip": "bir şey eklemedi",
-    "prune": "eski araç sonuçları bağlamdan çıkarıldı",
-    "save": "alındı (/undo ile geri dönülebilir)",
-    "rewrite": "mesaj yeniden yazıldı",
-    "keep": "mesaj aynen gitti",
-}
-
-
-# Talimat bölümlerinin türleri (core/instructions.py); sıra talimattaki sıradır.
-SECTION_KINDS = {
-    "base": "taban",
-    "layer": "katman",
-    "style": "üslup",
-    "user": "kullanıcı",
-    "project": "proje",
-    "memory": "hafıza",
-    "skills": "skill'ler",
-    "language": "dil",
-}
-
-
-def section_label(info: SectionInfo) -> str:
-    """Bir talimat bölümü tek satırda: `taban system.md · 412 karakter`."""
-    return f"{SECTION_KINDS.get(info.kind, info.kind)} {info.name} · {grouped(info.chars)} karakter"
-
-
-def instructions_line(sections: Sequence[SectionInfo]) -> str:
-    """Turun talimatı tek satırda: `taban system.md · katman tool_guidance · dil Turkish`."""
-    return " · ".join(f"{SECTION_KINDS.get(s.kind, s.kind)} {s.name}" for s in sections)
+LAYER_NAMES = copy.LAYER_NAMES
+SECTION_KINDS = copy.SECTION_KINDS
 
 
 def intervention_summary(event: HarnessIntervened) -> str:
-    """Harness katmanının araya girişi; bütün ön yüzler bunu yazar."""
+    """A harness layer stepped in; every front end prints this."""
     layer = LAYER_NAMES.get(event.layer, event.layer)
-    return f"{layer}: {event.summary} · {_ACTIONS.get(event.action, event.action)}"
+    return f"{layer}: {event.summary} · {copy.ACTIONS.get(event.action, event.action)}"
+
+
+def compaction_summary(event: ContextCompacted) -> str:
+    """The "context summarized" line; every front end prints this."""
+    return copy.compaction_text(event.tokens_before, event.tokens_after, event.trigger)
 
 
 def reread_text(reading: ReadStats) -> str:
-    """ "%48 (590 / 1.230)": okunan satırların ne kadarı daha önce okunmuştu."""
+    """ "%48 (590 / 1.230)": how much of what was read had been read before."""
     if reading.reread_ratio is None:
         return "—"
     counts = f"{reading.reread_lines:,} / {reading.lines_read:,}".replace(",", ".")
@@ -115,24 +62,27 @@ def reread_text(reading: ReadStats) -> str:
 
 
 def work_rows(work: WorkStats) -> list[tuple[str, str]]:
-    """İlk düzenleme, doğrulama kuyruğu, tepe bağlam: maliyetin nereden geldiğinin özeti."""
+    """First edit, verification tail, peak context: where the cost came from."""
     if work.first_edit_step is None:
-        first = "düzenleme yok" if work.steps else "—"
+        first = copy.NO_EDIT if work.steps else "—"
     else:
         share = work.first_edit_share
-        first = f"{work.first_edit_step}. çağrı" + (f" (%{share * 100:.0f})" if share else "")
+        first = copy.call_number(work.first_edit_step) + (f" (%{share * 100:.0f})" if share else "")
     return [
-        ("İlk düzenleme", first),
+        (copy.ITEM_FIRST_EDIT, first),
         (
-            "Son düzenlemeden sonra",
-            f"{work.after_last_edit} çağrı" if work.after_last_edit is not None else "—",
+            copy.ITEM_AFTER_LAST_EDIT,
+            copy.call_count(work.after_last_edit) if work.after_last_edit is not None else "—",
         ),
-        ("Tepe bağlam", f"{work.peak_context:,}".replace(",", ".") if work.peak_context else "—"),
+        (
+            copy.ITEM_PEAK_CONTEXT,
+            f"{work.peak_context:,}".replace(",", ".") if work.peak_context else "—",
+        ),
     ]
 
 
 def summary_items(events: Sequence[Event]) -> list[tuple[str, str]]:
-    """Aynı ölçüm tanımları terminal ve HTML'de kullanılır; kısmi toplam uydurulmaz."""
+    """The same measure definitions in terminal and HTML; no partial totals are invented."""
     replies = [e for e in events if isinstance(e, ModelReplied)]
     tools = [e for e in events if isinstance(e, ToolFinished)]
     finishes = [e for e in events if isinstance(e, TaskFinished)]
@@ -163,20 +113,21 @@ def summary_items(events: Sequence[Event]) -> list[tuple[str, str]]:
     )
     interventions = sum(isinstance(e, HarnessIntervened) for e in events)
     reading = read_stats(events)
+    status = copy.label_of(copy.FINISH_LABELS, finish.reason) if finish else copy.UNFINISHED
     return [
-        ("Durum", _STATUS[finish.reason] if finish else "Yarım kaldı"),
-        ("Tur süresi", seconds(finish.duration_seconds if finish else None)),
-        ("Model süresi", seconds(model_seconds)),
-        ("Model yanıtı", str(len(replies))),
-        ("Araç sonucu / hata", f"{len(tools)} / {sum(e.result.is_error for e in tools)}"),
-        ("Girdi tokenı", str(input_total) if input_total is not None else "—"),
-        ("Çıktı tokenı", str(output_total) if output_total is not None else "—"),
-        ("Önbellekten girdi", f"%{cache_share * 100:.0f}" if cache_share is not None else "—"),
-        ("Openhood müdahalesi", str(interventions)),
-        ("Tekrar okunan satır", reread_text(reading)),
+        (copy.ITEM_STATUS, status),
+        (copy.ITEM_TASK_TIME, seconds(finish.duration_seconds if finish else None)),
+        (copy.ITEM_MODEL_TIME, seconds(model_seconds)),
+        (copy.ITEM_MODEL_CALLS, str(len(replies))),
+        (copy.ITEM_TOOL_CALLS, f"{len(tools)} / {sum(e.result.is_error for e in tools)}"),
+        (copy.ITEM_INPUT_TOKENS, str(input_total) if input_total is not None else "—"),
+        (copy.ITEM_OUTPUT_TOKENS, str(output_total) if output_total is not None else "—"),
+        (copy.ITEM_CACHED, f"%{cache_share * 100:.0f}" if cache_share is not None else "—"),
+        (copy.ITEM_INTERVENTIONS, str(interventions)),
+        (copy.ITEM_REREAD, reread_text(reading)),
         *work_rows(work_stats(events)),
         (
-            "Ortalama token/sn",
+            copy.ITEM_SPEED,
             f"{output_total / model_seconds:.2f}"
             if output_total is not None and model_seconds and model_seconds > 0
             else "—",
@@ -184,8 +135,13 @@ def summary_items(events: Sequence[Event]) -> list[tuple[str, str]]:
     ]
 
 
+def visible_items(events: Sequence[Event]) -> list[tuple[str, str]]:
+    """summary_items without placeholders and zeros: what a live panel or /usage shows."""
+    return [(label, value) for label, value in summary_items(events) if copy.is_meaningful(value)]
+
+
 def seconds(value: float | None) -> str:
-    return f"{value:.3f} sn" if value is not None else "—"
+    return f"{value:.1f} {copy.UNIT_SECONDS}" if value is not None else "—"
 
 
 def _pre(text: str) -> str:
@@ -238,6 +194,19 @@ def _event_html(event: Event, previous: ContextAssembled | None = None) -> str:
             for spec in tools:
                 schema = f"{spec.description}\n{json.dumps(spec.parameters, ensure_ascii=False)}"
                 detail += f"<h4>Araç şeması: {escape(spec.name)}</h4>" + _pre(schema)
+        case ContextCompacted(step=step, summary=summary, focus=focus, messages=messages):
+            title = copy.compaction_title(compaction_summary(event), step)
+            detail = f"<p>{copy.compaction_history(max(len(messages) - 1, 0))}.</p>"
+            if focus:
+                detail += f"<p>{copy.COMPACT_FOCUS}: {escape(focus)}</p>"
+            if event.usage and event.usage.input_tokens is not None:
+                call = copy.compaction_call(
+                    event.usage.input_tokens,
+                    event.usage.output_tokens or 0,
+                    seconds(event.duration_seconds),
+                )
+                detail += f"<p>{call}</p>"
+            detail += _pre(summary)
         case ModelStarted(step=step):
             title = f"Model çağrısı başladı · adım {step}"
         case ModelTextDelta(step=step, text=text):
@@ -299,7 +268,7 @@ def _event_html(event: Event, previous: ContextAssembled | None = None) -> str:
         case HarnessIntervened(step=step):
             title = f"Openhood araya girdi · adım {step} · {intervention_summary(event)}"
         case TaskFinished():
-            title = f"{_STATUS[event.reason]} · {event.steps} adım"
+            title = f"{copy.label_of(copy.FINISH_LABELS, event.reason)} · {event.steps} adım"
             detail = _pre(event.error) if event.error else ""
     stamp = event.timestamp.isoformat() if event.timestamp else "Zaman: —"
     if not detail:
@@ -378,7 +347,7 @@ def render_report(events: Sequence[Event], source: str) -> str:
         "yalnız araç isteyen yanıtta yoktur.</p>"
         "<p>Önbellek ve düşünme tokenları alt kümedir, toplamlara tekrar eklenmez. Düşünce "
         "özeti sağlayıcının verdiği özettir; modelin iç düşüncesinin kendisi değildir. ≈ ile "
-        "yazılan dosya tokenları tahmindir. Tamamlandı, model döngüsünün sona erdiğini "
+        "yazılan dosya tokenları tahmindir. Bitti, model döngüsünün sona erdiğini "
         "belirtir; testlerin geçtiğini garanti etmez.</p>"
         "</footer></main></body></html>"
     )

@@ -35,6 +35,9 @@ CTX_TIMEOUT_SECONDS = 10
 _INDEX_START = "<!-- ctx:index:basla -->"
 _INDEX_END = "<!-- ctx:index:bitir -->"
 _HEADING = re.compile(r"^#{1,6} ", re.MULTILINE)
+# Bölümün başlığı ctx'in kendi başlığıdır ("## Hafıza"); kullanıcı başlığı altına
+# yapıştırılmış bir blokta o başlığın altındaki talimat hafıza sayılmaz.
+_MEMORY_HEADING = re.compile(r"(?i)\b(?:haf[ıi]za|memory)\b")
 
 
 @dataclass(frozen=True)
@@ -45,14 +48,26 @@ class Instructions:
 
 
 def split_memory_section(text: str) -> tuple[str, str]:
-    """AGENTS.md metnini (talimat, ctx hafıza bölümü) diye ayırır; bölüm yoksa ikincisi boş."""
+    """AGENTS.md metnini (talimat, ctx hafıza bölümü) diye ayırır; bölüm yoksa ikincisi boş.
+
+    Bölüm, bloğun üstündeki son başlıktan başlar — ama yalnız o başlık ctx'in hafıza
+    başlığıysa ("## Hafıza" / "## Memory"). Kullanıcı bloğu kendi başlığı olmadan
+    "# Proje" gibi bir başlığın altına koyduysa yalnız işaretli blok ayrılır; aradaki
+    proje talimatı silinmez.
+    """
     start = text.find(_INDEX_START)
     end = text.find(_INDEX_END, start)
     if start < 0 or end < 0:
         return text, ""
     end += len(_INDEX_END)
-    headings = [m.start() for m in _HEADING.finditer(text, 0, start)]
-    begin = headings[-1] if headings else start
+    begin = start
+    headings = list(_HEADING.finditer(text, 0, start))
+    if headings:
+        heading_start = headings[-1].start()
+        line_end = text.find("\n", heading_start)
+        heading = text[heading_start : len(text) if line_end < 0 else line_end]
+        if _MEMORY_HEADING.search(heading):
+            begin = heading_start
     return text[:begin].rstrip() + "\n\n" + text[end:].lstrip(), text[begin:end]
 
 

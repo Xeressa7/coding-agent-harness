@@ -16,5 +16,5 @@ def test_aliases_and_json_string_are_accepted(key: str) -> None:
 
 
 def test_invalid_json_string_gives_a_clear_error() -> None:
-    with pytest.raises(ValidationError, match="geçerli bir JSON"):
+    with pytest.raises(ValidationError, match="not a valid JSON list"):
         UpdatePlanParams.model_validate({"plan": "not json"})

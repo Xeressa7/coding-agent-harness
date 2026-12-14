@@ -1,20 +1,26 @@
 """Footer, welcome, permission badge, diffs, tool output, shortcuts overlay and alerts."""
 
+import asyncio
+import re
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 from test_tui import calls, make_app, run_turn, toasts
 from textual.widgets import Static
 
+from openhood.cli import copy
+from openhood.cli import glyphs as g
 from openhood.cli.compose import ComposeInput
 from openhood.cli.themes import PALETTES, textarea_theme
 from openhood.cli.tui import (
+    ChatMessage,
     HarnessApp,
     InfoScreen,
-    PermissionDialog,
     ToolRow,
     alert_sequence,
 )
+from openhood.cli.tui.widgets import TurnNote
 from openhood.core.permissions import PermissionMode
 from openhood.llm.scripted import ScriptedLLM
 from openhood.messages import AssistantMessage
@@ -31,15 +37,17 @@ async def test_footer_has_model_context_cost_and_folder_only(tmp_path: Path) -> 
     async with app.run_test(size=(120, 36)) as pilot:
         await pilot.pause()
         text = footer(app)
-        assert "test-model" in text and tmp_path.name in text
-        assert "chatgpt" not in text and "openhood" not in text and "$" not in text
-        assert "izinsiz" not in text  # default mode: no badge
+        top = str(app.query_one("#topbar", Static).render())
+        assert "test-model" in top and tmp_path.name in top  # project left, model right
+        assert top.index(tmp_path.name) < top.index("test-model")
+        assert "chatgpt" not in top + text and "openhood" not in top + text and "$" not in text
+        assert copy.PERM_BYPASS not in text  # default mode: no badge
         app.summary.cost = 0.1234
         app.refresh_infobar()
         assert "$0.12" in footer(app)
         # the buttons are gone; the keys stay
         assert not app.query("#send") and not app.query("#stop") and not app.query("#inspect")
-        assert "? kısayollar" in str(app.query_one("#keys", Static).render())
+        assert copy.FOOTER_HINT in str(app.query_one("#keys", Static).render())
 
 
 async def test_shift_tab_cycles_the_permission_mode_and_shows_a_badge(tmp_path: Path) -> None:
@@ -48,11 +56,13 @@ async def test_shift_tab_cycles_the_permission_mode_and_shows_a_badge(tmp_path: 
         await pilot.press("shift+tab")
         await pilot.pause()
         assert app.session.permissions.mode is PermissionMode.BYPASS
-        assert "izinsiz" in footer(app) and any("bypassPermissions" in m for m in toasts(app))
+        assert copy.PERM_BYPASS in footer(app)
+        assert copy.PERM_TOASTS["bypassPermissions"] in toasts(app)
+        assert not any("bypassPermissions" in m for m in toasts(app))
         await pilot.press("shift+tab")
         await pilot.pause()
         assert app.session.permissions.mode is PermissionMode.DEFAULT
-        assert "izinsiz" not in footer(app)
+        assert copy.PERM_BYPASS not in footer(app)
 
 
 async def test_welcome_is_quiet_and_the_panel_says_what_the_session_is(tmp_path: Path) -> None:
@@ -60,11 +70,12 @@ async def test_welcome_is_quiet_and_the_panel_says_what_the_session_is(tmp_path:
     async with app.run_test(size=(120, 36)) as pilot:
         await pilot.pause()
         welcome = str(app.query_one("#welcome", Static).render())
-        assert welcome.startswith("Openhood\n") and welcome.count("Openhood") == 1
-        assert "kaputu" not in welcome and "bypass" not in welcome.lower()
-        assert welcome.count("›") == 3 and "?" in welcome
+        assert welcome.startswith(f"{copy.APP_NAME}\n")
+        assert "bypass" not in welcome.lower() and "›" not in welcome
+        assert "@" in welcome and welcome.count("\n") == 1  # two quiet lines
         panel = str(app.query_one("#summary", Static).render())
-        assert "Bu oturum" in panel and "test-model" in panel
+        assert copy.SESSION_TITLE in panel and "test-model" in panel
+        assert copy.PERM_BYPASS in panel and "bypass" not in panel.lower()
         assert "TUR" not in panel and "OTURUM" not in panel
 
 
@@ -78,24 +89,25 @@ async def test_permission_dialog_shows_a_numbered_colored_diff_for_edits(tmp_pat
         await app.submit("düzenle")
         for _ in range(100):
             await pilot.pause(0.02)
-            if isinstance(app.screen, PermissionDialog):
+            if app.permission_block is not None:
                 break
-        assert isinstance(app.screen, PermissionDialog)
+        assert app.permission_block is not None
         await pilot.pause(0.1)
-        shown = app.screen.query_one("#permission-args", Static).render()
+        shown = app.permission_block.query_one("#permission-args", Static).render()
         plain = str(shown)
         assert "+1 −1" in plain and "2 - b = 2" in plain and "2 + b = 20" in plain
         assert "old_text" not in plain  # not the raw arguments
         styles = {str(span.style) for span in shown.spans}  # type: ignore[union-attr]
         assert any("$error" in s for s in styles) and any("$success" in s for s in styles)
-        app.screen.dismiss("deny")
+        app.permission_block.choose("deny")
         await app.wait_turn()
 
 
 async def test_edit_rows_expand_to_the_diff_and_ctrl_o_toggles_the_last_row(
-    tmp_path: Path,
+    tmp_path: Path, mark_read: Callable[..., None]
 ) -> None:
     (tmp_path / "a.py").write_text("a = 1\nb = 2\n", encoding="utf-8")
+    mark_read("a.py")
     model = ScriptedLLM(
         [
             calls(("e1", "edit_file", {"path": "a.py", "old_text": "a = 1", "new_text": "a = 10"})),
@@ -183,8 +195,69 @@ async def test_chips_are_tinted_tokens_in_the_editor_theme(tmp_path: Path) -> No
         editor.paste_chip("\n".join("x" * 3 for _ in range(10)))
         await pilot.pause()
         assert any(name == "chip" for _, _, name in editor._highlights[0])  # type: ignore[attr-defined]
-        style = textarea_theme(PALETTES["koyu"]).syntax_styles["chip"]
+        style = textarea_theme(PALETTES["dark"]).syntax_styles["chip"]
         assert style.bgcolor is not None and style.color is not None
         await pilot.press("ctrl+t")  # another theme: the editor follows
         await pilot.pause()
         assert editor.theme == app.theme
+
+
+async def test_status_line_is_empty_when_idle_and_uses_one_activity_vocabulary(
+    tmp_path: Path,
+) -> None:
+    app = make_app(ScriptedLLM([]), tmp_path)
+    async with app.run_test(size=(120, 36)) as pilot:
+        await pilot.pause()
+        status = app.query_one("#status", Static)
+        assert str(status.render()) == "" and not app.query_one("#actions").display
+        app.set_activity(copy.activity_tool("src/a.py"))
+        line = str(status.render())
+        assert copy.activity_tool("src/a.py") in line and "adım" not in line
+        assert line[0] in g.SPINNER and line.endswith("· esc")  # spinner first, stop key last
+        assert app.query_one("#actions").display
+        app.tick()  # the spinner advances one frame
+        assert str(status.render())[0] in g.SPINNER and str(status.render())[0] != line[0]
+        app.set_activity(copy.ACTIVITY_WRITING)
+        assert copy.ACTIVITY_WRITING in str(status.render())
+
+
+async def test_transcript_is_flat_and_a_task_closes_with_its_time(tmp_path: Path) -> None:
+    model = ScriptedLLM([AssistantMessage(text="Merhaba.")])
+    app = make_app(model, tmp_path)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await run_turn(app, pilot, "selam")
+        user, reply = list(app.query(ChatMessage))
+        # No frame and no role label: the user line has a prompt mark, the reply is plain text.
+        assert not app.query(".message-role")
+        assert str(user.query_one(".message-mark", Static).render()) == g.PROMPT
+        assert not reply.query(".message-mark")
+        assert user.region.y + user.region.height == reply.region.y  # no gap inside a task
+        notes = [n.plain for n in app.query(TurnNote)]
+        assert len(notes) == 1 and re.fullmatch(rf"{g.OK} \d+,\d sn", notes[0])
+        assert not app.query_one("#actions").display  # the activity line is gone with the task
+        assert app.query_one("#status", Static).render().plain == ""  # type: ignore[attr-defined]
+
+
+async def test_task_end_leaves_one_blank_line_before_the_next_message(tmp_path: Path) -> None:
+    model = ScriptedLLM([AssistantMessage(text="Bir."), AssistantMessage(text="İki.")])
+    app = make_app(model, tmp_path)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await run_turn(app, pilot, "ilk")
+        await run_turn(app, pilot, "ikinci")
+        note = list(app.query(TurnNote))[0]
+        second = list(app.query(ChatMessage))[2]
+        assert second.region.y - (note.region.y + note.region.height) == 1
+
+
+async def test_stopped_task_closes_with_a_warning_note_and_no_time(tmp_path: Path) -> None:
+    from test_tui import ControlledModel
+
+    model = ControlledModel()
+    app = make_app(model, tmp_path)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await app.submit("bekle")
+        await asyncio.wait_for(model.entered.wait(), timeout=2)
+        await pilot.press("escape")
+        await app.wait_turn()
+        await pilot.pause()
+        assert [n.plain for n in app.query(TurnNote)] == [f"{g.WARN} {copy.STOPPED}"]

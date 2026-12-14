@@ -20,7 +20,7 @@ from pydantic import BaseModel, ConfigDict
 
 from openhood.llm.anthropic_messages import EFFORTS as ANTHROPIC_EFFORTS
 from openhood.llm.anthropic_messages import AnthropicLLM, list_anthropic_models
-from openhood.llm.base import LLMClient, LLMError, ModelInfo
+from openhood.llm.base import LLMClient, LLMError, ModelInfo, default_effort
 from openhood.llm.chat_completions import (
     EffortStyle,
     StreamingChatCompletionsLLM,
@@ -223,15 +223,22 @@ def _adapter(
         case "anthropic":
             # Anahtar verilmezse SDK kendi sırasıyla arar (ANTHROPIC_AUTH_TOKEN, `ant` profili).
             key = provider.api_key(env)
-            return AnthropicLLM(
-                AsyncAnthropic(api_key=key) if key else AsyncAnthropic(), model, effort
+            # max_retries=0: retry.py owns the waiting; the SDK's own retries would multiply it.
+            client = (
+                AsyncAnthropic(api_key=key, max_retries=0) if key else AsyncAnthropic(max_retries=0)
             )
+            return AnthropicLLM(client, model, effort)
         case "chat_completions":
             key = provider.api_key(env)
             if provider.api_key_env and not key and not provider.local:
                 raise ProviderError(missing_key(provider))
             return StreamingChatCompletionsLLM(
-                provider.url(env), model, http, key, effort, provider.effort_style
+                provider.url(env),
+                model,
+                http,
+                key,
+                effort or default_effort(model, provider.efforts, provider=provider.name),
+                provider.effort_style,
             )
         case "opencode":
             key = provider.api_key(env)
@@ -241,7 +248,15 @@ def _adapter(
             async def catalog() -> Catalog:
                 return await load_catalog(provider.name, http)
 
-            return OpenCodeLLM(provider.url(env), model, key, http, effort, catalog=catalog)
+            return OpenCodeLLM(
+                provider.url(env),
+                model,
+                key,
+                http,
+                effort,
+                catalog=catalog,
+                provider_name=provider.name,
+            )
 
 
 async def list_models(
@@ -262,7 +277,11 @@ async def list_models(
         case "chat_completions":
             try:
                 return await list_chat_models(
-                    provider.url(env), http, provider.api_key(env), provider.efforts
+                    provider.url(env),
+                    http,
+                    provider.api_key(env),
+                    provider.efforts,
+                    provider=provider.name,
                 )
             except httpx.HTTPError as e:
                 raise ProviderError(

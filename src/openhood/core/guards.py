@@ -7,6 +7,11 @@ yeniden çalıştırır; sonuç değişmediği için ilerleyemez. Bu katman ard�
 çağrıları (aynı ad + aynı argümanlar) sayar: `warn_after`. tekrarda çağrı çalışır
 ama sonucuna bir hatırlatma eklenir; `block_after`. tekrarda çağrı hiç çalışmaz,
 modele hata döner. Farklı bir çağrı sayacı sıfırlar. Model çağrısı yapmaz.
+
+İki ek: (1) tekrarlanan çağrının sonucu her seferinde değişiyorsa (iş çıktısı bekleyen
+`job_output`) çağrı engellenmez, yalnız uyarılır: ilerleme var. (2) Aynı hata iletisi
+argümanlar farklı olsa da art arda gelirse (uydurma araç adı, hep aynı eksik alan) uyarılır;
+başarılı bir sonuç sayacı sıfırlar.
 """
 
 import json
@@ -16,25 +21,34 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from openhood.messages import ToolCall
+from openhood.messages import ToolCall, ToolResult
 
 GuardAction = Literal["warn", "block"]
+CONTRACT_LINE = "Changed contract"  # summary line the test guard asks for (core/finish_check.py)
 
 
 @dataclass(frozen=True)
 class GuardVerdict:
     action: GuardAction
     repeats: int
+    error: bool = False  # the same error message came back `repeats` times (arguments differ)
 
     def message(self, tool: str) -> str:
+        if self.error:
+            return (
+                f"[harness] `{tool}` returned the same error {self.repeats} times in a row. "
+                "Calling it again with other arguments will not help: read the error, change "
+                "your approach or finish."
+            )
         if self.action == "block":
             return (
-                f"[harness] `{tool}` aynı argümanlarla art arda {self.repeats}. kez çağrıldı; "
-                "çağrı çalıştırılmadı. Sonuç değişmeyecek: başka bir yol dene ya da işi bitir."
+                f"[harness] `{tool}` was called with the same arguments {self.repeats} times in a "
+                "row; this call was not run. The result will not change: try another approach "
+                "or finish."
             )
         return (
-            f"[harness] `{tool}` aynı argümanlarla art arda {self.repeats}. kez çağrıldı. "
-            "Önceki sonuca bak; yöntemini değiştir ya da işi bitir."
+            f"[harness] `{tool}` was called with the same arguments {self.repeats} times in a "
+            "row. Look at the earlier result; change your approach or finish."
         )
 
 
@@ -46,16 +60,56 @@ class RepeatGuard:
         self._block_after = block_after
         self._last: tuple[str, str] | None = None
         self._repeats = 0
+        self._last_result: str | None = None
+        self._progress = False  # the repeated call returned something new
+        self._error_key: str | None = None
+        self._error_repeats = 0
 
     def check(self, call: ToolCall) -> GuardVerdict | None:
+        """Before the call runs: counts identical calls in a row."""
         signature = (call.name, _normalized(call.arguments))
-        self._repeats = self._repeats + 1 if signature == self._last else 1
+        if signature != self._last:
+            self._repeats = 0
+            self._last_result = None
+            self._progress = False
+        self._repeats += 1
         self._last = signature
-        if self._repeats >= self._block_after:
+        if self._repeats >= self._block_after and not self._progress:
             return GuardVerdict("block", self._repeats)
         if self._repeats >= self._warn_after:
             return GuardVerdict("warn", self._repeats)
         return None
+
+    def observe(self, call: ToolCall, result: ToolResult) -> GuardVerdict | None:
+        """After the call ran: remembers whether the result changed and counts a repeated
+        error message. Returns a warning for the error repeat (the call already ran)."""
+        if (call.name, _normalized(call.arguments)) == self._last:
+            if self._last_result is not None:
+                # Progress is the *latest* repeat's output being new: once the result stops
+                # changing again, blocking at `block_after` applies (and vice versa).
+                self._progress = result.content != self._last_result
+            self._last_result = result.content
+        if not result.is_error:
+            self._error_key, self._error_repeats = None, 0
+            return None
+        key = _error_key(call.name, result.content)
+        self._error_repeats = self._error_repeats + 1 if key == self._error_key else 1
+        self._error_key = key
+        # An identical call is already counted by `check`; do not say it twice.
+        if self._error_repeats >= self._warn_after and self._repeats < self._warn_after:
+            return GuardVerdict("warn", self._error_repeats, error=True)
+        return None
+
+
+_QUOTED_OR_NUMBER = re.compile(r"'[^']*'|\"[^\"]*\"|\d+")
+
+
+def _error_key(tool: str, message: str) -> str:
+    """Tool name plus the error without per-call parts: names in quotes, numbers.
+
+    The tool stays in the key: two tools failing with the same sentence are not the same loop.
+    """
+    return f"{tool}\0{_QUOTED_OR_NUMBER.sub('#', message.strip())[:200]}"
 
 
 def _normalized(arguments: str) -> str:
@@ -104,13 +158,13 @@ class TestGuardVerdict:
     def message(self) -> str:
         shown = "\n".join(f"  {line[:160]}" for line in self.removed[:_SHOWN])
         extra = len(self.removed) - _SHOWN
-        more = f"\n  … ve {extra} satır daha" if extra > 0 else ""
+        more = f"\n  … and {extra} more lines" if extra > 0 else ""
         return (
-            f"[harness] Bu düzenleme `{self.path}` dosyasında görevden önce var olan "
-            f"{len(self.removed)} doğrulamayı kaldırdı ya da değiştirdi:\n{shown}{more}\n"
-            "İstek bu davranışın değişmesini açıkça istiyor mu? İstemiyorsa kaynak değişikliğini "
-            "daralt ve doğrulamayı eski hâline getir; istiyorsa devam et ve özetine "
-            '"Değişen sözleşme: …" satırı yaz.'
+            f"[harness] This edit removed or changed {len(self.removed)} assertion(s) in "
+            f"`{self.path}` that existed before the task:\n{shown}{more}\n"
+            "Does the request explicitly ask for this behaviour to change? If not, narrow the "
+            "source change and restore the assertion; if so, continue and put a "
+            f'"{CONTRACT_LINE}: …" line in your summary.'
         )
 
 

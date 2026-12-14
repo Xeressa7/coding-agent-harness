@@ -1,3 +1,4 @@
+# pyright: basic
 """Süreç ağacı: komutun başlattığı her şey birlikte izlenir ve birlikte öldürülür.
 
 Windows'ta süreç askıda başlatılır, bir Job Object'e eklenir, sonra uyandırılır: bash'in
@@ -63,7 +64,7 @@ class _WindowsJob:
         from ctypes import wintypes
 
         self._ctypes = ctypes
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # pyright: ignore[reportAttributeAccessIssue]
         self._kernel32 = kernel32
         kernel32.CreateJobObjectW.restype = wintypes.HANDLE
         kernel32.OpenProcess.restype = wintypes.HANDLE
@@ -85,14 +86,14 @@ class _WindowsJob:
         )
         kernel32.TerminateJobObject.argtypes = (wintypes.HANDLE, wintypes.UINT)
         kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
-        ntdll = ctypes.WinDLL("ntdll")
+        ntdll = ctypes.WinDLL("ntdll")  # pyright: ignore[reportAttributeAccessIssue]
         ntdll.NtResumeProcess.argtypes = (wintypes.HANDLE,)
 
         self._handle = kernel32.CreateJobObjectW(None, None)
         process = kernel32.OpenProcess(_PROCESS_ACCESS, False, pid)
         try:
             if self._handle:
-                limits = _ExtendedLimits()
+                limits = _ExtendedLimits()  # pyright: ignore[reportUndefinedVariable]
                 limits.basic.flags = _KILL_ON_JOB_CLOSE
                 kernel32.SetInformationJobObject(
                     self._handle, _EXTENDED_LIMITS, ctypes.byref(limits), ctypes.sizeof(limits)
@@ -108,7 +109,7 @@ class _WindowsJob:
     def active_processes(self) -> int:
         if not self._handle:
             return 0
-        info = _Accounting()
+        info = _Accounting()  # pyright: ignore[reportUndefinedVariable]
         ok = self._kernel32.QueryInformationJobObject(
             self._handle,
             _BASIC_ACCOUNTING,

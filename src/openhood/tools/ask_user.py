@@ -14,10 +14,15 @@ from openhood.messages import ToolCall
 from openhood.tools.base import Tool, ToolOutput, short
 
 NAME = "ask_user"
-ASSUMPTION_LINE = "Varsayım"
+ASSUMPTION_LINE = "Assumption"
+NEEDS_DECISION_LINE = "Needs decision"
 NO_ANSWER = (
-    "Kullanıcıya şu an soru sorulamıyor (cevap verecek kimse yok). En makul varsayımı seç, "
-    f'devam et ve bitirirken özetine "{ASSUMPTION_LINE}: …" satırı yaz.'
+    "The user cannot be asked right now (nobody is there to answer). For a step that is safe "
+    "and easy to undo, pick the most reasonable assumption and continue. Do not assume for a "
+    "step that cannot be undone or that touches the user's own work (stash, reset, clean, "
+    "checkout, deleting or overwriting files): do the safe part, leave that step undone, and "
+    f'end your summary with a "{NEEDS_DECISION_LINE}: …" line naming the choice. Put an '
+    f'"{ASSUMPTION_LINE}: …" line in your summary for each assumption you made.'
 )
 
 
@@ -72,7 +77,7 @@ def answered(params: AskUserParams, answer: str | None) -> ToolOutput:
     if answer is None or not answer.strip():
         return ToolOutput(NO_ANSWER, summary="cevap yok", details={"answered": False})
     return ToolOutput(
-        f"Kullanıcının cevabı: {answer.strip()}",
+        f"The user answered: {answer.strip()}",
         summary=short(answer, 60),
         details={"answered": True, "question": params.question},
     )

@@ -10,12 +10,12 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import Field
 
 from openhood.environments.live_client import LiveError, find_live
 from openhood.environments.subagents import Subagent, SubagentTable
 from openhood.environments.worktrees import create_worktree, remove_worktree
-from openhood.tools.base import Tool, ToolError, ToolOutput, short
+from openhood.tools.base import StrictParams, Tool, ToolError, ToolOutput, short
 from openhood.tools.subagent_harnesses import HARNESSES, SubagentResult, build_result
 
 AGENT_DEPTH_ENV = "OPENHOOD_AGENT_DEPTH"
@@ -88,8 +88,12 @@ def _header(result: SubagentResult, elapsed: float) -> str:
     return "\n".join(lines)
 
 
-def _output(result: SubagentResult, elapsed: float, *, agent_id: str | None = None) -> ToolOutput:
+def _output(
+    result: SubagentResult, elapsed: float, *, agent_id: str | None = None, note: str = ""
+) -> ToolOutput:
     text = _header(result, elapsed)
+    if note:
+        text = f"{note}\n{text}"
     if result.error:
         text += f"\nerror: {result.error}"
     if result.result:
@@ -108,7 +112,7 @@ def _output(result: SubagentResult, elapsed: float, *, agent_id: str | None = No
     )
 
 
-class AgentParams(BaseModel):
+class AgentParams(StrictParams):
     harness: str = Field(
         description="Harness to run as the sub-agent",
         json_schema_extra={"enum": list(HARNESSES)},
@@ -145,7 +149,10 @@ class AgentTool(Tool[AgentParams]):
         "permission it was not pre-granted are denied and reported as permission_denials. "
         "Foreground calls wait until it finishes. The result carries a session_id; pass it back "
         "to send a follow-up to the same sub-agent. With live_id the prompt is instead sent into "
-        "a chat the user already has open; their approval is needed and it runs there."
+        "a chat the user already has open; their approval is needed and it runs there. When the "
+        "subagent_worktrees layer is on, the sub-agent runs in a git worktree of the last "
+        "commit: uncommitted changes are not visible, and its file edits are discarded when it "
+        "finishes."
     )
     params_model = AgentParams
     category = "exec"
@@ -173,11 +180,11 @@ class AgentTool(Tool[AgentParams]):
 
     async def run(self, params: AgentParams) -> ToolOutput:
         if agent_depth() >= 1:
-            raise ToolError("Alt ajan başka alt ajan başlatamaz.")
+            raise ToolError("A sub-agent cannot start another sub-agent.")
         harness = HARNESSES.get(params.harness)
         if harness is None:
             raise ToolError(
-                f"'{params.harness}' adında harness yok. Var olanlar: {', '.join(HARNESSES)}"
+                f"No harness named '{params.harness}'. Available: {', '.join(HARNESSES)}"
             )
         if params.live_id:
             return await self._run_live(params)
@@ -189,12 +196,21 @@ class AgentTool(Tool[AgentParams]):
             "PYTHONIOENCODING": "utf-8",
         }
         cwd = self._root
+        worktree: Path | None = None
         cleanup = None
+        note = ""
         if self._worktrees:
             worktree = await asyncio.to_thread(create_worktree, self._root)
             if worktree is not None:
                 cwd = worktree
                 cleanup = functools.partial(remove_worktree, self._root, worktree)
+            else:
+                # The layer promises isolation; silently running in the shared tree would
+                # hide that it is off (no git, no commit, timeout or a git failure).
+                note = (
+                    "Worktree isolation is unavailable (git missing, no commit yet, or a git "
+                    "failure); the sub-agent runs in the shared working tree."
+                )
         try:
             process = self._table.start(
                 harness.name,
@@ -210,29 +226,37 @@ class AgentTool(Tool[AgentParams]):
                 cleanup()
             raise ToolError(str(e)) from e
         if params.background:
-            return ToolOutput(
+            content = (
                 f"Sub-agent {process.agent_id} ({harness.name}) started in the background. "
                 f"Read it with agent_output (agent_id {process.agent_id}), "
-                "stop it with agent_stop.",
+                "stop it with agent_stop."
+            )
+            if note:
+                content += f"\n{note}"
+            return ToolOutput(
+                content,
                 summary=f"{process.agent_id} · {harness.name} · çalışıyor",
                 details={
                     "agent_id": process.agent_id,
                     "harness": harness.name,
                     "running": True,
+                    "isolated": worktree is not None,
                 },
             )
         await _wait(process, None)
-        return _output(_result_of(process), process.elapsed)
+        return _output(_result_of(process), process.elapsed, note=note)
 
     async def _run_live(self, params: AgentParams) -> ToolOutput:
         if params.harness != "openhood":
-            raise ToolError("live_id yalnız openhood harness'ı ile kullanılır.")
+            raise ToolError("live_id works only with the openhood harness.")
         if params.session_id:
-            raise ToolError("live_id ile session_id birlikte verilemez.")
+            raise ToolError("live_id and session_id cannot be combined.")
         try:
             entry = await find_live(params.live_id or "")
             if entry.pid == own_pid():
-                raise ToolError("Kendi oturumuna mesaj gönderemezsin (tur biter bitmez beklerdi).")
+                raise ToolError(
+                    "You cannot message your own session (it would wait for this turn to end)."
+                )
             call = self._table.start_live(
                 entry, params.prompt, LIVE_SENDER, background=params.background
             )
@@ -250,7 +274,7 @@ class AgentTool(Tool[AgentParams]):
         return _output(_result_of(call), call.elapsed)
 
 
-class AgentOutputParams(BaseModel):
+class AgentOutputParams(StrictParams):
     agent_id: str = Field(default="", description="Sub-agent id (e.g. a1); empty: list all")
     wait_seconds: int = Field(
         default=0, ge=0, le=60, description="Maximum wait for the sub-agent to finish (seconds)"
@@ -293,7 +317,7 @@ class AgentOutput(Tool[AgentOutputParams]):
         process = self._table.get(params.agent_id)
         if process is None:
             raise ToolError(
-                f"{params.agent_id}: böyle bir alt ajan yok; liste için agent_id'yi boş bırak."
+                f"{params.agent_id}: no such sub-agent; leave agent_id empty to list them."
             )
         await _wait(process, params.wait_seconds)
         if not process.finished:
@@ -305,7 +329,7 @@ class AgentOutput(Tool[AgentOutputParams]):
         return _output(_result_of(process), process.elapsed, agent_id=process.agent_id)
 
 
-class AgentStopParams(BaseModel):
+class AgentStopParams(StrictParams):
     agent_id: str = Field(description="Id of the sub-agent to stop (e.g. a1)")
 
 
@@ -324,7 +348,7 @@ class AgentStop(Tool[AgentStopParams]):
     async def run(self, params: AgentStopParams) -> ToolOutput:
         process = self._table.get(params.agent_id)
         if process is None:
-            raise ToolError(f"{params.agent_id}: böyle bir alt ajan yok.")
+            raise ToolError(f"{params.agent_id}: no such sub-agent.")
         if process.finished:
             head = f"{process.agent_id} had already finished."
         else:

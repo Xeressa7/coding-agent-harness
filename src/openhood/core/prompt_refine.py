@@ -38,6 +38,10 @@ class Refinement:
     usage: TokenUsage | None = None
 
 
+_SENTINEL = re.compile(r"^\s*===\s*ENGLISH\s*===\s*$", re.IGNORECASE | re.MULTILINE)
+_SEPARATOR = re.compile(r"^\s*---\s*$", re.MULTILINE)
+
+
 def should_refine(text: str) -> bool:
     """Çağrıya değer mi: komut, onay, sayı ve çok kısa mesajlar (<12 karakter, <3 kelime) geçer."""
     stripped = text.strip()
@@ -49,13 +53,21 @@ def should_refine(text: str) -> bool:
 
 
 def parse(raw: str) -> Refinement | None:
-    """Modelin çıktısı → iki sürüm; `---` yoksa tek sürüm iki alanda da durur."""
+    """Modelin çıktısı → iki sürüm; ayırıcı yoksa tek sürüm iki alanda da durur.
+
+    Ayırıcı `=== ENGLISH ===`; eski modele uyum için `---` de kabul edilir. Birden çok
+    aday varsa SONUNCUSU alınır: İngilizce sürüm her zaman en sondadır, böylece
+    refined metnin içindeki markdown yatay çizgisi metni ortadan kesmez.
+    """
     text = raw.strip()
     if not text:
         return None
-    parts = re.split(r"^\s*---\s*$", text, maxsplit=1, flags=re.MULTILINE)
-    refined = parts[0].strip()
-    english = parts[1].strip() if len(parts) > 1 else refined
+    markers = list(_SENTINEL.finditer(text)) or list(_SEPARATOR.finditer(text))
+    if markers:
+        cut = markers[-1]
+        refined, english = text[: cut.start()].strip(), text[cut.end() :].strip()
+    else:
+        refined = english = text
     if not refined:
         return None
     return Refinement(refined=refined, english=english or refined)

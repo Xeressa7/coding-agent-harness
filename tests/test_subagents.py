@@ -235,7 +235,7 @@ async def test_nonzero_exit_gives_error_result_with_stderr_tail(fakes: Path, pro
     outcome = await registry(project).execute(call("agent", harness="claude", prompt="fail"))
 
     assert "claude · error" in outcome.result.content
-    assert "3 koduyla bitti" in outcome.result.content
+    assert "exited with code 3" in outcome.result.content
     assert "boom: model unreachable" in outcome.result.content
     assert outcome.details["subtype"] == "error" and outcome.details["exit_code"] == 3
 
@@ -244,7 +244,7 @@ async def test_unparsable_output_gives_error_result(fakes: Path, project: Path) 
     outcome = await registry(project).execute(call("agent", harness="openhood", prompt="garbage"))
 
     assert "openhood · error" in outcome.result.content
-    assert "çıktı ayrıştırılamadı" in outcome.result.content
+    assert "could not be parsed" in outcome.result.content
 
 
 async def test_missing_executable_is_a_tool_error(
@@ -254,7 +254,7 @@ async def test_missing_executable_is_a_tool_error(
 
     result = await registry(project).call(call("agent", harness="claude", prompt="x"))
 
-    assert result.is_error and "`claude` komutu bulunamadı" in result.content
+    assert result.is_error and "`claude` command not found" in result.content
 
 
 async def test_unknown_harness_lists_the_known_ones(fakes: Path, project: Path) -> None:
@@ -369,7 +369,7 @@ async def test_concurrent_sub_agents_are_capped(fakes: Path, project: Path) -> N
 
     over = await tools.call(call("agent", harness="claude", prompt="x", background=True))
 
-    assert over.is_error and f"En fazla {MAX_SUBAGENTS} alt ajan" in over.content
+    assert over.is_error and f"At most {MAX_SUBAGENTS} sub-agents" in over.content
     for n in range(1, MAX_SUBAGENTS + 1):
         await tools.call(call("agent_stop", agent_id=f"a{n}"))
     after = await tools.call(call("agent", harness="claude", prompt="x"))
@@ -417,14 +417,14 @@ async def test_the_tool_itself_refuses_at_depth_one(
 
     result = await tools.call(call("agent", harness="claude", prompt="x"))
 
-    assert result.is_error and "başka alt ajan başlatamaz" in result.content
+    assert result.is_error and "cannot start another sub-agent" in result.content
     assert not fakes.exists()
 
 
 # ---------------------------------------------------------------- worktrees
 
 
-async def test_without_a_git_repo_worktrees_silently_fall_back_to_the_shared_root(
+async def test_without_a_git_repo_worktrees_fall_back_to_the_shared_root_with_a_note(
     fakes: Path, project: Path
 ) -> None:
     outcome = await registry(project, worktrees=True).execute(
@@ -434,6 +434,8 @@ async def test_without_a_git_repo_worktrees_silently_fall_back_to_the_shared_roo
     assert not outcome.result.is_error
     (record,) = calls(fakes)
     assert Path(record["cwd"]).resolve() == project.resolve()
+    # İzolasyon sessizce kapanmaz: model paylaşılan kökte çalıştığını görür.
+    assert "Worktree isolation is unavailable" in outcome.result.content
 
 
 async def test_with_a_git_repo_the_sub_agent_runs_in_its_own_worktree(
@@ -447,6 +449,7 @@ async def test_with_a_git_repo_the_sub_agent_runs_in_its_own_worktree(
     (record,) = await wait_for_calls(fakes, 1)
     cwd = Path(record["cwd"]).resolve()
     assert cwd != git_project.resolve()
+    assert started.details["isolated"] is True
     assert (cwd / "README.md").read_text(encoding="utf-8") == "proje\n"  # alt ajan hâlâ çalışırken
 
     await tools.call(call("agent_stop", agent_id=started.details["agent_id"]))

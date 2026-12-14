@@ -32,6 +32,16 @@ def test_read_only_tools_are_always_allowed(tmp_path: Path) -> None:
     assert manager.decide(call) is Decision.ALLOW
 
 
+def test_a_read_only_tool_escaping_root_is_denied(tmp_path: Path) -> None:
+    manager = make_manager(tmp_path)
+    outside = ToolCall(id="1", name="read_file", arguments='{"path": "../../etc/passwd"}')
+
+    assert manager.decide(outside) is Decision.DENY
+
+    manager.mode = PermissionMode.BYPASS
+    assert manager.decide(outside) is Decision.ALLOW
+
+
 def test_mutating_tool_inside_root_asks(tmp_path: Path) -> None:
     manager = make_manager(tmp_path)
     call = ToolCall(id="1", name="write_file", arguments='{"path": "a.txt", "content": "x"}')

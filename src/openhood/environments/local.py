@@ -9,20 +9,31 @@ Komut bittiği hâlde `&` ile bıraktığı bir süreç çıktı borusunu tutuyo
 `npm run dev &`) eskiden araç zaman aşımına kadar beklerdi. Artık kısa bir bekleyişten
 sonra o süreç öldürülür ve sonuç bunu söyler; bitmeyen işler için arka plan işi vardır.
 
-Komutun ortamından `*_API_KEY` değişkenleri çıkarılır (harness'ın kendi sağlayıcı anahtarları
-modelin yazdığı komuta sızmasın); `*_TOKEN`, `*_SECRET` ve PATH gibi diğerleri kalır (gh, git).
+Komutun ortamından `*_API_KEY`, `*_TOKEN` ve `*_SECRET` değişkenleri çıkarılır (harness'ın
+kendi sağlayıcı anahtarları ve oturum belirteçleri modelin yazdığı komuta sızmasın); `gh` ve
+`git` çalışsın diye `KEPT_TOKENS` (GH_TOKEN, GITHUB_TOKEN ...) kalır.
+
+Çıktı sınırsız birikmez: her akıştan baş ve son parça tutulur, ortası atılır
+(environments/capture.py). `shutdown()` çalışan ön plan komutları ve arka plan işlerini öldürür;
+SIGTERM/SIGHUP ve normal çıkışta kendiliğinden çağrılır (`shutdown_all`).
 """
 
 import asyncio
+import atexit
 import contextlib
 import os
 import re
 import shutil
+import signal
 import sys
+import threading
+import weakref
 from pathlib import Path
+from types import FrameType
 from typing import Any
 
 from openhood.environments.base import CommandResult
+from openhood.environments.capture import HeadTail
 from openhood.environments.jobs import BackgroundJob, JobTable
 from openhood.environments.processes import ProcessTree, spawn_options
 from openhood.environments.subagents import SubagentTable
@@ -43,12 +54,16 @@ def find_bash() -> Path | None:
     return next((path for path in candidates if path.is_file()), None)
 
 
-# Model commands must not read the harness's provider keys (gh/git tokens stay).
-_SECRET_NAME = re.compile(r"_API_KEY$", re.IGNORECASE)
+# Model commands must not read the harness's provider keys or session tokens.
+_SECRET_NAME = re.compile(r"(_API_KEY|_TOKEN|_SECRET)$", re.IGNORECASE)
+# Forge tokens stay: `gh` and `git` need them to work (the only exceptions to the pattern).
+KEPT_TOKENS = frozenset(
+    {"GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"}
+)
 
 
 def _environment() -> dict[str, str]:
-    kept = {k: v for k, v in os.environ.items() if not _SECRET_NAME.search(k)}
+    kept = {k: v for k, v in os.environ.items() if k in KEPT_TOKENS or not _SECRET_NAME.search(k)}
     # Alt süreçteki Python da UTF-8 yazsın: Türkçe harfler çıktıda bozulmasın.
     return {**kept, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
 
@@ -61,10 +76,21 @@ class LocalEnvironment:
         self.subagents = SubagentTable()
         # `&` ile çıktısı yönlendirilmiş, boruyu bırakmış süreçler harness yaşadıkça yaşar.
         self._kept: list[ProcessTree] = []
+        self._active: set[ProcessTree] = set()  # running foreground commands
+        _LIVE.add(self)
+        _install_exit_hooks()
+
+    def shutdown(self) -> None:
+        """Kills running foreground commands and background jobs; safe to call twice."""
+        for tree in list(self._active):
+            tree.kill()
+        self.jobs.stop_all()
 
     async def run(self, command: str, timeout_seconds: float) -> CommandResult:
         if self._bash is None:
-            raise FileNotFoundError("bash bulunamadı; Windows'ta Git for Windows kurulu olmalı.")
+            raise FileNotFoundError(
+                "bash not found; on Windows, Git for Windows must be installed."
+            )
         process = await asyncio.create_subprocess_exec(
             str(self._bash),
             "-c",
@@ -77,9 +103,10 @@ class LocalEnvironment:
             **spawn_options(),  # süreç ağacı birlikte izlenir ve öldürülür
         )
         tree = ProcessTree(process.pid)
+        self._active.add(tree)
         assert process.stdout is not None and process.stderr is not None
         # Çıktı tampona biz okuruz: zaman aşımında o ana kadar basılan kısım kaybolmasın.
-        out, err = bytearray(), bytearray()
+        out, err = HeadTail(), HeadTail()
         pumps = asyncio.ensure_future(
             asyncio.gather(_pump(process.stdout, out), _pump(process.stderr, err))
         )
@@ -105,19 +132,23 @@ class LocalEnvironment:
                 await asyncio.wait_for(process.wait(), 5)
             raise
         finally:
+            self._active.discard(tree)
             self._keep_or_close(tree)
         return CommandResult(
-            stdout=_decode(out),
-            stderr=_decode(err),
+            stdout=out.text(),
+            stderr=err.text(),
             exit_code=None if timed_out else process.returncode,
             timed_out=timed_out,
             left_behind=left_behind,
+            dropped_bytes=out.parts()[2] + err.parts()[2],
         )
 
     def start(self, command: str) -> BackgroundJob:
         """Komutu arka plan işi olarak başlatır; bitmesi beklenmez."""
         if self._bash is None:
-            raise FileNotFoundError("bash bulunamadı; Windows'ta Git for Windows kurulu olmalı.")
+            raise FileNotFoundError(
+                "bash not found; on Windows, Git for Windows must be installed."
+            )
         argv = [str(self._bash), "-c", command]
         return self.jobs.start(command, argv, self._root, _environment())
 
@@ -144,9 +175,9 @@ async def _exited(process: asyncio.subprocess.Process) -> None:
         await asyncio.sleep(0.05)
 
 
-async def _pump(stream: asyncio.StreamReader, buffer: bytearray) -> None:
+async def _pump(stream: asyncio.StreamReader, buffer: HeadTail) -> None:
     while chunk := await stream.read(65536):
-        buffer.extend(chunk)
+        buffer.write(chunk)
 
 
 async def _drain(reader: "asyncio.Future[Any]") -> None:
@@ -155,6 +186,35 @@ async def _drain(reader: "asyncio.Future[Any]") -> None:
         await asyncio.wait_for(reader, 5)
 
 
-def _decode(data: bytearray) -> str:
-    # Windows programları satırı \r\n ile bitirir; modele her satırda fazladan \r gitmesin.
-    return data.decode("utf-8", errors="replace").replace("\r\n", "\n")
+# --------------------------------------------------------------------------- exit cleanup
+
+_LIVE: "weakref.WeakSet[LocalEnvironment]" = weakref.WeakSet()
+_hooks = {"atexit": False, "signals": False}
+
+
+def shutdown_all() -> None:
+    """Stops the commands and jobs of every live environment (atexit, SIGTERM, SIGHUP)."""
+    for environment in list(_LIVE):
+        environment.shutdown()
+
+
+def _on_signal(signum: int, frame: FrameType | None) -> None:
+    del frame
+    shutdown_all()
+    signal.signal(signum, signal.SIG_DFL)  # then die of the signal as the caller expects
+    os.kill(os.getpid(), signum)
+
+
+def _install_exit_hooks() -> None:
+    """atexit plus SIGTERM/SIGHUP handlers; a handler someone else installed is left alone
+    (that owner should call `shutdown_all()` itself)."""
+    if not _hooks["atexit"]:
+        _hooks["atexit"] = True
+        atexit.register(shutdown_all)
+    if _hooks["signals"] or threading.current_thread() is not threading.main_thread():
+        return
+    _hooks["signals"] = True
+    for name in ("SIGTERM", "SIGHUP"):
+        signum = getattr(signal, name, None)
+        if signum is not None and signal.getsignal(signum) == signal.SIG_DFL:
+            signal.signal(signum, _on_signal)

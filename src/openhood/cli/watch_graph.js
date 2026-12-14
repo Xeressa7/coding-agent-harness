@@ -127,12 +127,13 @@
     const legend = el("div", "gr-legend");
     root.append(svgEl, legend);
 
-    function edgeLine(from, to, e) {
+    function edgeLine(from, to, e, endpointsSeen) {
       const [x1, y1] = LAYOUT[from], [x2, y2] = LAYOUT[to];
       const mx = (x1 + x2) / 2, my = (y1 + y2) / 2 - 18; // hafif kavis: oklar üst üste binmesin
       const cat = CATS.includes(from) ? from : CATS.includes(to) ? to : null;
       const catCls = cat && e ? " " + CATEGORY_CLASS[cat] : "";
-      const cls = "gr-edge" + catCls + (e ? "" : " gr-unseen") + (e && e.active ? " active" : "");
+      const seen = Boolean(e) && endpointsSeen;
+      const cls = "gr-edge" + catCls + (seen ? "" : " gr-unseen") + (seen && e.active ? " active" : "");
       const path = svg("path", {
         d: `M${x1},${y1} Q${mx},${my} ${x2},${y2}`, class: cls, "marker-end": "url(#gr-arrow)",
       });
@@ -176,7 +177,11 @@
       const nodeByid = new Map(g.nodes.map((n) => [n.id, n]));
       const edgeByKey = new Map(g.edges.map((e) => [`${e.from}>${e.to}`, e]));
 
-      edgesLayer.replaceChildren(...EDGE_SLOTS.map(([a, b]) => edgeLine(a, b, edgeByKey.get(`${a}>${b}`))));
+      edgesLayer.replaceChildren(
+        ...EDGE_SLOTS.map(([a, b]) =>
+          edgeLine(a, b, edgeByKey.get(`${a}>${b}`), nodeByid.has(a) && nodeByid.has(b)),
+        ),
+      );
       nodesLayer.replaceChildren(...Object.keys(LAYOUT).map((id) => nodeBox(id, nodeByid.get(id))));
 
       legend.textContent =

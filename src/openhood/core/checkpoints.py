@@ -63,7 +63,9 @@ class Checkpoints:
 
     def __init__(self, root: Path, home: Path | None = None) -> None:
         self.root = root.resolve()
-        key = hashlib.sha256(str(self.root).lower().encode()).hexdigest()[:16]
+        # normcase: Windows'ta harf duyarsız, POSIX'te birebir. `.lower()` POSIX'te
+        # yalnız harf farkıyla ayrılan iki projeyi aynı gölge depoya düşürüyordu.
+        key = hashlib.sha256(os.path.normcase(str(self.root)).encode()).hexdigest()[:16]
         self._git_dir = (home or CHECKPOINTS_HOME) / key
         self._points: list[_Point] = []
         self.broken: str | None = None  # ilk hatadan sonra bu oturumda bir daha denenmez

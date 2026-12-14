@@ -49,8 +49,9 @@ def make_task(tmp_path: Path, name: str = "001-ornek") -> Path:
 def fix_call(call_id: str = "c1") -> AssistantMessage:
     fixed = "def divide(a, b):\n    if b == 0:\n        return 0\n    return a / b\n"
     arguments = json.dumps({"path": "calc.py", "content": fixed})
+    read = ToolCall(id=f"{call_id}r", name="read_file", arguments='{"path": "calc.py"}')
     call = ToolCall(id=call_id, name="write_file", arguments=arguments)
-    return AssistantMessage(tool_calls=(call,))
+    return AssistantMessage(tool_calls=(read, call))  # an existing file is read before a rewrite
 
 
 async def test_passing_fix_is_graded_as_passed(tmp_path: Path) -> None:
@@ -189,7 +190,7 @@ async def test_matrix_runs_first_repeat_of_everything_first_and_logs_each_run(
     assert len(results) == 8 and seen == results
     assert [r.passed for r in results[:2]] == [True, False]
     first = results[0]
-    assert (first.tool_calls, first.tool_errors, first.cached_tokens) == (1, 0, 600)
+    assert (first.tool_calls, first.tool_errors, first.cached_tokens) == (2, 0, 600)  # read + write
     assert first.log is not None
     events = read_session(Path(first.log))
     assert events[0].kind == "task_started" and events[0].model == "iyi"
@@ -337,9 +338,55 @@ async def test_intent_task_fails_when_the_agent_edits_on_a_vague_request() -> No
         name="write_file",
         arguments=json.dumps({"path": "calc.py", "content": "def divide(a, b):\n    return 0\n"}),
     )
-    model = ScriptedLLM([AssistantMessage(tool_calls=(edit,)), AssistantMessage(text="düzelttim")])
+    read = ToolCall(id="r1", name="read_file", arguments='{"path": "calc.py"}')
+    model = ScriptedLLM(
+        [AssistantMessage(tool_calls=(read, edit)), AssistantMessage(text="düzelttim")]
+    )
 
     result = await run_task(INTENT_TASKS / "i02-bak", model, get_preset("bash"), "talimat")
 
     assert not result.passed and result.questions == 0
     assert summarize([result])[0].asked == 0
+
+
+def _result(**fields: object) -> TaskResult:
+    base: dict[str, object] = {
+        "task_id": "t1",
+        "passed": True,
+        "reason": "done",
+        "steps": 4,
+        "duration_seconds": 12.4,
+        "input_tokens": 1500,
+        "output_tokens": 300,
+        "detail": "",
+        "variant": "v1",
+        "repeat": 2,
+    }
+    return TaskResult(**{**base, **fields})  # type: ignore[arg-type]
+
+
+def test_result_line_uses_shared_glyphs_and_ending_labels() -> None:
+    from openhood.cli import copy
+    from openhood.cli import glyphs as g
+    from openhood.cli.eval_report import result_line
+
+    ok = result_line(_result()).plain
+    assert ok.startswith(f"{g.OK} {copy.EVAL_PASSED}") and "t1 · v1 · tekrar 2" in ok
+    assert "4 adım" in ok and "12 sn" in ok and "1.8k token" in ok
+    failed = result_line(_result(passed=False, reason="step_limit")).plain
+    assert failed.startswith(f"{g.FAIL} {copy.EVAL_FAILED}")
+    assert failed.endswith(copy.STEP_LIMIT) and "step_limit" not in failed
+
+
+def test_report_tables_have_one_short_caption_and_no_internal_names() -> None:
+    from openhood.cli import copy
+    from openhood.cli.eval_report import summary_table, task_table
+
+    results = [_result(), _result(passed=False, repeat=3), _result(variant="v2")]
+    summary = summary_table(summarize(results))
+    assert [c.header for c in summary.columns] == list(copy.EVAL_COLUMNS)
+    assert summary.caption == copy.EVAL_SUMMARY_CAPTION and "\n" not in str(summary.caption)
+    assert "ask_user" not in str(summary.caption)
+    tasks = task_table(results)
+    assert [c.header for c in tasks.columns] == [copy.EVAL_COLUMN_TASK, "v1", "v2"]
+    assert tasks.title == copy.EVAL_TASK_TITLE

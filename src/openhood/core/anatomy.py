@@ -25,6 +25,7 @@ from openhood.tools.bash import Bash
 from openhood.tools.delete_file import DeleteFile
 from openhood.tools.edit_file import EditFile
 from openhood.tools.fetch_url import FetchUrl
+from openhood.tools.glob import Glob
 from openhood.tools.jobs import JobOutput, JobStop
 from openhood.tools.list_dir import ListDir
 from openhood.tools.read_file import ReadFile
@@ -38,6 +39,7 @@ ToolName = Literal[
     "read_file",
     "list_dir",
     "search",
+    "glob",
     "write_file",
     "edit_file",
     "delete_file",
@@ -53,7 +55,8 @@ ToolName = Literal[
 _TOOL_FACTORIES: dict[ToolName, Callable[[Path, "Anatomy", LocalEnvironment], Tool[Any]]] = {
     "read_file": lambda root, a, env: ReadFile(root=root, tab_prefix=a.tool_guidance),
     "list_dir": lambda root, a, env: ListDir(root=root),
-    "search": lambda root, a, env: Search(root=root),
+    "search": lambda root, a, env: Search(root=root, has_glob="glob" in a.tools),
+    "glob": lambda root, a, env: Glob(root=root),
     "write_file": lambda root, a, env: WriteFile(root=root),
     "edit_file": lambda root, a, env: EditFile(root=root, show_region=a.tool_guidance),
     "delete_file": lambda root, a, env: DeleteFile(root=root),
@@ -61,8 +64,6 @@ _TOOL_FACTORIES: dict[ToolName, Callable[[Path, "Anatomy", LocalEnvironment], To
     "bash": lambda root, a, env: Bash(
         env,
         root=root if a.persistent_cwd else None,
-        guidance=a.tool_guidance,
-        timeout_hint=a.timeout_hint,
     ),
     "job_output": lambda root, a, env: JobOutput(env.jobs),
     "job_stop": lambda root, a, env: JobStop(env.jobs),
@@ -73,6 +74,7 @@ _FILE_TOOLS: tuple[ToolName, ...] = (
     "read_file",
     "list_dir",
     "search",
+    "glob",
     "write_file",
     "edit_file",
     "delete_file",
@@ -103,15 +105,18 @@ class Anatomy(BaseModel):
     finish_check: bool = False  # "bitti"de eksik varsa bir kez hatırlatır (core/finish_check.py)
     # metne düz JSON yazılan araç çağrısını yakalar (core/tool_call_fallback.py)
     tool_call_fallback: bool = False
-    # Araç arayüzü yönlendirmesi (G03): read_file sekmeli önek, edit_file sonucu bölgeyi gösterir,
-    # bash okuma için dosya araçlarını önerir, talimat bağımsız çağrıları birlikte istemeyi söyler.
+    # read_file sekmeli önek, edit_file sonucu bölgeyi gösterir. Bash'in yönlendirmesi ve talimat
+    # eki tabana katlandı: bayrak bash aracını artık değiştirmez.
     tool_guidance: bool = False
-    # bash zaman aşımında sonuç daha dar test ve arka plan işi önerir (pilot madde 5); tam takımı
-    # koşmaktan caydırmaz.
+    # Eski ad: bash zaman aşımı yönlendirmesi artık bash aracının kendisinde. Eski ayar
+    # dosyaları kırılmasın diye kabul edilir; varsayılana girmez.
     timeout_hint: bool = False
     # talimata: kurulu ortamı yeniden kurma, görev dışı cila yapma (pilot madde 4). Ölçülmeden
     # varsayılana girmez: depo talimatıyla çatışabilir.
     scope_focus: bool = False
+    # Talimatın sonuna ortam bölümü: çalışma dizini, OS, kabuk, git durumu, tarih, model
+    # (core/environment.py). Alanın varsayılanı kapalı: eski kayıtlar o koşunun gerçeğini söylesin.
+    environment: bool = False
     # skill'ler (tools/skill.py): talimata ad + açıklama listesi, gövde `skill` aracıyla.
     skills: bool = False
     # Eski dört cümlelik taban (prompts/minimal.md): yeni tabanın etkisini ölçen deney kolu.
@@ -130,6 +135,9 @@ class Anatomy(BaseModel):
     output_spill: bool = False
     # PreToolUse/PostToolUse shell hooks from settings.json (core/hooks.py).
     hooks: bool = False
+    # Summarizing compaction (core/compaction.py): over 85% of the model window, on a context
+    # overflow, and on `/compact`, the conversation becomes a summary plus the latest user messages.
+    compaction: bool = False
 
     def tool_registry(
         self, root: Path, *, subagent_args: Mapping[str, Sequence[str]] | None = None
@@ -157,26 +165,46 @@ class Anatomy(BaseModel):
 PRESETS: dict[str, Anatomy] = {
     # Seviye 0 çıplak modeldir: proje bağlamı da eklenmez (`raw+agents_md` ile açılır).
     "raw": Anatomy(name="raw", prompt="raw", save_code_blocks=True, agents_md=False),
-    "files": Anatomy(name="files", tools=_FILE_TOOLS),
+    "files": Anatomy(name="files", tools=_FILE_TOOLS, environment=True),
     "bash": Anatomy(
-        name="bash", tools=(*_FILE_TOOLS, *_BASH_TOOLS), persistent_cwd=True, ask_user=True
+        name="bash",
+        tools=(*_FILE_TOOLS, *_BASH_TOOLS),
+        persistent_cwd=True,
+        ask_user=True,
+        environment=True,
     ),
     "full": Anatomy(
         name="full",
         tools=(*_FILE_TOOLS, *_BASH_TOOLS, "fetch_url"),
         persistent_cwd=True,
         ask_user=True,
+        environment=True,
     ),
 }
-# Product default: `bash` plus tool guidance, skills, timeout hint, context pruning and output
-# spill. The `bash` preset stays unchanged: it is the experiment baseline (A0).
-DEFAULT_PRESET = "bash+tool_guidance+skills+timeout_hint+context_prune+output_spill"
+# Product default: `bash` plus tool guidance, skills, context pruning, output spill, the
+# tool-call fallback, compaction and the loop guard. Older defaults (LEGACY_DEFAULTS) are
+# migrated to it when settings are read.
+DEFAULT_PRESET = (
+    "bash+tool_guidance+skills+context_prune+output_spill+tool_call_fallback+compaction+loop_guard"
+)
+# Names that earlier versions saved as "the default": a saved one is not a deliberate choice.
+LEGACY_DEFAULTS = (
+    "bash",
+    "bash+tool_guidance",
+    "bash+tool_guidance+skills",
+    "bash+tool_guidance+skills+timeout_hint",
+    "bash+tool_guidance+skills+timeout_hint+context_prune",
+    "bash+tool_guidance+skills+timeout_hint+context_prune+output_spill",
+    "bash+tool_guidance+skills+context_prune+output_spill+tool_call_fallback",
+    "bash+tool_guidance+skills+context_prune+output_spill+tool_call_fallback+compaction",
+)
 
 # Preset'in üstüne `+ad` ile açılıp `-ad` ile kapatılan katmanlar: `bash+loop_guard`.
 # Varsayılanı açık olan katman (output_limit; bash/full'da persistent_cwd) `-ad` ile kapatılır.
 LAYERS: dict[str, str] = {
-    "loop_guard": "aynı araç çağrısı art arda 3 kez gelince modeli uyarır, 5'te durdurur",
-    "output_limit": "40.000 karakteri aşan araç çıktısının ortasını keser, modele ve kayda söyler",
+    "loop_guard": "aynı araç çağrısı ya da aynı hata art arda 3 kez gelince modeli uyarır; "
+    "sonucu da değişmiyorsa 5'te çağrıyı çalıştırmaz",
+    "output_limit": "24.000 karakteri aşan araç çıktısının ortasını keser, modele ve kayda söyler",
     "agents_md": "projedeki AGENTS.md'yi (yoksa CLAUDE.md) talimata ekler; ctx hafıza bölümü hariç",
     "memory": "agent-context hafızası: görev başında not haritası, dosya okununca ilgili notlar",
     "test_guard": "düzenleme görevden önce var olan bir testten doğrulama silerse modele sorar",
@@ -187,10 +215,10 @@ LAYERS: dict[str, str] = {
     "finish_check": "bitirirken: düzenlemeden sonra komut yoksa ya da plan yarımsa bir kez sorar",
     "tool_call_fallback": "metne düz JSON yazılan araç çağrısını (bilinen ad + şemaya uyan "
     "argüman) yakalar; model boş elle 'bitti' sanılmaz",
-    "tool_guidance": "araç arayüzü: sekmeli satır öneki, düzenleme sonucu bölge, okuma için "
-    "dosya araçları, bağımsız çağrılar birlikte",
-    "timeout_hint": "bash zaman aşımında daha dar test ve arka plan işi önerir; tam takım "
-    "yine koşulur; timeout_seconds ve kökte başlama (`cd <kök> &&` gerekmez) notu eklenir",
+    "tool_guidance": "araç arayüzü: sekmeli satır öneki, düzenleme sonucu bölge "
+    "(bash yönlendirmesi ve bağımsız çağrılar artık tabanda)",
+    "timeout_hint": "eski ad: zaman aşımı yönlendirmesi artık bash aracının kendisinde",
+    "environment": "talimatın sonuna ortam: çalışma dizini, OS, kabuk, git durumu, tarih, model",
     "scope_focus": "talimata ekler: kurulu ortamı yeniden kurma, isteğin dışında cila yapma",
     "skills": "proje ve kullanıcı skill'lerinin ad + açıklama listesi talimata girer; gövdeyi "
     "model `skill` aracıyla yükler",
@@ -205,10 +233,12 @@ LAYERS: dict[str, str] = {
     "cevabı kalır; git deposu/commit yoksa sessizce paylaşılan köke düşer",
     "prompt_refine": "mesaj ayrı bir çağrıda netleşir; seçim sorulur, cevapsızda İngilizcesi "
     "ajana gider",
-    "output_spill": "40.000 karakteri aşan araç çıktısının tamamı `.openhood/tool-output/` "
+    "output_spill": "24.000 karakteri aşan araç çıktısının tamamı `.openhood/tool-output/` "
     "altına yazılır; modele baş, son ve dosya yolu gider (ortayı kesmenin yerine geçer)",
     "hooks": "settings.json'daki PreToolUse/PostToolUse kabuk kancaları; PreToolUse çıkış kodu 2 "
     "çağrıyı engeller",
+    "compaction": "bağlam pencerenin %85'ini aşınca, pencereye sığmayınca ve `/compact` ile "
+    "konuşmayı modele özetletir; geçmiş özet + son kullanıcı mesajları olur",
 }
 
 
@@ -241,3 +271,27 @@ def get_preset(name: str) -> Anatomy:
     if not update:
         return anatomy
     return anatomy.model_copy(update={**update, "name": name.strip()})
+
+
+def normalize_anatomy(name: str | None) -> str | None:
+    """Saved anatomy name -> None when it is a former product default, else unchanged.
+
+    Compares layers, not spelling, so `bash+skills+tool_guidance` counts as well. Unknown names
+    are returned as they are (the caller reports them)."""
+    if name is None:
+        return None
+    try:
+        saved = get_preset(name).model_dump(exclude={"name"})
+    except ValueError:
+        return name
+    for legacy in LEGACY_DEFAULTS:
+        if get_preset(legacy).model_dump(exclude={"name"}) == saved:
+            return None
+    return name
+
+
+def is_product_default(anatomy: Anatomy) -> bool:
+    """Same layers and tools as the product default, whatever the name spelling."""
+    return anatomy.model_dump(exclude={"name"}) == get_preset(DEFAULT_PRESET).model_dump(
+        exclude={"name"}
+    )

@@ -1,57 +1,80 @@
-"""`--auto`: görevi okuyup karmaşıklığına göre effort + anatomi seçer.
+"""`--auto`: reads the task and picks effort + anatomy by its complexity.
 
-Sağlayıcıların çoğunda "ucuz model" / "güçlü model" diye ayrılmış bir katalog
-yok (tek `default_model`'leri var) — bu yüzden model/sağlayıcı sabit bırakılır,
-yalnız effort (modelin ne kadar düşüneceği) ve anatomi (açık araç seti)
-karmaşıklığa göre seçilir. Karmaşıklığın kendisi, aynı modelin en düşük
-effort'uyla gönderilen tek bir sınıflandırma isteğiyle ölçülür.
+Most providers have no "cheap model" / "strong model" catalog (a single `default_model`), so
+model and provider stay fixed and only effort (how much the model thinks) and anatomy (the open
+tool set) follow the complexity. The complexity itself comes from one classification request
+sent with the same model at its lowest effort.
+
+The level names are internal values: the model answers with one of them and `_parse` matches
+it; the screen shows `copy.COMPLEXITY_LABELS` instead.
 """
 
-from typing import Literal, get_args
+import re
+from typing import Literal, cast, get_args
 
+from openhood.cli import copy
 from openhood.llm.base import LLMClient
 from openhood.llm.providers import Provider
 from openhood.messages import SystemMessage, UserMessage
 
-Complexity = Literal["basit", "orta", "karmaşık"]
+Complexity = Literal["simple", "medium", "complex"]
 _LEVELS: tuple[Complexity, ...] = get_args(Complexity)
-_DEFAULT_COMPLEXITY: Complexity = "orta"
+_DEFAULT_COMPLEXITY: Complexity = "medium"
 
 ANATOMY_BY_COMPLEXITY: dict[Complexity, str] = {
-    "basit": "files",
-    "orta": "bash+tool_guidance",
-    "karmaşık": "full+tool_guidance+memory+narrow_scope+test_guard",
+    "simple": "files",
+    "medium": "bash+tool_guidance",
+    "complex": "full+tool_guidance+memory+narrow_scope+test_guard",
 }
 
+# Sent to the model, so English; `_parse` also accepts the Turkish names.
 _SYSTEM_PROMPT = (
-    "Aşağıdaki görevin ne kadar karmaşık olduğunu değerlendir. Yalnız şu üç "
-    "kelimeden birini yaz, başka hiçbir şey yazma: basit, orta, karmaşık.\n\n"
-    "basit: tek bir soruya cevap, tek bir dosyayı okuma gibi küçük bir iş.\n"
-    "orta: birkaç dosyayı okuyup küçük bir değişiklik yapmak gibi sıradan bir görev.\n"
-    "karmaşık: çok adımlı, çok dosyalı ya da mimariyi etkileyen bir görev."
+    "Rate how complex the task below is. Reply with exactly one of these three words and "
+    "nothing else: simple, medium, complex.\n\n"
+    "simple: a small job, such as answering one question or reading one file.\n"
+    "medium: an ordinary task, such as reading a few files and making a small change.\n"
+    "complex: a task with many steps or many files, or one that affects the architecture."
 )
+# The Turkish display names double as the older values and answers: still read, mapped back.
+_TURKISH: dict[str, Complexity] = {
+    label: cast(Complexity, level) for level, label in copy.COMPLEXITY_LABELS.items()
+}
 
 
 def effort_for(provider: Provider, complexity: Complexity) -> str | None:
-    """Karmaşıklığı `provider.efforts`'un konumuna çevirir; liste boşsa hep None."""
+    """Maps the complexity to a position in `provider.efforts`; always None for an empty list.
+
+    Providers with an empty `efforts` tuple (chatgpt, opencode, opencode-go, lmstudio: their
+    levels come per model from the catalog, not from the provider table) get None for every
+    complexity: `--auto` then only picks the anatomy and the model keeps its own thinking level."""
     if not provider.efforts:
         return None
-    if complexity == "basit":
+    if complexity == "simple":
         return provider.efforts[0]
-    if complexity == "karmaşık":
+    if complexity == "complex":
         return provider.efforts[-1]
     return None
 
 
+_NEGATORS = frozenset({"not", "no", "never"})
+
+
 def _parse(text: str) -> Complexity:
-    normalized = text.strip().casefold()
-    for level in _LEVELS:
-        if level in normalized:
-            return level
-    return _DEFAULT_COMPLEXITY
+    """The last level word in the answer ("not simple, complex" -> complex). A level word right
+    after an English negation ("not simple") is skipped."""
+    words = re.findall(r"[^\W\d_]+", text.casefold())
+    found: Complexity | None = None
+    for position, word in enumerate(words):
+        level: Complexity | None = next((n for n in _LEVELS if word.startswith(n)), None)
+        level = level or next((n for label, n in _TURKISH.items() if label in word), None)
+        if level is None:
+            continue
+        if position == 0 or words[position - 1] not in _NEGATORS:
+            found = level
+    return found or _DEFAULT_COMPLEXITY
 
 
 async def classify_complexity(task: str, llm: LLMClient) -> Complexity:
-    """Görev metnini `llm`'e sınıflandırtır; ayrıştırılamayan cevapta "orta"ya düşer."""
+    """Has `llm` classify the task text; an unparseable answer falls back to "medium"."""
     reply = await llm.complete((SystemMessage(text=_SYSTEM_PROMPT), UserMessage(text=task)))
     return _parse(reply.text)

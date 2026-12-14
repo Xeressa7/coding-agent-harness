@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from rich.console import Console
 
-from openhood.cli import themes
+from openhood.cli import copy, themes
 from openhood.cli.commands import ChatSession
 from openhood.core.anatomy import get_preset
 from openhood.llm.base import ModelInfo
@@ -22,9 +22,9 @@ def test_every_style_name_used_in_the_cli_is_defined_by_the_theme() -> None:
     used: set[str] = set()
     for source in ("app.py", "render.py", "eval_report.py"):
         used |= set(re.findall(r"\bh\.[a-z]+(?:\.[a-z]+)?\b", (CLI / source).read_text("utf-8")))
-    defined = set(themes.rich_theme(themes.PALETTES["koyu"]).styles)
+    defined = set(themes.rich_theme(themes.PALETTES["dark"]).styles)
     assert used and used <= defined, used - defined
-    console = Console(theme=themes.rich_theme(themes.PALETTES["renk-körü"]), record=True)
+    console = Console(theme=themes.rich_theme(themes.PALETTES["colorblind"]), record=True)
     for name in sorted(used):
         console.print(f"[{name}]örnek[/]")
 
@@ -32,13 +32,13 @@ def test_every_style_name_used_in_the_cli_is_defined_by_the_theme() -> None:
 def test_custom_file_overrides_only_valid_colors_on_a_base(theme_file: Path) -> None:
     assert themes.load_custom() is None and themes.CUSTOM not in themes.available()
     theme_file.write_text(
-        'base = "açık"\n[colors]\nprimary = "#ff8a3d"\nerror = "kırmızı"\nyok = "#000"\n',
+        'base = "light"\n[colors]\nprimary = "#ff8a3d"\nerror = "kırmızı"\nyok = "#000"\n',
         encoding="utf-8",
     )
     custom = themes.load_custom()
     assert custom is not None and custom.name == themes.CUSTOM
     assert custom.primary == "#ff8a3d"
-    assert custom.error == themes.PALETTES["açık"].error  # geçersiz renk yok sayılır
+    assert custom.error == themes.PALETTES["light"].error  # geçersiz renk yok sayılır
     assert not custom.dark and themes.palette_for(themes.CUSTOM) == custom
     theme_file.write_text("[bozuk", encoding="utf-8")
     assert themes.load_custom() is None  # bozuk dosya sohbeti düşürmez
@@ -47,8 +47,8 @@ def test_custom_file_overrides_only_valid_colors_on_a_base(theme_file: Path) -> 
 def test_unknown_names_fall_back_to_the_default_palette() -> None:
     assert themes.palette_for(None).name == themes.DEFAULT_THEME
     assert themes.palette_for("silinmiş-tema").name == themes.DEFAULT_THEME
-    textual = themes.textual_theme(themes.PALETTES["yüksek-kontrast"])
-    assert textual.name == "harness-yüksek-kontrast" and textual.background == "#000000"
+    textual = themes.textual_theme(themes.PALETTES["high-contrast"])
+    assert textual.name == "harness-high-contrast" and textual.background == "#000000"
 
 
 @pytest.mark.anyio
@@ -71,21 +71,52 @@ async def test_theme_command_lists_picks_saves_and_cycles(tmp_path: Path) -> Non
         save_choice=lambda s: saved.append(s.theme),
         theme="yok-boyle-tema",
     )
-    assert session.theme == "koyu"
+    assert session.theme == "dark"
     picker = (await session.run("/theme")).picker
     assert picker is not None and picker.kind == "theme"
     assert [c.value for c in picker.choices] == list(themes.PALETTES)
-    assert next(c for c in picker.choices if c.current).value == "koyu"
+    assert [c.label for c in picker.choices] == [copy.THEME_LABELS[n] for n in themes.PALETTES]
+    assert next(c for c in picker.choices if c.current).value == "dark"
 
-    reply = await session.choose("theme", "renk-körü")
-    assert reply.theme == "renk-körü" and session.theme == "renk-körü"
-    assert "yok" in (await session.run("/theme mor")).text and reply.theme
+    reply = await session.choose("theme", "colorblind")
+    assert reply.theme == "colorblind" and session.theme == "colorblind"
+    assert reply.text == copy.theme_set(copy.THEME_LABELS["colorblind"])
+    assert (await session.run("/theme mor")).text == copy.not_found(
+        copy.KIND_THEME, "mor", "/theme"
+    )
+    # Turkish names (typed or saved by older versions) still select the internal theme.
+    assert (await session.run("/theme Yüksek kontrast")).theme == "high-contrast"
+    assert (await session.run("/theme koyu")).theme == "dark"
+    assert (await session.run(f"/theme {copy.THEME_LABELS['night']}")).theme == "night"
+    saved.clear()
+    await session.choose("theme", "colorblind")
     assert (
-        session.cycle_theme() == list(themes.PALETTES)[list(themes.PALETTES).index("renk-körü") + 1]
+        session.cycle_theme()
+        == list(themes.PALETTES)[list(themes.PALETTES).index("colorblind") + 1]
     )
     session.theme = list(themes.PALETTES)[-1]
-    assert session.cycle_theme() == "koyu"  # son paletten başa döner
-    assert saved == ["renk-körü", "gece", "koyu"]
+    assert session.cycle_theme() == "dark"  # son paletten başa döner
+    assert saved == ["colorblind", "night", "dark"]
+
+
+@pytest.mark.anyio
+async def test_saved_turkish_theme_name_is_read_back(tmp_path: Path) -> None:
+    async def no_models(provider: object) -> list[ModelInfo]:
+        return []
+
+    session = ChatSession(
+        root=tmp_path,
+        anatomy=get_preset("files"),
+        provider=get_provider("chatgpt"),
+        model="luna",
+        effort=None,
+        make_llm=lambda provider, model, effort: ScriptedLLM([AssistantMessage(text="ok")]),
+        load_models=no_models,
+        load_prompt=lambda anatomy: "talimat",
+        sessions_dir=tmp_path / "logs",
+        theme="Gece",
+    )
+    assert session.theme == "night"
 
 
 def _luminance(hex_color: str) -> float:

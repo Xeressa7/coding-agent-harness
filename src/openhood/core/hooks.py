@@ -37,6 +37,7 @@ from openhood.messages import ToolCall, ToolResult
 
 DEFAULT_TIMEOUT_SECONDS = 60.0
 BLOCK_CODE = 2
+MAX_HOOK_TEXT = 2000  # hook text reaches the model and the session log: keep it bounded
 
 # openhood araç adı → Claude Code'un adı (kanca betiklerinin beklediği).
 CLAUDE_TOOL_NAMES = {
@@ -141,7 +142,15 @@ def _rules(raw: object, source: str, problems: list[str]) -> list[HookRule]:
         problems.append(f"{source}: kanca listesi bekleniyordu")
         return rules
     for entry in cast("list[object]", raw):
-        matcher = json_field(entry, "matcher")
+        raw_matcher = json_field(entry, "matcher")
+        matcher = raw_matcher if isinstance(raw_matcher, str) else ""
+        if matcher not in ("", "*"):
+            try:
+                re.compile(matcher)
+            except re.error as exc:
+                # Sessizce eşleşmemek fail-open olurdu: bozuk matcher yüklemede söylenir.
+                problems.append(f"{source}: geçersiz matcher {matcher!r} ({exc})")
+                continue
         listed = json_field(entry, "hooks")
         if not isinstance(listed, list):
             problems.append(f"{source}: `hooks` listesi olmayan giriş atlandı")
@@ -156,7 +165,7 @@ def _rules(raw: object, source: str, problems: list[str]) -> list[HookRule]:
             seconds = float(timeout) if isinstance(timeout, (int, float)) and timeout > 0 else None
             commands.append(HookCommand(command, seconds or DEFAULT_TIMEOUT_SECONDS))
         if commands:
-            rules.append(HookRule(matcher if isinstance(matcher, str) else "", tuple(commands)))
+            rules.append(HookRule(matcher, tuple(commands)))
     return rules
 
 
@@ -192,7 +201,7 @@ class HookOutcome:
 
 
 def _reason(run: HookRun) -> str:
-    return (run.stderr.strip() or run.stdout.strip() or "neden belirtilmedi")[:2000]
+    return (run.stderr.strip() or run.stdout.strip() or "neden belirtilmedi")[:MAX_HOOK_TEXT]
 
 
 class HookRunner:
@@ -289,10 +298,10 @@ def _denial(stdout: str) -> str | None:
     specific = json_field(data, "hookSpecificOutput")
     if json_field(specific, "permissionDecision") == "deny":
         reason = json_field(specific, "permissionDecisionReason")
-        return str(reason) if reason else "kanca reddetti"
+        return _clip(str(reason)) if reason else "kanca reddetti"
     if json_field(data, "decision") in ("deny", "block"):
         reason = json_field(data, "reason")
-        return str(reason) if reason else "kanca reddetti"
+        return _clip(str(reason)) if reason else "kanca reddetti"
     return None
 
 
@@ -303,8 +312,13 @@ def _note(stdout: str) -> str | None:
         return None
     extra = additional_context(stdout)
     if extra:
-        return extra
+        return _clip(extra)
     reason = json_field(data, "reason")
     if json_field(data, "decision") == "block" and isinstance(reason, str) and reason:
-        return reason
+        return _clip(reason)
     return None
+
+
+def _clip(text: str) -> str:
+    """A hook's text reaches the model and the session log: keep it bounded."""
+    return text if len(text) <= MAX_HOOK_TEXT else text[:MAX_HOOK_TEXT].rstrip() + "…"

@@ -18,6 +18,8 @@ class CommandResult(BaseModel):
     timed_out: bool = False
     # Komut bitti ama `&` ile bıraktığı süreç çıktı borusunu tutuyordu; o süreç öldürüldü.
     left_behind: bool = False
+    # Bytes cut from the middle of an over-long output (environments/capture.py).
+    dropped_bytes: int = 0
 
 
 class Environment(Protocol):

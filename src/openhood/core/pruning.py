@@ -21,18 +21,18 @@ Benzetim: `harness-demos/round2/analysis/baglam_budama.py` (eşik 60k, son 5 ad�
 
 from dataclasses import dataclass
 
-from openhood.core.context import grouped
+from openhood.core.context import count
 from openhood.messages import AssistantMessage, Message, ToolResult
 
 PRUNE_THRESHOLD_TOKENS = 60_000
 PRUNE_KEEP_STEPS = 5
 PRUNE_REGROW_TOKENS = 20_000
 CHARS_PER_TOKEN = 3.5  # sağlayıcı sayım bildirmezse kaba tahmin
-STUB_PREFIX = "[harness: bu eski araç sonucu bağlamdan çıkarıldı"
+STUB_PREFIX = "[harness: this old tool result was removed from the context"
 
 
 def stub(chars: int) -> str:
-    return f"{STUB_PREFIX} ({grouped(chars)} karakter). Gerekirse aracı yeniden çağır.]"
+    return f"{STUB_PREFIX} ({count(chars)} characters). Call the tool again if you need it.]"
 
 
 def estimate_tokens(history: list[Message]) -> int:

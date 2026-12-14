@@ -22,17 +22,20 @@ PROMPT_DIR = Path(__file__).parent.parent / "prompts"
 MAX_FILE_CHARS = 20_000  # kullanıcının dosyası (proje AGENTS.md'siyle aynı sınır)
 _BASE_FILES = {"agent": "system.md", "raw": "raw.md"}
 # Anatomi katmanı → talimatın sonuna eklenen dosya; sıra sabittir (parmak izi bu sıraya bağlı).
+# `tool_guidance` talimat eki tabana (system.md, "Tools") katlandı; katman adı eski ayar
+# dosyaları için durur ve talimata metin eklemez.
 _LAYER_FILES = (
     ("narrow_scope", "narrow_scope.md"),
-    ("tool_guidance", "tool_guidance.md"),
     ("scope_focus", "scope_focus.md"),
 )
 
 # Üsluplar (prompts/styles/); `default` bölüm eklemez, tabanın "Reply" kuralı yeter.
 STYLES = ("default", "concise", "explanatory")
 
-SectionKind = Literal["base", "layer", "style", "user", "project", "memory", "skills", "language"]
-# Metindeki sıra: önce harness'ın genel davranışı, sonra dosyadan gelenler, en son dil.
+SectionKind = Literal[
+    "base", "layer", "style", "user", "project", "memory", "skills", "env", "language"
+]
+# Metindeki sıra: önce harness'ın genel davranışı, sonra dosyadan gelenler, ortam, en son dil.
 _ORDER: dict[SectionKind, int] = {
     "base": 0,
     "layer": 1,
@@ -41,6 +44,7 @@ _ORDER: dict[SectionKind, int] = {
     "project": 4,
     "memory": 5,
     "skills": 6,
+    "env": 8,
     "language": 9,
 }
 
@@ -125,7 +129,8 @@ def style_section(style: str | None) -> Section | None:
 
 def file_text(path: Path) -> str:
     """Kullanıcının talimat dosyası; uzunsa ilk 20.000 karakter ve kesildiği söylenir."""
-    text = path.read_text(encoding="utf-8").strip()
+    # Proje talimatıyla aynı tolerans: eski kodlamalı bir dosya oturumu düşürmesin.
+    text = path.read_text(encoding="utf-8", errors="replace").strip()
     if len(text) > MAX_FILE_CHARS:
         text = text[:MAX_FILE_CHARS] + f"\n\n[{path.name} cut: first 20,000 characters]"
     return text

@@ -7,6 +7,7 @@ from pathlib import Path
 import httpx
 import pytest
 
+from openhood.cli import copy
 from openhood.cli.commands import ChatSession
 from openhood.cli.watch import WatchServer, list_logs
 from openhood.core.anatomy import get_preset
@@ -112,7 +113,8 @@ async def test_watch_command_starts_the_panel_once_and_opens_the_browser(tmp_pat
     try:
         first = (await session.run("/watch")).text
         await session.run("/watch")
-        assert "Canlı panel: http://127.0.0.1:" in first and opened[0] in first
+        assert first == copy.watch_open(opened[0])
+        assert first.startswith(copy.watch_open("http://127.0.0.1:"))
         assert opened[0] == opened[1]  # aynı sunucu, ikinci kez kurulmaz
         assert httpx.get(opened[0] + "api/sessions").json() == []
     finally:
