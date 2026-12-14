@@ -38,6 +38,23 @@
   .dot.ok { background: var(--ok); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 18%, transparent); }
   .dot.off { background: var(--err); }
   header .sep { opacity: 0.5; }
+  #status-bar {
+    display: none;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 18px;
+    border-bottom: 1px solid var(--border);
+    background: color-mix(in srgb, var(--agent) 8%, var(--surface));
+    color: var(--muted);
+    font-size: 11.5px;
+  }
+  #status-bar.show { display: flex; }
+  #status-bar .sb-badge {
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    font-weight: 700;
+    color: var(--agent);
+  }
   #log {
     flex: 1;
     overflow-y: auto;
@@ -62,9 +79,9 @@
     display: inline-block;
     margin-top: 20px;
     padding: 10px 16px;
-    border: 1px solid var(--border);
-    border-radius: 20px;
-    background: var(--surface);
+    border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--border));
+    border-radius: 14px;
+    background: color-mix(in srgb, var(--accent) 8%, var(--surface));
     cursor: pointer;
     transition: border-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
   }
@@ -122,20 +139,51 @@
     white-space: pre-wrap;
     animation: fade-in 0.15s ease;
   }
-  .tool {
-    display: inline-block;
-    color: var(--muted);
+  .tool-card {
     margin: 6px 0;
-    padding: 5px 10px;
+    padding: 7px 12px;
     font-size: 12.5px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
     background: color-mix(in srgb, var(--text) 3%, transparent);
-    border-radius: 6px;
     max-width: 100%;
-    white-space: pre-wrap;
-    word-break: break-word;
     animation: fade-in 0.15s ease;
   }
-  .tool.error { color: var(--err); background: color-mix(in srgb, var(--err) 8%, transparent); }
+  .tool-card .tc-head { display: flex; align-items: center; gap: 7px; font-weight: 600; }
+  .tool-card .tc-badge {
+    font-size: 10px;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    padding: 1px 7px;
+    border-radius: 999px;
+    border: 1px solid currentColor;
+  }
+  .tool-card .tc-call { color: var(--muted); font-weight: 400; overflow-wrap: anywhere; }
+  .tool-card .tc-dur { margin-left: auto; color: var(--muted); font-weight: 400; white-space: nowrap; }
+  .tool-card .tc-body {
+    margin-top: 4px;
+    color: var(--muted);
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  .tool-card.k-read   { border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); }
+  .tool-card.k-read   .tc-badge { color: var(--accent); }
+  .tool-card.k-search { border-color: color-mix(in srgb, var(--harness) 45%, var(--border)); }
+  .tool-card.k-search .tc-badge { color: var(--harness); }
+  .tool-card.k-write  { border-color: color-mix(in srgb, var(--ok) 45%, var(--border)); }
+  .tool-card.k-write  .tc-badge { color: var(--ok); }
+  .tool-card.k-exec   { border-color: color-mix(in srgb, var(--text) 30%, var(--border)); }
+  .tool-card.k-exec   .tc-badge { color: var(--text); }
+  .tool-card.k-network{ border-color: color-mix(in srgb, var(--warn) 45%, var(--border)); }
+  .tool-card.k-network .tc-badge { color: var(--warn); }
+  .tool-card.k-plan, .tool-card.k-other { border-color: var(--border); }
+  .tool-card.k-plan .tc-badge, .tool-card.k-other .tc-badge { color: var(--muted); }
+  .tool-card.error {
+    border-color: color-mix(in srgb, var(--err) 55%, var(--border));
+    background: color-mix(in srgb, var(--err) 8%, transparent);
+  }
+  .tool-card.error .tc-badge, .tool-card.error .tc-head { color: var(--err); }
+  .tool-card.pending .tc-head { color: var(--muted); }
   .status { color: var(--muted); font-size: 12px; margin-top: 4px; }
   .ask-box {
     display: none;
@@ -161,8 +209,13 @@
     transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
   }
   .ask-box button:hover { border-color: var(--accent); color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, transparent); }
-  .ask-box button.primary { border-color: var(--accent); color: var(--accent); }
-  .ask-box button.primary:hover { background: var(--accent); color: var(--bg); }
+  .ask-box button.deny { border-color: var(--err); color: var(--err); }
+  .ask-box button.deny:hover { background: color-mix(in srgb, var(--err) 12%, transparent); }
+  .ask-box button.always { border-color: var(--warn); color: var(--warn); }
+  .ask-box button.always:hover { background: color-mix(in srgb, var(--warn) 12%, transparent); }
+  .ask-box button.primary { border-color: var(--ok); color: var(--ok); }
+  .ask-box button.primary:hover { background: var(--ok); color: var(--bg); }
+  .ask-box button.option { border-color: var(--accent); color: var(--accent); }
   .ask-box input[type="text"] {
     display: block;
     margin-top: 8px;
@@ -232,6 +285,7 @@
   <span class="sep">&middot;</span>
   <b id="conn">bağlanıyor…</b>
 </header>
+<div id="status-bar"><span class="sb-badge" id="sb-badge">çalışıyor</span><span id="sb-detail"></span></div>
 <div id="log">
   <div id="welcome">
     <b>Birlikte ne yapalım?</b>
@@ -255,6 +309,21 @@ const taskInput = document.getElementById("task");
 const sendButton = document.getElementById("send");
 const connStatus = document.getElementById("conn");
 const connDot = document.getElementById("dot");
+const statusBar = document.getElementById("status-bar");
+const statusBadge = document.getElementById("sb-badge");
+const statusDetail = document.getElementById("sb-detail");
+
+const CATEGORY_CLASS = {
+  read: "k-read",
+  search: "k-search",
+  write: "k-write",
+  exec: "k-exec",
+  network: "k-network",
+  plan: "k-plan",
+  other: "k-other",
+};
+// tool_started'daki category/call.name -> tool_finished geldiğinde kartı güncellemek için.
+const openToolCards = new Map();
 
 // Akan cevabın/düşüncenin o anki DOM düğümleri; model_replied'da sıfırlanır.
 let currentReply = null;
@@ -302,25 +371,92 @@ function createThought() {
 
 function addNote(text, cls) {
   const div = document.createElement("div");
-  div.className = "tool" + (cls ? " " + cls : "");
-  div.textContent = text;
+  div.className = "tool-card" + (cls ? " " + cls : "");
+  div.innerHTML = `<div class="tc-head"><span class="tc-call"></span></div>`;
+  div.querySelector(".tc-call").textContent = text;
   log.appendChild(div);
   log.scrollTop = log.scrollHeight;
+  return div;
 }
 
 function describeCall(call) {
   return `${call.name}(${call.arguments})`;
 }
 
+function buildCardHead(category, callText, durText) {
+  const head = document.createElement("div");
+  head.className = "tc-head";
+  const badge = document.createElement("span");
+  badge.className = "tc-badge";
+  badge.textContent = category || "diğer";
+  const call = document.createElement("span");
+  call.className = "tc-call";
+  call.textContent = callText;
+  const dur = document.createElement("span");
+  dur.className = "tc-dur";
+  dur.textContent = durText || "";
+  head.append(badge, call, dur);
+  return head;
+}
+
+function createToolCard(call, category) {
+  hideWelcome();
+  const catClass = CATEGORY_CLASS[category] || "k-other";
+  const div = document.createElement("div");
+  div.className = "tool-card pending " + catClass;
+  div.appendChild(buildCardHead(category, `${describeCall(call)} — çalışıyor…`));
+  log.appendChild(div);
+  log.scrollTop = log.scrollHeight;
+  openToolCards.set(call.id, div);
+  return div;
+}
+
+function finishToolCard(event) {
+  const { call, result, category, duration_seconds, outcome } = event;
+  const card = openToolCards.get(call.id);
+  openToolCards.delete(call.id);
+  const catClass = CATEGORY_CLASS[category] || "k-other";
+  const div = card || document.createElement("div");
+  if (!card) {
+    hideWelcome();
+    log.appendChild(div);
+  }
+  div.className = "tool-card " + catClass + (result.is_error ? " error" : "");
+  div.replaceChildren();
+  const dur = duration_seconds != null ? `${duration_seconds.toFixed(1)} sn` : "";
+  div.appendChild(
+    buildCardHead(category, `${result.is_error ? "! " : "✓ "}${describeCall(call)}`, dur),
+  );
+  const bodyText = outcome || result.content.slice(0, 300);
+  if (bodyText) {
+    const body = document.createElement("div");
+    body.className = "tc-body";
+    body.textContent = bodyText;
+    div.appendChild(body);
+  }
+  log.scrollTop = log.scrollHeight;
+}
+
+function setStatus(label, detail) {
+  statusBar.classList.add("show");
+  statusBadge.textContent = label;
+  statusDetail.textContent = detail || "";
+}
+
 function askPermission(call) {
   permissionBox.style.display = "block";
-  permissionBox.innerHTML = `<div>İzin isteniyor: ${describeCall(call)}</div>`;
+  permissionBox.replaceChildren();
+  const head = document.createElement("div");
+  head.textContent = `İzin isteniyor: ${describeCall(call)}`;
+  permissionBox.appendChild(head);
   const choices = [
     ["deny", "Reddet", ""],
     ["always", "Oturum boyu izin ver", ""],
     ["allow", "İzin ver", "primary"],
   ];
-  for (const [choice, label, cls] of choices) {
+  const classFor = { deny: "deny", always: "always", allow: "primary" };
+  for (const [choice, label] of choices) {
+    const cls = classFor[choice] || "";
     const btn = document.createElement("button");
     btn.textContent = label;
     if (cls) btn.className = cls;
@@ -335,7 +471,10 @@ function askPermission(call) {
 
 function askQuestion(question, options) {
   questionBox.style.display = "block";
-  questionBox.innerHTML = `<div>${question}</div>`;
+  questionBox.replaceChildren();
+  const head = document.createElement("div");
+  head.textContent = question;
+  questionBox.appendChild(head);
   const sendAnswer = (answer) => {
     ws.send(JSON.stringify({ answer }));
     questionBox.style.display = "none";
@@ -379,6 +518,7 @@ ws.onmessage = (raw) => {
     case "task_started":
       addMessage("Sen", event.task, "user");
       sendButton.disabled = true;
+      setStatus("çalışıyor", "");
       break;
     case "model_text_delta":
       if (!currentReply) currentReply = createMessage("Ajan");
@@ -394,9 +534,6 @@ ws.onmessage = (raw) => {
       if (!currentReply && event.text) addMessage("Ajan", event.text);
       currentReply = null;
       currentThought = null;
-      for (const call of event.tool_calls || []) {
-        addNote(`→ araç isteği: ${describeCall(call)}`);
-      }
       break;
     case "permission_requested":
       askPermission(event.call);
@@ -405,21 +542,19 @@ ws.onmessage = (raw) => {
       askQuestion(event.question, event.options);
       break;
     case "tool_started":
-      addNote(`● ${event.call.name} çalışıyor…`);
+      createToolCard(event.call, event.category);
       break;
-    case "tool_finished": {
-      const r = event.result;
-      addNote(
-        (r.is_error ? "! " : "✓ ") + event.call.name + ": " + r.content.slice(0, 300),
-        r.is_error ? "error" : "",
-      );
+    case "tool_finished":
+      finishToolCard(event);
       break;
-    }
-    case "task_finished":
+    case "task_finished": {
       addNote(`— tur bitti: ${event.reason} (${event.steps} adım) —`);
+      const dur = event.duration_seconds != null ? ` · ${event.duration_seconds.toFixed(1)} sn` : "";
+      setStatus(event.reason === "done" ? "bitti" : event.reason, `${event.steps} adım${dur}`);
       sendButton.disabled = false;
       taskInput.focus();
       break;
+    }
     default:
       break;
   }

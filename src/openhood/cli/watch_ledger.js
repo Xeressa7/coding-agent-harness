@@ -333,6 +333,9 @@
   // ---------------------------------------------------------------- çizim
   function create(root, statsEl) {
     let events = [], model = compile([]), selected = null, follow = true, filter = null, timer = null, tab = null;
+    let legendOpen = false;
+    let overviewOpen = false;
+    let chipsOpen = false;
     let picked = false; // kullanıcı bir satır seçene kadar denetçi en son kaydı izler
 
     root.replaceChildren();
@@ -408,8 +411,18 @@
       fact("müdahale", layers.reduce((n, [, c]) => n + c, 0), layers.length ? "harness" : "");
       const silent = model.records.filter((r) => r.oldCut).length;
       if (silent) fact("sessiz kesme (eski kayıt)", silent, "warn");
-      strip.append(status, what, facts);
+      const ovToggle = el("button", "lg-toggle", overviewOpen ? "Zaman çizelgesini gizle" : "Zaman çizelgesi");
+      ovToggle.setAttribute("aria-expanded", String(overviewOpen));
+      ovToggle.onclick = () => { overviewOpen = !overviewOpen; draw(); };
+      facts.append(ovToggle);
       if (layers.length) {
+        const chipsToggle = el("button", "lg-toggle", (chipsOpen ? "Müdahale ayrıntısını gizle" : "Müdahale ayrıntısı"));
+        chipsToggle.setAttribute("aria-expanded", String(chipsOpen));
+        chipsToggle.onclick = () => { chipsOpen = !chipsOpen; draw(); };
+        facts.append(chipsToggle);
+      }
+      strip.append(status, what, facts);
+      if (layers.length && chipsOpen) {
         const chips = el("div", "lg-layers");
         for (const [layer, count] of layers) chips.append(el("span", "chip harness", `${LAYERS[layer] || layer} ×${count}`));
         strip.append(chips);
@@ -420,6 +433,8 @@
 
     // ---- zaman çizelgesi: model / araç / harness şeritleri + adım başı bağlam boyutu
     function drawOverview() {
+      overview.hidden = !overviewOpen;
+      if (!overviewOpen) return;
       overview.replaceChildren();
       if (!model.records.length) return;
       const width = Math.max(320, overview.clientWidth || 800);
@@ -507,12 +522,23 @@
       }
       const scale = el("div", "lg-scale");
       scale.append(el("span", "", "00:00"));
-      const legend = el("span", "lg-legend");
+      const legend = el("span", "lg-legend info-pop");
+      legend.hidden = !legendOpen;
       legend.append(el("i", "sw ov-wait"), document.createTextNode("ilk token bekleme "),
                     el("i", "sw ov-gen"), document.createTextNode("üretim "),
                     el("i", "sw ov-ctx"), document.createTextNode("modele giden bağlam "),
                     el("i", "sw ov-ctx cut"), document.createTextNode("kesik sonuç var"));
-      scale.append(legend);
+      const legendBtn = el("button", "info-btn", "i");
+      legendBtn.title = "Renk açıklaması";
+      legendBtn.setAttribute("aria-expanded", String(legendOpen));
+      legendBtn.onclick = () => {
+        legendOpen = !legendOpen;
+        legend.hidden = !legendOpen;
+        legendBtn.setAttribute("aria-expanded", String(legendOpen));
+      };
+      const legendWrap = el("span", "info-wrap");
+      legendWrap.append(legendBtn, legend);
+      scale.append(legendWrap);
       if (filter) {
         const clear = el("button", "linklike", `süzgeç: ${mmss(filter[0] - v0)}–${mmss(filter[1] - v0)} · temizle`);
         clear.onclick = () => { filter = null; draw(); };
@@ -540,10 +566,10 @@
       what.append(el("span", "lg-name", r.tool), document.createTextNode(r.summary ? " · " + r.summary : ""));
       const result = cell("res");
       const label = r.status === "running" ? "çalışıyor" : r.status === "permission" ? "izin bekleniyor" : r.status === "stopped" ? "durdu" : (r.outcome || (r.status === "error" ? "hata" : "tamam"));
-      result.append(el("span", `tag ${r.status === "error" ? "err" : r.status === "ok" ? "ok" : "wait"}`, label));
+      result.append(el("span", `tag ${r.status === "error" ? "err" : r.status === "ok" ? "ok" : "wait"}`, firstLine(label, 56)));
       for (const n of r.notes) result.append(el("span", "chip harness", n.action === "recall" ? "hafıza notu" : n.action === "truncate" ? "kesildi" : (LAYERS[n.layer] || n.layer)));
       if (r.oldCut) result.append(el("span", "chip warn", "modele kesik gitti (eski kayıt)"));
-      return row(r, [cell("kind", el("span", `dot k-${r.toolKind}`)), what, result, cell("time", dur(r.duration ?? (r.end ? r.end - r.start : null)))], "t-tool");
+      return row(r, [cell("kind", el("span", `dot k-${r.toolKind}`)), what, result, cell("time", dur(r.duration ?? (r.end ? r.end - r.start : null)))], `t-tool k-${r.toolKind}`);
     }
     function modelRow(m, s) {
       const what = cell("what");
@@ -766,7 +792,7 @@
     window.addEventListener("resize", () => { if (root.offsetParent) drawOverview(); });
 
     return {
-      reset() { events = []; selected = null; picked = false; filter = null; follow = true; tab = null; model = compile([]); draw(); },
+      reset() { events = []; selected = null; picked = false; filter = null; follow = true; tab = null; legendOpen = false; overviewOpen = false; chipsOpen = false; model = compile([]); draw(); },
       append(event) { events.push(event); schedule(); },
       visible() { model = compile(events); draw(); },
       focus(id) { model = compile(events); draw(); picked = true; select(id, true); },
