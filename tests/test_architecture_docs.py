@@ -90,7 +90,8 @@ def test_write_creates_from_template_and_keeps_everything_outside_blocks(project
 
     note = "Uygulama kullanıcıları selamlar (kullanıcı, 2026-11-29)."
     doc.write_text(
-        text.replace("## 1. Giriş ve hedefler\n", f"## 1. Giriş ve hedefler\n\n{note}\n")
+        text.replace("## 1. Giriş ve hedefler\n", f"## 1. Giriş ve hedefler\n\n{note}\n"),
+        encoding="utf-8",
     )
     (project / "app" / "cache.py").write_text("from app import db\n", encoding="utf-8")
     second = run("write", doc, ".", cwd=project)
@@ -133,7 +134,8 @@ def test_verify_requires_every_section_and_real_edges(project: Path) -> None:
     run("write", doc, ".", cwd=project)
     text = doc.read_text(encoding="utf-8")
     doc.write_text(
-        text.replace("Api->>Store: save()", "Api->>Store: save()\n    Store->>User: yok")
+        text.replace("Api->>Store: save()", "Api->>Store: save()\n    Store->>User: yok"),
+        encoding="utf-8",
     )
     wrong = run("check", doc, ".", cwd=project)
     assert wrong.returncode == 1
@@ -145,7 +147,9 @@ def test_hand_edited_block_is_reported(project: Path) -> None:
     run("write", doc, ".", cwd=project)
     fill(doc, "Açık soru: ana akış.")
     text = doc.read_text(encoding="utf-8")
-    doc.write_text(text.replace("app_api -->|1| app_db", "app_api -->|1| app_models_x"))
+    doc.write_text(
+        text.replace("app_api -->|1| app_db", "app_api -->|1| app_models_x"), encoding="utf-8"
+    )
 
     out = run("check", doc, ".", cwd=project).stdout
     assert "`gen:components` bloğu koddan farklı" in out

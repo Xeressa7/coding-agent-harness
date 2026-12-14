@@ -283,7 +283,8 @@ def collect(root: Path) -> Facts:
 def git(root: Path, *args: str) -> str:
     try:
         done = subprocess.run(
-            ["git", *args], cwd=root, capture_output=True, text=True, timeout=20, check=False
+            ["git", *args], cwd=root, capture_output=True, text=True, encoding="utf-8",
+            errors="replace", timeout=20, check=False
         )
     except (OSError, subprocess.TimeoutExpired):
         return ""
@@ -506,7 +507,7 @@ def write(doc: Path, facts: Facts) -> list[str]:
 
     text = BLOCK.sub(replace, text)
     doc.parent.mkdir(parents=True, exist_ok=True)
-    doc.write_text(text, encoding="utf-8")
+    doc.write_text(text, encoding="utf-8", newline="\n")
     return changed
 
 
@@ -674,6 +675,10 @@ def summary(facts: Facts) -> str:
 
 
 def main(argv: list[str]) -> int:
+    for stream in (sys.stdout, sys.stderr):  # Windows consoles default to a legacy codepage
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            reconfigure(encoding="utf-8")
     if not argv or argv[0] not in {"facts", "write", "check"}:
         print(__doc__)
         return 2
