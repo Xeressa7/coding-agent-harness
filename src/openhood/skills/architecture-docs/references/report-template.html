@@ -527,14 +527,29 @@ function miniMarkdown(md) {
   return out.join('\n');
 }
 
-// Raw HTML in the Markdown is inert inside a <template>; drop what could run
-// once it is attached.
+// Raw HTML is never trusted: marked escapes every HTML token except comments
+// (the document uses them); scrub then removes what could still run or fetch.
+const escHtml = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+const escapeRawHtml = text => text.split(/(<!--[\s\S]*?-->)/).map((part, i) => (i % 2 ? part : escHtml(part))).join('');
+
+function safeUrl(value, allowAny) {
+  const v = value.replace(/[\x00-\x20]/g, '');
+  const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(v);
+  if (!scheme) return true; // relative link or #anchor
+  return allowAny ? /^(https?|mailto)$/i.test(scheme[1]) : false;
+}
+
 function scrub(root) {
-  $$('script,style,iframe,object,embed,link,meta,base,form', root).forEach(n => n.remove());
+  $$('script,style,iframe,object,embed,link,meta,base,form,svg,math,template', root).forEach(n => n.remove());
   for (const node of $$('*', root)) {
     for (const a of [...node.attributes]) {
-      const risky = /^on/i.test(a.name)
-        || (/^(href|src|xlink:href|action|formaction)$/i.test(a.name) && /^\s*(javascript|vbscript|data:text\/html)/i.test(a.value));
+      const name = a.name.toLowerCase();
+      let risky = /^on/.test(name) || name === 'style' || name === 'srcset';
+      if (name === 'href' || name === 'xlink:href' || name === 'action' || name === 'formaction') {
+        risky = risky || !safeUrl(a.value, true);
+      } else if (name === 'src') {
+        risky = risky || !safeUrl(a.value, false); // images stay local: no tracking pixels
+      }
       if (risky) node.removeAttribute(a.name);
     }
   }
@@ -1125,6 +1140,7 @@ async function main() {
   let offline = false;
   try {
     await loadScript(CDN.marked);
+    window.marked.use({ renderer: { html: token => escapeRawHtml(typeof token === 'string' ? token : token.text) } });
     html = window.marked.parse(md, { gfm: true });
   } catch {
     offline = true;
