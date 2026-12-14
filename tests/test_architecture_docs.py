@@ -1095,3 +1095,15 @@ def test_template_comment_and_url_hardening_is_present() -> None:
     assert "ALLOWED_TAGS" in page and "ALLOWED_ATTRS" in page
     for dropped in ("poster", "background", "ping"):
         assert f"'{dropped}'" not in page.split("const ALLOWED_ATTRS")[1].split("function scrub")[0]
+
+
+def test_write_into_docs_folder_is_deterministic(tmp_path: Path) -> None:
+    tree(tmp_path, {"g/__init__.py": "", "g/m.py": "class Order:\n    pass\n"})
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "notes.md").write_text("`Zeta` ve `Zeta` iki kez.\n", encoding="utf-8")
+    doc = tmp_path / "docs" / "ARCH.md"
+    run("write", doc, ".", cwd=tmp_path)
+    first = doc.read_text(encoding="utf-8")
+    again = run("write", doc, ".", cwd=tmp_path)
+    assert "değişen bloklar: yok" in again.stdout and doc.read_text(encoding="utf-8") == first
+    assert "`Zeta` (belge)" in first

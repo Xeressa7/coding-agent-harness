@@ -1122,6 +1122,8 @@ def doc_texts(root: Path) -> dict[str, str]:
     for path in paths:
         if path.is_file():
             raw = path.read_text(encoding="utf-8", errors="replace")
+            if "<!-- gen:" in raw:  # a generated architecture doc (maybe the target itself)
+                continue
             raw = re.sub(r"```.*?```", "", raw, flags=re.DOTALL)
             texts[path.relative_to(root).as_posix()] = re.sub(r"<!--.*?-->", "", raw, flags=re.DOTALL)
     return texts
