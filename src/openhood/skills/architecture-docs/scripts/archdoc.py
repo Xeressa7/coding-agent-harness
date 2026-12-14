@@ -69,7 +69,7 @@ DEPLOY_PATTERNS = (
 MAX_COMPONENTS = 15
 MAX_CLASSES_PER_DIAGRAM = 5
 MAX_CLASS_DIAGRAMS = 3
-OVERVIEW_CLASSES = 14
+OVERVIEW_CLASSES = 12
 MAX_DATA_LISTED = 12
 MAX_ATTRS = 4
 MAX_METHODS = 3
@@ -704,7 +704,7 @@ def class_overview(facts: Facts) -> str:
     chosen = {c.qname for c in top}
     lines = ["#### Genel bakış: en çok başvurulan sınıflar", "", "```mermaid", "classDiagram"]
     for cls in sorted(top, key=lambda c: c.qname):
-        lines += _box(facts, cls, 3, 4)
+        lines += _box(facts, cls, 2, 3)
     for cls in sorted(top, key=lambda c: c.qname):
         lines += _relations(facts, cls, chosen)
     lines.append("```")

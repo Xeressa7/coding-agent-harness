@@ -256,7 +256,7 @@ def test_class_diagram_shows_composition_association_and_caps_size(tmp_path: Pat
     text = block(written(tmp_path), "classes")
     overview, component = text.split("#### big")
 
-    assert overview.count("    class ") == 14  # OVERVIEW_CLASSES of 17
+    assert overview.count("    class ") == 12  # OVERVIEW_CLASSES of 17
     assert component.count("    class ") == 5  # MAX_CLASSES_PER_DIAGRAM
     assert "    Car *-- Hub : engine" in overview and "Leaf00 --> Hub : hub" in overview
     assert "12 sınıf daha gösterilmedi" in component and "`Leaf12`, +2" in component
