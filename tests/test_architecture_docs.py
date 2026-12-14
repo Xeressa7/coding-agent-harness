@@ -114,6 +114,12 @@ def fill(doc: Path, extra: str = "") -> None:
         "12. Sözlük",
     ):
         text = text.replace(f"## {section}\n", f"## {section}\n\nAçık soru: henüz bilinmiyor.\n")
+    text = text.replace("(doldur)", "Açık soru: henüz bilinmiyor.")
+    text = text.replace(
+        "## 9. Mimari kararlar\n",
+        "## 9. Mimari kararlar\n\n| Bağlam | Karar | Durum | Sonuçlar | Elenen alternatifler |\n"
+        "|---|---|---|---|---|\n| Tek dosya yeter | SQLite | kabul | basit | — |\n",
+    )
     text = text.replace("## 6. Çalışma zamanı\n", f"## 6. Çalışma zamanı\n\n{extra}\n")
     text = text.replace(
         "### 0.2 Ana akış tek resimde\n", f"### 0.2 Ana akış tek resimde\n\n{FLOW}\n"
@@ -135,7 +141,7 @@ def test_verify_requires_every_section_and_real_edges(project: Path) -> None:
     fill(doc, good)
     passed = run("check", doc, ".", cwd=project)
     assert passed.returncode == 0, passed.stdout
-    assert "GEÇTİ · 0 hata · 5 açık soru" in passed.stdout and "Kullanici" in passed.stdout
+    assert "GEÇTİ · 0 hata · 7 açık soru" in passed.stdout and "Kullanici" in passed.stdout
 
     run("write", doc, ".", cwd=project)
     text = doc.read_text(encoding="utf-8")
@@ -694,3 +700,49 @@ def test_class_overview_is_names_only_clustered_by_component(tmp_path: Path) -> 
     assert "<<interface>> Port" in overview
     assert "    B --> A : a" in overview
     assert "+run()" not in overview and "{\n        +" not in overview  # no members
+
+
+def test_template_has_honest_names_and_about_section() -> None:
+    template = (SKILL_DIR / "references" / "arc42-template.md").read_text(encoding="utf-8")
+    assert template.index("## Bu doküman hakkında") < template.index("## 0. ")
+    assert "### 5.1 Paket bağımlılık grafiği" in template
+    assert "### 5.2 Modül bağımlılıkları (arc42 yapı taşı seviye 1)" in template
+    assert "C4 Seviye 3" not in template and "### 5.4 Konteynerler (C4 Seviye 2)" in template
+    for role in ("Yeni geliştirici", "Danışman", "Bakımcı"):
+        assert f"| {role} |" in template
+    assert "denetler" in template  # cross-view consistency sentence
+
+
+def test_check_enforces_adr_quality_and_placeholder_rules(project: Path) -> None:
+    doc = project / "docs/architecture/README.md"
+    run("write", doc, ".", cwd=project)
+    fill(doc, FLOW)
+    assert run("check", doc, ".", cwd=project).returncode == 0
+    base = doc.read_text(encoding="utf-8")
+
+    def check(old: str, new: str) -> str:
+        doc.write_text(base.replace(old, new), encoding="utf-8")
+        return run("check", doc, ".", cwd=project).stdout
+
+    assert "ADR satırı yok" in check("| SQLite |", "| Açık soru: seçim |")
+    assert "ADR tablosu yok" in check("| Bağlam | Karar |", "| Foo | Bar |")
+    assert "yer tutucu" in check("## 12. Sözlük\n", "## 12. Sözlük\n\n(doldur)\n")
+    with_table = base.replace(
+        "## 10. Kalite gereksinimleri\n\nAçık soru: henüz bilinmiyor.\n",
+        "## 10. Kalite gereksinimleri\n\n| Kalite | Kaynak/Uyaran | Ortam | Yanıt | Ölçü |\n"
+        "|---|---|---|---|---|\n| hız | istek | yük | cevap | |\n| güven | hata | canlı | düzelt |"
+        " Açık soru: süre |\n",
+    )
+    doc.write_text(with_table, encoding="utf-8")
+    out = run("check", doc, ".", cwd=project).stdout
+    assert "1. senaryoda Ölçü yok" in out and "2. senaryoda" not in out
+
+
+def test_old_doc_without_about_section_skips_adr_and_quality_tables(project: Path) -> None:
+    doc = project / "old.md"
+    doc.write_text(
+        "# Eski\n\n## 9. Mimari kararlar\n\nSerbest metin.\n\n## 10. Kalite gereksinimleri\n\n"
+        "Serbest metin.\n",
+        encoding="utf-8",
+    )
+    assert "GEÇTİ" in run("check", doc, ".", cwd=project).stdout

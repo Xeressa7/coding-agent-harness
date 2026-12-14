@@ -87,7 +87,9 @@ TOUR_MODULES = 10
 GLOSSARY_TERMS = 15
 DOC_WIDTH = 110
 NEUTRAL_BASES = {"object", "Protocol", "Generic", "ABC"}  # add no unknown methods
-SECTION = re.compile(r"^## (\d+)\. ", re.MULTILINE)
+ABOUT_TITLE = "Bu doküman hakkında"
+SECTION = re.compile(rf"^## (?:(\d+)\. |{ABOUT_TITLE})", re.MULTILINE)
+PLACEHOLDER_MARK = "(doldur)"
 BLOCK = re.compile(r"<!-- gen:([\w-]+) -->\n(.*?)<!-- /gen:\1 -->", re.DOTALL)
 HINT = re.compile(r"<!--(?! /?gen:).*?-->", re.DOTALL)
 OPEN_QUESTION = "Açık soru"
@@ -1285,6 +1287,64 @@ def check_diagram(body: str, facts: Facts) -> tuple[list[str], set[str], list[st
     return problems, foreign, notes
 
 
+def table_rows(content: str) -> list[tuple[list[str], list[list[str]]]]:
+    """Markdown tables in `content`: (header cells, data rows); the separator row is dropped."""
+    tables: list[tuple[list[str], list[list[str]]]] = []
+    current: list[list[str]] = []
+    for line in [*content.splitlines(), ""]:
+        if line.strip().startswith("|"):
+            cells = [c.strip() for c in re.split(r"(?<!\\)\|", line.strip())[1:-1]]
+            current.append(cells)
+            continue
+        if current:
+            body = [r for r in current if not all(re.fullmatch(r":?-{3,}:?", c) for c in r if c)]
+            if len(body) >= 1:
+                tables.append((body[0], body[1:]))
+            current = []
+    return tables
+
+
+def _column(header: list[str], name: str) -> int | None:
+    for i, cell in enumerate(header):
+        if cell.lower() == name.lower():
+            return i
+    return None
+
+
+def check_decisions(content: str) -> list[str]:
+    """Section 9 (Nygard ADR table): one row with a Bağlam and a real Karar, or an open question."""
+    for header, rows in table_rows(content):
+        context, decision = _column(header, "Bağlam"), _column(header, "Karar")
+        if context is None or decision is None:
+            continue
+        for row in rows:
+            if max(context, decision) < len(row) and row[context] and row[decision]:
+                if not row[decision].startswith(OPEN_QUESTION):
+                    return []
+        return ["9. bölüm: ADR satırı yok (Bağlam ve Karar dolu bir satır ya da `Açık soru:`)"]
+    if OPEN_QUESTION in content:
+        return []
+    return ["9. bölüm: ADR tablosu yok (`Bağlam | Karar | Durum | Sonuçlar | Elenen alternatifler`)"]
+
+
+def check_quality(content: str) -> list[str]:
+    """Section 10 scenario rows need a Ölçü value or an open question."""
+    found = False
+    errors: list[str] = []
+    for header, rows in table_rows(content):
+        measure = _column(header, "Ölçü")
+        if measure is None:
+            continue
+        found = True
+        for n, row in enumerate(rows, 1):
+            value = row[measure] if measure < len(row) else ""
+            if not value and OPEN_QUESTION not in " ".join(row):
+                errors.append(f"10. bölüm: {n}. senaryoda Ölçü yok (değer ya da `Açık soru:`)")
+    if not found and OPEN_QUESTION not in content:
+        errors.append("10. bölüm: senaryo tablosu yok (`... | Ölçü`)")
+    return errors
+
+
 def verify(doc: Path, facts: Facts) -> int:
     if not doc.is_file():
         print(f"HATA: {doc} yok; önce `archdoc.py write {doc}`")
@@ -1304,6 +1364,7 @@ def verify(doc: Path, facts: Facts) -> int:
             )
     outside = BLOCK.sub("", text)
     starts = list(SECTION.finditer(outside))
+    new_format = any(m.group(1) is None for m in starts)
     open_questions = 0
     for i, match in enumerate(starts):
         end = starts[i + 1].start() if i + 1 < len(starts) else len(outside)
@@ -1316,6 +1377,10 @@ def verify(doc: Path, facts: Facts) -> int:
         generated = bool(BLOCK.search(whole.split("\n## ", 1)[0]))
         if not content and not generated:
             errors.append(f"boş bölüm: {title} (doldur ya da `{OPEN_QUESTION}: …` yaz)")
+        if new_format and match.group(1) == "9":
+            errors += check_decisions(content)
+        if new_format and match.group(1) == "10" and content:
+            errors += check_quality(content)
         if (
             match.group(1) == "0"
             and "sequenceDiagram" not in content
@@ -1324,6 +1389,8 @@ def verify(doc: Path, facts: Facts) -> int:
             errors.append(
                 f"{title}: ana akış `sequenceDiagram`ı yok (çiz ya da `{OPEN_QUESTION}: …` yaz)"
             )
+    if PLACEHOLDER_MARK in HINT.sub("", outside):
+        errors.append(f"yer tutucu: `{PLACEHOLDER_MARK}` yazan yer doldurulmamış")
     for diagram in re.findall(r"```mermaid\n(.*?)```", outside, re.DOTALL):
         problems, foreign, extra = check_diagram(diagram, facts)
         errors += [f"diyagram: {p}" for p in problems]
