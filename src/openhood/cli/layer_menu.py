@@ -27,6 +27,7 @@ GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
             "subagent_worktrees",
             "hooks",
             "tool_call_fallback",
+            "design_guide",
         ),
     ),
     ("safety", ("loop_guard", "test_guard", "finish_check")),

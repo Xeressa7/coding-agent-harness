@@ -9,7 +9,9 @@ import pytest
 
 from openhood.tools import skill
 
-SCRIPT = Path(skill.__file__).resolve().parent.parent / "skills/architecture-docs/scripts/archdoc.py"
+SCRIPT = (
+    Path(skill.__file__).resolve().parent.parent / "skills/architecture-docs/scripts/archdoc.py"
+)
 
 
 def detect(root: Path) -> dict[str, object]:

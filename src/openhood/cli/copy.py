@@ -374,6 +374,7 @@ LAYER_NAMES = {
     "finish_check": "Bitiş kontrolü",
     "prompt_refine": "Netleştirme",
     "empty_reply": "Boş yanıt",
+    "design_guide": "Mimari rehber",
 }
 ACTIONS = {
     "warn": "modele hatırlatıldı",
@@ -388,6 +389,10 @@ ACTIONS = {
     "save": "alındı · /undo ile geri dönülür",
     "rewrite": "mesaj yeniden yazıldı",
     "keep": "mesaj aynen gitti",
+    "stage": "aşama geçildi",
+    "reprompt": "modelden düzeltme istendi",
+    "degrade": "Açık soruya düşürüldü",
+    "done": "rehber bitti",
 }
 # Instruction section kinds (core/instructions.py); the order is the order in the instructions.
 SECTION_KINDS = {
@@ -728,6 +733,7 @@ COMMAND_SUMMARIES = {
     "/tools": "Açık araçları göster",
     "/permissions": "İzin kipini seç",
     "/skills": "Skill'leri listele",
+    "/design": "Mimari doküman rehberini başlat",
     "/sessions": "Geçmiş oturumları gez",
     "/resume": "Oturuma devam et",
     "/new": "Yeni oturum başlat",
@@ -924,6 +930,7 @@ LAYER_TITLES = {
     "output_spill": "Uzun çıktı dosyası",
     "hooks": "Kancalar",
     "model_roles": "Model rolleri",
+    "design_guide": "Mimari rehber",
 }
 # One sentence per layer: what it does. Menu rows show this; the long text is under the list.
 LAYER_DETAILS = {
@@ -951,6 +958,7 @@ LAYER_DETAILS = {
     "output_spill": "Uzun çıktıyı dosyaya yazar",
     "hooks": "Çağrı öncesi ve sonrası komut çalıştırır",
     "model_roles": "Yan işler kendi modelinde çalışır",
+    "design_guide": "Mimari dokümanı aşama aşama yürütür",
 }
 LAYER_LONG = {
     "loop_guard": "Aynı araç çağrısı art arda 3 kez gelince model uyarılır, 5'te durdurulur.",
@@ -1000,6 +1008,10 @@ LAYER_LONG = {
     "Güçlü, dengeli ya da ucuz kademe plan kotasına göre inip çıkar, kota dolunca ana modele "
     "dönülür. Ana model görev ortasında hiç değişmez. Hangi rolün hangi modelde "
     "çalışacağı settings.json'da yazılır.",
+    "design_guide": "Mimari doküman isteğinde (ya da /design ile) harness skill'in aşamalarını "
+    "yürütür: olgular, hikâye kartı, en çok 7 soru, iskelet, doldurma, doğrulama, rapor. "
+    "Araçlar aşamaya göre kısılır. Kaynağı belli olmayan iddia etiketlenir ya da Açık soru "
+    "olur. Cevap yoksa (-p) hiçbir şey uydurulmaz.",
 }
 PRESET_DETAILS = {
     "raw": "Araç yok, model yalnız yazar",
@@ -1205,6 +1217,10 @@ TOOL_DESCRIPTIONS = {
     "job_stop": "Arka plan işini durdurur",
 }
 TOOL_DESCRIPTION_FALLBACK = "—"
+
+# --- /design ----------------------------------------
+DESIGN_OFF = "Mimari rehber katmanı kapalı · aç: `/anatomy +design_guide`"
+DESIGN_TASK = "Bu projenin mimari dokümanını hazırla."
 
 # --- /skills ----------------------------------------
 SKILLS_OFF = "Skill katmanı kapalı · aç: `/anatomy +skills`"
