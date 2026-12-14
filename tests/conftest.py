@@ -1,5 +1,6 @@
 """Ortak test ayarı: hiçbir test gerçek ~/.harness klasörüne kayıt ya da ayar yazmaz/okumaz."""
 
+import os
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
@@ -11,6 +12,21 @@ from openhood.core import checkpoints
 from openhood.core.config import Settings, load_settings, save_settings
 from openhood.environments import worktrees
 from openhood.llm import credentials, providers
+
+
+@pytest.fixture
+def symlink() -> Callable[[str | Path, Path], None]:
+    """`symlink(target, link)`; skips the test where links need a privilege (Windows)."""
+
+    def make(target: str | Path, link: Path) -> None:
+        try:
+            link.symlink_to(target, target_is_directory=Path(link.parent, target).is_dir())
+        except OSError as error:
+            if os.name == "nt" and getattr(error, "winerror", None) == 1314:
+                pytest.skip("symlinks need a privilege on this Windows account")
+            raise
+
+    return make
 
 
 @pytest.fixture(autouse=True)

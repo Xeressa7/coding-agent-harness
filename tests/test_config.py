@@ -56,7 +56,7 @@ def test_legacy_home_is_moved_once_and_linked(tmp_path: Path) -> None:
 
     assert message is not None and "taşındı" in message
     assert (home / "settings.json").is_file() and (home / "sessions").is_dir()
-    assert legacy.is_symlink() and (legacy / "settings.json").is_file()
+    assert (legacy.is_symlink() or legacy.is_junction()) and (legacy / "settings.json").is_file()
     assert migrate_home(home, legacy) is None  # ikinci açılışta bir şey yapmaz
     assert migrate_home(tmp_path / "yeni", tmp_path / "yok") is None
 

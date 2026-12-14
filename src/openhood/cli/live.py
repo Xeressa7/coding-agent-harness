@@ -113,7 +113,7 @@ class LiveServer:
             pid=os.getpid(),
             port=port,
             token=self._token,
-            root=str(self._root),
+            root=self._root.as_posix(),
             session_id=self._session_id(),
             label=self._label(),
             started=self._started,
@@ -199,7 +199,7 @@ class LiveServer:
                             "type": "status",
                             "busy": busy,
                             "queued": queued,
-                            "root": str(self._root),
+                            "root": self._root.as_posix(),
                             "session_id": self._session_id(),
                             "label": self._label(),
                         }

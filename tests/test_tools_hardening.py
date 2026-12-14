@@ -4,6 +4,7 @@ import json
 import os
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 import httpx
@@ -224,10 +225,12 @@ async def test_a_rewrite_keeps_the_byte_order_mark_read_file_hides(tmp_path: Pat
     assert path.read_bytes() == b"\xef\xbb\xbftwo\n"
 
 
-async def test_delete_file_removes_a_symlink_not_its_target(tmp_path: Path) -> None:
+async def test_delete_file_removes_a_symlink_not_its_target(
+    tmp_path: Path, symlink: Callable[[str | Path, Path], None]
+) -> None:
     put(tmp_path, "real.txt", "data\n")
-    os.symlink("real.txt", tmp_path / "link.txt")
-    os.symlink("nowhere", tmp_path / "dangling")
+    symlink("real.txt", tmp_path / "link.txt")
+    symlink("nowhere", tmp_path / "dangling")
 
     first = await DeleteFile(tmp_path).run(DeleteFileParams(path="link.txt"))
     await DeleteFile(tmp_path).run(DeleteFileParams(path="dangling"))
@@ -237,11 +240,13 @@ async def test_delete_file_removes_a_symlink_not_its_target(tmp_path: Path) -> N
     assert not os.path.lexists(tmp_path / "link.txt") and not os.path.lexists(tmp_path / "dangling")
 
 
-async def test_delete_file_does_not_remove_through_a_link_to_outside(tmp_path: Path) -> None:
+async def test_delete_file_does_not_remove_through_a_link_to_outside(
+    tmp_path: Path, symlink: Callable[[str | Path, Path], None]
+) -> None:
     root = tmp_path / "project"
     root.mkdir()
     outside = put(tmp_path, "outside.txt", "o\n")
-    os.symlink(outside, root / "out.txt")
+    symlink(outside, root / "out.txt")
 
     await DeleteFile(root).run(DeleteFileParams(path="out.txt"))
 
@@ -295,7 +300,7 @@ async def test_a_tolerant_edit_keeps_untouched_lines_when_lines_are_added_and_re
         "def f():\n    a = 'x'\n    c = 3\n    return a\n",
     )
 
-    assert path.read_text() == "def f():  \n    a = ‘x’\n    c = 3\n    return a\n"
+    assert path.read_text(encoding="utf-8") == "def f():  \n    a = ‘x’\n    c = 3\n    return a\n"
 
 
 async def test_a_tolerant_edit_reindents_only_the_changed_lines(tmp_path: Path) -> None:
@@ -439,9 +444,11 @@ async def test_list_dir_on_a_file_says_so(tmp_path: Path) -> None:
         await ListDir(tmp_path).run(ListDirParams(path="README.md"))
 
 
-async def test_list_dir_does_not_follow_a_symlink_loop(tmp_path: Path) -> None:
+async def test_list_dir_does_not_follow_a_symlink_loop(
+    tmp_path: Path, symlink: Callable[[str | Path, Path], None]
+) -> None:
     (tmp_path / "d").mkdir()
-    os.symlink(tmp_path, tmp_path / "d" / "loop")
+    symlink(tmp_path, tmp_path / "d" / "loop")
 
     out = await ListDir(tmp_path).run(ListDirParams(depth=5))
 
@@ -497,9 +504,7 @@ async def test_fetch_url_follows_redirects_by_hand_and_reports_the_final_url() -
             return httpx.Response(302, headers={"location": "/new"})
         return httpx.Response(200, content=b"hello", headers={"content-type": "text/plain"})
 
-    out = await FetchUrl(httpx.MockTransport(handler)).run(
-        FetchUrlParams(url="https://x.dev/old")
-    )
+    out = await FetchUrl(httpx.MockTransport(handler)).run(FetchUrlParams(url="https://x.dev/old"))
 
     assert "hello" in out.content and "URL: https://x.dev/new" in out.content
 
@@ -580,12 +585,12 @@ async def test_search_never_looks_into_spilled_tool_output(tmp_path: Path, backe
 
 
 async def test_search_skips_binary_files_and_does_not_follow_symlinks(
-    tmp_path: Path, backend: str
+    tmp_path: Path, backend: str, symlink: Callable[[str | Path, Path], None]
 ) -> None:
     put(tmp_path, "src/a.py", "TODO one\n")
     put(tmp_path, "bin.dat", b"\x00\x01TODO bin\x00\n")
-    os.symlink("src/a.py", tmp_path / "linkfile.py")
-    os.symlink("src", tmp_path / "linkdir")
+    symlink("src/a.py", tmp_path / "linkfile.py")
+    symlink("src", tmp_path / "linkdir")
 
     out = await search_for(tmp_path, backend).run(SearchParams(pattern="TODO"))
 

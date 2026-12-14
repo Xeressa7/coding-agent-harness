@@ -31,6 +31,23 @@ class SettingsWarning(UserWarning):
     """The settings file could not be read; the defaults are used (the file is kept aside)."""
 
 
+def _link_dir(link: Path, target: Path) -> bool:
+    """Directory link: a symlink, else (Windows without the privilege) a junction."""
+    try:
+        link.symlink_to(target, target_is_directory=True)
+        return True
+    except OSError:
+        if os.name != "nt":
+            return False
+    try:
+        import _winapi  # Windows only
+
+        _winapi.CreateJunction(str(target), str(link))  # type: ignore[attr-defined]
+    except (ImportError, AttributeError, OSError):
+        return False
+    return True
+
+
 def migrate_home(home: Path = OPENHOOD_HOME, legacy: Path = LEGACY_HOME) -> str | None:
     """Eski `~/.openhood` klasörünü yeni ada taşır; yerinde yeniye giden bağ bırakır.
 
@@ -41,9 +58,7 @@ def migrate_home(home: Path = OPENHOOD_HOME, legacy: Path = LEGACY_HOME) -> str 
     if home.exists() or home.is_symlink() or not legacy.is_dir() or legacy.is_symlink():
         return None
     legacy.rename(home)
-    try:
-        legacy.symlink_to(home, target_is_directory=True)
-    except OSError:
+    if not _link_dir(legacy, home):
         return f"Ayarlar {legacy} → {home} taşındı."
     return f"Ayarlar {legacy} → {home} taşındı (eski yol yeniye bağlı)."
 

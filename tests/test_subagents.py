@@ -76,7 +76,14 @@ def fakes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Fake `claude` on PATH and a fake openhood command; returns the call log path."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    write_fake(bin_dir / "claude", "claude")
+    if sys.platform == "win32":
+        # `which` only finds PATHEXT names on Windows: a .cmd shim runs the python stub.
+        script = write_fake(bin_dir / "claude_stub.py", "claude")
+        (bin_dir / "claude.cmd").write_text(
+            f'@"{sys.executable}" "{script}" %*\r\n', encoding="utf-8", newline=""
+        )
+    else:
+        write_fake(bin_dir / "claude", "claude")
     openhood = write_fake(tmp_path / "openhood_fake.py", "openhood")
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setattr(subagent_harnesses, "OPENHOOD_COMMAND", [sys.executable, str(openhood)])
@@ -84,6 +91,11 @@ def fakes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("FAKE_LOG", str(log))
     monkeypatch.setenv("FAKE_PID", str(tmp_path / "child.pid"))
     monkeypatch.delenv(AGENT_DEPTH_ENV, raising=False)
+    # Safety net: a real `claude` must never be reachable from these tests.
+    resolved = shutil.which("claude")
+    assert resolved is not None and Path(resolved).resolve().is_relative_to(tmp_path.resolve()), (
+        f"claude resolves outside tmp_path: {resolved}"
+    )
     return log
 
 
@@ -313,6 +325,17 @@ async def test_agent_output_without_background_agents(project: Path) -> None:
 
 
 def alive(pid: int) -> bool:
+    if sys.platform == "win32":  # os.kill(pid, 0) would send CTRL_C_EVENT there
+        import ctypes
+
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.OpenProcess(0x1000, False, pid)  # QUERY_LIMITED_INFORMATION
+        if not handle:
+            return False
+        code = ctypes.c_ulong()
+        kernel32.GetExitCodeProcess(handle, ctypes.byref(code))
+        kernel32.CloseHandle(handle)
+        return code.value == 259  # STILL_ACTIVE
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -442,9 +465,7 @@ async def test_with_a_git_repo_the_sub_agent_runs_in_its_own_worktree(
     fakes: Path, git_project: Path
 ) -> None:
     tools = registry(git_project, worktrees=True)
-    started = await tools.execute(
-        call("agent", harness="openhood", prompt="hang", background=True)
-    )
+    started = await tools.execute(call("agent", harness="openhood", prompt="hang", background=True))
 
     (record,) = await wait_for_calls(fakes, 1)
     cwd = Path(record["cwd"]).resolve()
@@ -486,9 +507,7 @@ async def test_worktree_is_removed_after_the_sub_agent_is_stopped(
     fakes: Path, git_project: Path, tmp_path: Path
 ) -> None:
     tools = registry(git_project, worktrees=True)
-    started = await tools.execute(
-        call("agent", harness="openhood", prompt="hang", background=True)
-    )
+    started = await tools.execute(call("agent", harness="openhood", prompt="hang", background=True))
     pid_file = tmp_path / "child.pid"
     await wait_for(pid_file)
     (record,) = calls(fakes)

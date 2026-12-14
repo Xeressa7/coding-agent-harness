@@ -240,6 +240,8 @@ class Search(Tool[SearchParams]):
     def _rg_args(self, params: SearchParams, base: Path, *, pcre: bool) -> list[str]:
         assert params.pattern is not None
         args = rg_base_args(filtered=not inside_skipped(_rel(self._root, base)), base=base)
+        if "\r" not in params.pattern and "\\r" not in params.pattern:
+            args.append("--crlf")  # `$` matches before \r\n like the Python walk
         if params.case_insensitive:
             args.append("-i")
         if params.literal:

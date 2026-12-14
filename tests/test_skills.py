@@ -1,6 +1,7 @@
 """Skill'ler: bulma, öncelik, bozuk ön bilgi, talimattaki liste, `skill` aracı, `/<ad>`."""
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -81,10 +82,12 @@ def test_project_wins_over_user_and_problems_are_collected(
     assert [p.path.parent.name for p in found.problems] == ["bozuk"]
 
 
-def test_linked_folder_is_read_once(tmp_path: Path) -> None:
+def test_linked_folder_is_read_once(
+    tmp_path: Path, symlink: Callable[[str | Path, Path], None]
+) -> None:
     write_skill(tmp_path / ".agents/skills", "tek", "description: d")
     (tmp_path / ".claude").mkdir()
-    (tmp_path / ".claude/skills").symlink_to(tmp_path / ".agents/skills")
+    symlink(tmp_path / ".agents/skills", tmp_path / ".claude/skills")
     found = discover_skills(tmp_path)
     assert [s.name for s in found.skills] == ["tek"] and not found.problems
 

@@ -14,6 +14,7 @@ kesilen bir deney de dengeli bir karşılaştırma bırakır. Her koşunun olayl
 ayrı bir oturum kaydına yazılır (replay, inspect ve canlı izleme için).
 """
 
+import hashlib
 import json
 import math
 import re
@@ -271,8 +272,15 @@ def read_results(path: Path) -> list[TaskResult]:
     return [TaskResult(**json.loads(line)) for line in lines if line.strip()]
 
 
+SLUG_MAX = 60
+
+
 def slug(text: str) -> str:
-    return re.sub(r"[^A-Za-z0-9._-]+", "_", text).strip("_") or "varyant"
+    """Folder-safe name; a long label is cut (Windows path limit) and gets a hash suffix."""
+    name = re.sub(r"[^A-Za-z0-9._-]+", "_", text).strip("_") or "varyant"
+    if len(name) <= SLUG_MAX:
+        return name
+    return f"{name[:SLUG_MAX]}-{hashlib.sha1(text.encode()).hexdigest()[:8]}"
 
 
 # ---------------------------------------------------------------- özet

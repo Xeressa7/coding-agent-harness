@@ -113,9 +113,7 @@ def write_private(path: Path, text: str) -> None:
     """Writes a secret file: created 0600 (never briefly wider), then moved over `path`
     atomically, so a crash leaves either the old file or the new one."""
     ensure_private_dir(path.parent)
-    descriptor, temporary = tempfile.mkstemp(
-        dir=path.parent, prefix=f"{path.name}.", suffix=".tmp"
-    )
+    descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=f"{path.name}.", suffix=".tmp")
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8") as file:
             file.write(text)
