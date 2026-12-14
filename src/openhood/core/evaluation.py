@@ -143,6 +143,7 @@ async def run_task(
             effort=effort,
             roles=roles,
         )
+        agent.unattended = True  # nobody answers an evaluation run
 
         steps = 0
         reason = "error"

@@ -25,6 +25,7 @@ BAR_FULL = "▰"  # filled bar cell
 BAR_EMPTY = "▱"  # empty bar cell
 EXPANDED = "▾"  # expanded group marker
 IMAGE = "▣"  # attached image
+BULLET = "•"  # list entry in a question to the user
 ALERT = "⚠"  # standalone caution (plain flow, dependency notes)
 GAP = "⋮"  # skipped lines in a diff
 EDITED = "✎"  # file the agent changed (side panel)

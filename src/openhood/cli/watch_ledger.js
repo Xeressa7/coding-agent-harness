@@ -28,7 +28,7 @@
     agents_md: "Proje talimatı", memory: "Hafıza", code_blocks: "Kod blokları",
     test_guard: "Test koruyucusu", context_prune: "Bağlam budama", compaction: "Bağlam özeti",
     checkpoint: "Kontrol noktası", finish_check: "Bitiş kontrolü",
-    prompt_refine: "Netleştirme", model_roles: "Model rolleri",
+    prompt_refine: "Netleştirme", model_roles: "Model rolleri", design_guide: "Mimari rehber",
     tool_call_fallback: "Araç çağrısı yakalandı",
   };
   const LAYER_HELP = {

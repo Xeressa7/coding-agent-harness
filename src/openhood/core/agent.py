@@ -14,7 +14,7 @@ ve cevabı kendisi sormadan, `asend` ile geri gelecek şekilde bekler; cevapsız
 import asyncio
 import hashlib
 import json
-from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Iterator, Sequence
 from contextlib import aclosing
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -39,6 +39,20 @@ from openhood.core.compaction import (
     trigger_tokens,
 )
 from openhood.core.context import grouped, limit_output, spill_output
+from openhood.core.design_checks import should_start
+from openhood.core.design_guide import (
+    DEFAULT_TEXTS,
+    DOC_EXISTS_NOTICE,
+    GUIDE_MIN_STEPS,
+    Ask,
+    DesignGuide,
+    GuideTexts,
+    Move,
+    Note,
+    builtin_skill,
+    doc_state,
+)
+from openhood.core.design_guide import LAYER as DESIGN_LAYER
 from openhood.core.environment import environment_text, git_snapshot, with_model
 from openhood.core.events import (
     CodeBlocksSaved,
@@ -105,8 +119,15 @@ from openhood.messages import (
     ToolSpec,
     UserMessage,
 )
-from openhood.tools.ask_user import answered, question_of
-from openhood.tools.base import OUTSIDE_ROOT_ALLOWED, ToolCategory, ToolOutcome, ToolRegistry, short
+from openhood.tools.ask_user import AskUserParams, answered, question_of
+from openhood.tools.base import (
+    OUTSIDE_ROOT_ALLOWED,
+    ToolCategory,
+    ToolOutcome,
+    ToolOutput,
+    ToolRegistry,
+    short,
+)
 from openhood.tools.skill import SkillSet, SkillTool, skill_index
 
 # Hafızanın "dosyaya dokununca hatırlat" kancası hangi araçlarda çalışır (ctx'in araç adlarıyla).
@@ -146,6 +167,7 @@ class Agent:
         window_loader: Callable[[], Awaitable[ContextBudget | int | None]] | None = None,
         environment: str | None = None,
         roles: RoleRouter | None = None,
+        design_texts: GuideTexts | None = None,
     ) -> None:
         """root: harness'ın kendisinin dosya yazdığı çalışma dizini (seviye 0 kod blokları).
 
@@ -226,6 +248,16 @@ class Agent:
         # Bir sonraki görevin başına eklenecek harness notları (ör. "kullanıcı geri aldı").
         # Görev metnine girer: kayıtta görünür, oturuma devam edilince de geçmişte kalır.
         self.notes: list[str] = []
+        # `/design`: the next task starts the guided document process without the trigger match.
+        self.design_next = False
+        # Nobody can answer (-p, eval): the guide starts without the offer, questions go unanswered.
+        self.unattended = False
+        self._design_texts = design_texts or DEFAULT_TEXTS
+        self._design_forced_now = False
+        self._design_notice: str | None = None  # told once: a document exists, no guided update
+        self._design_notice_given = False
+        self._design_declined = False  # the user said no to the offer: not asked again
+        self._guide: DesignGuide | None = None
 
     @property
     def prepared(self) -> bool:
@@ -347,6 +379,139 @@ class Agent:
         if blocks and isinstance(self.history[0], SystemMessage):
             self.instructions = self.instructions.add(*blocks)
             self.history[0] = SystemMessage(text=self.instructions.text())
+
+    def _new_guide(self, request: str) -> DesignGuide | None:
+        """The guided document process for this task, or None (layer off, no match, no skill)."""
+        self._design_forced_now = self.design_next
+        self.design_next = False
+        if not self._layers.design_guide or self._root is None:
+            return None
+        if not self._design_forced_now and (self._design_declined or not should_start(request)):
+            return None
+        if not self._design_forced_now and doc_state(self._root) == "filled":
+            # No offer for a document that exists: the update path is not implemented. Say so once.
+            if not self._design_notice_given:
+                self._design_notice = DOC_EXISTS_NOTICE
+                self._design_notice_given = True
+            return None
+        skill = builtin_skill()  # never a project skill of the same name: its script would run
+        if skill is None:
+            return None
+        return DesignGuide(
+            self._root,
+            request=request,
+            skill=skill,
+            ask_tool=self._tools.get("ask_user") is not None,
+            agents_md_loaded=self._layers.agents_md,
+            texts=self._design_texts,
+        )
+
+    def _apply_guide_move(self, move: Move, *, add_prompt: bool = True) -> DesignGuide | None:
+        """Prompt into the history; the guide steps aside when the move says so."""
+        if move.prompt and add_prompt:
+            self.history.append(UserMessage(text=move.prompt))
+        if move.declined:
+            self._design_declined = True
+        if move.abort:
+            self._guide = None
+        return self._guide
+
+    def _guide_question(self, step: int, ask: Ask) -> QuestionAsked:
+        return QuestionAsked(
+            step=step,
+            call_id=f"{DESIGN_LAYER}:{ask.kind}",
+            question=ask.question,
+            options=ask.options,
+            guided=True,
+            timestamp=datetime.now(UTC),
+        )
+
+    async def _guide_gate(
+        self, ticket: "_Ticket", guide: DesignGuide, step: int
+    ) -> AsyncGenerator[HarnessIntervened]:
+        """The guide's tool table runs before hooks and permissions (`--allow all` cannot pass)."""
+        refusal = guide.allows(ticket.call)
+        if refusal is not None and ticket.result is None:
+            ticket.result = ToolResult(tool_call_id=ticket.call.id, content=refusal, is_error=True)
+            ticket.label = self._design_texts.blocked_label
+            yield HarnessIntervened(
+                step=step,
+                layer=DESIGN_LAYER,
+                action="block",
+                summary=f"{ticket.call.name}: {short(refusal, 160)}",
+                call_id=ticket.call.id,
+                timestamp=datetime.now(UTC),
+            )
+        for item in guide.drain():
+            yield self._guide_event(step, item)
+
+    def _code_blocks_event(self, step: int, text: str) -> CodeBlocksSaved | None:
+        """Level 0: the named code blocks of the answer are written to files."""
+        if not (self._anatomy and self._anatomy.save_code_blocks and self._root):
+            return None
+        blocks, unnamed = extract_code_blocks(text)
+        saved, rejected = save_code_blocks(blocks, self._root)
+        return CodeBlocksSaved(
+            step=step,
+            saved=tuple(saved),
+            rejected=tuple(rejected),
+            unnamed=unnamed,
+            timestamp=datetime.now(UTC),
+        )
+
+    def _step_cap(self) -> int:
+        """The guided process needs many steps; once it is gone the usual cap applies again."""
+        guided = self._guide is not None
+        return max(self._max_steps, GUIDE_MIN_STEPS) if guided else self._max_steps
+
+    def _steps(self) -> Iterator[int]:
+        step = 0
+        while step < self._step_cap():
+            step += 1
+            yield step
+
+    async def _guide_wrap_up(
+        self, step: int, pending: Move | None
+    ) -> AsyncGenerator[HarnessIntervened]:
+        """Step limit during a guided run: first the move that was waiting is delivered (its notes
+        are recorded, a question nobody can answer now gets no answer), then the harness finishes
+        the stages it can without the model and the closing call reports the result."""
+        guide = self._guide
+        for _ in range(3):
+            if guide is None or pending is None:
+                break
+            for item in pending.notes:
+                yield self._guide_event(step, item)
+            if pending.question is None:
+                guide = self._apply_guide_move(pending, add_prompt=False)
+                break
+            pending = await guide.receive(None)
+        if guide is None:
+            return
+        move = await guide.wrap_up()
+        for item in move.notes:
+            yield self._guide_event(step, item)
+        if move.prompt:
+            self.history.append(UserMessage(text=move.prompt))
+
+    def _question_options(self, asked: AskUserParams) -> tuple[str, ...]:
+        options = tuple(asked.options)
+        return self._guide.question_options(options) if self._guide is not None else options
+
+    def _question_answer(self, asked: AskUserParams, reply: str | None) -> ToolOutput:
+        if self._guide is not None:
+            return self._guide.answer(asked.question, reply)
+        return answered(asked, reply)
+
+    def _guide_event(self, step: int, item: Note) -> HarnessIntervened:
+        return HarnessIntervened(
+            step=step,
+            layer=DESIGN_LAYER,
+            action=item.action,
+            summary=item.summary,
+            data=item.data,
+            timestamp=datetime.now(UTC),
+        )
 
     def _retry_note(self, step: int, wait: Waited) -> HarnessIntervened:
         return HarnessIntervened(
@@ -687,6 +852,9 @@ class Agent:
             if self._layers.finish_check
             else None
         )
+        guide = self._new_guide(chosen)
+        self._guide = guide
+        guide_move: Move | None = None
         started = perf_counter()
         step = 0
         # Proje bölümleri TaskStarted'dan önce kurulur ki tur kaydı modele giden talimatın
@@ -748,13 +916,30 @@ class Agent:
                 raise prepare_error
             for note in prepared:
                 yield note
-            for step in range(1, self._max_steps + 1):
+            if self._design_notice:
+                yield self._guide_event(0, Note("skip", self._design_notice))
+                self._design_notice = None
+            if guide is not None:
+                offer = not (self._design_forced_now or self.unattended)
+                guide_move = await guide.start(offer=offer)
+            for step in self._steps():
                 # Araya giren mesajlar model çağrılmadan önce geçmişe girer: adım sınırı,
                 # araç sonuçlarının tamamlandığı ve geçmişin tutarlı olduğu tek andır.
                 while self._steering:
                     text, images = self._steering.pop(0)
                     self.history.append(UserMessage(text=text, images=images))
                     yield Steered(step=step, text=text, images=images, timestamp=datetime.now(UTC))
+                if guide is not None and guide_move is not None:
+                    for _ in range(3):  # a question may lead to one follow-up question
+                        for item in guide_move.notes:
+                            yield self._guide_event(step, item)
+                        if guide_move.question is None:
+                            break
+                        answer = yield self._guide_question(step, guide_move.question)
+                        said = answer if isinstance(answer, str) else None
+                        guide_move = await guide.receive(said)
+                    guide = self._apply_guide_move(guide_move)
+                    guide_move = None
                 if self._roles is not None:
                     self._roles.step = step
                     for decision in self._drain_roles():  # e.g. a sub-agent launched last step
@@ -930,8 +1115,17 @@ class Agent:
                     )
                     continue
 
+                if not calls and guide is not None:
+                    move = await guide.advance(reply.text)
+                    if not move.done:
+                        guide_move = move
+                        continue
+                    for item in move.notes:
+                        yield self._guide_event(step, item)
                 if not calls:
-                    missing = finish.check(reply.text) if finish is not None else None
+                    missing = (
+                        finish.check(reply.text) if finish is not None and guide is None else None
+                    )
                     if missing is not None:  # bir kez: eksik söylenir, döngü bir adım sürer
                         self.history.append(UserMessage(text=finish_note(missing)))
                         yield HarnessIntervened(
@@ -942,16 +1136,9 @@ class Agent:
                             timestamp=datetime.now(UTC),
                         )
                         continue
-                    if self._anatomy and self._anatomy.save_code_blocks and self._root:
-                        blocks, unnamed = extract_code_blocks(reply.text)
-                        saved, rejected = save_code_blocks(blocks, self._root)
-                        yield CodeBlocksSaved(
-                            step=step,
-                            saved=tuple(saved),
-                            rejected=tuple(rejected),
-                            unnamed=unnamed,
-                            timestamp=datetime.now(UTC),
-                        )
+                    blocks_event = None if guide else self._code_blocks_event(step, reply.text)
+                    if blocks_event is not None:
+                        yield blocks_event
                     yield TaskFinished(
                         reason="done",
                         steps=step,
@@ -990,6 +1177,9 @@ class Agent:
                             tool_call_id=call.id, content=verdict.message(call.name), is_error=True
                         )
                         ticket.label = "takılma: çalıştırılmadı"
+                    if guide is not None:
+                        async for event in self._guide_gate(ticket, guide, step):
+                            yield event
                     if ticket.result is None and self._hooks is not None:
                         gate = await self._hooks.pre(call)
                         for problem in gate.problems:
@@ -1046,10 +1236,11 @@ class Agent:
                                 step=step,
                                 call_id=call.id,
                                 question=asked.question,
-                                options=tuple(asked.options),
+                                options=self._question_options(asked),
+                                guided=True if self._guide is not None else None,
                                 timestamp=datetime.now(UTC),
                             )
-                            given = answered(
+                            given = self._question_answer(
                                 asked, reply_text if isinstance(reply_text, str) else None
                             )
                             ticket.outcome = ToolOutcome(
@@ -1073,6 +1264,8 @@ class Agent:
             # kullanıcı "noldu" diye sormak zorunda kalmaz. Adım numarası son iş adımıdır.
             # Son adımda bitiş kontrolü de not eklemiş olabilir: iki kullanıcı mesajı art arda
             # gelir, sağlayıcılar bunu birleştirir ya da kabul eder.
+            async for event in self._guide_wrap_up(step, guide_move):
+                yield event
             self.history.append(UserMessage(text=STEP_LIMIT_NOTE))
             yield HarnessIntervened(
                 step=step,
@@ -1186,6 +1379,7 @@ class Agent:
                 self._roles.close_task(
                     self._task_ok
                 )  # what the task cost per model feeds the capacity gate
+            self._guide = None
             # Tura sığmayan araya girişler burada kalmaz: onları sıradaki tur yapar ön yüz.
             self._steering.clear()
 
@@ -1378,6 +1572,10 @@ class Agent:
         self.history.append(result)
         if finish is not None:
             finish.saw(call, result, outcome.details)
+        if self._guide is not None:
+            self._guide.saw(call, result, outcome.details)
+            for item in self._guide.drain():  # e.g. the interview ended on this answer
+                yield self._guide_event(step, item)
         yield ToolFinished(
             call=call,
             result=result,

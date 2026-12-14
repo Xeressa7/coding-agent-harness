@@ -2408,5 +2408,161 @@ def main(argv: list[str]) -> int:
     return verify(doc, facts)
 
 
+# ------------------------------------------------------------------------------ proje türü
+# `archdoc.py type [proje]` prints {"type", "secondary", "signals"} as JSON (design_guide S0).
+
+TYPE_MANIFESTS = (
+    "pyproject.toml",
+    "setup.py",
+    "setup.cfg",
+    "package.json",
+    "Cargo.toml",
+    "pom.xml",
+    "go.mod",
+    "Gemfile",
+)
+TYPE_DEP_FILES = ("requirements*.txt", "pyproject.toml", "setup.py", "setup.cfg", "Pipfile")
+TYPE_SIGNAL_ORDER = ("game", "device", "service", "frontend", "data", "cli")
+TYPE_NAMES = {
+    "game": "game-tooling",
+    "device": "device-agent",
+    "service": "web-service",
+    "frontend": "web-frontend",
+    "data": "data-ml",
+    "cli": "cli-tool",
+    "library": "library",
+}
+GAME_FILES = ("level.dat", "*.mca", "plugin.yml", "fabric.mod.json", "pack.mcmeta")
+GAME_FILES += ("project.godot", "*.uproject")
+GAME_DEPS = ("pygame", "panda3d", "bevy")
+DEVICE_FILES = ("*.service", "*.rules", "platformio.ini", "*.ino", "sdkconfig")
+DEVICE_DEPS = ("pyserial", "pyscard", "pykcs11", "pyusb", "bleak", "rpi.gpio", "smbus")
+SERVICE_DEPS = ("fastapi", "flask", "django", "starlette", "aiohttp")
+SERVICE_NODE = ("express", "fastify", "@nestjs/core")
+FRONTEND_NODE = ("react", "vue", "svelte", "@angular/core", "next", "nuxt", "solid-js")
+DATA_DEPS = ("pandas", "torch", "tensorflow", "scikit-learn", "pyspark", "airflow")
+DATA_DEPS += ("prefect", "dagster", "dbt-core")
+
+
+def _type_files(root: Path) -> list[Path]:
+    """Project root and one level below (skipped folders left out)."""
+    found: list[Path] = []
+    try:
+        entries = sorted(root.iterdir())
+    except OSError:
+        return found
+    for entry in entries:
+        if entry.name in SKIP_DIRS:
+            continue
+        found.append(entry)
+        if entry.is_dir():
+            try:
+                found += [c for c in sorted(entry.iterdir()) if c.name not in SKIP_DIRS]
+            except OSError:
+                continue
+    return found
+
+
+def _read_text(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
+def _word(name: str, text: str) -> bool:
+    return re.search(r"(?<![\w.@/-])" + re.escape(name) + r"(?![\w-])", text) is not None
+
+
+def detect_type(root: Path) -> dict[str, object]:
+    import json
+
+    entries = _type_files(root)
+    names = {e.name for e in entries}
+    rel = {e.relative_to(root).as_posix() for e in entries}
+
+    def has_file(patterns: tuple[str, ...]) -> list[str]:
+        return [e.name for e in entries if any(e.match(p) for p in patterns) and e.is_file()]
+
+    deps = ""
+    node: set[str] = set()
+    for entry in entries:
+        if entry.is_file() and any(entry.match(p) for p in TYPE_DEP_FILES):
+            deps += "\n" + _read_text(entry).lower()
+        if entry.is_file() and entry.name == "package.json":
+            try:
+                data = json.loads(_read_text(entry))
+            except ValueError:
+                data = {}
+            if isinstance(data, dict):
+                for key in ("dependencies", "devDependencies"):
+                    section = data.get(key)
+                    if isinstance(section, dict):
+                        node |= {str(k) for k in section}
+                if "bin" in data:
+                    node.add("\0bin")
+    build = "\n".join(
+        _read_text(e).lower()
+        for e in entries
+        if e.is_file() and (e.name in {"pom.xml", "go.mod"} or e.name.startswith("build.gradle"))
+    )
+    csproj = "\n".join(_read_text(e) for e in entries if e.is_file() and e.suffix == ".csproj")
+    signals: dict[str, list[str]] = {name: [] for name in TYPE_SIGNAL_ORDER}
+    signals["game"] += has_file(GAME_FILES)
+    if "ProjectSettings" in names and "Assets" in names:
+        signals["game"].append("ProjectSettings+Assets")
+    signals["game"] += [d for d in GAME_DEPS if _word(d, deps)]
+    signals["device"] += has_file(DEVICE_FILES)
+    signals["device"] += [d for d in DEVICE_DEPS if _word(d, deps)]
+    if "spring-boot" in build:
+        signals["service"].append("spring-boot")
+    signals["service"] += [d for d in SERVICE_DEPS if _word(d, deps)]
+    signals["service"] += [d for d in SERVICE_NODE if d in node]
+    if "Microsoft.AspNetCore" in csproj:
+        signals["service"].append("Microsoft.AspNetCore")
+    if "go.mod" in names and ("gin-gonic" in build or "labstack/echo" in build):
+        signals["service"].append("go-http")
+    signals["frontend"] += [d for d in FRONTEND_NODE if d in node]
+    signals["data"] += [d for d in DATA_DEPS if _word(d, deps)]
+    if "dvc.yaml" in names:
+        signals["data"].append("dvc.yaml")
+    if sum(1 for e in entries if e.suffix == ".ipynb") >= 3:
+        signals["data"].append("notebooks")
+    signals["data"] += [d for d in ("dags", "notebooks") if d in names and (root / d).is_dir()]
+    if "[project.scripts]" in deps or "console_scripts" in deps or "\0bin" in node:
+        signals["cli"].append("entry-scripts")
+    if "src/main.rs" in rel or any(re.fullmatch(r"cmd/[^/]+/main\.go", r) for r in rel):
+        signals["cli"].append("main-binary")
+    present = [name for name in TYPE_SIGNAL_ORDER if signals[name]]
+    manifest = any(name in names for name in TYPE_MANIFESTS) or bool(csproj) or bool(build)
+    if "service" in present and "frontend" in present:
+        main_type, rest = "full-stack", [s for s in present if s not in {"service", "frontend"}]
+    elif present:
+        main_type, rest = TYPE_NAMES[present[0]], present[1:]
+    elif manifest:
+        main_type, rest = "library", []
+    else:
+        main_type, rest = "unknown", []
+    evidence = [f"{name}:{item}" for name in present for item in signals[name][:3]]
+    return {"type": main_type, "secondary": rest, "signals": evidence}
+
+
+def type_command(argv: list[str]) -> int:
+    import json
+
+    print(json.dumps(detect_type(Path(argv[0] if argv else ".")), ensure_ascii=False))
+    return 0
+
+
+def main_with_type(argv: list[str]) -> int:
+    if argv and argv[0] == "type":
+        for stream in (sys.stdout, sys.stderr):
+            reconfigure = getattr(stream, "reconfigure", None)
+            if reconfigure is not None:
+                reconfigure(encoding="utf-8")
+        return type_command(argv[1:])
+    return main(argv)
+
+
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    sys.exit(main_with_type(sys.argv[1:]))

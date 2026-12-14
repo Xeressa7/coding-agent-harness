@@ -19,6 +19,7 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse
 from pydantic import TypeAdapter
 
+from openhood.cli import copy
 from openhood.cli.commands import new_session_log
 from openhood.cli.themes import web_css
 from openhood.core.agent import Agent
@@ -71,6 +72,7 @@ def create_app(
             provider=provider,
             model_label=model,
             effort=effort,
+            design_texts=copy.DESIGN_TEXTS,
         )
         log = new_session_log(log_dir) if log_dir is not None else None
         try:

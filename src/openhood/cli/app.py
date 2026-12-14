@@ -725,6 +725,7 @@ async def run_turn(
     `sink`: every event is handed to it too; when set, the -p answer is not printed.
     """
     events: list[Event] = []
+    agent.unattended = quiet  # -p: nobody to ask, the design guide starts without its offer
     report: Path | None = None
     streamed_text = ""
     stream_open = False
@@ -764,7 +765,9 @@ async def run_turn(
                 elif isinstance(event, QuestionAsked):
                     status.stop()
                     # -p and bypass: no answer, the model assumes
-                    send = None if quiet or agent.permissions.bypass else _question(event)
+                    guided = bool(event.guided)  # a guided process asks even in bypass mode
+                    skip = quiet or (agent.permissions.bypass and not guided)
+                    send = None if skip else _question(event)
                 elif isinstance(event, PromptRefined):
                     status.stop()
                     # -p and bypass: the English version (first row of the list)

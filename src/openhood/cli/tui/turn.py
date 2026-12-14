@@ -301,7 +301,8 @@ class TurnMixin(CommandsMixin):
         return refine_choice(event, picked.value if picked else None)
 
     async def on_question(self, event: QuestionAsked) -> str | None:
-        if self.session.permissions.bypass:
+        guided = bool(event.guided)  # every question of a guided process is asked
+        if self.session.permissions.bypass and not guided:
             return None  # no answer: the model states its own assumption
         await self.add_flow(f"{g.ASK} {event.question}")
         self.alert(copy.ACTIVITY_WAITING_ANSWER)

@@ -147,6 +147,11 @@ code, pre, kbd { font-family: var(--mono); }
 .doc ul, .doc ol { margin: 0 0 1em; padding-left: 1.5em; }
 .doc li { margin: 0.25em 0; }
 .doc li::marker { color: var(--muted); }
+/* Body text is justified (Turkish hyphenation, lang="tr"); tables, figures, code and the
+   placeholder stay ragged, and narrow screens go back to ragged text. */
+.doc p, .doc li { text-align: justify; hyphens: auto; }
+.doc td p, .doc th p, .doc td li, .doc th li, .doc .fig p, .doc .placeholder p, .doc pre, .doc code { text-align: left; hyphens: manual; }
+@media screen and (max-width: 600px) { .doc p, .doc li { text-align: left; hyphens: manual; } }
 .doc strong { font-weight: 650; }
 .doc :not(pre) > code { font-size: 0.86em; padding: 0.08em 0.28em; background: #efede4; border-radius: 3px; color: #17303d; overflow-wrap: anywhere; }
 .doc hr { border: 0; border-top: 1px solid var(--rule); margin: 2rem 0; }
