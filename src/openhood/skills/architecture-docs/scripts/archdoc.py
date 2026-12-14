@@ -96,7 +96,7 @@ NEUTRAL_BASES = {"object", "Protocol", "Generic", "ABC"}  # add no unknown metho
 ABOUT_TITLE = "Bu doküman hakkında"
 SECTION = re.compile(rf"^## (?:(\d+)\. |{ABOUT_TITLE})", re.MULTILINE)
 PLACEHOLDER_MARK = "(doldur)"
-BLOCK = re.compile(r"<!-- gen:([\w-]+) -->\n(.*?)<!-- /gen:\1 -->", re.DOTALL)
+BLOCK = re.compile(r"^<!-- gen:([\w-]+) -->\n(.*?)^<!-- /gen:\1 -->$", re.DOTALL | re.MULTILINE)
 HINT = re.compile(r"<!--(?! /?gen:).*?-->", re.DOTALL)
 OPEN_QUESTION = "Açık soru"
 TEMPLATE = Path(__file__).resolve().parent.parent / "references" / "arc42-template.md"
@@ -917,8 +917,8 @@ def class_diagrams(facts: Facts) -> str:
 
 def markdown_safe(text: str) -> str:
     """Code-derived prose for Markdown: raw HTML and link/image syntax become inert text.
-    Backticked spans stay readable (the renderer escapes their content)."""
-    parts = re.split(r"(`[^`]*`)", text)
+    Single-backtick spans without `<`, `>` or `&` stay readable; anything else is escaped."""
+    parts = re.split(r"((?<!`)`[^`\n<>&]*`(?!`))", text)
     return "".join(
         part
         if i % 2

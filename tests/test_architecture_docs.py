@@ -774,9 +774,10 @@ def test_code_derived_text_is_html_escaped_in_the_markdown(tmp_path: Path) -> No
 
 def test_markdown_safe_keeps_backticked_code_readable() -> None:
     module = _load_script()
-    assert module.markdown_safe("a <b> & `x<y>` ![i](http://t)") == (
-        "a &lt;b&gt; &amp; `x<y>` !\\[i\\](http://t)"
+    assert module.markdown_safe("a <b> & `ok_x` ![i](http://t)") == (
+        "a &lt;b&gt; &amp; `ok_x` !\\[i\\](http://t)"
     )
+    assert module.markdown_safe("`<img src=x>` ``<b>``") == "`&lt;img src=x&gt;` ``&lt;b&gt;``"
     assert "|" not in module._short("a|b").replace("\\|", "")
 
 
@@ -1144,3 +1145,12 @@ def test_dependency_commits_diff_only_dependency_tables(tmp_path: Path) -> None:
     assert "yalnız meta" not in rows
     assert "npm ekle" in rows and "`+left-pad`" in rows and "`+a`" not in rows
     assert "ilk" in rows and "`+httpx`" in rows and "classifiers" not in rows
+
+
+def test_gen_block_closer_must_sit_on_its_own_line(tmp_path: Path) -> None:
+    module = _load_script()
+    text = (
+        "<!-- gen:a -->\nbody mentions <!-- /gen:a --> inline\nmore\n<!-- /gen:a -->\nafter\n"
+    )
+    found = module.BLOCK.findall(text)
+    assert found == [("a", "body mentions <!-- /gen:a --> inline\nmore\n")]
