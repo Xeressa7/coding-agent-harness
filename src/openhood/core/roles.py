@@ -25,8 +25,9 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Literal, NamedTuple, cast
 
+from openhood.core import capacity as gate
 from openhood.core.events import HarnessIntervened
-from openhood.llm import pricing
+from openhood.llm import plans, pricing
 from openhood.llm.base import LLMClient
 from openhood.llm.limits import LimitWindow
 from openhood.llm.providers import PROVIDERS
@@ -44,11 +45,11 @@ DEFAULT_TIERS: dict[str, str] = {"compact": "cheap", "refine": "cheap", "subagen
 # tier that is missing here has no profile: the role stays on the main model. Ids come from
 # models.dev (see llm/pricing.py); only models with a known price may be listed.
 PROFILES: dict[str, dict[str, str]] = {
-    "opencode-go": {
-        "strong": "kimi-k3.1-pro",
-        "balanced": "deepseek-v4-pro",
-        "cheap": "deepseek-v4.1-flash",
-    },
+    # Go is derived from per-model quota share (llm/plans.py), not list price: strong glm-5.3,
+    # balanced and cheap deepseek-v4.1-flash. deepseek-v4-pro is superseded and takes ~25x the
+    # quota share; kimi-k3.1-pro and glm-5.4 would fill >20% of a 5-hour window per task.
+    "opencode-go": plans.derive_tiers("opencode-go")
+    or {"strong": "glm-5.3", "balanced": "deepseek-v4.1-flash", "cheap": "deepseek-v4.1-flash"},
     "chatgpt": {"strong": "gpt-6.3-astra", "balanced": "gpt-6.2-sol", "cheap": "gpt-6-luna"},
     "openai": {"strong": "gpt-6.3-astra", "balanced": "gpt-6.2-sol", "cheap": "gpt-6-luna"},
     "anthropic": {
@@ -56,10 +57,11 @@ PROFILES: dict[str, dict[str, str]] = {
         "balanced": "claude-sonnet-5-5",
         "cheap": "claude-haiku-5-5",
     },
+    # deepseek-v4-pro is older than the flash line and dearer; v4-flash is deprecated.
     "deepseek": {
-        "strong": "deepseek-v4-pro",
-        "balanced": "deepseek-v4-pro",
-        "cheap": "deepseek-v4-flash",
+        "strong": "deepseek-flash",
+        "balanced": "deepseek-flash",
+        "cheap": "deepseek-flash",
     },
 }
 
@@ -100,6 +102,8 @@ class PlanConfig:
     step_down: float = 60.0  # above this share (%), `strong` roles use `balanced`
     cheap_only: float = 85.0  # above this share, every side role uses `cheap`
     exhausted: float = 100.0  # at this share, every role uses the main model
+    gate_window_pct: float = 20.0  # a task may take at most this share of a window's remainder
+    min_tasks: float = 30.0  # a leader model must leave room for this many tasks this month
 
 
 @dataclass(frozen=True)
@@ -276,6 +280,8 @@ class Route:
     fallback: str | None = None
     upgrade: bool = False  # the chosen model lists above the main model's price
     price_known: bool = True  # False: the chosen model is not in the price table
+    verdict: gate.Verdict | None = None  # plan-capacity gate of the chosen model
+    marks: str = ""  # numbers shown next to an explicit choice that the gate would have refused
 
     @property
     def model(self) -> Target:
@@ -322,6 +328,7 @@ class RoleRouter:
         ready: Callable[[str], tuple[bool, str]],
         limits: Callable[[], Sequence[LimitWindow]] = lambda: (),
         window_of: Callable[[Target], int | None] = lambda target: None,
+        limits_of: Callable[[str], Sequence[LimitWindow]] = lambda provider: (),
         refresh: Callable[[], Awaitable[None]] | None = None,
         clock: Callable[[], float] = time.time,
     ) -> None:
@@ -330,6 +337,7 @@ class RoleRouter:
         self._client = client
         self._ready = ready
         self._limits = limits
+        self._limits_of = limits_of
         self._window_of = window_of
         self._refresh = refresh
         self._refresh_after = 0.0
@@ -337,6 +345,8 @@ class RoleRouter:
         self._clients: dict[Target, LLMClient] = {}
         self._broken: dict[Target, str] = {}  # a model whose call failed: not tried again
         self._ledger: list[tuple[float, float]] = []  # (time, USD) of every call, main included
+        self._running: dict[str, float] = {}  # model label -> cost of the open task
+        self._tasks: dict[str, list[float]] = {}  # model label -> cost of each finished task
         self.spent: dict[str, Spend] = {}
         self.session_cost = 0.0
         self.pending: list[HarnessIntervened] = []  # decisions the agent has yet to publish
@@ -369,18 +379,28 @@ class RoleRouter:
         if self._refreshing is not None and not self._refreshing.done():
             await asyncio.wait({self._refreshing})
 
-    def quota(self) -> Quota:
+    def windows(self, provider: str | None = None) -> list[LimitWindow]:
+        """Live plan windows of a provider (default: the main one). A window whose reset time
+        has passed describes a plan period that is over."""
         now = datetime.fromtimestamp(self._clock(), UTC)
-        # A window whose reset time has passed describes a plan period that is over.
-        windows = [
+        own = provider is None or provider == self._main().provider
+        seen = self._limits() if own else self._limits_of(provider or "")
+        return [
             w
-            for w in self._limits()
+            for w in seen
             if w.percent is not None
             and (w.resets_at is None or w.resets_at.replace(tzinfo=w.resets_at.tzinfo or UTC) > now)
         ]
+
+    def quota(self, provider: str | None = None) -> Quota:
+        """Plan state of one provider's own windows; the declared ledger only describes the
+        main provider's plan."""
+        windows = self.windows(provider)
         if windows:
             top = max(windows, key=lambda w: w.percent or 0.0)
             return Quota(top.percent, "provider", top.label)
+        if provider is not None and provider != self._main().provider:
+            return Quota(None, "unknown")
         plan = self.config.plan
         if plan.budget_usd and plan.window_hours:
             cutoff = self._clock() - plan.window_hours * 3600
@@ -388,23 +408,63 @@ class RoleRouter:
             return Quota(100 * used / plan.budget_usd, "ledger", f"{plan.window_hours:g} saat")
         return Quota(None, "unknown")
 
-    def _book(self, cost: float | None) -> None:
+    def _book(self, cost: float | None, target: Target | None = None) -> None:
         if cost:
             self._ledger.append((self._clock(), cost))
             self.session_cost += cost
+            if target is not None:
+                self._running[target.label] = self._running.get(target.label, 0.0) + cost
+
+    def now(self) -> datetime:
+        return datetime.fromtimestamp(self._clock(), UTC)
+
+    def close_task(self) -> None:
+        """A task ended: what each model cost in it becomes history for the capacity gate."""
+        for label, cost in self._running.items():
+            self._tasks.setdefault(label, []).append(cost)
+        self._running.clear()
+
+    def ready(self, provider: str) -> tuple[bool, str]:
+        return self._ready(provider)
+
+    def all_history(self) -> dict[str, tuple[float, ...]]:
+        return {label: tuple(costs) for label, costs in self._tasks.items()}
+
+    def task_history(self, target: Target) -> list[float]:
+        return list(self._tasks.get(target.label, ()))
+
+    def verdict(self, target: Target, *, leader: bool = False) -> gate.Verdict:
+        """The plan-capacity gate for a model against its own provider's windows."""
+        plan = self.config.plan
+        return gate.judge(
+            target.provider,
+            target.model,
+            gate.used_by_label(self.windows(target.provider)),
+            gate_pct=plan.gate_window_pct,
+            min_tasks=plan.min_tasks,
+            history=self.task_history(target),
+            leader=leader,
+        )
 
     def record_main(self, target: Target, usage: TokenUsage | None) -> None:
         """A main-model call; it counts against the plan like any other (the ChatGPT plan at
         the OpenAI list price, an estimate)."""
-        self._book(pricing.cost_usd(pricing.price_provider(target.provider), target.model, usage))
+        self._book(
+            pricing.cost_usd(
+                pricing.price_provider(target.provider), target.model, usage, self.now()
+            ),
+            target,
+        )
 
     def record(self, acquired: Acquired, usage: TokenUsage | None) -> None:
         """What a side call used. The call that really ran is booked at its own price; only a
         call on the role's model counts in the role's tally."""
         route = acquired.route
         target = route.model  # main after a fallback or an inherit
-        cost = pricing.cost_usd(pricing.price_provider(target.provider), target.model, usage)
-        self._book(cost)
+        cost = pricing.cost_usd(
+            pricing.price_provider(target.provider), target.model, usage, self.now()
+        )
+        self._book(cost, target)
         if acquired.llm is None:
             return
         spend = self.spent.setdefault(route.role, Spend())
@@ -422,7 +482,7 @@ class RoleRouter:
             return
         target = token.target if isinstance(token, Route) else None
         if result.total_cost_usd:
-            self._book(result.total_cost_usd)
+            self._book(result.total_cost_usd, target)
             if target is not None:
                 self.spent.setdefault("subagent", Spend()).cost_usd += result.total_cost_usd
         if target is not None and result.is_error and result.subtype == "error":
@@ -437,10 +497,11 @@ class RoleRouter:
         if role not in ROLES:
             raise ValueError(f"unknown role: {role}")
         main = self._main()
-        quota = self.quota()
         plan = self.config.plan
         setting = self.config.roles.get(role)
         explicit = setting if isinstance(setting, Target) else None
+        # An explicit role on another provider is paced against that provider's own quota.
+        quota = self.quota(explicit.provider if explicit else None)
         rule: Literal["default", "configured", "override"] = (
             "override" if explicit else "configured" if setting else "default"
         )
@@ -455,6 +516,8 @@ class RoleRouter:
         effective = tier
         if explicit is not None:
             candidate, reason = explicit, "kullanıcı ataması"
+            if explicit.provider != main.provider and not quota.known:
+                reason += f", {explicit.provider} kota bilinmiyor"
         else:
             assert tier is not None
             effective, reason = pace(tier, quota, plan)
@@ -480,6 +543,15 @@ class RoleRouter:
         window = self._window_of(candidate)
         if context_tokens and window and context_tokens > window * OVERSIZE:
             return stay("inherit", f"bağlam {candidate.label} penceresine sığmaz")
+        verdict = self.verdict(candidate)
+        marks = ""
+        if not verdict.ok:
+            why = "; ".join(gate.short_reason(r, candidate.model) for r in verdict.reasons)
+            if explicit is None:
+                return stay("inherit", f"{candidate.label} kapıdan geçmedi: {why}")
+            marks = f"kapıdan geçmezdi: {why}"
+        if verdict.capacity is not None:
+            marks = " · ".join(x for x in (gate.capacity_text(verdict.capacity), marks) if x)
         a, b = _rank(candidate), _rank(main)
         upgrade = a is not None and b is not None and a > b
         # A top tier on a main model of unknown price may well be an upgrade: gate it like one.
@@ -497,7 +569,7 @@ class RoleRouter:
             return stay("fallback", over, over)
         return Route(
             role, main, candidate, "route", rule, tier, effective, reason, quota,
-            None, upgrade, priced,
+            None, upgrade, priced, verdict, marks if explicit else "",
         )  # fmt: skip
 
     def _over_budget(self, role: str, target: Target, quota: Quota) -> str | None:
@@ -578,9 +650,12 @@ class RoleRouter:
         )
         tier = f" [{route.effective_tier or route.tier}]" if route.tier else ""
         where = f"{target.label}{tier}" if route.action == "route" else "ana model"
-        marks = (" · ana modelden pahalı" if route.upgrade else "") + (
-            " · fiyat bilinmiyor" if not route.price_known else ""
+        marks = (
+            (" · ana modelden pahalı" if route.upgrade else "")
+            + (" · fiyat bilinmiyor" if not route.price_known else "")
+            + (f" · {route.marks}" if route.marks else "")
         )
+        cap = route.verdict.capacity if route.verdict else None
         return HarnessIntervened(
             step=self.step,
             layer=LAYER,
@@ -599,6 +674,10 @@ class RoleRouter:
                 "price_known": route.price_known,
                 "quota_used": used,
                 "quota_source": route.quota.source,
+                "quota_provider": target.provider,
+                "marks": route.marks,
+                "month_pct": cap.month_pct if cap else None,
+                "task_estimated": cap.estimated if cap else None,
                 "reason": route.reason,
                 "fallback": route.fallback,
             },

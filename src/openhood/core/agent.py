@@ -1178,6 +1178,8 @@ class Agent:
             raise
         finally:
             self._running = False
+            if self._roles is not None:
+                self._roles.close_task()  # what the task cost per model feeds the capacity gate
             # Tura sığmayan araya girişler burada kalmaz: onları sıradaki tur yapar ön yüz.
             self._steering.clear()
 
