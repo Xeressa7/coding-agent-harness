@@ -20,6 +20,7 @@ SELECTED = "●"  # current choice in a list
 SEPARATOR = "│"  # status line section divider
 PROMPT = "›"  # user prompt marker
 BRANCH = "⎇"  # git branch
+ELLIPSIS = "…"  # a cut label
 BAR_FULL = "▰"  # filled bar cell
 BAR_EMPTY = "▱"  # empty bar cell
 EXPANDED = "▾"  # expanded group marker

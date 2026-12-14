@@ -15,6 +15,7 @@ from openhood.cli.statusline import (
     git_branch,
     level,
     limit_segment,
+    model_segment,
     top_line,
 )
 from openhood.llm.limits import LimitWindow, codex_limits, fetch_limits, window_label
@@ -56,26 +57,24 @@ def test_limits_show_reset_time_only_when_close() -> None:
     assert limit_segment([]) is None
 
 
-def test_top_line_puts_project_left_and_model_right_and_drops_the_branch_first() -> None:
-    wide = top_line(
-        folder="coding_harness", branch="feat/rotalar", model="sol", effort="high", width=80
-    ).plain
-    assert wide.index("coding_harness") < wide.index("feat/rotalar") < wide.index("sol")
-    assert "sol · high" in wide and len(wide) <= 80
-    narrow = top_line(
-        folder="coding_harness", branch="feat/rotalar", model="sol", effort="high", width=34
-    ).plain
-    assert "feat/rotalar" not in narrow and "sol · high" in narrow
-    tight = top_line(
-        folder="coding_harness", branch=None, model="sol", effort="high", width=24
-    ).plain
-    assert "high" not in tight and "sol" in tight
-    assert "sol" not in top_line(folder="p", branch=None, model="sol", effort=None, width=4).plain
+def test_top_line_shows_project_and_drops_the_branch_first() -> None:
+    wide = top_line(folder="coding_harness", branch="feat/rotalar", width=80).plain
+    assert wide.index("coding_harness") < wide.index("feat/rotalar")
+    narrow = top_line(folder="coding_harness", branch="feat/rotalar", width=24).plain
+    assert "feat/rotalar" not in narrow and "coding_harness" in narrow
 
 
 def test_top_line_shows_brackets_in_names_as_written() -> None:
-    line = top_line(folder="a[bold", branch=None, model="[/usr", effort=None, width=40)
-    assert "a[bold" in line.plain and "[/usr" in line.plain
+    assert "a[bold" in top_line(folder="a[bold", branch=None, width=40).plain
+
+
+def test_model_segment_shows_effort_and_cuts_long_names() -> None:
+    assert model_segment("sol", "high").content.plain == "sol · high"
+    assert model_segment("sol", None).content.plain == "sol"
+    long = model_segment("m" * 60, "high")
+    assert long.width == len(long.content.plain) <= 28 and long.content.plain.endswith("…")
+    line, _ = footer_line([model_segment("sol", "high"), cost_segment(0.5)], 21, 20)
+    assert "sol" in line.plain  # the model outlasts the cost on a narrow line
 
 
 def test_footer_drops_limit_then_cost_then_the_hint_and_keeps_the_context() -> None:

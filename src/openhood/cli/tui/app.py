@@ -85,13 +85,13 @@ class HarnessApp(LiveMixin):
         self.theme_changed_signal.subscribe(self, self.sync_editor_theme)
         self.apply_display()
         conversation = self.query_one("#conversation", VerticalScroll)
-        conversation.anchor()
         self.query_one("#latest", Button).display = False
         self.sync_actions(False)
         self.refresh_infobar()
         self.watch(conversation, "scroll_y", self.show_latest, init=False)
         self.watch(conversation, "max_scroll_y", self.show_latest, init=False)
-        self.query_one("#flow", VerticalScroll).anchor()
+        for scroll in (conversation, self.query_one("#flow", VerticalScroll)):
+            self.follow_end(scroll)
         self.query_one(ComposeInput).focus()
         if self.initial_reply is not None:  # -c / -r: previous session or a picker
             await self.handle_reply(self.initial_reply)
@@ -101,6 +101,23 @@ class HarnessApp(LiveMixin):
         self.run_worker(self.show_deps_notice(), group="deps", exit_on_error=False)
         self.run_worker(self.refresh_status_info(), group="status-info", exit_on_error=False)
         self.open_live()
+
+    def follow_end(self, scroll: VerticalScroll) -> None:
+        """Keep a view at its end while the reader is at the end; short content stays on top.
+
+        Unlike `anchor()`, which bottom-aligns content shorter than the viewport."""
+        following = True
+
+        def moved(_: float) -> None:
+            nonlocal following
+            following = scroll.scroll_y >= scroll.max_scroll_y - 1
+
+        def grew(_: object) -> None:
+            if following:
+                scroll.scroll_end(animate=False, immediate=True)
+
+        self.watch(scroll, "scroll_y", moved, init=False)
+        self.watch(scroll, "virtual_size", grew, init=False)
 
     async def load_files(self) -> None:
         self._files = await asyncio.to_thread(project_files, self.session.root)

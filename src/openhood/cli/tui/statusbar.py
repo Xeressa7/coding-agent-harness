@@ -18,6 +18,7 @@ from openhood.cli.statusline import (
     footer_line,
     git_branch,
     limit_segment,
+    model_segment,
     top_line,
 )
 from openhood.cli.summary import elapsed
@@ -31,9 +32,9 @@ class StatusMixin(PanelMixin):
     """The activity line above the editor, the top line and the footer."""
 
     def footer_segments(self) -> list[Segment]:
-        """Left sections of the footer (cli/statusline.py): badge, context, cost, limit."""
+        """Left sections of the footer (cli/statusline.py): model, badge, context, cost, limit."""
         window = self._model_info.context_window if self._model_info else None
-        found: list[Segment] = []
+        found: list[Segment] = [model_segment(self.session.model, self.session.effort)]
         if self.session.permissions.bypass:  # a badge, only when the mode is not the default
             found.append(badge_segment())
         for segment in (
@@ -137,14 +138,12 @@ class StatusMixin(PanelMixin):
     # ---- top line and footer
 
     def refresh_infobar(self) -> None:
-        """Top line (project, branch, model) and footer (context, cost); fitted to the width."""
+        """Top line (project, branch) and footer (context, cost); fitted to the width."""
         width = self.size.width
         self.query_one("#topbar", Static).update(
             top_line(
                 folder=self.project_label(),
                 branch=git_branch(self.session.root),
-                model=self.session.model,
-                effort=self.session.effort,
                 width=width,
             )
         )

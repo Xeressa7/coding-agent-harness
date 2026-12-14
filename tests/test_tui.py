@@ -166,6 +166,32 @@ async def test_fixed_layout_and_visible_scrollbars_at_terminal_sizes(
         assert app.focused is editor
 
 
+async def test_short_chat_starts_at_the_top_and_long_chat_follows_the_end(tmp_path: Path) -> None:
+    replies = [AssistantMessage(text="\n".join(f"satır {i}" for i in range(6))) for _ in range(8)]
+    app = make_app(ScriptedLLM(replies), tmp_path)
+    async with app.run_test(size=(100, 24)) as pilot:
+        await pilot.pause()
+        chat = app.query_one("#conversation", VerticalScroll)
+        welcome = app.query_one("#welcome")
+        assert welcome.region.y - chat.region.y <= 1  # not pushed to the bottom
+        await app.submit("merhaba")
+        await app.wait_turn()
+        await pilot.pause()
+        first = app.query(ChatMessage).first()
+        assert first.region.y - chat.region.y <= 2  # a short chat still starts at the top
+        for i in range(7):
+            await app.submit(f"soru {i}")
+            await app.wait_turn()
+        await pilot.pause()
+        assert chat.max_scroll_y > 0 and chat.scroll_y >= chat.max_scroll_y - 1
+        chat.scroll_to(y=0, animate=False)  # the reader scrolled up: no yanking down
+        await pilot.pause()
+        await app.submit("bir daha")
+        await app.wait_turn()
+        await pilot.pause()
+        assert chat.scroll_y == 0
+
+
 async def test_initial_demo_task_runs_after_screen_mount(tmp_path: Path) -> None:
     model = ScriptedLLM([AssistantMessage(text="Hazır demo yanıtı")])
     app = make_app(model, tmp_path)
@@ -932,7 +958,8 @@ async def test_model_window_filters_as_you_type_and_then_asks_the_effort(tmp_pat
         await pilot.pause()
         assert not isinstance(app.screen, PickerScreen)
         assert app.session.label == "sol · düşünme: high · chatgpt"
-        assert "sol · high" in str(app.query_one("#topbar", Static).render())
+        assert "sol · high" in str(app.query_one("#infobar", Static).render())
+        assert "sol" not in str(app.query_one("#topbar", Static).render())
 
 
 async def test_escape_closes_the_window_without_changing_anything(tmp_path: Path) -> None:

@@ -1,11 +1,11 @@
-"""The two quiet lines around the chat: top (project and model) and footer (context and cost).
+"""The two quiet lines around the chat: top (project) and footer (model, context and cost).
 
 Pure functions (tested without the TUI). Output is Textual content markup: colors are theme
 variables (`$success`, `$warning`, `$error`, `$text-muted`), so every theme maps them; no
 color code here.
 
-    top:     folder, branch                                   model · effort
-    footer:  context bar %24 · $0.42 · limit %12                  / commands · ? help
+    top:     folder, branch
+    footer:  model · effort · context bar %24 · $0.42 · limit %12      / commands · ? help
 
 A section without data is not shown (no "—" placeholder). The permission mode shows as a badge
 only when it is not the default. Drop order on narrow terminals: limit, cost, the key hint;
@@ -30,6 +30,7 @@ CONTEXT_WARN_AT = 70.0  # context fullness: warning color above, error color abo
 CONTEXT_DANGER_AT = 90.0
 MUTED = "$text-muted"
 DOT = Content.assemble(" ", ("·", MUTED), " ")
+MODEL_MAX = 28  # the model label is cut beyond this many cells
 SHOW_RESET_AT = 80.0  # limit bu yüzdeyi geçince sıfırlanma saati de yazılır
 
 
@@ -133,21 +134,20 @@ def cost_segment(cost: float | None) -> Segment | None:
     return Segment(70, Content.assemble((text, MUTED)), len(text))
 
 
-def top_line(
-    *, folder: str, branch: str | None, model: str, effort: str | None, width: int
-) -> Content:
-    """Project and branch on the left, model and effort on the right; the branch drops first,
-    then the effort, when the line does not fit."""
-    right_full = model + (f" · {effort}" if effort else "")
+def top_line(*, folder: str, branch: str | None, width: int) -> Content:
+    """Project and branch; the branch drops when the line does not fit."""
     branch_text = f" {g.BRANCH} {branch}" if branch else ""
-    options = [(branch_text, right_full), ("", right_full), ("", model), ("", "")]
-    for left_extra, right in options:
-        gap = width - 2 - len(folder) - len(left_extra) - len(right)
-        if gap >= 2 or not right:
-            return Content.assemble(
-                " ", folder, (left_extra, MUTED), " " * max(gap, 1), (right, MUTED)
-            )
-    return Content.assemble(" ", folder)
+    if branch_text and 1 + len(folder) + len(branch_text) > width:
+        branch_text = ""
+    return Content.assemble(" ", folder, (branch_text, MUTED))
+
+
+def model_segment(model: str, effort: str | None) -> Segment:
+    """Model and effort at the start of the footer; a long name is cut with an ellipsis."""
+    text = model + (f" · {effort}" if effort else "")
+    if len(text) > MODEL_MAX:
+        text = text[: MODEL_MAX - 1] + g.ELLIPSIS
+    return Segment(90, Content.assemble((text, MUTED)), len(text))
 
 
 def footer_line(left: list[Segment], hint_width: int, width: int) -> tuple[Content, bool]:

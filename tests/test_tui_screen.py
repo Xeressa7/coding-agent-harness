@@ -32,14 +32,14 @@ def footer(app: HarnessApp) -> str:
     return str(app.query_one("#infobar", Static).render())
 
 
-async def test_footer_has_model_context_cost_and_folder_only(tmp_path: Path) -> None:
+async def test_footer_has_model_context_cost_and_top_has_folder_only(tmp_path: Path) -> None:
     app = make_app(ScriptedLLM([]), tmp_path)
     async with app.run_test(size=(120, 36)) as pilot:
         await pilot.pause()
         text = footer(app)
         top = str(app.query_one("#topbar", Static).render())
-        assert "test-model" in top and tmp_path.name in top  # project left, model right
-        assert top.index(tmp_path.name) < top.index("test-model")
+        assert tmp_path.name in top and "test-model" not in top  # project on top
+        assert "test-model" in text  # the model sits in the bottom line
         assert "chatgpt" not in top + text and "openhood" not in top + text and "$" not in text
         assert copy.PERM_BYPASS not in text  # default mode: no badge
         app.summary.cost = 0.1234
