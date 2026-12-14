@@ -8,6 +8,28 @@ seviyelerine göre çizilir. Her bilginin kaynağı yazılıdır: **(kod)** kodd
 doğrulandı, **(çıkarım)** kod okunarak yazıldı ama doğrulanmadı, **(kullanıcı, tarih)** ekipten
 öğrenildi. Bilinmeyen şey uydurulmaz, `Açık soru:` olarak kalır.
 
+## 0. Yeni gelen için tur
+
+<!-- kaynak: kod + çıkarım. Projeye yeni gelen buradan başlar; 10 dakikada "ne yapar, nereden
+okunur, ana akış nedir" cevaplanmalı. -->
+
+### 0.1 Okuma sırası
+
+<!-- gen:tour -->
+<!-- /gen:tour -->
+
+### 0.2 Ana akış tek resimde
+
+<!-- kaynak: çıkarım. Birincil kullanım senaryosu için TEK `sequenceDiagram`: kullanıcı
+(`actor`) → giriş noktası → çekirdek döngü. Katılımcılar koddaki gerçek sınıf/modül adları,
+her ok gerçek bir çağrı; `ad()` biçimli etiketlerin metodu o sınıfta bulunmalı. Altına 3-5
+cümleyle akışı anlat. -->
+
+### 0.3 Terimler (adaylar)
+
+<!-- gen:glossary -->
+<!-- /gen:glossary -->
+
 ## 1. Giriş ve hedefler
 
 <!-- kaynak: kullanıcı. Sistem ne işe yarar (2-3 cümle), en önemli 3 gereksinim, en önemli 3
@@ -40,21 +62,37 @@ madde; her maddenin nedeni bilinmiyorsa `Açık soru:`. -->
 <!-- kaynak: kod. C4 Seviye 3 (bileşen) diyagramı ve sınıf diyagramları koddan üretilir. Altına her
 bileşen için tek cümle sorumluluk yaz (çıkarım). -->
 
-### 5.1 Bileşenler (C4 Seviye 3)
+### 5.1 Paketler (UML paket diyagramı)
+
+<!-- gen:packages -->
+<!-- /gen:packages -->
+
+### 5.2 Bileşenler (C4 Seviye 3)
 
 <!-- gen:components -->
 <!-- /gen:components -->
 
-### 5.2 Sınıflar (UML)
+### 5.3 Sınıflar (UML)
+
+<!-- Kalıtım `<|--`, bileşim `*--` (kurucuda yaratılan), ilişki `-->` (tip ek açıklaması). -->
 
 <!-- gen:classes -->
 <!-- /gen:classes -->
 
 ## 6. Çalışma zamanı
 
+### 6.1 Akışlar (sıralama diyagramı)
+
 <!-- kaynak: çıkarım. En önemli 1-3 akış için UML sıralama diyagramı (`sequenceDiagram`).
-Katılımcı adları koddaki modül ya da sınıf adı olsun (doğrulayıcı okları import grafiğiyle
-karşılaştırır); kullanıcı gibi dış aktörler `actor` ile. -->
+Katılımcı adları koddaki modül ya da sınıf adı olsun; kullanıcı gibi dış aktörler `actor` ile.
+Doğrulayıcı: arayan modül çağırılanı import etmeli, `ad()` etiketindeki metot çağırılan
+sınıfta bulunmalı. -->
+
+### 6.2 Ana döngü (etkinlik diyagramı)
+
+<!-- kaynak: çıkarım. Ana döngü için `flowchart TD`; ilk satırı `%% activity`. Karar düğümleri
+`{...}`. Koddaki işlev/metot adlarını `ad()` ya da `Sinif.metot()` biçiminde yaz; doğrulayıcı
+bunların kodda olmasını ister. -->
 
 ## 7. Dağıtım
 
@@ -92,5 +130,5 @@ yoğunluğu) ve ekibin bildiği borçlar. -->
 
 ## 12. Sözlük
 
-<!-- kaynak: kod + kullanıcı. Projede özel anlamı olan terimler (sınıf ve kavram adları); anlamı
-koddan açık değilse `Açık soru:`. -->
+<!-- kaynak: kod + kullanıcı. Projede özel anlamı olan terimler (sınıf ve kavram adları); 0.3'teki
+adaylardan rafine et. Anlamı koddan açık değilse `Açık soru:`. -->

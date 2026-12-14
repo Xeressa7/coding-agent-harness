@@ -19,6 +19,7 @@ import re
 import subprocess
 import sys
 from collections import Counter, defaultdict
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
@@ -66,6 +67,12 @@ DEPLOY_PATTERNS = (
 MAX_COMPONENTS = 15
 MAX_CLASSES_PER_DIAGRAM = 12
 MAX_CLASS_DIAGRAMS = 8
+MAX_HIDDEN_LISTED = 10
+MAX_PACKAGE_DEPTH = 3
+MAX_PACKAGE_EDGES = 40
+TOUR_MODULES = 10
+GLOSSARY_TERMS = 15
+DOC_WIDTH = 110
 SECTION = re.compile(r"^## (\d+)\. ", re.MULTILINE)
 BLOCK = re.compile(r"<!-- gen:([\w-]+) -->\n(.*?)<!-- /gen:\1 -->", re.DOTALL)
 HINT = re.compile(r"<!--(?! /?gen:).*?-->", re.DOTALL)
@@ -84,6 +91,9 @@ class ClassInfo:
     methods: list[str]
     attributes: dict[str, str]  # ad → tip ifadesi (biliniyorsa)
     line: int
+    doc: str = ""  # first docstring line
+    all_methods: list[str] = field(default_factory=lambda: list[str]())  # incl. private
+    composed: set[str] = field(default_factory=lambda: set[str]())  # attrs built in __init__
 
 
 @dataclass
@@ -95,6 +105,9 @@ class ModuleInfo:
     external: set[str] = field(default_factory=lambda: set[str]())  # üst düzey dış paketler
     classes: list[ClassInfo] = field(default_factory=lambda: list[ClassInfo]())
     main_guard: bool = False
+    doc: str = ""  # first docstring line
+    functions: set[str] = field(default_factory=lambda: set[str]())  # top-level defs
+    imported_names: set[str] = field(default_factory=lambda: set[str]())  # `from x import Name`
 
 
 @dataclass
@@ -130,6 +143,34 @@ class Facts:
                     edges[(source, other)] += 1
         return edges
 
+    def fan_in(self) -> Counter[str]:
+        """Module → number of other modules importing it."""
+        count: Counter[str] = Counter()
+        for module in self.modules.values():
+            for target in module.imports:
+                if target != module.name:
+                    count[target] += 1
+        return count
+
+    def class_refs(self) -> Counter[str]:
+        """Class name → references: imports by name, base classes, annotated attributes."""
+        classes = self.classes()
+        refs: Counter[str] = Counter()
+        for module in self.modules.values():
+            for name in module.imported_names:
+                found = classes.get(name)
+                if found is not None and found.module != module.name:
+                    refs[name] += 1
+        for cls in classes.values():
+            for base in cls.bases:
+                short = re.sub(r"\[.*", "", base).split(".")[-1]
+                if short in classes and short != cls.name:
+                    refs[short] += 1
+            for kind in cls.attributes.values():
+                for ref in _type_refs(kind, set(classes)) - {cls.name}:
+                    refs[ref] += 1
+        return refs
+
     def classes(self) -> dict[str, ClassInfo]:
         found: dict[str, ClassInfo] = {}
         for module in self.modules.values():
@@ -162,13 +203,20 @@ def _annotation_names(node: ast.AST | None) -> str:
     return ast.unparse(node) if node is not None else ""
 
 
+def _first_line(doc: str | None) -> str:
+    return next((ln.strip() for ln in (doc or "").splitlines() if ln.strip()), "")
+
+
 def _class_info(node: ast.ClassDef, module: str) -> ClassInfo:
     methods: list[str] = []
+    all_methods: list[str] = []
+    composed: set[str] = set()
     attributes: dict[str, str] = {}
     for item in node.body:
         if isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name):
             attributes[item.target.id] = _annotation_names(item.annotation)
         elif isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            all_methods.append(item.name)
             if not item.name.startswith("_"):
                 methods.append(item.name)
             if item.name == "__init__":
@@ -199,9 +247,13 @@ def _class_info(node: ast.ClassDef, module: str) -> ClassInfo:
                                 func = _annotation_names(value.func)
                                 if func.split(".")[-1][:1].isupper():  # kurucu: Sınıf(...)
                                     kind = func
+                                    composed.add(target.attr.lstrip("_"))
                             attributes.setdefault(target.attr.lstrip("_"), kind)
     bases = [ast.unparse(b) for b in node.bases]
-    return ClassInfo(node.name, module, bases, methods, attributes, node.lineno)
+    doc = _first_line(ast.get_docstring(node))
+    return ClassInfo(
+        node.name, module, bases, methods, attributes, node.lineno, doc, all_methods, composed
+    )
 
 
 def _resolve(name: str, known: set[str]) -> str | None:
@@ -251,13 +303,17 @@ def collect(root: Path) -> Facts:
                     anchor = anchor[: len(anchor) - node.level + 1] if node.level > 1 else anchor
                     base = ".".join([*anchor, base] if base else anchor)
                 targets = [f"{base}.{a.name}" for a in node.names] + [base]
+                info.imported_names.update(a.name for a in node.names)
             for target in targets:
                 resolved = _resolve(target, known)
                 if resolved is not None and resolved != name:
                     info.imports.add(resolved)
                 elif target and target.split(".")[0] not in tops:
                     info.external.add(target.split(".")[0])
+        info.doc = _first_line(ast.get_docstring(tree))
         for node in tree.body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                info.functions.add(node.name)
             if isinstance(node, ast.ClassDef):
                 info.classes.append(_class_info(node, name))
             if (
@@ -387,13 +443,7 @@ def _type_refs(annotation: str, names: set[str]) -> set[str]:
 def class_diagrams(facts: Facts) -> str:
     classes = facts.classes()
     names = set(classes)
-    incoming: Counter[str] = Counter()
-    for cls in classes.values():
-        for base in cls.bases:
-            incoming[base.split(".")[-1]] += 2
-        for kind in cls.attributes.values():
-            for ref in _type_refs(kind, names):
-                incoming[ref] += 1
+    incoming = facts.class_refs()
     parts: list[str] = []
     groups = [
         (comp, [c for m in mods for c in m.classes if not c.name.startswith("_")])
@@ -427,9 +477,17 @@ def class_diagrams(facts: Facts) -> str:
                     lines.append(f"    {short} <|-- {cls.name}")
                     if short not in shown_names:
                         visiting[short] = facts.component(classes[short].module)
-            refs = {r for k in cls.attributes.values() for r in _type_refs(k, names)}
-            for ref in sorted(refs - {cls.name}):
-                lines.append(f"    {cls.name} --> {ref}")
+            links: dict[str, tuple[str, str]] = {}  # ref → (arrow, attribute)
+            for attr, kind in cls.attributes.items():
+                arrow = "*--" if attr in cls.composed else "-->"
+                for ref in _type_refs(kind, names) - {cls.name}:
+                    if ref not in links or (arrow == "*--" and links[ref][0] != "*--"):
+                        links[ref] = (arrow, attr)
+            for ref, (arrow, attr) in sorted(links.items()):
+                if arrow == "*--":  # composition: whole on the left
+                    lines.append(f"    {cls.name} *-- {ref} : {attr}")
+                else:
+                    lines.append(f"    {cls.name} --> {ref} : {attr}")
                 if ref not in shown_names:
                     visiting[ref] = facts.component(classes[ref].module)
         for name, comp in sorted(visiting.items()):
@@ -437,9 +495,133 @@ def class_diagrams(facts: Facts) -> str:
         lines.append("```")
         hidden = len(members) - len(shown)
         if hidden > 0:
-            lines.append(f"\n_{hidden} sınıf daha gösterilmedi (en çok başvurulanlar seçildi)._")
+            rest = [c.name for c in members[MAX_CLASSES_PER_DIAGRAM:]]
+            more = f", +{len(rest) - MAX_HIDDEN_LISTED}" if len(rest) > MAX_HIDDEN_LISTED else ""
+            names_text = ", ".join(f"`{n}`" for n in rest[:MAX_HIDDEN_LISTED]) + more
+            lines.append(
+                f"\n_{hidden} sınıf daha gösterilmedi (en çok başvurulanlar): {names_text}._"
+            )
         parts.append("\n".join(lines))
+    skipped = groups[MAX_CLASS_DIAGRAMS:]
+    if skipped:
+        parts.append(
+            f"_{len(skipped)} bileşenin sınıfları gösterilmedi: "
+            + ", ".join(f"`{c}`" for c, _ in sorted(skipped))
+            + "._"
+        )
     return "\n\n".join(parts) if parts else "_Sınıf bulunamadı._"
+
+
+def _short(text: str) -> str:
+    text = text.replace("|", "\\|").replace("\n", " ")
+    return text if len(text) <= DOC_WIDTH else text[: DOC_WIDTH - 1].rstrip() + "…"
+
+
+def package_of(module: ModuleInfo) -> str:
+    """Containing package (directory), cut to MAX_PACKAGE_DEPTH parts."""
+    name = module.name if module.path.endswith("__init__.py") else module.name.rpartition(".")[0]
+    return ".".join((name or module.name).split(".")[:MAX_PACKAGE_DEPTH])
+
+
+def package_diagram(facts: Facts) -> str:
+    """UML package diagram: nested subgraphs per package, edges = imports between packages."""
+    pkg_of = {m.name: package_of(m) for m in facts.modules.values()}
+    pkgs = sorted(set(pkg_of.values()))
+    children = {p for p in pkgs if any(q.startswith(p + ".") for q in pkgs)}
+    own = {p: [m for m in facts.modules.values() if pkg_of[m.name] == p] for p in pkgs}
+
+    def node(pkg: str) -> str:
+        return node_id(pkg + "__self" if pkg in children else pkg)
+
+    edges: Counter[tuple[str, str]] = Counter()
+    for module in facts.modules.values():
+        for target in module.imports:
+            a, b = pkg_of[module.name], pkg_of[target]
+            if a != b:
+                edges[(a, b)] += 1
+    kept = sorted(edges.items(), key=lambda item: (-item[1], item[0]))[:MAX_PACKAGE_EDGES]
+    lines = ["```mermaid", "flowchart LR"]
+
+    def render(pkg: str, indent: str) -> None:
+        mods = own[pkg]
+        label = f"{pkg.split('.')[-1]}<br/>{len(mods)} modül"
+        if pkg in children:
+            lines.append(f'{indent}subgraph {node_id(pkg + "__sg")}["{pkg}"]')
+            if mods:
+                own_label = f"{pkg.split('.')[-1]} (kendi modülleri)<br/>{len(mods)} modül"
+                lines.append(f'{indent}    {node(pkg)}["{own_label}"]')
+            for child in pkgs:
+                if child.rpartition(".")[0] == pkg:
+                    render(child, indent + "    ")
+            lines.append(f"{indent}end")
+        else:
+            lines.append(f'{indent}{node(pkg)}["{label}"]')
+
+    for pkg in pkgs:
+        if "." not in pkg:
+            render(pkg, "    ")
+    for pkg in pkgs:  # packages whose parent has no modules of its own
+        if "." in pkg and pkg.rpartition(".")[0] not in own:
+            render(pkg, "    ")
+    for (a, b), count in sorted(kept):
+        lines.append(f"    {node(a)} -->|{count}| {node(b)}")
+    lines.append("```")
+    text = "\n".join(lines)
+    if len(edges) > len(kept):
+        text += f"\n\n_{len(edges) - len(kept)} zayıf paket ilişkisi (en az import) gösterilmedi._"
+    return text
+
+
+def tour_block(facts: Facts) -> str:
+    """Reading order: entry points, then the most depended-on modules."""
+    known = set(facts.modules)
+    entries: list[str] = []
+    entry_modules: set[str] = set()
+    for i, (name, target) in enumerate(entry_points(facts.root), 1):
+        module = _resolve(target.split(":")[0], known)
+        info = facts.modules.get(module or "")
+        if module:
+            entry_modules.add(module)
+        doc = f" — {_short(info.doc)}" if info and info.doc else ""
+        entries.append(f"{i}. Komut `{name}` → `{target}`{doc}")
+    for module in sorted(facts.modules.values(), key=lambda m: m.path):
+        if module.main_guard and module.name not in entry_modules and len(entries) < 5:
+            doc = f" — {_short(module.doc)}" if module.doc else ""
+            entries.append(f"{len(entries) + 1}. Doğrudan çalışan `{module.path}`{doc}")
+    fan = facts.fan_in()
+    ranked = sorted(
+        (m for m in facts.modules.values() if fan[m.name] and not m.path.endswith("__init__.py")),
+        key=lambda m: (-fan[m.name], m.name),
+    )[:TOUR_MODULES]
+    out = ["**1. Buradan başla (giriş noktaları):**", ""]
+    out += entries or ["_Giriş noktası bulunamadı._"]
+    out += ["", "**2. Sonra çok modülün dayandığı yerler (çekirdek):**", ""]
+    if ranked:
+        out += ["| Sıra | Modül | Kullanan modül | Ne yapar |", "|---|---|---|---|"]
+        for i, m in enumerate(ranked, 1):
+            out.append(f"| {i} | `{m.name}` | {fan[m.name]} | {_short(m.doc) or '—'} |")
+    else:
+        out.append("_Modüller arası import yok._")
+    return "\n".join(out)
+
+
+def glossary_block(facts: Facts) -> str:
+    """Candidate domain terms: the most referenced classes."""
+    refs = facts.class_refs()
+    classes = [c for c in facts.classes().values() if not c.name.startswith("_")]
+    ranked = sorted(classes, key=lambda c: (-refs[c.name], c.name))[:GLOSSARY_TERMS]
+    if not ranked:
+        return "_Sınıf bulunamadı: terimleri model koddan çıkarır._"
+    rows = [
+        "Aday terimler (en çok başvurulan sınıflar; model doğrulayıp 12. bölüme yazar):",
+        "",
+        "| Terim | Başvuru | Modül | İlk docstring satırı |",
+        "|---|---|---|---|",
+    ]
+    rows += [
+        f"| `{c.name}` | {refs[c.name]} | `{c.module}` | {_short(c.doc) or '—'} |" for c in ranked
+    ]
+    return "\n".join(rows)
 
 
 # ------------------------------------------------------------------------------ bloklar
@@ -484,6 +666,9 @@ def blocks(facts: Facts) -> dict[str, str]:
         ),
         "components": component_diagram(facts) + "\n\n" + component_table,
         "classes": class_diagrams(facts),
+        "packages": package_diagram(facts),
+        "tour": tour_block(facts),
+        "glossary": glossary_block(facts),
         "deployment": "\n".join(deploy_lines)
         or "_Giriş noktası ya da dağıtım dosyası bulunamadı._",
         "git-decisions": "Son commit'ler (karar adayları):\n\n```text\n"
@@ -556,11 +741,129 @@ EDGE = re.compile(
     r"(?:\|[^|]*\|\s*)?([\w.]+)",
 )
 LABEL = re.compile(r"([\w.]+)\s*[\[({]\"?([^\]\")}<]+)")
+SEQ_ARROW = re.compile(r"^\s*([\w.]+)\s*(--?>>|--?>|--?[)x])[+-]?\s*([\w.]+)\s*:\s*(.*)$")
+METHOD_CALL = re.compile(r"([A-Za-z_]\w*)\(")
+ACTIVITY_MARK = re.compile(r"^\s*%%\s*(?:activity|etkinlik)\b", re.MULTILINE | re.IGNORECASE)
+CODE_CALL = re.compile(r"\b([A-Za-z_][\w.]*)\(\)")
 PARTICIPANT = re.compile(r"^\s*(?:participant|actor)\s+([\w.]+)(?:\s+as\s+(.+))?$")
+
+
+def _methods_of(cls: ClassInfo, classes: dict[str, ClassInfo], seen: set[str]) -> set[str] | None:
+    """Methods incl. inherited; None when a base class is outside the project (unknown)."""
+    seen.add(cls.name)
+    found = set(cls.all_methods) | set(cls.attributes)
+    for base in cls.bases:
+        short = re.sub(r"\[.*", "", base).split(".")[-1]
+        if short in seen or short == "object":
+            continue
+        parent = classes.get(short)
+        inherited = _methods_of(parent, classes, seen) if parent else None
+        if inherited is None:
+            return None
+        found |= inherited
+    return found
+
+
+def _ancestor_modules(cls: ClassInfo, classes: dict[str, ClassInfo]) -> set[str]:
+    modules, todo, seen = {cls.module}, [cls], {cls.name}
+    while todo:
+        for base in todo.pop().bases:
+            parent = classes.get(re.sub(r"\[.*", "", base).split(".")[-1])
+            if parent and parent.name not in seen:
+                seen.add(parent.name)
+                modules.add(parent.module)
+                todo.append(parent)
+    return modules
+
+
+def _code_names(facts: Facts) -> set[str]:
+    names: set[str] = set()
+    for module in facts.modules.values():
+        names |= {module.name.split(".")[-1], *module.functions}
+        for cls in module.classes:
+            names |= {cls.name, *cls.all_methods}
+    return names
+
+
+def check_activity(body: str, facts: Facts) -> list[str]:
+    """`name()` / `Class.method()` in node labels must exist in the code."""
+    known = _code_names(facts)
+    classes = facts.classes()
+    problems: list[str] = []
+    for token in sorted(set(CODE_CALL.findall(body))):
+        head, _, last = token.rpartition(".")
+        owner = classes.get(head.split(".")[-1]) if head else None
+        if owner is not None:
+            methods = _methods_of(owner, classes, set())
+            missing = methods is not None and last not in methods
+        else:
+            missing = last not in known
+        if missing:
+            problems.append(f"etkinlik: `{token}()` kodda yok")
+    return problems
+
+
+def check_sequence(
+    body: str, facts: Facts, resolve: Callable[[str], str | None], labels: dict[str, str]
+) -> list[str]:
+    """Arrow `A->>B: m()`: A's module must import B's; `m` must exist on B."""
+    classes = facts.classes()
+    lower = {c.lower(): c for c in classes}
+    module_tails = {m.split(".")[-1].lower() for m in facts.modules}
+
+    def target(node: str) -> tuple[str | None, ClassInfo | None]:
+        texts = [labels.get(node, ""), node]
+        keys = [t.strip().strip('"').split("<br")[0].strip() for t in texts]
+        for key in keys:
+            if key in classes:
+                return classes[key].module, classes[key]
+        found = resolve(node)
+        if found is None:
+            return None, None
+        for key in keys:
+            if key.lower() in lower and key.lower() not in module_tails:
+                cls = classes[lower[key.lower()]]
+                return cls.module, cls
+        return found, None
+
+    problems: list[str] = []
+    for line in body.splitlines():
+        match = SEQ_ARROW.match(line)
+        if not match:
+            continue
+        a, arrow, b, label = match.groups()
+        (mod_a, _), (mod_b, cls_b) = target(a), target(b)
+        text = line.strip()
+        if mod_a in facts.modules and mod_b in facts.modules and mod_a != mod_b:
+            related: set[str] = {mod_b} | (_ancestor_modules(cls_b, classes) if cls_b else set())
+            reverse = mod_a in facts.modules[mod_b].imports
+            if not (facts.modules[mod_a].imports & related) and not reverse:
+                problems.append(f"`{text}`: `{mod_a}` modülü `{mod_b}` modülünü import etmiyor")
+                continue
+        call = METHOD_CALL.search(label)
+        if not call or arrow.startswith("--") or mod_b not in facts.modules:
+            continue  # dashed arrows are returns; unresolved callee is covered by `not:` notes
+        method = call.group(1)
+        if cls_b is not None:
+            methods = _methods_of(cls_b, classes, set())
+            ok = methods is None or method in methods or method == cls_b.name
+            owner = f"`{cls_b.name}` sınıfında"
+        else:
+            info = facts.modules[mod_b]
+            allowed = {*info.functions, *info.imported_names}
+            for cls in info.classes:
+                allowed |= {cls.name, *cls.all_methods}
+            ok = method in allowed
+            owner = f"`{mod_b}` modülünde"
+        if not ok:
+            problems.append(f"`{text}`: {owner} `{method}()` yok")
+    return problems
 
 
 def check_diagram(body: str, facts: Facts) -> tuple[list[str], set[str]]:
     """Modelin çizdiği diyagram: (kodda karşılığı olmayan oklar, koddan olmayan adlar)."""
+    if ACTIVITY_MARK.search(body):
+        return check_activity(body, facts), set()
     index = _names(facts)
     labels: dict[str, str] = {}
     for node, label in LABEL.findall(body):
@@ -597,6 +900,11 @@ def check_diagram(body: str, facts: Facts) -> tuple[list[str], set[str]]:
         crosses = ra and rb and ra != rb and facts.component(ra) != facts.component(rb)
         if crosses and not _depends(facts, ra, rb) and not _depends(facts, rb, ra):  # type: ignore[arg-type]
             problems.append(f"`{line.strip()}`: `{ra}` ile `{rb}` arasında import yok")
+    if body.lstrip().startswith("sequenceDiagram"):
+        seen = {p.split("`")[1] for p in problems}
+        problems += [
+            p for p in check_sequence(body, facts, resolve, labels) if p.split("`")[1] not in seen
+        ]
     return problems, foreign
 
 
@@ -631,6 +939,14 @@ def verify(doc: Path, facts: Facts) -> int:
         generated = bool(BLOCK.search(whole.split("\n## ", 1)[0]))
         if not content and not generated:
             errors.append(f"boş bölüm: {title} (doldur ya da `{OPEN_QUESTION}: …` yaz)")
+        if (
+            match.group(1) == "0"
+            and "sequenceDiagram" not in content
+            and OPEN_QUESTION not in content
+        ):
+            errors.append(
+                f"{title}: ana akış `sequenceDiagram`ı yok (çiz ya da `{OPEN_QUESTION}: …` yaz)"
+            )
     for diagram in re.findall(r"```mermaid\n(.*?)```", outside, re.DOTALL):
         problems, foreign = check_diagram(diagram, facts)
         errors += [f"diyagram: {p}" for p in problems]
@@ -668,6 +984,23 @@ def summary(facts: Facts) -> str:
     out.append("\n## Giriş noktaları")
     out += [f"- {n} → {t}" for n, t in entry_points(facts.root)] or ["- yok"]
     out += [f"- __main__: {m.path}" for m in facts.modules.values() if m.main_guard][:10]
+    out.append("\n## Okuma sırası (çok modülün dayandığı yerler)")
+    fan = facts.fan_in()
+    top = sorted(
+        (m for m in facts.modules.values() if fan[m.name] and not m.path.endswith("__init__.py")),
+        key=lambda m: (-fan[m.name], m.name),
+    )
+    out += [
+        f"- {m.name} ({fan[m.name]}){': ' + m.doc if m.doc else ''}" for m in top[:TOUR_MODULES]
+    ]
+    out.append("\n## Sözlük adayları (en çok başvurulan sınıflar)")
+    refs = facts.class_refs()
+    public = [c for c in facts.classes().values() if not c.name.startswith("_")]
+    cands = sorted(public, key=lambda c: (-refs[c.name], c.name))
+    out += [
+        f"- {c.name} ({refs[c.name]}){': ' + c.doc if c.doc else ''}"
+        for c in cands[:GLOSSARY_TERMS]
+    ]
     out.append("\n## Dağıtım/derleme dosyaları")
     out += [f"- {p}" for p in deployment_files(facts.root)] or ["- yok"]
     out.append("\n## Dış paketler (import eden modül sayısı)")
