@@ -163,6 +163,7 @@ def advise(inputs: AdvisorInputs) -> Advice:
                 model,
                 found.capacity,
                 (*found.reasons, gate.Reason("full", value=used, limit=plan.cheap_only)),
+                found.quota_unknown,
             )
         if found.ok:
             leader = advice("main", provider, model, found)

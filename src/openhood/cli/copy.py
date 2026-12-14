@@ -1211,12 +1211,18 @@ def tag(kind: str) -> str:
 
 def capacity_numbers(cap: gate.Capacity) -> str:
     """One task's share of the plan and how many tasks the plan holds, each with its source."""
-    mark = tag(cap.source)
+    # A learned budget was measured in this session: say so, whatever the task cost is.
+    mark = tag("measured" if cap.learned else cap.source)
     share = gate.fmt_pct(cap.window_pct[cap.base])
     if cap.base == "ay":
-        return f"görev başı ~%{share} aylık {mark}, ayda ~{cap.tasks_full:.0f} görev {mark}"
-    window = WINDOW_NAMES.get(cap.base, f"{cap.base} penceresi")
-    return f"görev başı ~%{share} {window} {mark}, pencerede ~{cap.tasks_full:.0f} görev {mark}"
+        text = f"görev başı ~%{share} aylık {mark}, ayda ~{cap.tasks_full:.0f} görev {mark}"
+    else:
+        window = WINDOW_NAMES.get(cap.base, f"{cap.base} penceresi")
+        text = f"görev başı ~%{share} {window} {mark}, pencerede ~{cap.tasks_full:.0f} görev {mark}"
+    return f"{text} ({LEARNED_BUDGET})" if cap.learned else text
+
+
+LEARNED_BUDGET = "pencere bütçesi bu oturumda öğrenildi"
 
 
 GATE_PASSED = "kapıdan geçti"

@@ -1017,6 +1017,7 @@ class ChatSession:
         want_main = args[1:] == ["main"] and advice.leader is not None
         main = advice.leader.label if want_main and advice.leader else None
         switched_note = ""
+        before = (self.provider, self.model, self.effort, self.model_chosen)
         if main:
             # Switch first: when it fails nothing is saved and the role map stays as it was.
             switched = await self._select_model(main, ask_effort=False)
@@ -1028,6 +1029,11 @@ class ChatSession:
             if self._save_roles is not None:
                 self._save_roles(roles, main)
         except OSError as exc:
+            if main:  # keep the state consistent: the main model goes back where it was
+                self.provider, self.model, self.effort, self.model_chosen = before
+                self._rebuild()
+                with contextlib.suppress(OSError):
+                    self._save()
             return CommandReply(f"{copy.ADVISE_SAVE_FAILED}: {copy.error_text(exc)}")
         parsed = parse_config(roles)
         self.roles.config = replace(self.roles.config, roles=parsed.roles)

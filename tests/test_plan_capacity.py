@@ -477,6 +477,53 @@ def test_router_learns_the_window_rate_from_spend_against_reported_percent() -> 
     assert verdict.capacity is None  # nothing learned: the gate is not applied
 
 
+def test_a_rate_needs_three_observations_and_a_real_rise() -> None:
+    rig = Rig()
+    sol = Target("chatgpt", "gpt-6.2-sol")
+    usage = TokenUsage(input_tokens=0, output_tokens=100_000)
+    for percent in (10, 11):  # two observations: not enough
+        rig.windows = {"chatgpt": [LimitWindow("5 saat", percent)]}
+        rig.router.record_main(sol, usage)
+    assert rig.router.learned_rates("chatgpt") == {}
+    rig.windows = {"chatgpt": [LimitWindow("5 saat", 12)]}
+    rig.router.record_main(sol, usage)  # three, but only 2 points of rise: noise
+    assert rig.router.learned_rates("chatgpt") == {}
+    rig.windows = {"chatgpt": [LimitWindow("5 saat", 14)]}
+    rig.router.record_main(sol, usage)
+    assert rig.router.learned_rates("chatgpt") == {"5 saat": pytest.approx(100 * 3.0 / 4)}
+
+
+def test_a_changed_reset_time_restarts_the_observations() -> None:
+    rig = Rig()
+    sol = Target("chatgpt", "gpt-6.2-sol")
+    usage = TokenUsage(input_tokens=0, output_tokens=100_000)
+    soon = NOON.replace(hour=15)
+    for percent in (10, 12, 14):
+        rig.windows = {"chatgpt": [LimitWindow("5 saat", percent, soon)]}
+        rig.router.record_main(sol, usage)
+    assert rig.router.learned_rates("chatgpt")
+    # a new period that is already past the old percent: only the reset time shows it
+    rig.windows = {"chatgpt": [LimitWindow("5 saat", 20, soon.replace(hour=20))]}
+    rig.router.record_main(sol, usage)
+    assert rig.router.learned_rates("chatgpt") == {}
+
+
+def test_a_learned_budget_is_tagged_as_measured_and_says_so() -> None:
+    cap = gate.capacity("chatgpt", "gpt-6.2-sol", {}, learned={"5 saat": 100.0})
+    assert cap is not None and cap.learned
+    text = copy.capacity_numbers(cap)
+    assert "[ölçüm]" in text and "[tahmin]" not in text and copy.LEARNED_BUDGET in text
+
+
+def test_the_full_plan_note_keeps_quota_unknown() -> None:
+    advice = advise(
+        AdvisorInputs((GO,), windows={GO: (LimitWindow("5 saat", 90),)}, now=NOON)
+    )  # hafta and ay are unknown, and the Go leader is nearly full on its 5-hour window
+    assert advice.leader is None
+    glm = next(v for v in advice.excluded if v.label == f"{GO}/glm-5.3")
+    assert glm.quota_unknown
+
+
 def test_leader_history_is_main_tasks_only() -> None:
     rig = Rig()
     glm = Target(GO, "glm-5.3")
@@ -621,6 +668,20 @@ def test_core_gate_and_advisor_carry_no_user_text() -> None:
     root = Path(__file__).resolve().parents[1] / "src" / "openhood" / "core"
     for name in ("capacity.py", "advisor.py"):
         assert not re.search("[şığüöçŞİĞÜÖÇ]", (root / name).read_text(encoding="utf-8")), name
+
+
+async def test_apply_main_rolls_the_main_model_back_when_saving_fails(tmp_path: Path) -> None:
+    session = advise_session(
+        tmp_path, [], main=("chatgpt", "gpt-6-luna"), models=_models("gpt-6.2-sol")
+    )
+
+    def broken(roles: dict[str, str], main: str | None) -> None:
+        raise OSError("disk full")
+
+    session._save_roles = broken  # type: ignore[reportPrivateUsage]
+    reply = await session.run("/model advise apply main")
+    assert copy.ADVISE_SAVE_FAILED in reply.text
+    assert session.model == "gpt-6-luna" and session.roles.config.roles == {}
 
 
 def test_remember_roles_merges_into_the_saved_settings(monkeypatch: pytest.MonkeyPatch) -> None:

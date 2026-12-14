@@ -268,6 +268,8 @@ def pace(tier: str, quota: Quota, plan: PlanConfig) -> tuple[str | None, str]:
 # Share of a compaction request's input the main model reads from its prompt cache (one real run
 # read 98.6%); a role model starts cold, so it pays its full input price.
 CACHED_SHARE = 0.9
+MIN_OBSERVATIONS = 3  # observations of a window before its rate counts
+MIN_RISE = 3.0  # percentage points the window must have risen over them
 REFRESH_TIMEOUT = 2.0  # seconds a turn may wait for a quota refresh
 REFRESH_EVERY = 60.0  # seconds between refresh attempts, also after a failure
 OVERSIZE = 0.9  # a context above this share of the role model's window is not sent to it
@@ -360,6 +362,7 @@ class RoleRouter:
         self._tasks: dict[tuple[str, str], list[float]] = {}
         self._provider_usd: dict[str, float] = {}  # session spend per provider
         self._seen: dict[tuple[str, str], list[tuple[float, float]]] = {}  # (USD, % used)
+        self._reset_of: dict[tuple[str, str], datetime | None] = {}  # last `resets_at` seen
         self.spent: dict[str, Spend] = {}
         self.session_cost = 0.0
         self.pending: list[HarnessIntervened] = []  # decisions the agent has yet to publish
@@ -466,19 +469,24 @@ class RoleRouter:
             if w.percent is None:
                 continue
             series = self._seen.setdefault((provider, w.label), [])
-            if series and w.percent < series[-1][1]:
+            resets = w.resets_at
+            if series and (
+                w.percent < series[-1][1] or resets != self._reset_of.get((provider, w.label))
+            ):
                 series.clear()  # the window reset: older pairs describe another period
+            self._reset_of[(provider, w.label)] = resets
             if not series or w.percent != series[-1][1]:
                 series.append((spent, w.percent))
 
     def learned_rates(self, provider: str) -> dict[str, float]:
-        """USD per 100% of each window, from at least two observations of a rising percent."""
+        """USD per 100% of each window, learned only from at least `MIN_OBSERVATIONS`
+        observations that together rose by `MIN_RISE` percentage points."""
         rates: dict[str, float] = {}
         for (name, label), series in self._seen.items():
-            if name != provider or len(series) < 2:
+            if name != provider or len(series) < MIN_OBSERVATIONS:
                 continue
             dollars, percent = series[-1][0] - series[0][0], series[-1][1] - series[0][1]
-            if dollars > 0 and percent > 0:
+            if dollars > 0 and percent >= MIN_RISE:
                 rates[label] = 100 * dollars / percent
         return rates
 
