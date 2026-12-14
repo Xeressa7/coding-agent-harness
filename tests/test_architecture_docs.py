@@ -834,3 +834,43 @@ def test_overview_namespace_never_equals_a_class_name(tmp_path: Path) -> None:
     (pkg / "z.py").write_text("from top.alpha.m import alpha\n\nalpha()\n", encoding="utf-8")
     overview = block(written(tmp_path), "classes")
     assert "namespace ns_top_alpha {" in overview and "namespace alpha" not in overview
+
+
+def test_class_diagram_visibility_stereotypes_multiplicity_and_composition_note(
+    tmp_path: Path,
+) -> None:
+    pkg = tmp_path / "zoo"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "m.py").write_text(
+        "from abc import ABC\nfrom enum import Enum\nfrom typing import Optional, Protocol\n\n\n"
+        "class Mode(Enum):\n    A = 1\n\n    def label(self):\n        return 'a'\n\n\n"
+        "class Port(Protocol):\n    def go(self): ...\n\n\nclass Base(ABC):\n    def run(self): ...\n\n\n"
+        "class Animal:\n    pass\n\n\nclass Boss:\n    pass\n\n\nclass Cage:\n    pass\n\n\n"
+        "class Hut:\n    pass\n\n\nclass Keeper(Base):\n    _secret: int = 0\n\n"
+        "    def __init__(self):\n        self.animals: list[Animal] = []\n"
+        "        self.cages: dict[str, Cage] = {}\n        self.boss: Optional[Boss] = None\n"
+        "        self.__hut = Hut()\n        self.mode: Mode = Mode.A\n\n"
+        "    def feed(self):\n        pass\n\n    def _clean(self):\n        pass\n\n"
+        "    def __wash(self):\n        pass\n\n\nclass Zoo:\n    keeper: Keeper\n    port: Port\n",
+        encoding="utf-8",
+    )
+    (pkg / "n.py").write_text("from zoo.m import Zoo\n\nZoo()\n", encoding="utf-8")
+    classes = block(written(tmp_path), "classes")
+    box = classes[classes.index("#### zoo") :]
+    assert "-secret: int" in box
+    assert "+feed()" in box and "-clean()" in box and "-wash()" in box and "+__init__" not in box
+    assert "<<interface>> Port" in classes and "<<abstract>> Base" in classes
+    assert "<<enumeration>> Mode" in box  # per-component diagram too, not only the overview
+    assert 'Keeper --> "*" Animal : animals' in classes and 'Keeper --> "*" Cage : cages' in classes
+    assert 'Keeper --> "0..1" Boss : boss' in classes and "Keeper *-- Hut : hut" in classes
+    assert classes.count("_bileşim: `__init__` içinde oluşturulan alan (sezgisel)._") >= 2
+
+
+def test_multiplicity_reads_collections_and_optionals() -> None:
+    m = _load_script().multiplicity
+    assert m("list[X]", "X") == "*" and m("set[X]", "X") == "*" and m("tuple[X, ...]", "X") == "*"
+    assert m("dict[str, X]", "X") == "*" and m("dict[X, str]", "X") == ""
+    assert m("X | None", "X") == "0..1" and m("Optional[X]", "X") == "0..1"
+    assert m("list[X] | None", "X") == "*" and m("'list[X]'", "X") == "*"
+    assert m("X", "X") == "" and m("int | None", "X") == ""

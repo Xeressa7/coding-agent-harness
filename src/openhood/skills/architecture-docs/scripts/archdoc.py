@@ -112,6 +112,8 @@ class ClassInfo:
     all_methods: list[str] = field(default_factory=lambda: list[str]())  # incl. private
     composed: set[str] = field(default_factory=lambda: set[str]())  # attrs built in __init__
     data_marker: bool = False  # dataclass / NamedTuple / TypedDict / Enum / pydantic
+    private_methods: list[str] = field(default_factory=lambda: list[str]())  # `_x`, not dunders
+    private_attrs: set[str] = field(default_factory=lambda: set[str]())  # keys of `attributes`
 
     @property
     def qname(self) -> str:
@@ -344,16 +346,25 @@ def _first_line(doc: str | None) -> str:
 
 def _class_info(node: ast.ClassDef, module: str) -> ClassInfo:
     methods: list[str] = []
+    private_methods: list[str] = []
+    private_attrs: set[str] = set()
     all_methods: list[str] = []
     composed: set[str] = set()
     attributes: dict[str, str] = {}
     for item in node.body:
         if isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name):
-            attributes[item.target.id] = _annotation_names(item.annotation)
+            name = item.target.id
+            if name.startswith("__") and name.endswith("__"):
+                continue  # __slots__, __all__ …
+            attributes[name.lstrip("_")] = _annotation_names(item.annotation)
+            if name.startswith("_"):
+                private_attrs.add(name.lstrip("_"))
         elif isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
             all_methods.append(item.name)
             if not item.name.startswith("_"):
                 methods.append(item.name)
+            elif not item.name.endswith("__"):
+                private_methods.append(item.name.lstrip("_"))
             if item.name == "__init__":
                 params = {a.arg: _annotation_names(a.annotation) for a in item.args.args}
                 for sub in ast.walk(item):
@@ -384,6 +395,8 @@ def _class_info(node: ast.ClassDef, module: str) -> ClassInfo:
                                     kind = func
                                     composed.add(target.attr.lstrip("_"))
                             attributes.setdefault(target.attr.lstrip("_"), kind)
+                            if target.attr.startswith("_"):
+                                private_attrs.add(target.attr.lstrip("_"))
     bases = [ast.unparse(b) for b in node.bases]
     doc = _first_line(ast.get_docstring(node))
     decorators = " ".join(ast.unparse(d) for d in node.decorator_list)
@@ -401,6 +414,8 @@ def _class_info(node: ast.ClassDef, module: str) -> ClassInfo:
         all_methods,
         composed,
         marker,
+        private_methods,
+        private_attrs,
     )
 
 
@@ -669,13 +684,104 @@ def _box(facts: Facts, cls: ClassInfo, attrs: int, methods: int) -> list[str]:
     lines = [head + " {"]
     for attr, kind in list(cls.attributes.items())[:attrs]:
         member = _member_type(kind)
-        lines.append(f"        +{attr}: {member}" if member else f"        +{attr}")
+        sign = "-" if attr in cls.private_attrs else "+"
+        lines.append(f"        {sign}{attr}: {member}" if member else f"        {sign}{attr}")
     if len(cls.attributes) > attrs:
         lines.append(f"        +… +{len(cls.attributes) - attrs} alan")
-    lines += [f"        +{m}()" for m in cls.methods[:methods]]
-    if len(cls.methods) > methods:
-        lines.append(f"        +… +{len(cls.methods) - methods} metot()")
+    every = [("+", m) for m in cls.methods] + [("-", m) for m in cls.private_methods]
+    lines += [f"        {sign}{m}()" for sign, m in every[:methods]]
+    if len(every) > methods:
+        lines.append(f"        +… +{len(every) - methods} metot()")
     return [*lines, "    }"] if len(lines) > 1 else [head]
+
+
+STEREOTYPES = (
+    ("interface", {"Protocol"}),
+    ("abstract", {"ABC"}),
+    ("enumeration", {"Enum", "IntEnum", "StrEnum", "Flag", "IntFlag"}),
+)
+COMPOSITION_NOTE = "_bileşim: `__init__` içinde oluşturulan alan (sezgisel)._"
+MANY_TYPES = {
+    "list", "set", "frozenset", "tuple", "deque", "sequence", "iterable", "collection",
+    "mutablesequence", "abstractset", "mutableset",
+}  # fmt: skip
+MAP_TYPES = {"dict", "mapping", "mutablemapping", "defaultdict", "ordereddict"}
+
+
+def stereotype_lines(facts: Facts, classes: list[ClassInfo]) -> list[str]:
+    """`<<interface>>` for Protocol, `<<abstract>>` for ABC, `<<enumeration>>` for Enum."""
+    lines: list[str] = []
+    for cls in sorted(classes, key=lambda c: c.qname):
+        kinds = {re.sub(r"\[.*", "", b).split(".")[-1] for b in cls.bases}
+        for label, names in STEREOTYPES:
+            if kinds & names:
+                lines.append(f"    <<{label}>> {_ident(facts, cls)[0]}")
+                break
+    return lines
+
+
+def _mentions(node: ast.AST, name: str) -> bool:
+    for sub in ast.walk(node):
+        if isinstance(sub, ast.Name) and sub.id == name:
+            return True
+        if isinstance(sub, ast.Attribute) and sub.attr == name:
+            return True
+        if isinstance(sub, ast.Constant) and isinstance(sub.value, str):
+            if re.search(rf"\b{re.escape(name)}\b", sub.value):
+                return True
+    return False
+
+
+def _multiplicity(node: ast.AST, name: str) -> str:
+    """`"*"` for a collection of `name`, `"0..1"` for an optional one, else empty."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        try:
+            return _multiplicity(ast.parse(node.value, mode="eval").body, name)
+        except SyntaxError:
+            return ""
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
+        operands: list[ast.AST] = []
+        todo: list[ast.AST] = [node]
+        while todo:
+            cur = todo.pop(0)
+            if isinstance(cur, ast.BinOp) and isinstance(cur.op, ast.BitOr):
+                todo += [cur.left, cur.right]
+            else:
+                operands.append(cur)
+        return _union(operands, name)
+    if isinstance(node, ast.Subscript):
+        base = ast.unparse(node.value).split(".")[-1].lower()
+        inner = node.slice
+        parts = list(inner.elts) if isinstance(inner, ast.Tuple) else [inner]
+        if base == "optional":
+            return _union([*parts, ast.Constant(None)], name)
+        if base == "union":
+            return _union(parts, name)
+        if base in MANY_TYPES and any(_mentions(p, name) for p in parts):
+            return "*"
+        if base in MAP_TYPES and len(parts) == 2 and _mentions(parts[1], name):
+            return "*"
+        for part in parts:  # Annotated[...], Final[...], ClassVar[...]
+            if base in {"annotated", "final", "classvar"} and (found := _multiplicity(part, name)):
+                return found
+    return ""
+
+
+def _union(operands: list[ast.AST], name: str) -> str:
+    optional = any(isinstance(o, ast.Constant) and o.value is None for o in operands)
+    found = [_multiplicity(o, name) for o in operands]
+    if "*" in found:
+        return "*"
+    if optional and any(_mentions(o, name) for o in operands):
+        return "0..1"
+    return ""
+
+
+def multiplicity(annotation: str, name: str) -> str:
+    try:
+        return _multiplicity(ast.parse(annotation, mode="eval").body, name)
+    except SyntaxError:
+        return ""
 
 
 def _relations(facts: Facts, cls: ClassInfo, only: set[str] | None = None) -> list[str]:
@@ -695,7 +801,9 @@ def _relations(facts: Facts, cls: ClassInfo, only: set[str] | None = None) -> li
             if other.qname not in links or (arrow == "*--" and links[other.qname][1] != "*--"):
                 links[other.qname] = (other, arrow, attr)
     for other, arrow, attr in (links[q] for q in sorted(links)):
-        found.append(f"    {me} {arrow} {_ident(facts, other)[0]} : {attr}")
+        many = multiplicity(cls.attributes[attr], other.name)
+        target = f'"{many}" {_ident(facts, other)[0]}' if many else _ident(facts, other)[0]
+        found.append(f"    {me} {arrow} {target} : {attr}")
     return found
 
 
@@ -730,15 +838,10 @@ def class_overview(facts: Facts) -> str:
             lines.append("    }")
         else:
             lines += [f"    {_ident(facts, c)[1]}" for c in group]
-    for cls in sorted(top, key=lambda c: c.qname):
-        kinds = {re.sub(r"\[.*", "", b).split(".")[-1] for b in cls.bases}
-        if "Protocol" in kinds:
-            lines.append(f"    <<interface>> {_ident(facts, cls)[0]}")
-        elif "ABC" in kinds:
-            lines.append(f"    <<abstract>> {_ident(facts, cls)[0]}")
+    lines += stereotype_lines(facts, top)
     for cls in sorted(top, key=lambda c: c.qname):
         lines += _relations(facts, cls, chosen)
-    lines.append("```")
+    lines += ["```", "", COMPOSITION_NOTE]
     return "\n".join(lines)
 
 
@@ -763,8 +866,9 @@ def class_diagrams(facts: Facts) -> str:
         lines = [f"#### {comp}", "", "```mermaid", "classDiagram"]
         for cls in shown:
             lines += _box(facts, cls, MAX_ATTRS, MAX_METHODS)
+        lines += stereotype_lines(facts, shown)
         lines += [line for cls in shown for line in _relations(facts, cls, shown_names)]
-        lines.append("```")
+        lines += ["```", "", COMPOSITION_NOTE]
         hidden = [c.name for c in members[MAX_CLASSES_PER_DIAGRAM:]]
         if hidden:
             more = (
