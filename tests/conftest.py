@@ -13,6 +13,19 @@ from openhood.environments import worktrees
 from openhood.llm import credentials, providers
 
 
+@pytest.fixture
+def symlink() -> Callable[[str | Path, Path], None]:
+    """`symlink(target, link)`; skips the test where links need a privilege (Windows)."""
+
+    def make(target: str | Path, link: Path) -> None:
+        try:
+            link.symlink_to(target, target_is_directory=Path(link.parent, target).is_dir())
+        except OSError as error:
+            pytest.skip(f"symlinks unavailable: {error.strerror}")
+
+    return make
+
+
 @pytest.fixture(autouse=True)
 def sessions_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     home = tmp_path / "harness-sessions"

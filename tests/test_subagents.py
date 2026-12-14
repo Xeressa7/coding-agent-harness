@@ -465,9 +465,7 @@ async def test_with_a_git_repo_the_sub_agent_runs_in_its_own_worktree(
     fakes: Path, git_project: Path
 ) -> None:
     tools = registry(git_project, worktrees=True)
-    started = await tools.execute(
-        call("agent", harness="openhood", prompt="hang", background=True)
-    )
+    started = await tools.execute(call("agent", harness="openhood", prompt="hang", background=True))
 
     (record,) = await wait_for_calls(fakes, 1)
     cwd = Path(record["cwd"]).resolve()
@@ -509,9 +507,7 @@ async def test_worktree_is_removed_after_the_sub_agent_is_stopped(
     fakes: Path, git_project: Path, tmp_path: Path
 ) -> None:
     tools = registry(git_project, worktrees=True)
-    started = await tools.execute(
-        call("agent", harness="openhood", prompt="hang", background=True)
-    )
+    started = await tools.execute(call("agent", harness="openhood", prompt="hang", background=True))
     pid_file = tmp_path / "child.pid"
     await wait_for(pid_file)
     (record,) = calls(fakes)
