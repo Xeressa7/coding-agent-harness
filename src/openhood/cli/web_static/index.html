@@ -548,6 +548,14 @@ ws.onmessage = (raw) => {
       finishToolCard(event);
       break;
     case "task_finished": {
+      // Bağlantı koptuysa bir aracın tool_finished olayı kaçmış olabilir: kartı
+      // "çalışıyor…" olarak bırakma.
+      for (const card of openToolCards.values()) {
+        card.classList.remove("pending");
+        const head = card.querySelector(".tc-call");
+        if (head) head.textContent = head.textContent.replace(" — çalışıyor…", " — tur bitti");
+      }
+      openToolCards.clear();
       addNote(`— tur bitti: ${event.reason} (${event.steps} adım) —`);
       const dur = event.duration_seconds != null ? ` · ${event.duration_seconds.toFixed(1)} sn` : "";
       setStatus(event.reason === "done" ? "bitti" : event.reason, `${event.steps} adım${dur}`);

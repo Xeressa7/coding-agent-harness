@@ -21,6 +21,7 @@ GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
             "ask_user",
             "skills",
             "subagents",
+            "subagent_worktrees",
             "hooks",
             "tool_call_fallback",
         ),

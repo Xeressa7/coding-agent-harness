@@ -187,7 +187,9 @@ def recent_user_messages(history: Sequence[Message], keep_tokens: int) -> list[U
             kept.append(message)
             continue
         if not kept:
-            kept.append(message.model_copy(update={"text": message.text[:budget] + TRUNCATED_NOTE}))
+            # The request usually sits at the end of a long message: keep the end.
+            tail = message.text[-budget:] if budget > 0 else ""
+            kept.append(message.model_copy(update={"text": TRUNCATED_NOTE.lstrip() + "\n" + tail}))
         break
     kept.reverse()
     return kept

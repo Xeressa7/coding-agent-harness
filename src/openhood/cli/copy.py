@@ -899,6 +899,7 @@ LAYER_TITLES = {
     "skills": "Skill'ler",
     "minimal_prompt": "Asgari talimat",
     "subagents": "Alt ajanlar",
+    "subagent_worktrees": "Ayrı çalışma ağacı",
     "prompt_refine": "İstek netleştirme",
     "output_spill": "Uzun çıktı dosyası",
     "hooks": "Kancalar",
@@ -924,6 +925,7 @@ LAYER_DETAILS = {
     "skills": "Skill listesini modele verir",
     "minimal_prompt": "Kısa deney talimatı kullanır",
     "subagents": "Başka ajanlara iş verir",
+    "subagent_worktrees": "Alt ajan kendi çalışma ağacında çalışır",
     "prompt_refine": "Mesajı göndermeden netleştirir",
     "output_spill": "Uzun çıktıyı dosyaya yazar",
     "hooks": "Çağrı öncesi ve sonrası komut çalıştırır",
@@ -962,6 +964,10 @@ LAYER_LONG = {
     "tabanın etkisini ölçmek için deney kolu.",
     "subagents": "Başka ajanlara (openhood, claude) iş verme araçları açılır. Alt ajan "
     "izinleri ayarlardan gelir.",
+    "subagent_worktrees": "Alt ajanlar açıkken her alt ajan paylaşılan kökte değil, projenin "
+    "aynı commit'inden açılan ayrı bir git çalışma ağacında çalışır. Süreç bitince "
+    "değişiklikler ağaçla birlikte silinir. Git deposu ya da commit yoksa paylaşılan köke "
+    "düşer.",
     "prompt_refine": "Mesaj ayrı bir çağrıda netleşir, hangi sürümün gideceğini sen "
     "seçersin. Seçmezsen İngilizce sürüm gider.",
     "output_spill": "24.000 karakteri aşan çıktının tamamı .openhood/tool-output/ altına "

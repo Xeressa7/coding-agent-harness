@@ -22,6 +22,6 @@ Rules:
 
 Output:
 - If the latest message is in English, output one refined version in English.
-- Otherwise output two versions separated by a line containing only ---:
+- Otherwise output two versions separated by a line containing only === ENGLISH ===:
   first the refined message in the user's language, then the same message in
   English.

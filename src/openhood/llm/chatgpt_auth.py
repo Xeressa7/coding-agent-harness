@@ -400,7 +400,10 @@ class ChatGPTTokens:
             credentials, token = self._fresh()
             if token is not None:
                 return token
-            return (await self._refresh(credentials)).access_token or ""
+            token = (await self._refresh(credentials)).access_token
+            if not token:
+                raise AuthError("Belirteç yenilenemedi; yeniden giriş: harness login")
+            return token
 
     async def _refresh(self, credentials: Credentials) -> Credentials:
         if credentials.refresh_token is None:

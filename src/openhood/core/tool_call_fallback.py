@@ -33,17 +33,21 @@ def recover_tool_calls(
 
     Önce bütün metni (olası ```json çiti soyularak) tek çağrı olarak dener — tek
     satıra ya da güzelce biçimlenmiş çok satıra yayılmış tek bir JSON nesnesini
-    kapsar. Olmazsa satır satır dener — art arda yazılmış birden çok tek satırlık
-    çağrıyı kapsar.
+    kapsar. Olmazsa satır satır dener, ama yalnız metnin TAMAMI çağrı satırlarından
+    oluşuyorsa: düz cümleyle karışık bir gövdedeki tek JSON satırı (modelin örnek
+    olarak gösterdiği çağrı) çalıştırılmaz.
     """
-    whole = _parse_one(_unfenced(text.strip()), tools, f"{id_prefix}_0")
+    stripped = text.strip()
+    whole = _parse_one(_unfenced(stripped), tools, f"{id_prefix}_0")
     if whole is not None:
         return (whole,)
+    lines = [line.strip() for line in _unfenced(stripped).splitlines() if line.strip()]
     calls: list[ToolCall] = []
-    for i, line in enumerate(text.strip().splitlines()):
-        call = _parse_one(line.strip(), tools, f"{id_prefix}_{i}")
-        if call is not None:
-            calls.append(call)
+    for i, line in enumerate(lines):
+        call = _parse_one(line, tools, f"{id_prefix}_{i}")
+        if call is None:
+            return ()  # a prose line: the text is an explanation, not a call block
+        calls.append(call)
     return tuple(calls)
 
 

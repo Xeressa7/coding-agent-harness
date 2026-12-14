@@ -1,7 +1,9 @@
 """`create_worktree`/`remove_worktree`: alt ajan izolasyonunun git tarafı."""
 
+import os
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -105,3 +107,35 @@ def test_remove_worktree_on_an_already_gone_path_does_not_raise(tmp_path: Path) 
     _git_repo(root)
 
     remove_worktree(root, root / "hiç-var-olmamış")  # raise yok, sessizce yutar
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no POSIX file modes")
+def test_worktree_folders_are_private(tmp_path: Path) -> None:
+    root = tmp_path / "proje"
+    root.mkdir()
+    _git_repo(root)
+
+    worktree = create_worktree(root)
+
+    assert worktree is not None
+    assert worktrees_module.WORKTREES_HOME.stat().st_mode & 0o777 == 0o700
+    assert worktree.parent.stat().st_mode & 0o777 == 0o700
+    assert worktree.stat().st_mode & 0o777 == 0o700  # kaynak kod başka kullanıcıya kapalı
+
+
+def test_a_stale_worktree_from_a_crashed_run_is_swept(tmp_path: Path) -> None:
+    root = tmp_path / "proje"
+    root.mkdir()
+    _git_repo(root)
+    stale = create_worktree(root)
+    survivor = create_worktree(root)
+    assert stale is not None and survivor is not None
+    old = time.time() - worktrees_module.STALE_AFTER_SECONDS - 60
+    os.utime(stale, (old, old))
+
+    fresh = create_worktree(root)
+
+    assert fresh is not None
+    assert not stale.exists()  # çökmüş koşunun artığı süpürüldü
+    assert stale.as_posix() not in _worktree_list(root)  # kaydı da gitti
+    assert survivor.exists() and fresh.exists()  # taze kardeşler duruyor

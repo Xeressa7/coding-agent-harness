@@ -311,6 +311,8 @@ def parse_response(payload: dict[str, Any], source: str | None = None) -> Assist
     choices: list[dict[str, Any]] = payload.get("choices") or []
     if not choices:
         raise ChatCompletionsError(f"Yanıtta 'choices' yok: {payload}")
+    # Streaming requires finish_reason (a cut stream is an error); a non-streaming body
+    # arrives complete, so a provider that omits it there is accepted.
     if choices[0].get("finish_reason"):
         _check_finish(choices[0]["finish_reason"])
     message: dict[str, Any] = choices[0].get("message") or {}

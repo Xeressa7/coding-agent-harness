@@ -51,6 +51,21 @@ def test_ctx_memory_section_is_split_off_and_the_rest_is_kept(tmp_path: Path) ->
     assert only_memory is not None and only_memory.text == ""
 
 
+def test_a_block_under_a_user_heading_keeps_the_project_instructions(tmp_path: Path) -> None:
+    # Blok kendi hafıza başlığı olmadan kullanıcı başlığının altına yapıştırılmış:
+    # başlığın altındaki talimat silinmemeli, yalnız işaretli blok ayrılmalı.
+    (tmp_path / "AGENTS.md").write_text(
+        f"# Proje\n\nTestleri koş. Türkçe yaz.\n\n{INDEX}\n", encoding="utf-8"
+    )
+
+    found = load_instructions(tmp_path)
+
+    assert found is not None
+    assert found.text == "# Proje\n\nTestleri koş. Türkçe yaz."
+    assert found.memory_chars == len(INDEX)
+    assert "ESKİ HARİTA" not in found.text
+
+
 def test_import_outside_the_project_is_not_followed(tmp_path: Path) -> None:
     secret = tmp_path / "gizli.txt"
     secret.write_text("SIR", encoding="utf-8")

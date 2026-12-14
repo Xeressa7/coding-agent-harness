@@ -13,6 +13,9 @@ olaylara yazılır, zaman çizelgesi ve ekranlar onları gösterir.
 
 import difflib
 import json
+import os
+import shutil
+import uuid
 from abc import ABC, abstractmethod
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -26,6 +29,27 @@ from openhood.messages import ToolCall, ToolResult, ToolSpec
 
 # Aracın ne tür iş yaptığı; izin kuralı ve zaman çizelgesindeki şeridi bundan çıkar.
 ToolCategory = Literal["read", "search", "write", "exec", "network", "plan", "other"]
+
+
+def write_text_atomic(path: Path, text: str) -> None:
+    """Writes through a sibling temp file, then renames: a crash never leaves half a file.
+
+    An existing file keeps its mode; a new file gets the interpreter default (0666 & umask).
+    `newline=""` keeps the bytes the model wrote (no silent \\r\\n on Windows). The caller
+    hands a resolved path (`resolve_inside`), so replacing lands on the real target.
+    """
+    temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex[:8]}.tmp")
+    try:
+        with temporary.open("x", encoding="utf-8", newline="") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        if path.exists():
+            shutil.copymode(path, temporary)
+        os.replace(temporary, path)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
 
 
 class ToolError(Exception):

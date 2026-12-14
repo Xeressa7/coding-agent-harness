@@ -254,3 +254,17 @@ async def test_editing_a_directory_or_a_missing_file_is_a_clear_error(
         await tools.do_edit("pkg", "a", "b")
     with pytest.raises(ToolError, match="no such file"):
         await tools.do_edit("nope.py", "a", "b")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no POSIX file modes")
+async def test_rewrites_keep_the_mode_and_leave_no_temp_files(tools: Tools) -> None:
+    path = put(tools.root, "a.py", "x = 1\n")
+    path.chmod(0o640)
+    await tools.read_file("a.py")
+
+    await tools.do_edit("a.py", "x = 1", "x = 2")
+    await tools.write.run(WriteFileParams(path="a.py", content="y = 3\n"))
+
+    assert path.read_text(encoding="utf-8") == "y = 3\n"
+    assert path.stat().st_mode & 0o777 == 0o640  # atomic replace keeps the mode
+    assert sorted(p.name for p in tools.root.iterdir()) == ["a.py"]  # no .tmp left behind

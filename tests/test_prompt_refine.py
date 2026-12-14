@@ -42,9 +42,18 @@ def test_short_commands_and_confirmations_skip_the_extra_call(text: str, expecte
 def test_parse_reads_two_versions_or_one() -> None:
     both = parse(f"{REFINED}\n---\n{ENGLISH}\n")
     assert both is not None and (both.refined, both.english) == (REFINED, ENGLISH)
+    sentinel = parse(f"{REFINED}\n=== ENGLISH ===\n{ENGLISH}\n")
+    assert sentinel is not None and (sentinel.refined, sentinel.english) == (REFINED, ENGLISH)
     one = parse(ENGLISH)
     assert one is not None and one.refined == one.english == ENGLISH
     assert parse("  \n") is None
+
+
+def test_a_markdown_rule_inside_the_refined_text_does_not_cut_it() -> None:
+    refined = "Şu tabloyu düzelt:\n\n---\n\nbaşlık satırını koru"
+    both = parse(f"{refined}\n\n---\n\n{ENGLISH}")
+
+    assert both is not None and both.refined == refined and both.english == ENGLISH
 
 
 def test_earlier_turns_are_context_only() -> None:

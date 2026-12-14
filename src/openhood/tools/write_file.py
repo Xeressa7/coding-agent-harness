@@ -11,6 +11,7 @@ from openhood.tools.base import (
     ToolOutput,
     count_lines,
     resolve_inside,
+    write_text_atomic,
 )
 from openhood.tools.file_state import FileTracker
 
@@ -52,9 +53,7 @@ class WriteFile(Tool[WriteFileParams]):
             else ""
         )
         path.parent.mkdir(parents=True, exist_ok=True)
-        # newline="": Windows'ta \n sessizce \r\n'ye çevrilmesin; model ne yazdıysa o.
-        with path.open("w", encoding="utf-8", newline="") as f:
-            f.write(bom + params.content)
+        write_text_atomic(path, bom + params.content)
         self._tracker.record(path)  # the model knows what it just wrote
         lines = count_lines(params.content)
         state = "overwritten" if existed else "created"

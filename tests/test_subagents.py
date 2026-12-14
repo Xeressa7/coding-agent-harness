@@ -424,7 +424,7 @@ async def test_the_tool_itself_refuses_at_depth_one(
 # ---------------------------------------------------------------- worktrees
 
 
-async def test_without_a_git_repo_worktrees_silently_fall_back_to_the_shared_root(
+async def test_without_a_git_repo_worktrees_fall_back_to_the_shared_root_with_a_note(
     fakes: Path, project: Path
 ) -> None:
     outcome = await registry(project, worktrees=True).execute(
@@ -434,6 +434,8 @@ async def test_without_a_git_repo_worktrees_silently_fall_back_to_the_shared_roo
     assert not outcome.result.is_error
     (record,) = calls(fakes)
     assert Path(record["cwd"]).resolve() == project.resolve()
+    # İzolasyon sessizce kapanmaz: model paylaşılan kökte çalıştığını görür.
+    assert "Worktree isolation is unavailable" in outcome.result.content
 
 
 async def test_with_a_git_repo_the_sub_agent_runs_in_its_own_worktree(
@@ -447,6 +449,7 @@ async def test_with_a_git_repo_the_sub_agent_runs_in_its_own_worktree(
     (record,) = await wait_for_calls(fakes, 1)
     cwd = Path(record["cwd"]).resolve()
     assert cwd != git_project.resolve()
+    assert started.details["isolated"] is True
     assert (cwd / "README.md").read_text(encoding="utf-8") == "proje\n"  # alt ajan hâlâ çalışırken
 
     await tools.call(call("agent_stop", agent_id=started.details["agent_id"]))

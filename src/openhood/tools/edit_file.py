@@ -24,6 +24,7 @@ from openhood.tools.base import (
     count_lines,
     resolve_inside,
     split_lines,
+    write_text_atomic,
 )
 from openhood.tools.file_state import FileTracker
 from openhood.tools.hints import missing_path, nearest_region
@@ -124,8 +125,7 @@ class EditFile(Tool[EditFileParams]):
             )
         chosen = matches if params.replace_all else matches[:1]
         updated = _apply(text, chosen)
-        with path.open("w", encoding="utf-8", newline="") as f:
-            f.write(bom + updated)
+        write_text_atomic(path, bom + updated)
         self._tracker.record(path)
 
         count = len(chosen)

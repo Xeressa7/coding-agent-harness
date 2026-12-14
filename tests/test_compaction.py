@@ -199,7 +199,8 @@ def test_user_message_budget_keeps_the_newest_and_truncates_a_single_oversized_o
 
     huge = UserMessage(text="c" * 5_000)
     (only,) = recent_user_messages([old, huge], keep_tokens=100)
-    assert only.text.startswith("c" * 350) and "truncated" in only.text and len(only.text) < 600
+    # Bütçe aşılırsa mesajın SONU tutulur: istek genelde oradadır.
+    assert only.text.endswith("c" * 350) and "truncated" in only.text and len(only.text) < 600
 
 
 def test_earlier_summaries_and_harness_notes_are_not_carried_over() -> None:

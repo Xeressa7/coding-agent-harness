@@ -88,8 +88,12 @@ def _header(result: SubagentResult, elapsed: float) -> str:
     return "\n".join(lines)
 
 
-def _output(result: SubagentResult, elapsed: float, *, agent_id: str | None = None) -> ToolOutput:
+def _output(
+    result: SubagentResult, elapsed: float, *, agent_id: str | None = None, note: str = ""
+) -> ToolOutput:
     text = _header(result, elapsed)
+    if note:
+        text = f"{note}\n{text}"
     if result.error:
         text += f"\nerror: {result.error}"
     if result.result:
@@ -145,7 +149,10 @@ class AgentTool(Tool[AgentParams]):
         "permission it was not pre-granted are denied and reported as permission_denials. "
         "Foreground calls wait until it finishes. The result carries a session_id; pass it back "
         "to send a follow-up to the same sub-agent. With live_id the prompt is instead sent into "
-        "a chat the user already has open; their approval is needed and it runs there."
+        "a chat the user already has open; their approval is needed and it runs there. When the "
+        "subagent_worktrees layer is on, the sub-agent runs in a git worktree of the last "
+        "commit: uncommitted changes are not visible, and its file edits are discarded when it "
+        "finishes."
     )
     params_model = AgentParams
     category = "exec"
@@ -189,12 +196,21 @@ class AgentTool(Tool[AgentParams]):
             "PYTHONIOENCODING": "utf-8",
         }
         cwd = self._root
+        worktree: Path | None = None
         cleanup = None
+        note = ""
         if self._worktrees:
             worktree = await asyncio.to_thread(create_worktree, self._root)
             if worktree is not None:
                 cwd = worktree
                 cleanup = functools.partial(remove_worktree, self._root, worktree)
+            else:
+                # The layer promises isolation; silently running in the shared tree would
+                # hide that it is off (no git, no commit, timeout or a git failure).
+                note = (
+                    "Worktree isolation is unavailable (git missing, no commit yet, or a git "
+                    "failure); the sub-agent runs in the shared working tree."
+                )
         try:
             process = self._table.start(
                 harness.name,
@@ -210,19 +226,25 @@ class AgentTool(Tool[AgentParams]):
                 cleanup()
             raise ToolError(str(e)) from e
         if params.background:
-            return ToolOutput(
+            content = (
                 f"Sub-agent {process.agent_id} ({harness.name}) started in the background. "
                 f"Read it with agent_output (agent_id {process.agent_id}), "
-                "stop it with agent_stop.",
+                "stop it with agent_stop."
+            )
+            if note:
+                content += f"\n{note}"
+            return ToolOutput(
+                content,
                 summary=f"{process.agent_id} · {harness.name} · çalışıyor",
                 details={
                     "agent_id": process.agent_id,
                     "harness": harness.name,
                     "running": True,
+                    "isolated": worktree is not None,
                 },
             )
         await _wait(process, None)
-        return _output(_result_of(process), process.elapsed)
+        return _output(_result_of(process), process.elapsed, note=note)
 
     async def _run_live(self, params: AgentParams) -> ToolOutput:
         if params.harness != "openhood":
