@@ -303,6 +303,11 @@ def test_search_falls_back_to_python_without_ripgrep(
     assert Glob(tmp_path)._rg is None  # pyright: ignore[reportPrivateUsage]
 
 
+def same_path(found: str | None, expected: Path) -> bool:
+    """`which` may return the PATHEXT spelling (`rg.EXE`); Windows paths compare case-blind."""
+    return found is not None and os.path.normcase(found) == os.path.normcase(str(expected))
+
+
 def test_find_rg_prefers_path_then_bundled_script(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -316,12 +321,12 @@ def test_find_rg_prefers_path_then_bundled_script(
     monkeypatch.setattr("sysconfig.get_path", lambda key: str(bundled))
 
     monkeypatch.setenv("PATH", str(tmp_path / "empty"))
-    assert find_rg() == str(bundled / name)  # bundled wheel script
+    assert same_path(find_rg(), bundled / name)  # bundled wheel script
 
     (other / name).write_text("")
     (other / name).chmod(0o755)
     monkeypatch.setenv("PATH", str(other))
-    assert find_rg() == str(other / name)  # PATH wins
+    assert same_path(find_rg(), other / name)  # PATH wins
 
     (bundled / name).unlink()
     monkeypatch.setenv("PATH", str(tmp_path / "empty"))
