@@ -1107,3 +1107,31 @@ def test_write_into_docs_folder_is_deterministic(tmp_path: Path) -> None:
     again = run("write", doc, ".", cwd=tmp_path)
     assert "değişen bloklar: yok" in again.stdout and doc.read_text(encoding="utf-8") == first
     assert "`Zeta` (belge)" in first
+
+
+def test_dependency_commits_diff_only_dependency_tables(tmp_path: Path) -> None:
+    (tmp_path / "x.py").write_text("print(1)\n", encoding="utf-8")
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname = "x"\nclassifiers = ["A"]\ndependencies = ["httpx>=1"]\n'
+        '[project.scripts]\nx = "x:main"\n',
+        encoding="utf-8",
+    )
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-q", "-m", "ilk")
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname = "x"\nclassifiers = ["A", "B"]\ndependencies = ["httpx>=1"]\n'
+        '[project.scripts]\nx = "x:main"\ny = "x:other"\n',
+        encoding="utf-8",
+    )
+    _git(tmp_path, "commit", "-q", "-am", "yalnız meta")
+    (tmp_path / "package.json").write_text(
+        '{"name": "p", "scripts": {"a": "b"}, "dependencies": {"left-pad": "^1"}}', encoding="utf-8"
+    )
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-q", "-m", "npm ekle")
+    module = _load_script()
+    rows = "\n".join(module.dependency_commits(tmp_path))
+    assert "yalnız meta" not in rows
+    assert "npm ekle" in rows and "`+left-pad`" in rows and "`+a`" not in rows
+    assert "ilk" in rows and "`+httpx`" in rows and "classifiers" not in rows

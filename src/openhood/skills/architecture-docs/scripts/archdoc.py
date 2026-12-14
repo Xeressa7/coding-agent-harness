@@ -19,6 +19,7 @@ import argparse
 import ast
 import builtins
 import html
+import json
 import os
 import re
 import shutil
@@ -1405,51 +1406,99 @@ def decision_files(root: Path) -> list[Path]:
     return sorted(found, key=lambda p: p.relative_to(root).as_posix())[:MAX_DECISION_FILES]
 
 
-def _dependency_changes(diff: str) -> list[str]:
-    """`+name`, `-name`, `~name` out of a `git show -U0` diff of dependency files."""
-    added: dict[str, str] = {}
-    removed: dict[str, str] = {}
-    current = ""
-    for line in diff.splitlines():
-        if line.startswith("diff --git"):
-            current = line.rsplit(" b/", 1)[-1]
-            continue
-        if not line or line[0] not in "+-" or line.startswith(("+++", "---")):
-            continue
-        sign, body = line[0], line[1:].strip().rstrip(",")
-        found: re.Match[str] | None
-        if current.endswith(".txt"):
-            found = re.fullmatch(r"([A-Za-z][\w.\-]*)\s*([<>=!~\[].*)?", body)
-        elif current.endswith("package.json"):
-            found = re.fullmatch(r'"(@?[\w./\-]+)":\s*"([^"]*)"', body)
-        elif current.endswith("pom.xml"):
-            found = re.fullmatch(r"<artifactId>([^<]+)</artifactId>()", body)
-        elif current.endswith("go.mod"):
-            found = re.fullmatch(r"(?:require\s+)?([\w.\-]+/[\w./\-]+)\s+(v\S+)(?:\s*//.*)?", body)
-        else:
-            found = re.fullmatch(r"[\"']([A-Za-z][\w.\-]*)([^\"']*)[\"']", body)
-        if found:
-            (added if sign == "+" else removed)[found.group(1)] = found.group(2) or ""
-    changes = [f"+{n}" for n in sorted(added) if n not in removed]
-    changes += [f"-{n}" for n in sorted(removed) if n not in added]
-    changes += [f"~{n}" for n in sorted(added) if n in removed and added[n] != removed[n]]
+def _requirement(text: str) -> tuple[str, str] | None:
+    found = re.match(r"\s*([A-Za-z][\w.\-]*)\s*(?:\[[^\]]*\])?\s*([^;#]*)", text)
+    return (found.group(1).lower(), found.group(2).strip()) if found else None
+
+
+def manifest_dependencies(name: str, text: str) -> dict[str, str]:
+    """Declared dependencies (name → version spec) of one manifest; only dependency tables."""
+    found: dict[str, str] = {}
+
+    def add_list(items: object) -> None:
+        for item in items if isinstance(items, list) else []:
+            if isinstance(item, str) and (req := _requirement(item)):
+                found[req[0]] = req[1]
+
+    def add_map(items: object) -> None:
+        for key, value in items.items() if isinstance(items, dict) else []:
+            if key != "python":
+                found[str(key)] = str(value.get("version", "") if isinstance(value, dict) else value)
+
+    base = name.rsplit("/", 1)[-1]
+    if base == "pyproject.toml":
+        try:
+            import tomllib
+
+            data = tomllib.loads(text)
+        except (ImportError, ValueError):
+            return {}
+        project = data.get("project", {})
+        add_list(project.get("dependencies"))
+        for group in (project.get("optional-dependencies") or {}).values():
+            add_list(group)
+        for group in (data.get("dependency-groups") or {}).values():
+            add_list(group)
+        add_list(data.get("build-system", {}).get("requires"))
+        poetry = data.get("tool", {}).get("poetry", {})
+        add_map(poetry.get("dependencies"))
+        add_map(poetry.get("dev-dependencies"))
+        for group in (poetry.get("group") or {}).values():
+            add_map(group.get("dependencies") if isinstance(group, dict) else None)
+    elif base == "package.json":
+        try:
+            data = json.loads(text)
+        except ValueError:
+            return {}
+        for key in ("dependencies", "devDependencies", "peerDependencies", "optionalDependencies"):
+            add_map(data.get(key) if isinstance(data, dict) else None)
+    elif base.endswith(".txt"):
+        add_list([ln for ln in text.splitlines() if not ln.lstrip().startswith(("-", "#"))])
+    elif base == "pom.xml":
+        for block in re.findall(r"<dependency>(.*?)</dependency>", text, re.DOTALL):
+            artifact = re.search(r"<artifactId>\s*([^<\s]+)", block)
+            version = re.search(r"<version>\s*([^<\s]+)", block)
+            if artifact:
+                found[artifact.group(1)] = version.group(1) if version else ""
+    elif base == "go.mod":
+        for line in text.splitlines():
+            req = re.match(r"\s*(?:require\s+)?([\w.\-]+/[\w./\-]+)\s+(v\S+)", line)
+            if req:
+                found[req.group(1)] = req.group(2)
+    return found
+
+
+def dependency_changes(root: Path, sha: str, files: list[str]) -> list[str]:
+    """`+name`, `-name`, `~name` between the manifests at `sha^` and `sha`."""
+    before: dict[str, str] = {}
+    after: dict[str, str] = {}
+    for path in files:
+        before |= manifest_dependencies(path, git(root, "show", f"{sha}^:{path}"))
+        after |= manifest_dependencies(path, git(root, "show", f"{sha}:{path}"))
+    changes = [f"+{n}" for n in sorted(after) if n not in before]
+    changes += [f"-{n}" for n in sorted(before) if n not in after]
+    changes += [f"~{n}" for n in sorted(after) if n in before and after[n] != before[n]]
     return changes
 
 
 def dependency_commits(root: Path) -> list[str]:
     specs = [f":(glob)**/{n}" for n in DEP_FILES]
     log = git(
-        root, "log", "--no-merges", "-n", str(MAX_DEP_COMMITS),
+        root, "log", "--no-merges", "-n", str(4 * MAX_DEP_COMMITS),
         "--format=%h %ad %s", "--date=short", "--", *specs,
     )  # fmt: skip
     rows: list[str] = []
     for line in log.splitlines():
         sha = line.split(" ", 1)[0]
-        diff = git(root, "show", "--format=", "-U0", sha, "--", *specs)
-        changes = _dependency_changes(diff)
+        names = git(root, "show", "--name-only", "--format=", sha, "--", *specs).splitlines()
+        changes = dependency_changes(root, sha, [n for n in names if n])
+        if not changes:  # classifiers, scripts, packages … are not dependency decisions
+            continue
         shown = ", ".join(f"`{c}`" for c in changes[:MAX_DEP_CHANGES])
         more = f", +{len(changes) - MAX_DEP_CHANGES}" if len(changes) > MAX_DEP_CHANGES else ""
-        rows.append(f"- {markdown_safe(line)}" + (f" — {shown}{more}" if shown else ""))
+        rows.append(f"- {markdown_safe(line)} — {shown}{more}")
+        if len(rows) == MAX_DEP_COMMITS:
+            break
     return rows
 
 
