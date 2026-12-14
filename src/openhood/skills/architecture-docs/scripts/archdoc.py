@@ -1187,26 +1187,64 @@ def glossary_block(facts: Facts) -> str:
 
 # ------------------------------------------------------------------------------ çalıştır ve test et
 
-RUN_WORDS = re.compile(r"\b(run|test|pytest|start|serve|dev|build|install|sync|up)\b|-m\s")
+RUN_WORDS = re.compile(r"\b(run|test|pytest|start|serve|dev|build|install|sync|up)\b|\s-m\s")
 RUN_TOOLS = re.compile(
     r"(?:uv|pip3?|python3?|pytest|npm|npx|pnpm|yarn|make|mvn|\./gradlew|gradle|go|cargo|"
-    r"docker(?:-compose)?|just|poetry|tox)\b.*"
+    r"docker(?:-compose)?|just|poetry|tox)\s+\S.*"
 )
+SHELL_FENCES = {"", "sh", "bash", "shell", "console", "powershell", "ps1", "pwsh", "cmd", "zsh"}
+SUBCOMMANDS = {  # tools whose next word must be a real subcommand (not prose or code)
+    "go": r"run|test|build|install|generate|vet|mod|get",
+    "cargo": r"run|test|build|install|check",
+    "docker": r"compose|run|build|up",
+    "uv": r"run|sync|pip|tool|build|venv",
+    "pip": r"install",
+    "pip3": r"install",
+    "poetry": r"install|run|build",
+    "python": r"-m|\S+\.py",
+    "python3": r"-m|\S+\.py",
+}
+FENCE_OPEN = re.compile(r"^ {0,3}(`{3,}|~{3,})\s*([^\s`{]*)")
+
+
+def fence_lines(text: str) -> list[tuple[str, str]]:
+    """(info word, line) for every line inside a fenced block (``` or ~~~, any closing length)."""
+    found: list[tuple[str, str]] = []
+    fence: str | None = None
+    info = ""
+    for line in text.splitlines():
+        if fence is None:
+            opened = FENCE_OPEN.match(line)
+            if opened:
+                fence, info = opened.group(1), opened.group(2).lower()
+            continue
+        if re.match(rf"^ {{0,3}}{re.escape(fence[0])}{{{len(fence)},}}\s*$", line):
+            fence = None
+        else:
+            found.append((info, line))
+    return found
 
 
 def readme_commands(root: Path) -> list[str]:
-    """Run/test/install commands inside README code fences, in order, without duplicates."""
+    """Run/test/install commands in shell-type README fences, in order, without duplicates."""
     readme = root / "README.md"
     if not readme.is_file():
         return []
-    text = readme.read_text(encoding="utf-8", errors="replace")
     found: list[str] = []
-    for fence in re.findall(r"```[\w-]*\n(.*?)```", text, flags=re.DOTALL):
-        for line in fence.splitlines():
-            line = re.sub(r"^\s*[$>]\s*", "", line).strip()
-            if RUN_TOOLS.fullmatch(line) and RUN_WORDS.search(line) and line not in found:
-                found.append(line)
-    return found[:MAX_RUN_COMMANDS]
+    for info, line in fence_lines(readme.read_text(encoding="utf-8", errors="replace")):
+        if info not in SHELL_FENCES:
+            continue
+        line = re.sub(r"^\s*[$>]\s*", "", line)
+        line = re.sub(r"\s+#.*$", "", line).strip()
+        words = line.split()
+        allowed = SUBCOMMANDS.get(words[0]) if words else None
+        if allowed and not re.fullmatch(allowed, words[1] if len(words) > 1 else ""):
+            continue
+        if words and words[0] == "just" and not (root / "justfile").is_file():
+            continue  # without a justfile `just …` is prose
+        if RUN_TOOLS.fullmatch(line) and RUN_WORDS.search(line) and line not in found:
+            found.append(line)
+    return found[: 2 * MAX_RUN_COMMANDS]
 
 
 def run_block(facts: Facts) -> str:
@@ -1263,8 +1301,11 @@ def run_block(facts: Facts) -> str:
         rows += [("Çalıştır", "go run .", "go.mod"), ("Test", "go test ./...", "go.mod")]
     if has("Cargo.toml"):
         rows += [("Çalıştır", "cargo run", "Cargo.toml"), ("Test", "cargo test", "Cargo.toml")]
-    have = {cmd for _, cmd, _ in rows}
-    rows += [("README", cmd, "README.md") for cmd in readme_commands(root) if cmd not in have]
+    def bare(cmd: str) -> str:
+        return re.sub(r"^(?:uv run|poetry run)\s+", "", cmd)
+
+    have = {bare(cmd) for _, cmd, _ in rows}
+    rows += [("README", cmd, "README.md") for cmd in readme_commands(root) if bare(cmd) not in have]
     if not rows:
         return "_Kurulum/çalıştırma/test komutu koddan algılanamadı: README'ye bak ya da `Açık soru:` yaz._"
     lines = ["| Amaç | Komut | Kaynak |", "|---|---|---|"]

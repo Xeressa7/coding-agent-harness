@@ -1005,7 +1005,10 @@ def test_run_block_detects_install_run_and_test_commands(tmp_path: Path) -> None
     )
     (tmp_path / "Makefile").write_text("VAR := 1\n.PHONY: lint\nlint:\n\techo\ntest-all:\n\techo\n")
     (tmp_path / "README.md").write_text(
-        "# R\n\n```bash\n$ uv run python -m r serve\ncd somewhere\nnpm run build\n```\n",
+        "# R\n\n```bash {title=\"x\"}\n$ uv run python -m r serve  # başlat\ncd somewhere\n"
+        "npm run build\npytest\n```\n\n~~~sh\nmake release-test\n~~~\n\n```python\n"
+        "go test ./...\n```\n\n```\njust run it now\ngo func() test\ncargo test --all\n```\n"
+        "\n````console\ndocker compose up\n````\n",
         encoding="utf-8",
     )
     (tmp_path / "r").mkdir()
@@ -1024,6 +1027,12 @@ def test_run_block_detects_install_run_and_test_commands(tmp_path: Path) -> None
     ):
         assert row in run_text, row
     assert "cd somewhere" not in run_text and "VAR" not in run_text
+    assert "| README | `uv run python -m r serve` | README.md |" in run_text  # comment stripped
+    assert "`make release-test`" in run_text and "`cargo test --all`" in run_text
+    assert "`docker compose up`" in run_text
+    assert "go test ./..." not in run_text.replace("`go test ./...` | go.mod", "")
+    assert "just run it" not in run_text and "go func" not in run_text
+    assert run_text.count("`uv run pytest`") == 1 and "| README | `pytest`" not in run_text
     assert run_text.count("npm run build") == 1  # README duplicate is dropped
 
 
