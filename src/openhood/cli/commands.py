@@ -29,6 +29,7 @@ from openhood.cli.inspector import compaction_summary, reread_text, work_rows
 from openhood.cli.layer_menu import LayerMenu, build_menu, layer_changes, layer_names, status_text
 from openhood.cli.themes import THEME_FILE, available, palette_for, theme_name
 from openhood.cli.watch import WatchServer
+from openhood.core import capacity as gate
 from openhood.core.advisor import Advice, AdvisorInputs, advise
 from openhood.core.agent import Agent
 from openhood.core.anatomy import (
@@ -348,6 +349,16 @@ def adapter_limits(llm: object) -> list[LimitWindow]:
     return []
 
 
+class _GateWords:
+    """Words for the capacity gate: core hands over data, the catalog words it."""
+
+    def refused(self, label: str, verdict: gate.Verdict) -> str:
+        return copy.gate_refused(label, verdict)
+
+    def marks(self, verdict: gate.Verdict) -> str:
+        return copy.gate_marks(verdict)
+
+
 def _role_numbers(route: Route) -> str:
     """Quota share of a role's model and the gate state: marks for an explicit choice."""
     if route.marks:
@@ -392,6 +403,7 @@ class ChatSession:
         role_config: RoleConfig | None = None,
         role_ready: Callable[[str], tuple[bool, str]] | None = None,
         save_roles: Callable[[dict[str, str], str | None], None] | None = None,
+        chatgpt_plan: Callable[[], str | None] | None = None,
     ) -> None:
         """checkpoints: a snapshot before every task (`/undo`). Off for single-task runs (-p):
         nothing to undo, and the snapshot cost stays out of experiment timings."""
@@ -416,6 +428,7 @@ class ChatSession:
         self._limits: tuple[str, float, list[LimitWindow]] | None = None  # provider, time, data
         self._other_limits: dict[str, tuple[float, list[LimitWindow]]] = {}  # not the main one
         self._save_roles = save_roles
+        self._chatgpt_plan = chatgpt_plan
         self._login = login
         self._open_url = open_url
         self.theme: str = palette_for(theme).name
@@ -440,6 +453,7 @@ class ChatSession:
             limits_of=self._known_limits_of,
             window_of=self._role_window,
             refresh=self._refresh_limits,
+            render=_GateWords(),
         )
         self.tools: ToolRegistry = self._build_tools(anatomy)
         # Grants given at startup with `--allow` ("all" included) are applied again to every new
@@ -950,7 +964,10 @@ class ChatSession:
             AdvisorInputs(
                 connected=tuple(p.name for p in remote),
                 windows={p.name: tuple(w) for p, w in zip(remote, windows, strict=True)},
-                history=self.roles.all_history(),
+                history=self.roles.all_history("main"),
+                side_history=self.roles.all_history("side"),
+                learned={p.name: self.roles.learned_rates(p.name) for p in remote},
+                chatgpt_plan=self._plan_of_chatgpt(),
                 plan=self.roles.config.plan,
                 now=self.roles.now(),
                 served={
@@ -960,6 +977,14 @@ class ChatSession:
                 },
             )
         )
+
+    def _plan_of_chatgpt(self) -> tuple[str, str] | None:
+        """The ChatGPT plan type: the user's setting first, else the login token's claim."""
+        declared = self.roles.config.plan.chatgpt
+        if declared:
+            return declared, "settings"
+        found = self._chatgpt_plan() if self._chatgpt_plan is not None else None
+        return (found, "token") if found else None
 
     async def _advise(self, args: list[str]) -> CommandReply:
         """`/model advise`: shows a role map. `apply` writes it (and with `main` switches the
@@ -980,6 +1005,14 @@ class ChatSession:
             return CommandReply(copy.ADVISE_APPLY_NOTHING)
         want_main = args[1:] == ["main"] and advice.leader is not None
         main = advice.leader.label if want_main and advice.leader else None
+        switched_note = ""
+        if main:
+            # Switch first: when it fails nothing is saved and the role map stays as it was.
+            switched = await self._select_model(main, ask_effort=False)
+            provider, _, model = main.partition("/")
+            if (self.provider.name, self.model) != (provider, model):
+                return CommandReply(f"{copy.ADVISE_SWITCH_FAILED}: {switched.text}".rstrip(": "))
+            switched_note = switched.text
         try:
             if self._save_roles is not None:
                 self._save_roles(roles, main)
@@ -989,10 +1022,7 @@ class ChatSession:
         self.roles.config = replace(self.roles.config, roles=parsed.roles)
         self._log_advice(advice, "apply main" if main else "apply")
         note = copy.advise_applied(roles, main)
-        if main:
-            switched = await self._select_model(main, ask_effort=False)
-            note = f"{note}\n{switched.text}" if switched.text else note
-        return CommandReply(note)
+        return CommandReply(f"{note}\n{switched_note}" if switched_note else note)
 
     def _log_advice(self, advice: Advice, choice: str) -> None:
         leader = advice.leader.label if advice.leader else "-"

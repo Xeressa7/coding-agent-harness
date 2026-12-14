@@ -139,6 +139,7 @@ from openhood.environments.live_client import (
 from openhood.llm.base import LLMClient, LLMError, ModelInfo
 from openhood.llm.chatgpt_auth import DEFAULT_PATH as CHATGPT_CREDENTIALS
 from openhood.llm.chatgpt_auth import AuthError, login
+from openhood.llm.chatgpt_auth import plan_type as chatgpt_plan_type
 from openhood.llm.limits import fetch_limits
 from openhood.llm.providers import (
     PROVIDERS,
@@ -358,6 +359,7 @@ def chat_session(
         sessions_dir=sessions_dir(root),
         save_choice=remember,
         save_roles=remember_roles,
+        chatgpt_plan=chatgpt_plan_type,
         login=chatgpt_login,
         open_url=open_in_browser,
         theme=settings.theme,
