@@ -14,7 +14,7 @@ ve cevabı kendisi sormadan, `asend` ile geri gelecek şekilde bekler; cevapsız
 import asyncio
 import hashlib
 import json
-from collections.abc import AsyncGenerator, Sequence
+from collections.abc import AsyncGenerator, Callable, Sequence
 from contextlib import aclosing
 from datetime import UTC, datetime
 from pathlib import Path
@@ -54,6 +54,7 @@ from openhood.core.permissions import Decision, PermissionManager
 from openhood.core.project_context import CtxMemory, MemoryUnavailable, load_instructions
 from openhood.core.prompt_refine import RefineFailed, refine, should_refine, unchanged
 from openhood.core.pruning import ContextPruner
+from openhood.core.router import Phase, RoutingPolicy, has_edited
 from openhood.core.tool_call_fallback import recover_tool_calls
 from openhood.llm import pricing
 from openhood.llm.base import (
@@ -64,6 +65,7 @@ from openhood.llm.base import (
     StreamingLLMClient,
     is_context_overflow,
 )
+from openhood.llm.providers import PROVIDERS, Provider
 from openhood.messages import (
     AssistantMessage,
     ImageAttachment,
@@ -114,6 +116,8 @@ class Agent:
         memory_session_id: str | None = None,
         checkpoints: Checkpoints | None = None,
         hooks: Hooks | None = None,
+        router: RoutingPolicy | None = None,
+        llm_factory: Callable[[Provider, str, str | None], LLMClient] | None = None,
     ) -> None:
         """root: harness'ın kendisinin dosya yazdığı çalışma dizini (seviye 0 kod blokları).
 
@@ -128,6 +132,13 @@ class Agent:
         Model bunu görmez; katman değil, kullanıcının güvenlik ağıdır.
 
         hooks: `hooks` katmanının kancaları; verilmezse ayar dosyalarından okunur.
+
+        router: adım başına model yönlendirmesi (core/router.py); verilmezse (varsayılan)
+        bugünkü davranış birebir korunur. `llm_factory` de verilmeden tek başına hiçbir
+        şey yapmaz (yeni bir LLMClient kuracak yolu yok).
+
+        llm_factory: router yeni bir model isteyince `LLMClient` kuran geri çağırım
+        (sağlayıcı/anahtar okuma mantığı core'a sızmasın diye `cli` katmanından geçirilir).
         """
         if anatomy is not None and anatomy.save_code_blocks and root is None:
             raise ValueError("Kod bloklarını kaydeden anatomi bir çalışma dizini (root) ister.")
@@ -136,7 +147,10 @@ class Agent:
         self._anatomy = anatomy
         self._root = root
         self._effort = effort
-        self._llm = llm
+        self._llm: LLMClient = llm
+        self._router: RoutingPolicy | None = router
+        self._llm_factory: Callable[[Provider, str, str | None], LLMClient] | None = llm_factory
+        self._last_context_tokens = 0
         self._tools = tools
         self.permissions = permissions
         self._max_steps = max_steps
@@ -419,6 +433,29 @@ class Agent:
                             summary=report.summary(),
                             timestamp=datetime.now(UTC),
                         )
+                router, llm_factory = self._router, self._llm_factory
+                if router is not None and llm_factory is not None:
+                    provider_obj = PROVIDERS.get(self._provider or "")
+                    if provider_obj is not None:
+                        phase: Phase = "düzenleme" if has_edited(self.history) else "keşif"
+                        choice = router(step, phase, self._last_context_tokens, provider_obj)
+                        if choice is not None and (choice.provider, choice.model) != (
+                            self._provider,
+                            self._model_label,
+                        ):
+                            old_model = self._model_label
+                            self._llm = llm_factory(provider_obj, choice.model, choice.effort)
+                            self._provider = choice.provider
+                            self._model_label = choice.model
+                            if choice.effort is not None:
+                                self._effort = choice.effort
+                            yield HarnessIntervened(
+                                step=step,
+                                layer="router",
+                                action="switch",
+                                summary=f"{phase}: {old_model} -> {choice.model}",
+                                timestamp=datetime.now(UTC),
+                            )
                 overflow_retried = False
                 while True:
                     messages = tuple(self.history)
@@ -478,6 +515,8 @@ class Agent:
                     break
                 model_duration = perf_counter() - model_started - consumer_seconds
                 self.history.append(reply)
+                if reply.usage is not None and reply.usage.input_tokens is not None:
+                    self._last_context_tokens = reply.usage.input_tokens
                 yield ModelReplied(
                     step=step,
                     text=reply.text,
@@ -487,6 +526,8 @@ class Agent:
                     duration_seconds=model_duration,
                     reasoning=reply.reasoning,
                     cost_usd=pricing.cost_usd(self._provider, self._model_label, reply.usage),
+                    provider=self._provider,
+                    model=self._model_label,
                     timestamp=datetime.now(UTC),
                 )
 
@@ -796,6 +837,8 @@ class Agent:
                 usage=final.usage,
                 duration_seconds=perf_counter() - final_started,
                 cost_usd=pricing.cost_usd(self._provider, self._model_label, final.usage),
+                provider=self._provider,
+                model=self._model_label,
                 timestamp=datetime.now(UTC),
             )
         except asyncio.CancelledError:

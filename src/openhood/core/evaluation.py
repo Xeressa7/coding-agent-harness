@@ -37,8 +37,10 @@ from openhood.core.events import (
 from openhood.core.instructions import Instructions
 from openhood.core.metrics import read_stats, work_stats
 from openhood.core.permissions import PermissionManager
+from openhood.core.router import RoutingPolicy
 from openhood.core.session_log import SessionLogger
 from openhood.llm.base import LLMClient
+from openhood.llm.providers import Provider
 
 
 @dataclass(frozen=True)
@@ -71,6 +73,10 @@ class TaskResult:
     repeat: int = 1
     log: str | None = None  # bu koşunun oturum kaydı (.jsonl)
     questions: int = 0  # ask_user çağrıları: ajan niyeti sordu mu (eval'de cevap gelmez)
+    # Adım başına yönlendirme (routing) olmadan tek anahtarlı kalır; varsa model/maliyet
+    # dağılımını gösterir. Anahtar "sağlayıcı/model", None ikisi de bilinmiyorsa "?" olur.
+    model_usage: dict[str, int] | None = None
+    cost_by_model_usd: dict[str, float] | None = None
 
     @property
     def completed(self) -> bool:
@@ -88,6 +94,10 @@ class Variant:
     provider: str | None = None  # kayda (TaskStarted) girer
     model: str | None = None
     effort: str | None = None
+    # Adım başına yönlendirme (core/router.py); ikisi de None (varsayılan) ise bu
+    # varyant router'sız, bugünkü davranığın aynısı koşar.
+    router: RoutingPolicy | None = None
+    llm_factory: Callable[[Provider, str, str | None], LLMClient] | None = None
 
 
 async def run_task(
@@ -101,6 +111,8 @@ async def run_task(
     provider: str | None = None,
     model: str | None = None,
     effort: str | None = None,
+    router: RoutingPolicy | None = None,
+    llm_factory: Callable[[Provider, str, str | None], LLMClient] | None = None,
 ) -> TaskResult:
     """Bir görevi geçici bir kopyada çalıştırır, bitince gizli testlerle değerlendirir."""
     task_id = task_dir.name
@@ -126,6 +138,8 @@ async def run_task(
             provider=provider,
             model_label=model,
             effort=effort,
+            router=router,
+            llm_factory=llm_factory,
         )
 
         steps = 0
@@ -136,18 +150,25 @@ async def run_task(
         tool_calls = tool_errors = interventions = questions = 0
         error = ""
         seen: list[Event] = []
+        model_usage: dict[str, int] = {}
+        cost_by_model: dict[str, float] = {}
         try:
             async for event in agent.run(task_text):
                 seen.append(event)
                 if log is not None:
                     log.write(event)
-                if isinstance(event, ModelReplied) and event.usage is not None:
-                    has_usage = True
-                    input_tokens += event.usage.input_tokens or 0
-                    output_tokens += event.usage.output_tokens or 0
-                    if event.usage.cached_tokens is not None:
-                        has_cache = True
-                        cached_tokens += event.usage.cached_tokens
+                if isinstance(event, ModelReplied):
+                    key = f"{event.provider or '?'}/{event.model or '?'}"
+                    model_usage[key] = model_usage.get(key, 0) + 1
+                    if event.cost_usd is not None:
+                        cost_by_model[key] = cost_by_model.get(key, 0.0) + event.cost_usd
+                    if event.usage is not None:
+                        has_usage = True
+                        input_tokens += event.usage.input_tokens or 0
+                        output_tokens += event.usage.output_tokens or 0
+                        if event.usage.cached_tokens is not None:
+                            has_cache = True
+                            cached_tokens += event.usage.cached_tokens
                 elif isinstance(event, ToolFinished):
                     tool_calls += 1
                     tool_errors += event.result.is_error
@@ -183,6 +204,8 @@ async def run_task(
             first_edit_step=work.first_edit_step,
             after_last_edit=work.after_last_edit,
             peak_context=work.peak_context,
+            model_usage=model_usage or None,
+            cost_by_model_usd=cost_by_model or None,
             log=str(log.path) if log is not None else None,
             questions=questions,
         )
@@ -239,6 +262,8 @@ async def run_matrix(
                     provider=variant.provider,
                     model=variant.model,
                     effort=variant.effort,
+                    router=variant.router,
+                    llm_factory=variant.llm_factory,
                 )
                 result = replace(result, variant=variant.label, repeat=repeat)
                 results.append(result)

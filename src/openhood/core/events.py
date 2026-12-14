@@ -84,6 +84,10 @@ class ModelReplied(_Event):
     reasoning: str = ""  # sağlayıcının gösterdiği düşünce özeti; gizli düşünce değildir
     # Bu çağrının maliyeti (USD, llm/pricing.py); fiyat bilinmiyorsa None, eski kayıtta yok.
     cost_usd: float | None = Field(default=None, ge=0)
+    # Bu çağrıyı hangi (sağlayıcı, model) cevapladı; routing olmadan Agent'ın sabit
+    # değeriyle aynı, eski kayıtta yok. Adım başına yönlendirme ölçülebilir olsun diye var.
+    provider: str | None = None
+    model: str | None = None
 
 
 class PermissionRequested(_Event):

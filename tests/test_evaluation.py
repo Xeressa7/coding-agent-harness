@@ -19,9 +19,10 @@ from openhood.core.evaluation import (
     summarize,
     wilson_interval,
 )
+from openhood.core.router import escalate_after_first_edit
 from openhood.core.session_log import read_session
 from openhood.llm.base import LLMClient
-from openhood.llm.providers import Provider
+from openhood.llm.providers import PROVIDERS, Provider
 from openhood.llm.scripted import ScriptedLLM
 from openhood.messages import AssistantMessage, TokenUsage, ToolCall
 
@@ -72,6 +73,36 @@ async def test_leaving_the_bug_is_graded_as_failed(tmp_path: Path) -> None:
 
     assert result.passed is False
     assert "failed" in result.detail
+
+
+async def test_model_usage_and_cost_are_recorded_per_provider_model(tmp_path: Path) -> None:
+    task_dir = make_task(tmp_path)
+    usage = TokenUsage(input_tokens=1_000_000, output_tokens=0, cached_tokens=0)
+    model = ScriptedLLM(
+        [fix_call(), AssistantMessage(text="tamam", usage=usage)],
+    )
+
+    result = await run_task(
+        task_dir,
+        model,
+        get_preset("files"),
+        "talimat",
+        provider="opencode-go",
+        model="deepseek-v4.1-flash",
+    )
+
+    assert result.model_usage == {"opencode-go/deepseek-v4.1-flash": 2}
+    assert result.cost_by_model_usd == pytest.approx({"opencode-go/deepseek-v4.1-flash": 0.15})
+
+
+async def test_model_usage_falls_back_to_question_marks_without_labels(tmp_path: Path) -> None:
+    task_dir = make_task(tmp_path)
+    model = ScriptedLLM([fix_call(), AssistantMessage(text="tamam")])
+
+    result = await run_task(task_dir, model, get_preset("files"), "talimat")
+
+    assert result.model_usage == {"?/?": 2}
+    assert result.cost_by_model_usd is None  # fiyatsız (provider/model yok): maliyet bilinmiyor
 
 
 async def test_missing_tests_dir_is_graded_as_failed(tmp_path: Path) -> None:
@@ -165,6 +196,52 @@ async def test_matrix_runs_first_repeat_of_everything_first_and_logs_each_run(
     assert events[-1].kind == "task_finished"
     # Sonuç dosyası satır satır yazılır: yarıda kalan deney de okunur.
     assert read_results(out) == results
+
+
+async def test_matrix_compares_routed_against_unrouted_model_usage(tmp_path: Path) -> None:
+    # Adım 2: aynı görev seti, biri routing'siz (bugünkü davranış), biri
+    # faz-sınırlı routing ile — model_usage farkı ölçülebilsin.
+    tasks = [make_task(tmp_path / "set")]
+    opencode_go = PROVIDERS["opencode-go"]
+    usage = TokenUsage(input_tokens=100, output_tokens=10)
+
+    def factory(provider: Provider, model: str, effort: str | None) -> ScriptedLLM:
+        scripts = {
+            "deepseek-v4.1-flash": [fix_call()],
+            "glm-5.3": [AssistantMessage(text="tamam", usage=usage)],
+        }
+        return ScriptedLLM(scripts[model])
+
+    variants = [
+        Variant(
+            "routing'siz",
+            get_preset("files"),
+            lambda: ScriptedLLM([fix_call(), AssistantMessage(text="tamam", usage=usage)]),
+            "talimat",
+            provider="opencode-go",
+            model="glm-5.3",
+        ),
+        Variant(
+            "faz-sınırlı routing",
+            get_preset("files"),
+            lambda: ScriptedLLM([]),  # router ilk adımda değiştirir, hiç çağrılmaz
+            "talimat",
+            provider="opencode-go",
+            model="glm-5.3",
+            router=escalate_after_first_edit(opencode_go),
+            llm_factory=factory,
+        ),
+    ]
+
+    results = await run_matrix(tasks, variants, tmp_path / "deney")
+
+    unrouted, routed = results
+    assert unrouted.model_usage == {"opencode-go/glm-5.3": 2}
+    assert routed.model_usage == {
+        "opencode-go/deepseek-v4.1-flash": 1,
+        "opencode-go/glm-5.3": 1,
+    }
+    assert routed.passed and unrouted.passed  # routing geçme oranını düşürmedi
 
 
 async def test_a_crashing_model_is_still_graded(tmp_path: Path) -> None:
