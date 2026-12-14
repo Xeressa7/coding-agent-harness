@@ -408,14 +408,25 @@ async def test_message_typed_during_a_turn_steers_and_becomes_the_next_turn(
     async with app.run_test(size=(100, 30)) as pilot:
         await app.submit("başla")
         await asyncio.wait_for(model.entered.wait(), timeout=2)
-        await pilot.pause()
+        for _ in range(200):  # the first piece must be on screen before typing
+            await pilot.pause(0.02)
+            messages = list(app.query(ChatMessage))
+            if app.busy and messages and messages[-1].source == "İlk parça":
+                break
         assert app.busy
         assert list(app.query(ChatMessage))[-1].source == "İlk parça"
+        for _ in range(200):
+            await pilot.pause(0.02)
+            if "İlk" in app.export_screenshot():
+                break
         assert "İlk" in app.export_screenshot()
         editor = app.query_one(ComposeInput)
         editor.load_text("şuna da bak")
         await pilot.press("enter")
-        await pilot.pause()
+        for _ in range(200):  # the message moves to the queue preview
+            await pilot.pause(0.02)
+            if editor.text == "" and app._pending:
+                break
         # Mesaj "Sırada" önizlemesinde, editör boşaldı; model hâlâ ilk turda.
         assert editor.text == "" and model.calls == 1
         assert [c.role for c in app.query(ChatMessage)] == [copy.ROLE_USER, copy.ROLE_AGENT]
@@ -762,6 +773,12 @@ async def test_scrolling_is_independent_editor_fixed_and_new_text_does_not_steal
         await pilot.pause()
         assert chat.is_vertical_scroll_end
         model.pieces.put_nowait("\n\nEn alta dönüldükten sonra gelen metin.")
+        for _ in range(200):  # the piece must be rendered and scrolled to before reading the offset
+            await pilot.pause(0.02)
+            if "En alta dönüldükten" in list(app.query(ChatMessage))[-1].source and (
+                chat.is_vertical_scroll_end
+            ):
+                break
         await pilot.pause()
         assert chat.is_vertical_scroll_end
         flow.focus()
