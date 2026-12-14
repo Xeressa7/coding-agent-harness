@@ -1690,7 +1690,7 @@ async def test_status_reports_the_live_session_id(tmp_path: Path, run_home: Path
         status = await fetch_status(live_entry(app, run_home))
 
         assert status is not None and status["session_id"] == app.session_log.path.stem
-        assert status["busy"] is False and status["root"] == str(tmp_path)
+        assert status["busy"] is False and status["root"] == tmp_path.as_posix()
         assert app.live is not None
         assert any(f"Canlı kanal açık: {app.live.live_id}" in m for m in toasts(app))
         assert app.live.live_id not in str(app.query_one("#welcome", Static).render())
