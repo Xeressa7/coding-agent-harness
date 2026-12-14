@@ -9,6 +9,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
+from test_tui import until
 from textual.pilot import Pilot
 
 from openhood.cli.commands import ChatSession
@@ -88,17 +89,21 @@ async def test_a_message_typed_during_compact_waits_and_is_not_lost(tmp_path: Pa
     app = make_app(model, tmp_path, DEFAULT_PRESET)
     async with app.run_test(size=(120, 40)) as pilot:
         await app.submit("birinci")
-        await settle(pilot)
+        await app.wait_turn()
+        await until(pilot, lambda: not app.busy, "the first turn to finish")
         await app.submit("/compact")
         await asyncio.wait_for(model.entered_summary.wait(), 5)
         assert app.job_running and not app.busy
         await app.submit("ikinci mesaj")
-        await settle(pilot, 10)
+        await settle(pilot, 10)  # negative check: give a wrongly started task time to show
         assert not app.busy and model.calls == 2  # no task started under the summary
         assert [p.text for p in app._pending] == ["ikinci mesaj"]
         model.gate.set()
-        await settle(pilot, 80)
-        assert not app.busy and not app._pending
+        await until(
+            pilot,
+            lambda: model.calls == 3 and not app.busy and not app._pending and not app.job_running,
+            "the queued message to run after the summary",
+        )
         history = texts(app.session.agent.history)
         assert any("OZET" in t for t in history)
         assert history.index("ikinci mesaj") > next(i for i, t in enumerate(history) if "OZET" in t)
@@ -109,16 +114,21 @@ async def test_a_setting_command_waits_for_compact_and_keeps_the_summary(tmp_pat
     app = make_app(model, tmp_path, DEFAULT_PRESET)
     async with app.run_test(size=(120, 40)) as pilot:
         await app.submit("birinci")
-        await settle(pilot)
+        await app.wait_turn()
+        await until(pilot, lambda: not app.busy, "the first turn to finish")
         working = app.session.agent
         await app.submit("/compact")
         await asyncio.wait_for(model.entered_summary.wait(), 5)
         await app.submit("/anatomy bash+tool_guidance")
-        await settle(pilot, 10)
+        await settle(pilot, 10)  # negative check: give a wrong rebuild time to show
         assert app.session.agent is working  # not rebuilt while the summary is written
         assert [p.text for p in app._pending] == ["/anatomy bash+tool_guidance"]
         model.gate.set()
-        await settle(pilot, 80)
+        await until(
+            pilot,
+            lambda: app.session.agent is not working and not app._pending,
+            "the agent to be rebuilt after the summary",
+        )
         assert app.session.agent is not working and app.session.anatomy.name != DEFAULT_PRESET
         assert any("OZET" in t for t in texts(app.session.agent.history))  # the new agent has it
 
@@ -128,13 +138,19 @@ async def test_new_session_clears_notes_and_error_cards(tmp_path: Path) -> None:
     app = make_app(model, tmp_path)
     async with app.run_test(size=(120, 40)) as pilot:
         await app.submit("yap")
-        await settle(pilot, 40)
-        assert app.query(ErrorCard) and app._turn_error is not None
+        await until(
+            pilot,
+            lambda: bool(app.query(ErrorCard)) and app._turn_error is not None and not app.busy,
+            "the error card",
+        )
         await app.submit("yap")  # the error card stays; a finished task adds its note
-        await settle(pilot, 40)
-        assert app.query(TurnNote)
+        await until(pilot, lambda: bool(app.query(TurnNote)) and not app.busy, "the turn note")
         await app.submit("/new")
-        await settle(pilot, 30)
+        await until(
+            pilot,
+            lambda: not app.query(ErrorCard) and not app.query(TurnNote),
+            "the new session to clear the chat",
+        )
         assert not app.query(ErrorCard) and not app.query(TurnNote)
         assert not app.query(ChatMessage) and app._turn_error is None and app._retry is None
 
@@ -144,10 +160,9 @@ async def test_retry_puts_the_failed_message_into_the_history_once(tmp_path: Pat
     app = make_app(model, tmp_path)
     async with app.run_test(size=(120, 40)) as pilot:
         await app.submit("yap")
-        await settle(pilot, 40)
-        assert app._retry is not None
+        await until(pilot, lambda: app._retry is not None and not app.busy, "the failed turn")
         await pilot.press("enter")  # empty Enter on the error card retries
-        await settle(pilot, 40)
+        await until(pilot, lambda: model.calls == 2 and not app.busy, "the retry to finish")
         assert model.calls == 2
         assert model.seen[-1].count("UserMessage:yap") == 1
         users = [m for m in app.session.agent.history if isinstance(m, UserMessage)]

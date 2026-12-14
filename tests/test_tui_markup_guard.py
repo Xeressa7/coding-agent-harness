@@ -11,9 +11,8 @@ import json
 from pathlib import Path
 
 import pytest
-from test_tui import make_app
+from test_tui import make_app, until
 from textual.dom import DOMNode
-from textual.pilot import Pilot
 from textual.widgets import Static
 
 from openhood.cli.tui import ErrorCard, HarnessApp, ToolRow
@@ -48,11 +47,6 @@ def shown(root: DOMNode) -> str:
     return bare("\n".join(texts))
 
 
-async def settle(pilot: Pilot[None], rounds: int = 20) -> None:
-    for _ in range(rounds):
-        await pilot.pause()
-
-
 def bare(text: str) -> str:
     return text.replace("\x1b", "")  # control characters are dropped, never drawn
 
@@ -82,21 +76,26 @@ async def test_tool_rows_diff_and_permission_block_show_brackets_as_written(
     in_block = ""
     async with app.run_test(size=(120, 40)) as pilot:
         await app.submit("başla")
-        for step in range(400):
-            await pilot.pause()
+        seen_blocks: set[int] = set()
+        done_steps = 0
+
+        def answered() -> bool:
+            nonlocal in_block, done_steps
             block = app.permission_block
-            if block is not None:
-                await pilot.pause()
-                in_block += shown(block)
-                block.choose("always")
-            if not app.busy and step > 5:
-                break
-        await settle(pilot)
+            if block is not None and block.is_mounted and id(block) not in seen_blocks:
+                text = shown(block)
+                if bare(bad) in text:  # the block has drawn its arguments
+                    seen_blocks.add(id(block))
+                    in_block += text
+                    block.choose("always")
+            done_steps = done_steps + 1 if not app.busy and app.permission_block is None else 0
+            return done_steps >= 3
+
+        await until(pilot, answered, "the turn to finish", tries=1000)
         assert not app.turn_failed, app._turn_error
         for row in app.query(ToolRow):
             row.collapsed = False
-        await settle(pilot)
-        assert bare(f'echo "{bad}"') in shown(app)
+        await until(pilot, lambda: bare(f'echo "{bad}"') in shown(app), "the expanded rows")
     assert bare(f"c = '{bad}'") in in_block or bare(f"{bad}") in in_block
 
 
@@ -110,9 +109,11 @@ async def test_error_card_note_flow_and_toasts_show_brackets_as_written(
         await app.show_turn_note("!", bad, state="warn")
         await app.add_flow(f"? {bad}")
         app.notice(f"hata {bad}")
-        await settle(pilot)
-        assert bare(f"dosya {bad} yok") in shown(app)
-        assert app.query(ErrorCard)
+        await until(
+            pilot,
+            lambda: bare(f"dosya {bad} yok") in shown(app) and bool(app.query(ErrorCard)),
+            "the error card text",
+        )
 
 
 async def test_bash_output_ending_in_a_slash_bracket_does_not_crash_the_app(
@@ -128,7 +129,7 @@ async def test_bash_output_ending_in_a_slash_bracket_does_not_crash_the_app(
     )
     async with app.run_test(size=(120, 40)) as pilot:
         await app.submit("başla")
-        await settle(pilot, 60)
+        await until(pilot, lambda: bool(app.query(ToolRow)) and not app.busy, "the tool row")
         app.query_one(ToolRow).collapsed = False
-        await settle(pilot)
-        assert app.is_running and "[/usr" in shown(app)
+        await until(pilot, lambda: "[/usr" in shown(app), "the bash output")
+        assert app.is_running

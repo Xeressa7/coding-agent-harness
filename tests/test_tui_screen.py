@@ -6,7 +6,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-from test_tui import calls, make_app, run_turn, toasts
+from test_tui import calls, make_app, run_turn, toasts, until
 from textual.widgets import Static
 
 from openhood.cli import copy
@@ -35,7 +35,7 @@ def footer(app: HarnessApp) -> str:
 async def test_footer_has_model_context_cost_and_top_has_folder_only(tmp_path: Path) -> None:
     app = make_app(ScriptedLLM([]), tmp_path)
     async with app.run_test(size=(120, 36)) as pilot:
-        await pilot.pause()
+        await until(pilot, lambda: "test-model" in footer(app), "the footer")
         text = footer(app)
         top = str(app.query_one("#topbar", Static).render())
         assert tmp_path.name in top and "test-model" not in top  # project on top
@@ -54,21 +54,29 @@ async def test_shift_tab_cycles_the_permission_mode_and_shows_a_badge(tmp_path: 
     app = make_app(ScriptedLLM([]), tmp_path)
     async with app.run_test(size=(120, 36)) as pilot:
         await pilot.press("shift+tab")
-        await pilot.pause()
+        await until(
+            pilot,
+            lambda: (
+                copy.PERM_BYPASS in footer(app)
+                and copy.PERM_TOASTS["bypassPermissions"] in toasts(app)
+            ),
+            "the bypass badge and toast",
+        )
         assert app.session.permissions.mode is PermissionMode.BYPASS
-        assert copy.PERM_BYPASS in footer(app)
-        assert copy.PERM_TOASTS["bypassPermissions"] in toasts(app)
         assert not any("bypassPermissions" in m for m in toasts(app))
         await pilot.press("shift+tab")
-        await pilot.pause()
+        await until(pilot, lambda: copy.PERM_BYPASS not in footer(app), "the badge to go")
         assert app.session.permissions.mode is PermissionMode.DEFAULT
-        assert copy.PERM_BYPASS not in footer(app)
 
 
 async def test_welcome_is_quiet_and_the_panel_says_what_the_session_is(tmp_path: Path) -> None:
     app = make_app(ScriptedLLM([]), tmp_path, permission_mode=PermissionMode.BYPASS)
     async with app.run_test(size=(120, 36)) as pilot:
-        await pilot.pause()
+        await until(
+            pilot,
+            lambda: copy.SESSION_TITLE in str(app.query_one("#summary", Static).render()),
+            "the summary panel",
+        )
         welcome = str(app.query_one("#welcome", Static).render())
         assert welcome.startswith(f"{copy.APP_NAME}\n")
         assert "bypass" not in welcome.lower() and "›" not in welcome
@@ -87,12 +95,16 @@ async def test_permission_dialog_shows_a_numbered_colored_diff_for_edits(tmp_pat
     app = make_app(ScriptedLLM([edit, AssistantMessage(text="tamam")]), tmp_path)
     async with app.run_test(size=(120, 40)) as pilot:
         await app.submit("düzenle")
-        for _ in range(100):
-            await pilot.pause(0.02)
-            if app.permission_block is not None:
-                break
+        await until(
+            pilot,
+            lambda: (
+                app.permission_block is not None
+                and "2 + b = 20"
+                in str(app.permission_block.query_one("#permission-args", Static).render())
+            ),
+            "the diff in the permission block",
+        )
         assert app.permission_block is not None
-        await pilot.pause(0.1)
         shown = app.permission_block.query_one("#permission-args", Static).render()
         plain = str(shown)
         assert "+1 −1" in plain and "2 - b = 2" in plain and "2 + b = 20" in plain
@@ -124,12 +136,10 @@ async def test_edit_rows_expand_to_the_diff_and_ctrl_o_toggles_the_last_row(
         assert edit_row.collapsed and edit_row.has_detail
         assert "a = 10" in str(edit_row.query_one(".tool-detail", Static).render())
         await pilot.press("ctrl+o")  # the last row: the write
-        await pilot.pause()
-        assert not write_row.collapsed and edit_row.collapsed
+        await until(pilot, lambda: not write_row.collapsed and edit_row.collapsed, "the toggle")
         assert "+ içerik" in str(write_row.query_one(".tool-detail", Static).render())
         await pilot.press("ctrl+o")
-        await pilot.pause()
-        assert write_row.collapsed
+        await until(pilot, lambda: write_row.collapsed, "the row to fold")
 
 
 async def test_error_result_text_fills_the_expanded_row(tmp_path: Path) -> None:
@@ -151,12 +161,12 @@ async def test_question_mark_on_an_empty_editor_opens_the_shortcuts(tmp_path: Pa
     app = make_app(ScriptedLLM([]), tmp_path)
     async with app.run_test(size=(120, 40)) as pilot:
         await pilot.press("question_mark")
-        await pilot.pause()
+        await until(pilot, lambda: isinstance(app.screen, InfoScreen), "the shortcuts window")
         assert isinstance(app.screen, InfoScreen) and app.screen.title_text == "Kısayollar"
         for key in ("Ctrl+R", "Ctrl+G", "Ctrl+O", "Shift+Tab", "Esc"):
             assert key in app.screen.text
         await pilot.press("escape")
-        await pilot.pause()
+        await until(pilot, lambda: not isinstance(app.screen, InfoScreen), "the window to close")
         editor = app.query_one(ComposeInput)
         editor.insert("neden")
         await pilot.press("question_mark")  # inside a draft it is just a character
@@ -193,13 +203,15 @@ async def test_chips_are_tinted_tokens_in_the_editor_theme(tmp_path: Path) -> No
         assert editor.theme == app.theme
         editor.insert("a ")
         editor.paste_chip("\n".join("x" * 3 for _ in range(10)))
-        await pilot.pause()
-        assert any(name == "chip" for _, _, name in editor._highlights[0])  # type: ignore[attr-defined]
+        await until(
+            pilot,
+            lambda: any(name == "chip" for _, _, name in editor._highlights[0]),  # type: ignore[attr-defined]
+            "the chip highlight",
+        )
         style = textarea_theme(PALETTES["dark"]).syntax_styles["chip"]
         assert style.bgcolor is not None and style.color is not None
         await pilot.press("ctrl+t")  # another theme: the editor follows
-        await pilot.pause()
-        assert editor.theme == app.theme
+        await until(pilot, lambda: editor.theme == app.theme, "the editor theme to follow")
 
 
 async def test_status_line_is_empty_when_idle_and_uses_one_activity_vocabulary(
@@ -207,8 +219,9 @@ async def test_status_line_is_empty_when_idle_and_uses_one_activity_vocabulary(
 ) -> None:
     app = make_app(ScriptedLLM([]), tmp_path)
     async with app.run_test(size=(120, 36)) as pilot:
-        await pilot.pause()
         status = app.query_one("#status", Static)
+        await until(pilot, lambda: app.is_running and status.is_mounted, "the app to start")
+        await pilot.pause()
         assert str(status.render()) == "" and not app.query_one("#actions").display
         app.set_activity(copy.activity_tool("src/a.py"))
         line = str(status.render())
@@ -257,7 +270,11 @@ async def test_stopped_task_closes_with_a_warning_note_and_no_time(tmp_path: Pat
     async with app.run_test(size=(100, 30)) as pilot:
         await app.submit("bekle")
         await asyncio.wait_for(model.entered.wait(), timeout=2)
+        await until(pilot, lambda: app.busy, "the turn to be busy")
         await pilot.press("escape")
         await app.wait_turn()
-        await pilot.pause()
-        assert [n.plain for n in app.query(TurnNote)] == [f"{g.WARN} {copy.STOPPED}"]
+        await until(
+            pilot,
+            lambda: [n.plain for n in app.query(TurnNote)] == [f"{g.WARN} {copy.STOPPED}"],
+            "the stopped note",
+        )
