@@ -262,7 +262,7 @@ SLUG_MAX = 60
 
 
 def slug(text: str) -> str:
-    """Folder-safe name; a long label is cut (Windows path limit) and keeps a hash for uniqueness."""
+    """Folder-safe name; a long label is cut (Windows path limit) and gets a hash suffix."""
     name = re.sub(r"[^A-Za-z0-9._-]+", "_", text).strip("_") or "varyant"
     if len(name) <= SLUG_MAX:
         return name
