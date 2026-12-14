@@ -1842,7 +1842,7 @@ async def test_failed_tool_row_has_a_fail_glyph_and_a_short_reason(tmp_path: Pat
 
 @pytest.mark.skipif(find_bash() is None, reason="bash yok")
 async def test_bash_row_shows_the_command_and_marks_a_nonzero_exit(tmp_path: Path) -> None:
-    command = f"cd {tmp_path} && echo hi && exit 3"
+    command = f"cd {tmp_path.as_posix()} && echo hi && exit 3"
     model = ScriptedLLM(
         [
             calls(("c1", "bash", {"command": "echo selam"})),

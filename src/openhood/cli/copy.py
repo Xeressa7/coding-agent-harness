@@ -14,6 +14,7 @@ düşünce (reasoning block), izin (permission; never "onay"), bitti / durduruld
 (the four ways a task or call ends).
 """
 
+import os
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
@@ -243,13 +244,25 @@ CUT_OFF_TEXTS = {
 _CUT_OFF = re.compile(rf"^{re.escape(CUT_OFF_PREFIX)} \((\w+)\)")
 
 
+def _path_pattern(path: Path) -> str:
+    """Regex for `path`; on Windows either separator style matches (both show up in text)."""
+    parts = [re.escape(part) for part in path.as_posix().split("/")]
+    return (r"[\\/]" if os.name == "nt" else "/").join(parts)
+
+
+def _posix_rest(match: re.Match[str]) -> str:
+    return match.group(1).replace("\\", "/")
+
+
 def relativize(text: str, root: Path | None) -> str:
-    """Project paths become relative, other home paths `~/…`."""
+    """Project paths become relative (forward slashes), other home paths `~/…`."""
     if root is not None:
-        base = re.escape(root.as_posix())
+        base = _path_pattern(root)
+        if os.name == "nt":
+            text = re.sub(rf"(?<![\w.~-]){base}[\\/]([\w.\\/-]*)", _posix_rest, text)
         text = re.sub(rf"(?<![\w.~-]){base}/", "", text)
-        text = re.sub(rf"(?<![\w.~-]){base}(?![\w./-])", ".", text)
-    return text.replace(Path.home().as_posix(), "~")
+        text = re.sub(rf"(?<![\w.~-]){base}(?![\w./\\-])", ".", text)
+    return re.sub(_path_pattern(Path.home()), "~", text)
 
 
 def error_text(error: BaseException | str, root: Path | None = None) -> str:
