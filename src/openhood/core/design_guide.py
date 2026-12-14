@@ -30,7 +30,6 @@ from openhood.core.design_checks import (
     DOC,
     QUESTION_BUDGET,
     REPROMPTS,
-    STATE_DIR,
     TAG_RATIO_MIN,
     Card,
     Gap,
@@ -49,7 +48,17 @@ MAX_FACTS_CHARS = 12_000
 MAX_LISTED = 20
 SCRIPT_TIMEOUT = 180
 GUIDE_MIN_STEPS = 150  # a guided run needs far more steps than the usual task limit
+# The guide's own state lives outside the project; `.openhood/` is the harness's (tool output).
 SCOPE_EXEMPT = ("docs/architecture/", ".openhood/")
+STATE_HOME = Path.home() / ".openhood" / "design-guide"  # tests point this at a temp folder
+
+
+def state_dir_for(root: Path) -> Path:
+    """The guide's state folder for one project: user level, keyed by the project's real path."""
+    real = os.path.realpath(root)
+    key = hashlib.sha1(os.path.normcase(real).encode("utf-8")).hexdigest()[:10]
+    return STATE_HOME / f"{Path(real).name}-{key}"
+
 
 _READ_TOOLS = frozenset({"read_file", "list_dir", "search", "glob"})
 # Tools the model may call per stage; everything else is refused before the permission layer.
@@ -278,7 +287,9 @@ the code; if still unsure write an "Açık soru:" line instead of drawing.
 Where you cannot fill, one line only: "Açık soru: <question?>" (someone could answer, nobody did \
 now; optionally "(tahmin: …)") or "Bu bölüm için bilgi yok: <why>" (the project has no such \
 thing; not allowed in sections 1, 9, 10). Do not pad with general knowledge or filler adjectives; \
-no "(doldur)" left; do not copy the template hints; do not touch gen blocks (the interview \
+no "(doldur)" left; do not copy the template hints; sentences that come from the template \
+itself (the legend, the stakeholder and notation tables) need no tag: leave them as they are; \
+do not touch gen blocks (the interview \
 table included). In sections 1 and 10 a quality word needs a number and unit, else "Açık soru:". \
 In sections 4 and 9 a reason ("çünkü", "amacıyla", "seçildi") needs a (kullanıcı #N, …) or \
 (belge: …) tag; your own guess is "Açık soru: Neden …? (tahmin: …)". No commands. When done reply \
@@ -347,6 +358,7 @@ class DesignGuide:
     ) -> None:
         self.texts = texts or DEFAULT_TEXTS
         self.root = root.resolve()
+        self.state_dir = state_dir_for(self.root)
         self.request = request
         self.skill = skill
         self.ask_tool = ask_tool
@@ -461,7 +473,7 @@ class DesignGuide:
             "events": self._events,
         }
         try:
-            folder = self.root / STATE_DIR
+            folder = self.state_dir
             folder.mkdir(parents=True, exist_ok=True)
             (folder / "state.json").write_text(
                 json.dumps(state, ensure_ascii=False, indent=1), encoding="utf-8", newline="\n"
@@ -561,9 +573,8 @@ class DesignGuide:
 
     async def open(self) -> Move:
         """S0: facts and type by the harness, then the S1 prompt."""
-        for rel in (DOC, STATE_DIR):  # a link or junction must not lead the writes elsewhere
-            if not _inside(self.root / rel, self.root):
-                return self._stop([], f"{rel} leads outside the project (a link or junction)")
+        if not _inside(self.root / DOC, self.root):  # a link or junction must not lead elsewhere
+            return self._stop([], f"{DOC} leads outside the project (a link or junction)")
         if self.doc_path.exists():
             return self._stop(
                 [],
@@ -586,7 +597,7 @@ class DesignGuide:
         self._views = checks.required_views(self.type_name)
         self.must_read = self._pick_reading()
         self._git_before = await self._git_snapshot()
-        folder = self.root / STATE_DIR
+        folder = self.state_dir
         try:
             folder.mkdir(parents=True, exist_ok=True)
             (folder / "facts.txt").write_text(facts, encoding="utf-8", newline="\n")

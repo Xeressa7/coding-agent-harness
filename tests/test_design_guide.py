@@ -1,6 +1,7 @@
 """design_guide end to end: stages, gates, ledger, repairs, off-by-default (scripted model)."""
 
 import json
+import shutil
 import subprocess
 from datetime import date
 from pathlib import Path
@@ -54,6 +55,13 @@ def builtin_skills(monkeypatch: pytest.MonkeyPatch, skills_home: Path) -> None:
     monkeypatch.setattr(skill_module, "BUILTIN_DIR", real)
 
 
+@pytest.fixture(autouse=True)
+def state_home(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> Path:
+    home = tmp_path_factory.mktemp("guide-state")
+    monkeypatch.setattr(dg, "STATE_HOME", home)
+    return home
+
+
 @pytest.fixture
 def project(tmp_path: Path) -> Path:
     return make_project(tmp_path)
@@ -76,7 +84,7 @@ def doc_of(root: Path) -> str:
 
 
 def state_of(root: Path) -> dict[str, Any]:
-    return json.loads((root / dg.STATE_DIR / "state.json").read_text(encoding="utf-8"))
+    return json.loads((dg.state_dir_for(root) / "state.json").read_text(encoding="utf-8"))
 
 
 def last_prompt(llm: ReactiveLLM) -> str:
@@ -114,6 +122,8 @@ async def test_unattended_run_never_invents_user_answers(project: Path) -> None:
     assert dc.open_question_count(doc, "") >= 6  # one per unanswered question
     assert doc.count("— (cevap yok)") == 6  # the interview table: story + five topics
     assert not (project / "other.md").exists()
+    assert not (project / ".openhood").exists()  # the guide's state is user level
+    assert (dg.state_dir_for(project) / "facts.txt").is_file()
     state = state_of(project)
     assert state["stage"] == "done" and state["asked"] == 6
     assert [e["status"] for e in state["ledger"]] == ["unanswered"] * 6
@@ -365,9 +375,7 @@ async def test_layer_off_leaves_behaviour_and_records_unchanged(project: Path) -
     assert llm.received[0][-1] == UserMessage(text=TASK)
     started = next(e for e in events if isinstance(e, TaskStarted))
     assert "design_guide" not in started.model_dump_json()  # the record is as before the layer
-    assert (
-        not (project / dg.STATE_DIR).exists() and not (project / "docs" / "architecture").exists()
-    )
+    assert not (project / ".openhood").exists() and not (project / "docs" / "architecture").exists()
 
 
 async def test_layer_on_but_not_a_design_request_is_a_normal_task(project: Path) -> None:
@@ -865,10 +873,11 @@ async def test_unattended_runs_start_without_the_offer_and_interactive_ones_ask(
     assert not [e for e in quiet if isinstance(e, QuestionAsked) and "offer" in e.call_id]
 
     (project / "docs" / "architecture" / "README.md").unlink()
+    shutil.rmtree(dg.state_dir_for(project))
     asking = agent_for(project, ReactiveLLM([say("x")]), unattended=False)
     events = await drive(asking, TASK, [None])  # a closed input is not a yes
     assert [e.call_id for e in events if isinstance(e, QuestionAsked)] == ["design_guide:offer"]
-    assert summaries(events, "skip") and not (project / dg.STATE_DIR / "facts.txt").exists() or True
+    assert summaries(events, "skip") and not dg.state_dir_for(project).exists()
 
 
 async def test_the_step_limit_finishes_the_document_without_the_model(

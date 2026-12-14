@@ -13,7 +13,6 @@ from pathlib import Path
 # --- constants ------------------------------------------------------------------------------
 
 DOC = "docs/architecture/README.md"
-STATE_DIR = ".openhood/design-guide"
 QUESTION_BUDGET = 7
 CHECK_ROUNDS = 2
 REPROMPTS = 1
@@ -165,8 +164,14 @@ def unit_tagged(unit: Unit) -> bool:
     return False
 
 
+def _plain(text: str) -> str:
+    """The unit without a source tag a model may have appended to it."""
+    return TAG_END.sub("", text).strip()
+
+
 def boilerplate(template: str) -> set[str]:
-    return {u.text for u in iter_units(template)}
+    """Template-origin units (tag-stripped): they need no tag and are not the model's claims."""
+    return {_plain(u.text) for u in iter_units(template)}
 
 
 @dataclass(frozen=True)
@@ -182,21 +187,21 @@ class TagStats:
 
 def tag_stats(doc: str, template: str) -> TagStats:
     stock = boilerplate(template)
-    units = [u for u in iter_units(doc) if u.text not in stock]
+    units = [u for u in iter_units(doc) if _plain(u.text) not in stock]
     untagged = tuple(u for u in units if not unit_tagged(u))
     return TagStats(len(units) - len(untagged), len(units), untagged)
 
 
 def open_question_count(doc: str, template: str) -> int:
     stock = boilerplate(template)
-    return sum(u.text.count(OPEN_QUESTION) for u in iter_units(doc) if u.text not in stock)
+    return sum(u.text.count(OPEN_QUESTION) for u in iter_units(doc) if _plain(u.text) not in stock)
 
 
 def open_questions(doc: str, template: str, limit: int = 3) -> list[str]:
     stock = boilerplate(template)
     found: list[str] = []
     for unit in iter_units(doc):
-        if unit.text in stock:
+        if _plain(unit.text) in stock:
             continue
         for part in unit.text.split(OPEN_QUESTION)[1:]:
             found.append(part.split("(tahmin:")[0].strip(" |*_`").strip())
@@ -288,7 +293,7 @@ def scan_forbidden(doc: str, root: Path, template: str) -> list[Violation]:
     echoes = hint_lines(template)
     found: list[Violation] = []
     for unit in iter_units(doc):
-        if unit.text in stock:
+        if _plain(unit.text) in stock:
             continue
         if unit.section in {"1", "10"}:
             text = unit.text

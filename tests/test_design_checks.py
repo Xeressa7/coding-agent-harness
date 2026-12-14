@@ -282,6 +282,21 @@ def test_boilerplate_from_the_template_is_not_counted() -> None:
     assert dc.tag_stats(TEMPLATE, TEMPLATE).total == 0
 
 
+def test_template_sentences_with_a_spammed_tag_are_still_not_counted() -> None:
+    template = (
+        "# T\n\n## 1. G\n\nBu doküman arc42 şablonunu izler.\n\n| A | B |\n|---|---|\n| x | y |\n"
+    )
+    doc = template.replace("izler.", "izler. (çıkarım)").replace(
+        "| x | y |", "| x | y | (çıkarım) |"
+    )
+    doc += "\nGerçek iddia. (çıkarım)\n\nEtiketsiz iddia.\n"
+
+    stats = dc.tag_stats(doc, template)
+
+    assert (stats.tagged, stats.total) == (1, 2)  # only the model's own two sentences count
+    assert dc.tag_stats(template, template).total == 0
+
+
 def test_generated_blocks_and_comments_are_not_claims() -> None:
     doc = "# T\n\n## 1. A\n\n<!-- gen:x -->\nbilgi\n<!-- /gen:x -->\n\n<!-- kaynak: ipucu -->\n"
 
