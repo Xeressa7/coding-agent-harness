@@ -7,8 +7,7 @@ import json
 from pathlib import Path
 
 import pytest
-from test_tui import make_app, open_dialog
-from textual.pilot import Pilot
+from test_tui import layout_settled, make_app, open_dialog, until
 from textual.widgets import Static
 
 from openhood.cli import copy
@@ -40,11 +39,6 @@ def test_full_command_only_when_the_row_label_cuts_it() -> None:
     assert full_command(ToolCall(id="r", name="read_file", arguments="{}"), root) == ""
 
 
-async def settle(pilot: Pilot[None], rounds: int = 20) -> None:
-    for _ in range(rounds):
-        await pilot.pause()
-
-
 @pytest.mark.parametrize("command", [LONG, LONG_READ], ids=["write-capable", "read-only"])
 async def test_ctrl_o_shows_the_whole_bash_command_with_its_output(
     tmp_path: Path, command: str
@@ -62,13 +56,12 @@ async def test_ctrl_o_shows_the_whole_bash_command_with_its_output(
     async with app.run_test(size=(120, 40)) as pilot:
         await app.submit("başla")
         await app.wait_turn()
-        await settle(pilot)
+        await until(pilot, lambda: not app.busy and bool(app.query(ToolRow)), "the tool row")
         row = app.query_one(ToolRow)
+        await until(pilot, lambda: row.expandable and row.collapsed, "the row to be expandable")
         assert command not in row.plain  # the row label is cut
-        assert row.expandable and row.collapsed
         await pilot.press("ctrl+o")
-        await settle(pilot, 5)
-        assert not row.collapsed
+        await until(pilot, lambda: not row.collapsed, "the row to expand")
         body = "\n".join(str(w.render()) for w in row.query(Static) if "tool-detail" in w.classes)
         assert command in body  # the whole command heads the expanded body
 
@@ -78,13 +71,15 @@ async def test_the_last_block_of_a_reply_has_no_blank_line_below_it(tmp_path: Pa
     async with app.run_test(size=(100, 30)) as pilot:
         message = ChatMessage("Ajan", "ilk paragraf\n\nikinci paragraf\n\nüçüncü paragraf")
         await app.query_one("#conversation").mount(message)
-        await settle(pilot, 10)
+        await until(pilot, lambda: len(message.markdown.children) == 3, "the three blocks")
+        await layout_settled(app, pilot)
         blocks = list(message.markdown.children)
         assert len(blocks) == 3
         assert [b.styles.margin.bottom for b in blocks] == [1, 1, 0]
         await message.append_delta("\n\ndördüncü")  # streaming: the tail moves to the new block
         await message.close_stream()
-        await settle(pilot, 10)
+        await until(pilot, lambda: len(message.markdown.children) == 4, "the fourth block")
+        await layout_settled(app, pilot)
         blocks = list(message.markdown.children)
         assert blocks[-1].styles.margin.bottom == 0 and blocks[-2].styles.margin.bottom == 1
 
@@ -105,7 +100,7 @@ async def test_permission_answers_stay_inside_a_small_terminal(
     async with app.run_test(size=size) as pilot:
         asking = asyncio.create_task(app.ask_permission(call, "a.py"))
         block = await open_dialog(app, pilot)
-        await settle(pilot, 5)
+        await layout_settled(app, pilot)
         for option in block.query(PermissionOption):
             region = option.region
             assert region.right <= size[0] and region.bottom <= size[1] and region.height > 0

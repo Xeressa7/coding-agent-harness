@@ -9,7 +9,7 @@ import json
 from pathlib import Path
 
 import pytest
-from test_tui import ControlledModel, make_app, open_dialog, toasts
+from test_tui import ControlledModel, make_app, open_dialog, toasts, until
 from textual.pilot import Pilot
 
 from openhood.cli import copy
@@ -52,7 +52,7 @@ async def test_typed_letters_do_not_answer_a_block_that_just_opened(
         block._ready_at = 0.0  # pyright: ignore[reportPrivateUsage]  # the guard time is over
         await pilot.press("enter")  # the marked answer is the safe one
         await app.wait_turn()
-        await settle(pilot)
+        await until(pilot, lambda: not app.busy and app.permission_block is None, "the turn to end")
     assert not (tmp_path / "w.txt").exists()
 
 
@@ -66,7 +66,7 @@ async def test_escape_denies_even_inside_the_guard_time(
         await open_dialog(app, pilot)
         await pilot.press("escape")
         await app.wait_turn()
-        await settle(pilot)
+        await until(pilot, lambda: not app.busy and app.permission_block is None, "the turn to end")
         assert app.permission_block is None and not (tmp_path / "w.txt").exists()
 
 
@@ -78,8 +78,8 @@ async def test_shift_tab_moves_the_marker_and_never_changes_the_permission_mode(
         await app.submit("yaz")
         block = await open_dialog(app, pilot)
         await pilot.press("shift+tab")
-        await settle(pilot, 3)
-        assert not app.session.permissions.bypass and block.index == 1
+        await until(pilot, lambda: block.index == 1, "the marker to move")
+        assert not app.session.permissions.bypass
         block.choose("deny")
         await app.wait_turn()
 
@@ -106,9 +106,9 @@ async def test_escape_closes_a_window_on_top_and_leaves_the_request_open(tmp_pat
         await app.submit("yaz")
         block = await open_dialog(app, pilot)
         await app.push_screen(InfoScreen("Başlık", "metin"))
-        await settle(pilot, 3)
+        await until(pilot, lambda: isinstance(app.screen, InfoScreen), "the window on top")
         await pilot.press("escape")
-        await settle(pilot, 3)
+        await until(pilot, lambda: app.screen is app.screen_stack[0], "the window to close")
         assert app.screen is app.screen_stack[0] and app.permission_block is block
         await pilot.press("escape")
         await app.wait_turn()
@@ -124,11 +124,14 @@ async def test_session_grant_names_its_tool_and_a_reset_says_so(tmp_path: Path) 
         assert any("yazma için oturum boyu" in label for label in labels)
         block.choose("always")
         await app.wait_turn()
-        await settle(pilot)
+        await until(pilot, lambda: not app.busy, "the turn to end")
         assert app.session.session_grants == {"write_file"}
         await app.submit("/new")
-        await settle(pilot, 20)
-        assert any(copy.toast_grants_reset(["write_file"]) == m for m in toasts(app))
+        await until(
+            pilot,
+            lambda: any(copy.toast_grants_reset(["write_file"]) == m for m in toasts(app)),
+            "the grants-reset toast",
+        )
         assert app.session.session_grants == set()
 
 
@@ -172,9 +175,11 @@ async def test_a_command_queued_during_a_task_does_not_open_a_window_by_itself(
         assert [p.text for p in app._pending] == ["/anatomy"]
         model.pieces.put_nowait(None)
         await app.wait_turn()
-        await settle(pilot, 30)
+        await until(
+            pilot,
+            lambda: copy.toast_window_skipped("/anatomy") in toasts(app) and not app.busy,
+            "the skipped-window toast",
+        )
         assert not isinstance(app.screen, LayerScreen)
-        assert copy.toast_window_skipped("/anatomy") in toasts(app)
         await app.submit("/anatomy")  # typed while idle it still opens
-        await settle(pilot, 5)
-        assert isinstance(app.screen, LayerScreen)
+        await until(pilot, lambda: isinstance(app.screen, LayerScreen), "the layer window")

@@ -5,9 +5,9 @@ import json
 from pathlib import Path
 
 import pytest
-from test_tui import PNG_BYTES, ControlledModel, make_app, toasts
+from test_tui import PNG_BYTES, ControlledModel, make_app, toasts, until
 from textual import events
-from textual.widgets import Static
+from textual.widgets import OptionList, Static
 
 from openhood.cli import copy
 from openhood.cli.attachments import store
@@ -139,30 +139,31 @@ async def test_ctrl_r_searches_the_history_and_loads_the_choice(tmp_path: Path) 
             await app.submit(text)
             await app.wait_turn()
         await pilot.press("ctrl+r")
-        await pilot.pause()
+        await until(pilot, lambda: isinstance(app.screen, PickerScreen), "the history window")
         assert isinstance(app.screen, PickerScreen) and app.screen.picker.kind == "history"
         await pilot.press(*"migr")
-        await pilot.pause()
+        screen = app.screen
+        assert isinstance(screen, PickerScreen)
+        await until(
+            pilot, lambda: [c.value for c in screen.shown if c] == ["migration yaz"], "the filter"
+        )
         await pilot.press("enter")
-        await pilot.pause()
-        assert app.query_one(ComposeInput).text == "migration yaz"
+        await until(
+            pilot, lambda: app.query_one(ComposeInput).text == "migration yaz", "the chosen entry"
+        )
 
 
 async def test_editor_grows_with_its_text_within_limits(tmp_path: Path) -> None:
     app = make_app(ScriptedLLM([]), tmp_path)
     async with app.run_test(size=(120, 40)) as pilot:
         editor = app.query_one(ComposeInput)
-        await pilot.pause()
-        assert editor.outer_size.height == 1  # one line, no frame
+        await until(pilot, lambda: editor.outer_size.height == 1, "one line, no frame")
         editor.load_text("\n".join("x" * 5 for _ in range(8)))
-        await pilot.pause()
-        assert editor.outer_size.height == 8
+        await until(pilot, lambda: editor.outer_size.height == 8, "eight lines")
         editor.load_text("\n".join("x" * 5 for _ in range(40)))
-        await pilot.pause()
-        assert editor.outer_size.height == 12  # capped at 12 lines
+        await until(pilot, lambda: editor.outer_size.height == 12, "capped at 12 lines")
         editor.load_text("")
-        await pilot.pause()
-        assert editor.outer_size.height == 1
+        await until(pilot, lambda: editor.outer_size.height == 1, "back to one line")
 
 
 async def test_slash_popup_filters_moves_and_enter_runs_argumentless_commands(
@@ -170,23 +171,30 @@ async def test_slash_popup_filters_moves_and_enter_runs_argumentless_commands(
 ) -> None:
     app = make_app(ScriptedLLM([]), tmp_path)
     async with app.run_test() as pilot:
-        popup = app.query_one("#suggest")
+        popup = app.query_one("#suggest", OptionList)
         assert not popup.display
         await pilot.press("/", "s", "t")
-        await pilot.pause()
+        await until(
+            pilot,
+            lambda: (
+                popup.display and "/status" in [str(o.prompt).split()[0] for o in popup.options]
+            ),
+            "the filtered list",
+        )
         names = [str(o.prompt).split()[0] for o in popup.options]
-        assert popup.display and "/status" in names and "/help" not in names
+        assert "/help" not in names
         await pilot.press("escape")  # Esc closes the popup first, it does not stop anything
         assert not popup.display
         await pilot.press("backspace", "t")
-        await pilot.pause()
-        assert popup.display
+        await until(pilot, lambda: popup.display, "the popup to reopen")
+        names = [str(o.prompt).split()[0] for o in popup.options]
         index = names.index("/status")
         for _ in range(index):
             await pilot.press("down")
         await pilot.press("enter")  # accepts /status and runs it (no arguments)
-        await pilot.pause()
-        assert app.screen.__class__.__name__ == "InfoScreen"
+        await until(
+            pilot, lambda: app.screen.__class__.__name__ == "InfoScreen", "the status window"
+        )
         assert app.query_one(ComposeInput).text == ""
 
 
@@ -194,11 +202,16 @@ async def test_slash_enter_with_arguments_only_completes(tmp_path: Path) -> None
     app = make_app(ScriptedLLM([]), tmp_path)
     async with app.run_test() as pilot:
         await pilot.press("/", "e", "x", "p")
-        await pilot.pause()
+        await until(pilot, lambda: app.query_one("#suggest").display, "the suggestions")
         await pilot.press("enter")
-        await pilot.pause()
-        assert app.query_one(ComposeInput).text == "/export "
-        assert not app.query_one("#suggest").display
+        await until(
+            pilot,
+            lambda: (
+                app.query_one(ComposeInput).text == "/export "
+                and not app.query_one("#suggest").display
+            ),
+            "the completion",
+        )
 
 
 async def test_at_popup_suggests_project_files_and_inserts_a_relative_path(
@@ -209,19 +222,20 @@ async def test_at_popup_suggests_project_files_and_inserts_a_relative_path(
     (tmp_path / "README.md").write_text("x", encoding="utf-8")
     app = make_app(ScriptedLLM([]), tmp_path)
     async with app.run_test() as pilot:
-        for _ in range(100):
-            await pilot.pause(0.02)
-            if app._files:  # type: ignore[attr-defined]
-                break
+        await until(pilot, lambda: app._files, "the project file scan")  # type: ignore[attr-defined]
         editor = app.query_one(ComposeInput)
         editor.insert("bak ")
         await pilot.press("@", "a", "p")
-        await pilot.pause()
-        popup = app.query_one("#suggest")
-        assert popup.display and str(popup.options[0].prompt) == "src/app.py"
+        popup = app.query_one("#suggest", OptionList)
+        await until(
+            pilot,
+            lambda: popup.display and str(popup.options[0].prompt) == "src/app.py",
+            "the file suggestion",
+        )
         await pilot.press("tab")
-        await pilot.pause()
-        assert editor.text == "bak src/app.py " and not popup.display
+        await until(
+            pilot, lambda: editor.text == "bak src/app.py " and not popup.display, "the insertion"
+        )
 
 
 def test_mentions_match_and_detect() -> None:
@@ -254,13 +268,12 @@ async def test_ctrl_g_edits_the_draft_in_the_external_editor(
         editor = app.query_one(ComposeInput)
         editor.insert("taslak")
         await pilot.press("ctrl+g")
-        await pilot.pause()
-        assert seen == ["taslak"] and editor.text == "düzenlenmiş\nmetin"
+        await until(pilot, lambda: editor.text == "düzenlenmiş\nmetin", "the edited draft")
+        assert seen == ["taslak"]
         monkeypatch.setattr("openhood.cli.tui.composer.edit_text", lambda text: None)
         await pilot.press("ctrl+g")
-        await pilot.pause()
+        await until(pilot, lambda: copy.TOAST_EDITOR_MISSING in toasts(app), "the toast")
         assert editor.text == "düzenlenmiş\nmetin"
-        assert copy.TOAST_EDITOR_MISSING in toasts(app)
 
 
 async def test_up_on_an_empty_editor_pulls_the_queued_message_back(tmp_path: Path) -> None:
@@ -269,22 +282,26 @@ async def test_up_on_an_empty_editor_pulls_the_queued_message_back(tmp_path: Pat
     async with app.run_test(size=(100, 30)) as pilot:
         await app.submit("başla")
         await asyncio.wait_for(model.entered.wait(), timeout=2)
-        await pilot.pause()
+        await until(pilot, lambda: app.busy, "the turn to be busy")
         editor = app.query_one(ComposeInput)
         editor.load_text("vazgeçeceğim mesaj")
         await pilot.press("enter")
-        await pilot.pause()
         queue = app.query_one("#queue", Static)
-        assert queue.display and "Sırada" in str(queue.render())
+        await until(
+            pilot, lambda: queue.display and "Sırada" in str(queue.render()), "the queue preview"
+        )
         await pilot.press("up")
-        await pilot.pause()
-        assert editor.text == "vazgeçeceğim mesaj" and not queue.display
+        await until(
+            pilot,
+            lambda: editor.text == "vazgeçeceğim mesaj" and not queue.display,
+            "the message to come back",
+        )
         assert not app._pending  # type: ignore[attr-defined]
         assert not app.agent._steering  # type: ignore[attr-defined]  # the agent never gets it
         editor.load_text("")
         model.pieces.put_nowait(None)
         await app.wait_turn()
-        await pilot.pause()
+        await until(pilot, lambda: not app.busy, "the turn to finish")
         assert model.calls == 1  # no second turn from the withdrawn message
 
 
@@ -295,10 +312,10 @@ async def test_new_shortcuts_follow_the_keymap_file(tmp_path: Path) -> None:
         await app.submit("bir mesaj")
         await app.wait_turn()
         await pilot.press("ctrl+r")  # replaced by the custom key
-        await pilot.pause()
+        await pilot.pause()  # negative check: give a wrongly bound key time to act
         assert not isinstance(app.screen, PickerScreen)
         await pilot.press("f4")
-        await pilot.pause()
+        await until(pilot, lambda: isinstance(app.screen, PickerScreen), "the history window")
         assert isinstance(app.screen, PickerScreen) and app.screen.picker.kind == "history"
 
 
