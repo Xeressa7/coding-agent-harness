@@ -173,6 +173,7 @@ class Agent:
         if anatomy is not None and anatomy.save_code_blocks and root is None:
             raise ValueError("Kod bloklarını kaydeden anatomi bir çalışma dizini (root) ister.")
         self._model_label = model_label
+        self.side_costs: list[tuple[str, float]] = []  # (provider/model, USD) of refine calls
         # Roles apply only with the layer on; the router is the chat's, shared across rebuilds.
         self._roles = roles if anatomy is not None and anatomy.model_roles else None
         self._provider = provider
@@ -465,7 +466,9 @@ class Agent:
     async def _call_refine(self, task: str, emit: Emit) -> Refinement:
         roles = self._roles
         if roles is None:
-            return await refine(self._llm, task, self.history[1:])
+            done = await refine(self._llm, task, self.history[1:])
+            self._note_side_cost(done.usage, self._provider, self._model_label)
+            return done
         acquired = roles.acquire("refine")
         if acquired.llm is not None:
             try:
@@ -475,10 +478,21 @@ class Agent:
                 acquired = roles.failed(acquired, exc)
             else:
                 roles.record(acquired, done.usage)
+                target = acquired.route.model
+                self._note_side_cost(done.usage, target.provider, target.model)
                 return done
         done = await refine(self._llm, task, self.history[1:])
         roles.record(acquired, done.usage)
+        self._note_side_cost(done.usage, self._provider, self._model_label)
         return done
+
+    def _note_side_cost(
+        self, usage: TokenUsage | None, provider: str | None, model: str | None
+    ) -> None:
+        """Refinement spend for the eval total (it has no event of its own); in memory only."""
+        cost = pricing.cost_usd(provider, model, usage)
+        if cost:
+            self.side_costs.append((f"{provider}/{model}", cost))
 
     def _book_main(self, usage: TokenUsage | None) -> None:
         """A main-model call counts against the plan ledger (layer on only)."""
@@ -514,6 +528,8 @@ class Agent:
         records the returned event; on failure the history is unchanged."""
         if self._running:
             raise RuntimeError("compact() cannot run while a turn is in progress")
+        if self._roles is not None:
+            self._roles.step = 0  # outside a turn
         return await self._compact("manual", focus)
 
     async def _compact(
@@ -623,7 +639,7 @@ class Agent:
         refined: tuple[str, str] | None = None  # prompt_refine kaydı: (eylem, özet)
         if self._roles is not None:
             self._roles.step = 0
-            await self._roles.refresh_quota()
+            self._roles.kick_refresh()  # background: never holds the turn back
         if self._layers.prompt_refine and should_refine(task):
             refining = _Pumped[Refinement]()
             try:
@@ -739,7 +755,6 @@ class Agent:
                     yield Steered(step=step, text=text, images=images, timestamp=datetime.now(UTC))
                 if self._roles is not None:
                     self._roles.step = step
-                    await self._roles.refresh_quota()
                     for decision in self._drain_roles():  # e.g. a sub-agent launched last step
                         yield decision
                 if self._layers.compaction and not compaction_failed:

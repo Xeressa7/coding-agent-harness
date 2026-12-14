@@ -87,6 +87,15 @@ def price_of(provider: str | None, model: str | None) -> Price | None:
     return entry.base if isinstance(entry, Tiered) else entry
 
 
+def price_at(provider: str | None, model: str | None, input_tokens: int | None) -> Price | None:
+    """Price of a call that carries `input_tokens` of input: the long-context tier above the
+    model's boundary; the base price when the size is unknown."""
+    entry = PRICES.get((provider or "", (model or "").lower()))
+    if isinstance(entry, Tiered):
+        return entry.long if input_tokens is not None and input_tokens > entry.above else entry.base
+    return entry
+
+
 def cost_usd(provider: str | None, model: str | None, usage: TokenUsage | None) -> float | None:
     """Bir model çağrısının maliyeti; fiyat ya da girdi/çıktı sayımı bilinmiyorsa None.
 

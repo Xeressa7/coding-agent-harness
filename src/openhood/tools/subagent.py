@@ -7,6 +7,7 @@ import asyncio
 import functools
 import os
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -37,7 +38,24 @@ def own_pid() -> int:
 
 
 ExtraArgs = Callable[[str], list[str]]
-Finished = Callable[[SubagentResult], None]  # a sub-agent we started ended: its result
+
+
+@dataclass(frozen=True)
+class Launch:
+    """What the owner decided for one fresh launch: extra CLI flags and a token that comes back
+    with `on_started` and `on_finished` for exactly this child."""
+
+    flags: list[str] = field(default_factory=lambda: [])
+    token: Any = None
+
+
+LaunchArgs = Callable[[str], Launch]
+Started = Callable[[Any], None]  # the child really started (token of its Launch)
+Finished = Callable[[SubagentResult, Any], None]  # its result, once (token of its Launch)
+
+
+def _no_launch(harness: str) -> Launch:
+    return Launch()
 
 
 def _no_args(harness: str) -> list[str]:
@@ -71,7 +89,7 @@ def _report(process: Subagent, result: SubagentResult, done: Finished | None) ->
     if done is None or process.reported or isinstance(process, LiveCall):
         return
     process.reported = True
-    done(result)
+    done(result, process.launch_token)
 
 
 def _header(result: SubagentResult, elapsed: float) -> str:
@@ -173,15 +191,18 @@ class AgentTool(Tool[AgentParams]):
         extra_args: ExtraArgs | None = None,
         *,
         worktrees: bool = False,
-        launch_args: ExtraArgs | None = None,
+        launch_args: LaunchArgs | None = None,
+        on_started: Started | None = None,
         on_finished: Finished | None = None,
     ) -> None:
-        """launch_args: flags decided per fresh launch (not for a resumed `session_id`, which
-        keeps the model its session started with); on_finished: told each result once."""
+        """launch_args: decided per fresh launch (not for a resumed `session_id`, which keeps
+        the model its session started with); on_started: told once the child really started;
+        on_finished: told each result once. All three get the launch's own token."""
         self._table = table
         self._root = root
         self._extra_args: ExtraArgs = extra_args or _no_args
-        self._launch_args: ExtraArgs = launch_args or _no_args
+        self._launch_args: LaunchArgs = launch_args or _no_launch
+        self._on_started = on_started
         self._worktrees = worktrees
         self._on_finished = on_finished
 
@@ -203,9 +224,9 @@ class AgentTool(Tool[AgentParams]):
             )
         if params.live_id:
             return await self._run_live(params)
-        fresh = [] if params.session_id else self._launch_args(harness.name)
+        launch = Launch() if params.session_id else self._launch_args(harness.name)
         argv = harness.argv(
-            params.prompt, params.session_id, [*fresh, *self._extra_args(harness.name)]
+            params.prompt, params.session_id, [*launch.flags, *self._extra_args(harness.name)]
         )
         env = {
             **os.environ,
@@ -243,6 +264,9 @@ class AgentTool(Tool[AgentParams]):
             if cleanup is not None:
                 cleanup()
             raise ToolError(str(e)) from e
+        process.launch_token = launch.token
+        if self._on_started is not None and launch.token is not None:
+            self._on_started(launch.token)
         if params.background:
             content = (
                 f"Sub-agent {process.agent_id} ({harness.name}) started in the background. "
@@ -390,7 +414,8 @@ def agent_tools(
     extra_args: ExtraArgs | None = None,
     *,
     worktrees: bool = False,
-    launch_args: ExtraArgs | None = None,
+    launch_args: LaunchArgs | None = None,
+    on_started: Started | None = None,
     on_finished: Finished | None = None,
 ) -> list[Tool[Any]]:
     return [
@@ -400,6 +425,7 @@ def agent_tools(
             extra_args,
             worktrees=worktrees,
             launch_args=launch_args,
+            on_started=on_started,
             on_finished=on_finished,
         ),
         AgentOutput(table, on_finished),

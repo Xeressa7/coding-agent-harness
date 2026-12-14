@@ -122,7 +122,8 @@ async def run_task(
 
         tools = anatomy.tool_registry(
             work,
-            subagent_flags=roles.subagent_flags if roles and anatomy.model_roles else None,
+            subagent_launch=roles.subagent_launch if roles and anatomy.model_roles else None,
+            subagent_started=roles.subagent_started if roles and anatomy.model_roles else None,
             subagent_done=roles.child_done if roles and anatomy.model_roles else None,
         )
         permissions = PermissionManager(work, tools)
@@ -184,9 +185,15 @@ async def run_task(
         except Exception:
             pass  # TaskFinished(reason="error") zaten geldi; değerlendirme yine yapılır
 
-        if roles is not None and anatomy.model_roles:
-            for _role, label, cost in roles.spend_log:  # refinement and sub-agents: no event
-                model_costs[label] = model_costs.get(label, 0.0) + cost
+        # Refinement and sub-agent children have no cost event of their own; they are counted
+        # the same way with the layer on and off, so the totals compare.
+        for label, cost in agent.side_costs:
+            model_costs[label] = model_costs.get(label, 0.0) + cost
+        for event in seen:
+            if isinstance(event, ToolFinished) and event.call.name == "agent":
+                child = event.details.get("total_cost_usd")
+                if isinstance(child, int | float) and child:
+                    model_costs["subagent"] = model_costs.get("subagent", 0.0) + float(child)
         passed, detail = _grade(work, task_dir / "tests")
         reading = read_stats(seen)
         work = work_stats(seen)

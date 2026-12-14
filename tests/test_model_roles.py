@@ -515,17 +515,20 @@ async def _no_models() -> list:  # type: ignore[type-arg]
 
 def test_subagent_launch_passes_the_role_model_to_an_openhood_child(tmp_path: Path) -> None:
     session = make_session(tmp_path, "bash+subagents+model_roles")
-    assert session._role_flags("openhood") == ["-m", "opencode-go/deepseek-v4-pro"]  # type: ignore[reportPrivateUsage]
-    assert session._role_flags("claude") == []  # type: ignore[reportPrivateUsage]
+    launch = session._role_launch("openhood")  # type: ignore[reportPrivateUsage]
+    assert launch.flags == ["-m", "opencode-go/deepseek-v4-pro"]
+    assert session._role_launch("claude").flags == []  # type: ignore[reportPrivateUsage]
+    assert session.roles.take_events() == []  # the decision is queued once the child started
+    session.roles.subagent_started(launch.token)
     (event,) = session.roles.take_events()
     assert (event.data or {})["role"] == "subagent"
 
 
-def test_a_model_pinned_in_subagent_args_is_left_alone(tmp_path: Path) -> None:
-    session = make_session(
-        tmp_path, "bash+subagents+model_roles", subagent_args={"openhood": ["-m", "x/y"]}
-    )
-    assert session._role_flags("openhood") == []  # type: ignore[reportPrivateUsage]
+@pytest.mark.parametrize("pin", [["-m", "x/y"], ["--model", "x/y"], ["--model=x/y"]])
+def test_a_model_pinned_in_subagent_args_is_left_alone(tmp_path: Path, pin: list[str]) -> None:
+    session = make_session(tmp_path, "bash+subagents+model_roles", subagent_args={"openhood": pin})
+    launch = session._role_launch("openhood")  # type: ignore[reportPrivateUsage]
+    assert launch.flags == [] and launch.token is None
     assert session.roles.take_events() == []
 
 
@@ -533,10 +536,10 @@ def test_subagent_tool_gets_the_flags_at_each_launch(tmp_path: Path) -> None:
     session = make_session(tmp_path, "bash+subagents+model_roles")
     tool = session.tools.get("agent")
     assert tool is not None
-    assert tool._launch_args("openhood")[:2] == ["-m", "opencode-go/deepseek-v4-pro"]  # type: ignore[attr-defined]
+    assert tool._launch_args("openhood").flags[:2] == ["-m", "opencode-go/deepseek-v4-pro"]  # type: ignore[attr-defined]
     off = make_session(tmp_path, "bash+subagents")
     off_tool = off.tools.get("agent")
-    assert off_tool is not None and off_tool._launch_args("openhood") == []  # type: ignore[attr-defined]
+    assert off_tool is not None and off_tool._launch_args("openhood").flags == []  # type: ignore[attr-defined]
 
 
 async def test_status_has_a_roles_group_with_tier_model_and_upgrade_marker(tmp_path: Path) -> None:
@@ -625,52 +628,118 @@ def test_explicit_model_without_a_price_is_marked() -> None:
 
 def test_subagent_decision_builds_no_client_and_resumed_sessions_keep_their_model() -> None:
     rig = Rig()
-    assert rig.router.subagent_flags("openhood") == ["-m", "opencode-go/deepseek-v4-pro"]
-    assert rig.router.subagent_flags("claude") == []
+    assert rig.router.subagent_launch("openhood").flags == ["-m", "opencode-go/deepseek-v4-pro"]
+    assert rig.router.subagent_launch("claude").flags == []
     assert rig.built == {}  # decided without a client in this process
+
+
+class FakeChild:
+    """A finished child process as the tool sees it."""
+
+    def __init__(self, agent_id: str, cost: float, subtype: str = "success") -> None:
+        self.agent_id, self.harness, self.prompt = agent_id, "openhood", "p"
+        self.background = self.stopped = self.reported = False
+        self.launch_token: object = None
+        self.finished, self.exit_code, self.elapsed, self.stderr = True, 0, 0.1, ""
+        error = str(subtype == "error").lower()
+        self.stdout = (
+            f'{{"type": "result", "subtype": "{subtype}", "is_error": {error}, '
+            f'"result": "ok", "total_cost_usd": {cost}}}'
+        )
+
+
+class FakeTable:
+    def __init__(self, *children: FakeChild, fail_first: bool = False) -> None:
+        self.children = list(children)
+        self.argv: list[list[str]] = []
+        self.fail_first = fail_first
+
+    def start(self, harness: str, prompt: str, argv: list[str], *a: object, **k: object):  # noqa: ANN201
+        self.argv.append(argv)
+        if self.fail_first:
+            self.fail_first = False
+            raise RuntimeError("no room")
+        return self.children.pop(0)
+
+
+def child_tool(rig: Rig, table: FakeTable, tmp_path: Path):  # noqa: ANN201
+    from openhood.tools.subagent import AgentTool
+
+    return AgentTool(
+        table,  # type: ignore[arg-type]
+        tmp_path,
+        launch_args=rig.router.subagent_launch,
+        on_started=rig.router.subagent_started,
+        on_finished=rig.router.child_done,
+    )
 
 
 async def test_resumed_subagent_gets_no_new_model_flag_and_the_child_cost_is_booked(
     tmp_path: Path,
 ) -> None:
-    from openhood.tools.subagent import AgentParams, AgentTool
+    from openhood.tools.subagent import AgentParams
 
     rig = Rig(plan={"window_hours": 5, "budget_usd": 1.0})
-    seen: list[list[str]] = []
-
-    class Done:
-        agent_id, harness, prompt = "a1", "openhood", "p"
-        background = stopped = reported = False
-        finished, exit_code, elapsed, stderr = True, 0, 0.1, ""
-        stdout = (
-            '{"type": "result", "subtype": "success", "is_error": false, '
-            '"result": "ok", "total_cost_usd": 0.25}'
-        )
-
-    class Table:
-        def start(self, harness: str, prompt: str, argv: list[str], *a: object, **k: object):  # noqa: ANN201
-            seen.append(argv)
-            return Done()
-
-    tool = AgentTool(
-        Table(),  # type: ignore[arg-type]
-        tmp_path,
-        launch_args=rig.router.subagent_flags,
-        on_finished=rig.router.child_done,
-    )
+    table = FakeTable(FakeChild("a1", 0.25), FakeChild("a2", 0.25))
+    tool = child_tool(rig, table, tmp_path)
     await tool.run(AgentParams(harness="openhood", prompt="p"))
     await tool.run(AgentParams(harness="openhood", prompt="p", session_id="s1"))
-    assert "-m" in seen[0] and "-m" not in seen[1]
-    assert rig.router.spent["subagent"].cost_usd == 0.5  # two children, $0.25 each
-    assert rig.router.quota().used == pytest.approx(50)  # the ledger saw the children's cost
+    assert "-m" in table.argv[0] and "-m" not in table.argv[1]
+    assert rig.router.spent["subagent"].cost_usd == 0.25  # only the routed child is a role call
+    assert rig.router.quota().used == pytest.approx(50)  # the ledger saw both children
+    assert len(rig.router.take_events()) == 1  # the resumed launch made no decision
 
 
-def test_a_child_that_failed_on_the_routed_model_keeps_the_role_off_it() -> None:
+async def test_the_decision_is_queued_only_after_the_child_started(tmp_path: Path) -> None:
+    import asyncio
+
+    from openhood.tools.base import ToolError
+    from openhood.tools.subagent import AgentParams
+
     rig = Rig()
-    rig.router.subagent_flags("openhood")
-    rig.router.subagent_done(None, failed=True)
-    route = rig.router.resolve("subagent")
-    assert route.target is None and "başarısız" in (route.fallback or "")
+    tool = child_tool(rig, FakeTable(fail_first=True), tmp_path)
+    with pytest.raises((ToolError, RuntimeError)):
+        await asyncio.wait_for(tool.run(AgentParams(harness="openhood", prompt="p")), 5)
+    assert rig.router.take_events() == []
+
+
+async def test_two_children_are_credited_to_their_own_launch(tmp_path: Path) -> None:
+    from openhood.tools.subagent import AgentParams
+
+    rig = Rig()
+    table = FakeTable(FakeChild("a1", 0.1, "error"), FakeChild("a2", 0.3))
+    tool = child_tool(rig, table, tmp_path)
+    rig.percent = 10
+    # the first launch is routed to deepseek-v4-pro; make the second one a different target
+    await tool.run(AgentParams(harness="openhood", prompt="p"))  # fails on its model
+    assert rig.router.resolve("subagent").target is None  # that model is out
+    await tool.run(AgentParams(harness="openhood", prompt="p"))  # inherited: main ran it
+    assert rig.router.spent["subagent"].cost_usd == 0.1  # the second child ran on main
+    assert rig.router.session_cost == pytest.approx(0.4)
+
+
+def test_a_claude_child_neither_marks_a_model_broken_nor_books_the_plan_ledger() -> None:
+    from openhood.tools.subagent_harnesses import SubagentResult
+
+    rig = Rig(plan={"window_hours": 5, "budget_usd": 1.0})
+    launch = rig.router.subagent_launch("openhood")
+    child = SubagentResult("claude", "error", True, "", total_cost_usd=0.5)
+    rig.router.child_done(child, launch.token)
+    assert rig.router.quota().used == 0 and rig.router.resolve("subagent").target is not None
+    mine = SubagentResult("openhood", "error", True, "", total_cost_usd=0.5)
+    rig.router.child_done(mine, launch.token)
+    assert rig.router.resolve("subagent").target is None
+    assert rig.router.quota().used == pytest.approx(50)
+
+
+async def test_pinned_or_resumed_children_do_not_blame_a_stale_target() -> None:
+    from openhood.tools.subagent_harnesses import SubagentResult
+
+    rig = Rig()
+    rig.router.subagent_launch("openhood")  # an earlier decision
+    failed = SubagentResult("openhood", "error", True, "", total_cost_usd=0.1)
+    rig.router.child_done(failed, None)  # a resumed child: no token
+    assert rig.router.resolve("subagent").target is not None
 
 
 async def test_a_fallback_books_the_main_call_at_the_main_price(tmp_path: Path) -> None:
@@ -814,3 +883,147 @@ async def test_eval_run_with_roles_counts_refine_spend_by_model(tmp_path: Path) 
     )  # fmt: skip
     assert len(flash.received) == 1  # the eval arm really used the role
     assert result.model_costs["opencode-go/deepseek-v4.1-flash"] == pytest.approx(0.15)
+
+
+# --- second review ----------------------------------------------------------------------------
+
+
+def test_a_reset_time_without_an_offset_is_read_as_utc_and_does_not_crash() -> None:
+    from openhood.llm.limits import _time  # type: ignore[reportPrivateUsage]
+
+    parsed = _time("2026-12-14T12:00:00")
+    assert parsed is not None and parsed.tzinfo is not None
+    rig = Rig()
+    naive = LimitWindow("5 saat", 95, __import__("datetime").datetime(2020, 1, 1))
+    rig._limits = lambda: [naive]  # type: ignore[method-assign]
+    assert rig.router.quota().source == "unknown"  # past and naive: ignored, no TypeError
+
+
+def test_the_cold_price_check_uses_the_long_context_tier() -> None:
+    sonnet = Target("anthropic", "claude-sonnet-5-5")  # haiku is the cheap tier of anthropic
+    rig = Rig(main=sonnet)
+    assert rig.router.resolve("compact", 50_000).target == Target("anthropic", "claude-haiku-5-5")
+    long = rig.router.resolve("compact", 150_000)  # haiku's long tier is dearer than main's cache
+    assert long.target is None and "önbellek" in long.reason
+
+
+def test_two_launches_in_flight_are_credited_to_their_own_routes() -> None:
+    from openhood.tools.subagent_harnesses import SubagentResult
+
+    rig = Rig({"subagent": "strong"})
+    rig.percent = 10
+    first = rig.router.subagent_launch("openhood")
+    rig.percent = 70
+    second = rig.router.subagent_launch("openhood")
+    assert first.flags[1] == "opencode-go/kimi-k3.1-pro"
+    assert second.flags[1] == "opencode-go/deepseek-v4-pro"
+    failed = SubagentResult("openhood", "error", True, "", total_cost_usd=0.2)
+    rig.router.child_done(failed, first.token)  # the older launch ends last-started-first
+    assert rig.router.resolve("subagent").target == Target("opencode-go", "deepseek-v4-pro")
+    rig.percent = 10
+    assert rig.router.resolve("subagent").target is None  # only kimi is out
+
+
+def test_a_strong_tier_on_a_main_model_of_unknown_price_is_gated_like_an_upgrade() -> None:
+    rig = Rig({"subagent": "strong"}, main=Target("opencode-go", "some-unlisted-main"))
+    assert rig.router.resolve("subagent").target is None  # quota unknown
+    rig.percent = 20
+    assert rig.router.resolve("subagent").target == Target("opencode-go", "kimi-k3.1-pro")
+
+
+def test_settings_numbers_survive_huge_ints() -> None:
+    config = parse_config(None, {"refine": {"max_cost_usd": 10**400}}, {"budget_usd": 10**400})
+    assert not config.budgets and len(config.problems) == 2
+
+
+async def test_manual_compact_writes_the_role_decision_before_the_outcome(tmp_path: Path) -> None:
+    from openhood.core.session_log import read_session
+
+    session = make_session(tmp_path, "bash+compaction+model_roles")
+    session.agent.history += [UserMessage(text="fix the parser")]
+    flash = ScriptedLLM([AssistantMessage(text="## summary")])
+    session.roles._clients[Target("opencode-go", "deepseek-v4.1-flash")] = flash  # type: ignore[reportPrivateUsage]
+    session.roles.step = 7  # left over from the last task
+    await session.run("/compact")
+    events = read_session(session.log.path)
+    kinds = [(type(e).__name__, getattr(e, "layer", None), e.step) for e in events]
+    assert kinds[-2:] == [("HarnessIntervened", "model_roles", 0), ("ContextCompacted", None, 0)]
+
+
+async def test_a_slow_quota_refresh_never_holds_the_turn_back(tmp_path: Path) -> None:
+    import asyncio
+
+    rig = Rig()
+
+    async def slow() -> None:
+        await asyncio.sleep(30)
+
+    rig.router._refresh = slow  # type: ignore[reportPrivateUsage]
+    main = ScriptedLLM([AssistantMessage(text="ok")])
+    agent = make_agent(tmp_path, main, rig, "files+model_roles")
+
+    async def run() -> None:
+        async for _ in agent.run("say ok"):
+            pass
+
+    await asyncio.wait_for(run(), 1.0)  # the load runs in the background
+    task = rig.router._refreshing  # type: ignore[reportPrivateUsage]
+    assert task is not None and not task.done()
+    task.cancel()
+
+
+async def test_refine_spend_counts_the_same_with_the_layer_on_and_off(tmp_path: Path) -> None:
+    from openhood.core.evaluation import run_task
+
+    task = tmp_path / "001-t"
+    (task / "repo").mkdir(parents=True)
+    (task / "tests").mkdir()
+    (task / "task.md").write_text("please fix the calculator divide bug", encoding="utf-8")
+    (task / "tests" / "test_ok.py").write_text(
+        "def test_ok():\n    assert True\n", encoding="utf-8"
+    )
+    usage = TokenUsage(input_tokens=1_000_000, output_tokens=0)
+    refined = "Fix the divide bug\n=== ENGLISH ===\nFix the calculator divide bug now"
+
+    off_main = ScriptedLLM(
+        [AssistantMessage(text=refined, usage=usage), AssistantMessage(text="ok")]
+    )
+    off = await run_task(
+        task, off_main, get_preset("files+prompt_refine"), "talimat",
+        provider="opencode-go", model="glm-5.3",
+    )  # fmt: skip
+    assert off.model_costs["opencode-go/glm-5.3"] == pytest.approx(1.4)  # refine on main
+
+    rig = Rig()
+    rig._client(Target("opencode-go", "deepseek-v4.1-flash"))._replies.append(  # type: ignore[reportPrivateUsage]
+        AssistantMessage(text=refined, usage=usage)
+    )
+    on = await run_task(
+        task, ScriptedLLM([AssistantMessage(text="ok")]),
+        get_preset("files+prompt_refine+model_roles"), "talimat",
+        provider="opencode-go", model="glm-5.3", roles=rig.router,
+    )  # fmt: skip
+    assert on.model_costs["opencode-go/deepseek-v4.1-flash"] == pytest.approx(0.15)
+
+
+async def test_layer_off_dumps_are_byte_identical_to_the_old_shape(tmp_path: Path) -> None:
+    import json
+
+    from openhood.core.events import ModelReplied
+
+    main = ScriptedLLM([AssistantMessage(text="## summary"), AssistantMessage(text="ok")])
+    agent = make_agent(tmp_path, main, Rig(), "files+compaction")
+    seeded(agent)
+    outcome = await agent.compact()
+    events = [outcome, *[e async for e in agent.run("say ok")]]
+    checked = 0
+    for event in events:
+        if isinstance(event, ContextCompacted | ModelReplied | HarnessIntervened):
+            field = ("data",) if isinstance(event, HarnessIntervened) else ("provider", "model")
+            dumped = event.model_dump_json()
+            # the same bytes as a dump that never knew the new fields
+            assert dumped == event.model_dump_json(exclude=set(field))
+            assert not any(f'"{name}"' in dumped for name in field)
+            json.loads(dumped)
+            checked += 1
+    assert checked >= 2

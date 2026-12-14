@@ -31,6 +31,7 @@ from openhood.llm.base import LLMClient
 from openhood.llm.limits import LimitWindow
 from openhood.llm.providers import PROVIDERS
 from openhood.messages import AssistantMessage, TokenUsage
+from openhood.tools.subagent import Launch
 from openhood.tools.subagent_harnesses import SubagentResult
 
 LAYER = "model_roles"
@@ -121,7 +122,11 @@ class RoleConfig:
 def _number(value: Any) -> float | None:
     if isinstance(value, bool) or not isinstance(value, int | float):
         return None
-    return float(value) if math.isfinite(value) else None
+    try:
+        number = float(value)
+    except OverflowError:  # an int too large for a float
+        return None
+    return number if math.isfinite(number) else None
 
 
 def _mapping(value: Any, name: str, problems: list[str]) -> dict[str, Any]:
@@ -333,23 +338,36 @@ class RoleRouter:
         self._broken: dict[Target, str] = {}  # a model whose call failed: not tried again
         self._ledger: list[tuple[float, float]] = []  # (time, USD) of every call, main included
         self.spent: dict[str, Spend] = {}
-        # (role, "provider/model", USD) of role calls and sub-agent children, for the eval cost
-        self.spend_log: list[tuple[str, str, float]] = []
         self.session_cost = 0.0
         self.pending: list[HarnessIntervened] = []  # decisions the agent has yet to publish
         self.step = 0
-        self._last_subagent: Target | None = None
+        self._refreshing: asyncio.Task[None] | None = None
 
     # -- quota
 
-    async def refresh_quota(self) -> None:
-        """Loads fresher plan windows before a decision. A turn waits at most `REFRESH_TIMEOUT`;
-        a failure leaves the quota unknown and is not retried for `REFRESH_EVERY` seconds."""
+    def kick_refresh(self) -> None:
+        """Starts loading fresher plan windows in the background and returns at once; decisions
+        read what has arrived. At most one load at a time, not again for `REFRESH_EVERY` seconds
+        (a failure included): the quota then stays unknown."""
         if self._refresh is None or self._clock() < self._refresh_after:
             return
+        if self._refreshing is not None and not self._refreshing.done():
+            return
         self._refresh_after = self._clock() + REFRESH_EVERY
-        with contextlib.suppress(Exception):  # TimeoutError included; cancellation passes
-            await asyncio.wait_for(self._refresh(), REFRESH_TIMEOUT)
+        load = self._refresh
+
+        async def bounded() -> None:
+            with contextlib.suppress(Exception):  # TimeoutError included; cancellation passes
+                await asyncio.wait_for(load(), REFRESH_TIMEOUT)
+
+        with contextlib.suppress(RuntimeError):  # no running loop: nothing to refresh on
+            self._refreshing = asyncio.get_running_loop().create_task(bounded())
+
+    async def refresh_quota(self) -> None:
+        """Right before a role decision: waits for the load to finish, at most `REFRESH_TIMEOUT`."""
+        self.kick_refresh()
+        if self._refreshing is not None and not self._refreshing.done():
+            await asyncio.wait({self._refreshing})
 
     def quota(self) -> Quota:
         now = datetime.fromtimestamp(self._clock(), UTC)
@@ -357,7 +375,8 @@ class RoleRouter:
         windows = [
             w
             for w in self._limits()
-            if w.percent is not None and (w.resets_at is None or w.resets_at > now)
+            if w.percent is not None
+            and (w.resets_at is None or w.resets_at.replace(tzinfo=w.resets_at.tzinfo or UTC) > now)
         ]
         if windows:
             top = max(windows, key=lambda w: w.percent or 0.0)
@@ -386,8 +405,6 @@ class RoleRouter:
         target = route.model  # main after a fallback or an inherit
         cost = pricing.cost_usd(pricing.price_provider(target.provider), target.model, usage)
         self._book(cost)
-        if cost and route.role != "compact":
-            self.spend_log.append((route.role, target.label, cost))
         if acquired.llm is None:
             return
         spend = self.spent.setdefault(route.role, Spend())
@@ -396,19 +413,19 @@ class RoleRouter:
         if usage is not None:
             spend.tokens += (usage.input_tokens or 0) + (usage.output_tokens or 0)
 
-    def child_done(self, result: SubagentResult) -> None:
-        self.subagent_done(result.total_cost_usd, result.is_error and result.subtype == "error")
-
-    def subagent_done(self, cost_usd: float | None, failed: bool) -> None:
-        """A sub-agent child ended. Its own reported cost joins the role's tally and the ledger;
-        a child that failed on the routed model keeps the role off that model."""
-        target = self._last_subagent
-        if cost_usd:
-            self._book(cost_usd)
-            spend = self.spent.setdefault("subagent", Spend())
-            spend.cost_usd += cost_usd
-            self.spend_log.append(("subagent", (target or self._main()).label, cost_usd))
-        if failed and target is not None:
+    def child_done(self, result: SubagentResult, token: Any = None) -> None:
+        """A sub-agent child ended; `token` is its own launch's route (None: resumed or pinned,
+        no decision was made for it). Only openhood children spend this plan. Their reported
+        cost joins the ledger and, when they ran on a role model, the role's tally; a child that
+        failed on that model keeps the role off it."""
+        if result.harness != "openhood":
+            return
+        target = token.target if isinstance(token, Route) else None
+        if result.total_cost_usd:
+            self._book(result.total_cost_usd)
+            if target is not None:
+                self.spent.setdefault("subagent", Spend()).cost_usd += result.total_cost_usd
+        if target is not None and result.is_error and result.subtype == "error":
             self._broken[target] = "sub-agent failed on it"
 
     # -- decisions
@@ -465,13 +482,15 @@ class RoleRouter:
             return stay("inherit", f"bağlam {candidate.label} penceresine sığmaz")
         a, b = _rank(candidate), _rank(main)
         upgrade = a is not None and b is not None and a > b
+        # A top tier on a main model of unknown price may well be an upgrade: gate it like one.
+        gated = upgrade or (b is None and effective == "strong")
         if explicit is None:
-            if upgrade and not (quota.used is not None and quota.used <= plan.step_down):
+            if gated and not (quota.used is not None and quota.used <= plan.step_down):
                 state = "kota bilinmiyor" if quota.used is None else f"kota %{quota.used:.0f}"
                 return stay(
                     "inherit", f"kademe {effective} ana modelden pahalı, {state} → ana model"
                 )
-            if role == "compact" and not _cheaper_cold(candidate, main):
+            if role == "compact" and not _cheaper_cold(candidate, main, context_tokens):
                 return stay("inherit", "özet girdisi ana modelde önbellekten daha ucuz okunur")
         over = self._over_budget(role, candidate, quota)
         if over:
@@ -499,14 +518,6 @@ class RoleRouter:
             if quota.used >= budget.max_plan_percent:
                 return f"kota %{quota.used:.0f} >= rol tavanı %{budget.max_plan_percent:g}"
         return None
-
-    def decide(self, role: str, context_tokens: int | None = None) -> Route:
-        """Resolves a role and queues the decision as an event (no client is built)."""
-        route = self.resolve(role, context_tokens)
-        self.pending.append(self.event(route))
-        if role == "subagent":
-            self._last_subagent = route.target
-        return route
 
     def acquire(self, role: str, context_tokens: int | None = None) -> Acquired:
         """`decide` plus the client to call. A client that cannot be built (key missing, unknown
@@ -541,16 +552,23 @@ class RoleRouter:
         events, self.pending = self.pending, []
         return events
 
-    def subagent_flags(self, harness: str) -> list[str]:
-        """CLI flags that put a freshly launched openhood child on the role's model. Decided at
-        launch, without a client in this process; other harnesses are left alone."""
+    def subagent_launch(self, harness: str) -> Launch:
+        """The decision for a fresh openhood child: CLI flags for the role's model and the route
+        as its token. No client is built here, and the event is queued by `subagent_started`
+        only once the child really started. Other harnesses are left alone."""
         if harness != "openhood":
-            return []
-        target = self.decide("subagent").target
-        if target is None:
-            return []
-        flags = ["-m", target.label]
-        return [*flags, "--effort", target.effort] if target.effort else flags
+            return Launch()
+        self.kick_refresh()
+        route = self.resolve("subagent")
+        target = route.target
+        flags = ["-m", target.label] if target else []
+        if target and target.effort:
+            flags += ["--effort", target.effort]
+        return Launch(flags, route)
+
+    def subagent_started(self, token: Any) -> None:
+        if isinstance(token, Route):
+            self.pending.append(self.event(token))
 
     def event(self, route: Route) -> HarnessIntervened:
         target = route.model
@@ -616,11 +634,11 @@ def _to_main(route: Route, why: str) -> Route:
     )  # fmt: skip
 
 
-def _cheaper_cold(candidate: Target, main: Target) -> bool:
+def _cheaper_cold(candidate: Target, main: Target, tokens: int | None = None) -> bool:
     """Whether a summary request costs less on the candidate (cold cache, full input price) than
     on main (mostly cache reads). Unknown main price: nothing to compare, allowed."""
-    cand = pricing.price_of(pricing.price_provider(candidate.provider), candidate.model)
-    base = pricing.price_of(pricing.price_provider(main.provider), main.model)
+    cand = pricing.price_at(pricing.price_provider(candidate.provider), candidate.model, tokens)
+    base = pricing.price_at(pricing.price_provider(main.provider), main.model, tokens)
     if cand is None or base is None:
         return True
     return cand.input < CACHED_SHARE * base.cached + (1 - CACHED_SHARE) * base.input

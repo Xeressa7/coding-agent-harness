@@ -80,6 +80,7 @@ from openhood.llm.providers import PROVIDERS, Provider, readiness
 from openhood.messages import Message, UserMessage
 from openhood.tools.base import ToolRegistry, short
 from openhood.tools.skill import SkillSet, SkillTool, invocation_text
+from openhood.tools.subagent import Launch
 
 LLMFactory = Callable[[Provider, str, str | None], LLMClient]
 ModelLoader = Callable[[Provider], Awaitable[list[ModelInfo]]]
@@ -443,16 +444,18 @@ class ChatSession:
         return anatomy.tool_registry(
             self.root,
             subagent_args=self._subagent_args,
-            subagent_flags=self._role_flags if anatomy.model_roles else None,
+            subagent_launch=self._role_launch if anatomy.model_roles else None,
+            subagent_started=self.roles.subagent_started if anatomy.model_roles else None,
             subagent_done=self.roles.child_done if anatomy.model_roles else None,
         )
 
-    def _role_flags(self, harness: str) -> list[str]:
-        """Flags for a freshly launched sub-agent; a model the user pinned in `subagent_args`
-        is left alone."""
-        if {"-m", "--model"} & set((self._subagent_args or {}).get(harness, ())):
-            return []
-        return self.roles.subagent_flags(harness)
+    def _role_launch(self, harness: str) -> Launch:
+        """The role decision for a freshly launched sub-agent. A model the user pinned in
+        `subagent_args` (`-m x`, `--model x`, `--model=x`) is left alone: no decision at all."""
+        given = (self._subagent_args or {}).get(harness, ())
+        if any(a in ("-m", "--model") or a.startswith(("--model=", "-m=")) for a in given):
+            return Launch()
+        return self.roles.subagent_launch(harness)
 
     def _role_window(self, target: Target) -> int | None:
         """Context window of a model from the model lists already loaded (no network)."""
@@ -1447,6 +1450,8 @@ class ChatSession:
         if on_progress is not None:
             on_progress(copy.COMPACT_PROGRESS)
         outcome = await self.agent.compact(focus)
+        for decision in self.roles.take_events():  # the role's decision comes first in the log
+            self.log.write(decision)
         self.log.write(outcome)  # shown in the log; a resumed session continues from the summary
         if isinstance(outcome, ContextCompacted):
             return f"{compaction_summary(outcome)}\n\n{copy.COMPACT_CACHE_NOTE}"

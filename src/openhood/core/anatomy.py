@@ -31,7 +31,7 @@ from openhood.tools.list_dir import ListDir
 from openhood.tools.read_file import ReadFile
 from openhood.tools.search import Search
 from openhood.tools.skill import SkillTool, discover_skills
-from openhood.tools.subagent import agent_depth, agent_tools
+from openhood.tools.subagent import Launch, agent_depth, agent_tools
 from openhood.tools.subagent_harnesses import SubagentResult
 from openhood.tools.update_plan import UpdatePlan
 from openhood.tools.write_file import WriteFile
@@ -148,14 +148,15 @@ class Anatomy(BaseModel):
         root: Path,
         *,
         subagent_args: Mapping[str, Sequence[str]] | None = None,
-        subagent_flags: Callable[[str], list[str]] | None = None,
-        subagent_done: Callable[[SubagentResult], None] | None = None,
+        subagent_launch: Callable[[str], Launch] | None = None,
+        subagent_started: Callable[[Any], None] | None = None,
+        subagent_done: Callable[[SubagentResult, Any], None] | None = None,
     ) -> ToolRegistry:
         """Açık araçları, çalışma dizinine bağlı olarak kurar.
 
-        subagent_args: extra CLI flags per harness name; subagent_flags: flags decided at each
-        fresh launch (model roles, never a resumed session); subagent_done: told each child's
-        result once."""
+        subagent_args: extra CLI flags per harness name; subagent_launch: decided at each fresh
+        launch (model roles; never for a resumed session); subagent_started / subagent_done:
+        told when that child really started and, once, its result."""
         environment = LocalEnvironment(root)
         tools = [_TOOL_FACTORIES[name](root, self, environment) for name in self.tools]
         if self.ask_user:
@@ -169,7 +170,8 @@ class Anatomy(BaseModel):
                 root,
                 lambda harness: list(extra.get(harness, ())),
                 worktrees=self.subagent_worktrees,
-                launch_args=subagent_flags,
+                launch_args=subagent_launch,
+                on_started=subagent_started,
                 on_finished=subagent_done,
             )
         return ToolRegistry(tools)

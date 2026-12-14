@@ -39,6 +39,7 @@ class SubagentProcess:
         self.background = background
         self.stopped = False
         self.reported = False  # the owner was handed the result (tools/subagent.py)
+        self.launch_token: object = None  # the owner's note about this launch
         self._cleanup = cleanup
         self._started = time.monotonic()
         self._ended: float | None = None
@@ -113,6 +114,7 @@ class LiveCall:
         self.background = background
         self.stopped = False
         self.reported = False  # the owner was handed the result (tools/subagent.py)
+        self.launch_token: object = None  # the owner's note about this launch
         self._entry = entry
         self._sender = sender
         self._started = time.monotonic()
