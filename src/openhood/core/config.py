@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import re
+import subprocess
 import warnings
 from pathlib import Path
 from typing import Any, cast
@@ -31,6 +32,26 @@ class SettingsWarning(UserWarning):
     """The settings file could not be read; the defaults are used (the file is kept aside)."""
 
 
+def _link_dir(link: Path, target: Path) -> bool:
+    """Directory link: a symlink, else (Windows without the privilege) a junction."""
+    try:
+        link.symlink_to(target, target_is_directory=True)
+        return True
+    except OSError:
+        if os.name != "nt":
+            return False
+    try:
+        done = subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(link), str(target)],
+            capture_output=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return done.returncode == 0
+
+
 def migrate_home(home: Path = OPENHOOD_HOME, legacy: Path = LEGACY_HOME) -> str | None:
     """Eski `~/.openhood` klasörünü yeni ada taşır; yerinde yeniye giden bağ bırakır.
 
@@ -41,9 +62,7 @@ def migrate_home(home: Path = OPENHOOD_HOME, legacy: Path = LEGACY_HOME) -> str 
     if home.exists() or home.is_symlink() or not legacy.is_dir() or legacy.is_symlink():
         return None
     legacy.rename(home)
-    try:
-        legacy.symlink_to(home, target_is_directory=True)
-    except OSError:
+    if not _link_dir(legacy, home):
         return f"Ayarlar {legacy} → {home} taşındı."
     return f"Ayarlar {legacy} → {home} taşındı (eski yol yeniye bağlı)."
 
