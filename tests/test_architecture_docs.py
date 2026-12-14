@@ -671,9 +671,26 @@ def test_template_comments_have_no_inner_close() -> None:
     assert "-->" not in re.sub(r"<!--.*?-->", "", template, flags=re.DOTALL)
 
 
-def test_class_overview_wraps_with_direction(tmp_path: Path) -> None:
+def test_class_overview_is_names_only_clustered_by_component(tmp_path: Path) -> None:
     pkg = tmp_path / "p"
-    pkg.mkdir()
+    for sub in ("a", "b"):
+        (pkg / sub).mkdir(parents=True)
+        (pkg / sub / "__init__.py").write_text("", encoding="utf-8")
     (pkg / "__init__.py").write_text("", encoding="utf-8")
-    (pkg / "m.py").write_text("class A:\n    pass\n\n\nclass B:\n    a: A\n", encoding="utf-8")
-    assert "classDiagram\n    direction LR\n" in block(written(tmp_path), "classes")
+    (pkg / "a" / "m.py").write_text(
+        "from typing import Protocol\n\n\nclass Port(Protocol):\n    def go(self): ...\n\n\n"
+        "class A:\n    n: int = 0\n\n    def run(self):\n        pass\n",
+        encoding="utf-8",
+    )
+    (pkg / "b" / "m.py").write_text(
+        "from p.a.m import A, Port\n\n\nclass B:\n    a: A\n    port: Port\n\n"
+        "    def work(self):\n        pass\n",
+        encoding="utf-8",
+    )
+    overview = block(written(tmp_path), "classes").split("#### p")[0]
+    assert "classDiagram\n    direction TB\n" in overview
+    assert "    namespace p_a {" in overview and "    namespace p_b {" in overview
+    assert "        class A\n" in overview and "        class B\n" in overview
+    assert "<<interface>> Port" in overview
+    assert "    B --> A : a" in overview
+    assert "+run()" not in overview and "{\n        +" not in overview  # no members

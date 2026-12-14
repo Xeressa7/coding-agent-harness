@@ -707,9 +707,32 @@ def class_overview(facts: Facts) -> str:
         :OVERVIEW_CLASSES
     ]
     chosen = {c.qname for c in top}
-    lines = ["#### Genel bakış: en çok başvurulan sınıflar", "", "```mermaid", "classDiagram", "    direction LR"]
+    lines = [
+        "#### Genel bakış: en çok başvurulan sınıflar (yalnız adlar ve ilişkiler)",
+        "",
+        "```mermaid",
+        "classDiagram",
+        "    direction TB",
+    ]
+    owner = {c.qname: comp for comp, mods in facts.components().items() for m in mods for c in m.classes}
+    clusters: dict[str, list[ClassInfo]] = defaultdict(list)
+    for cls in top:
+        clusters[owner.get(cls.qname, "")].append(cls)
+    for comp in sorted(clusters):
+        group = sorted(clusters[comp], key=lambda c: c.qname)
+        if comp:
+            space = re.sub(r"\W", "_", comp)
+            lines.append(f"    namespace {space} {{")
+            lines += [f"        {_ident(facts, c)[1]}" for c in group]
+            lines.append("    }")
+        else:
+            lines += [f"    {_ident(facts, c)[1]}" for c in group]
     for cls in sorted(top, key=lambda c: c.qname):
-        lines += _box(facts, cls, 2, 3)
+        kinds = {re.sub(r"\[.*", "", b).split(".")[-1] for b in cls.bases}
+        if "Protocol" in kinds:
+            lines.append(f"    <<interface>> {_ident(facts, cls)[0]}")
+        elif "ABC" in kinds:
+            lines.append(f"    <<abstract>> {_ident(facts, cls)[0]}")
     for cls in sorted(top, key=lambda c: c.qname):
         lines += _relations(facts, cls, chosen)
     lines.append("```")
