@@ -819,18 +819,49 @@ async def test_a_project_skill_of_the_same_name_never_supplies_the_script(projec
     assert guide.skill.source == "builtin" and str(shadow) not in str(guide.script)
 
 
-async def test_an_existing_document_stops_the_guide_instead_of_being_damaged(
+def write_existing_doc(project: Path, text: str) -> None:
+    (project / "docs" / "architecture").mkdir(parents=True)
+    (project / dc.DOC).write_text(text, "utf-8")
+
+
+async def test_an_existing_document_means_no_offer_and_one_notice(project: Path) -> None:
+    write_existing_doc(project, "# Elle yazılmış\n\nKorunmalı (kullanıcı, 2026-01-01)\n")
+    llm = ReactiveLLM([say("normal"), say("normal 2")])
+    agent = agent_for(project, llm, unattended=False)
+
+    first = await drive(agent, TASK)
+    second = await drive(agent, TASK)
+
+    assert not [e for e in first if isinstance(e, QuestionAsked)]  # not even the offer
+    assert "Korunmalı (kullanıcı, 2026-01-01)" in doc_of(project)
+    notice = [n for n in guide_notes(first) if n.action == "skip"]
+    assert len(notice) == 1 and "not implemented" in notice[0].summary
+    assert not guide_notes(second)  # said once
+    assert llm.received[0][-1] == UserMessage(text=TASK)
+
+
+async def test_design_command_on_an_existing_document_stops_with_the_message(
     project: Path,
 ) -> None:
-    (project / "docs" / "architecture").mkdir(parents=True)
-    (project / dc.DOC).write_text("# Elle yazılmış\n\nKorunmalı (kullanıcı, 2026-01-01)\n", "utf-8")
-    llm = ReactiveLLM([say("Doküman var, rehber çalışmadı.")])
+    write_existing_doc(project, "# Elle yazılmış\n\nKorunmalı (kullanıcı, 2026-01-01)\n")
+    llm = ReactiveLLM([say("Doküman var.")])
+    agent = agent_for(project, llm)
+    agent.design_next = True
 
-    events = await drive(agent_for(project, llm), TASK)
+    events = await drive(agent, "devam")
 
     assert "Korunmalı (kullanıcı, 2026-01-01)" in doc_of(project)
     assert "not implemented" in last_prompt(llm) and summaries(events, "skip")
-    assert isinstance(events[-1], TaskFinished) and events[-1].reason == "done"
+
+
+async def test_an_empty_document_file_counts_as_absent(project: Path) -> None:
+    write_existing_doc(project, "  \n")
+    llm = ReactiveLLM(full_script(project))
+
+    await drive(agent_for(project, llm), TASK)
+
+    assert state_of(project)["check"]["status"] == "GEÇTİ"
+    assert "Bu doküman" in doc_of(project)  # the template, not the blank file
 
 
 async def test_a_doc_folder_that_leaves_the_project_stops_the_guide(project: Path) -> None:
@@ -978,8 +1009,17 @@ def test_a_frozen_build_falls_back_to_a_python_on_the_path(
     def nothing(name: str) -> str | None:
         return None
 
+    def runs_ok(python: str) -> bool:
+        return True
+
+    def runs_not(python: str) -> bool:
+        return False
+
     monkeypatch.setattr(dg.shutil, "which", which)
+    monkeypatch.setattr(dg, "_runs", runs_ok)
     assert dg.find_python() == "/usr/bin/python3"
+    monkeypatch.setattr(dg, "_runs", runs_not)  # a Windows Store stub does not run
+    assert dg.find_python() is None
     monkeypatch.setattr(dg.shutil, "which", nothing)
     assert dg.find_python() is None
 
@@ -1005,3 +1045,165 @@ async def test_cancelling_the_task_kills_the_running_script(
     await asyncio.sleep(2.5)
 
     assert not (project / "late.txt").exists()
+
+
+# --- second review round ------------------------------------------------------------
+
+
+async def test_a_project_inside_a_larger_repository_is_checked_by_its_own_paths(
+    tmp_path: Path,
+) -> None:
+    git_repo(tmp_path)
+    (tmp_path / "work").mkdir()
+    inner = make_project(tmp_path / "work")  # the git root is the parent, not the project
+    (tmp_path / "outside.txt").write_text("not ours", encoding="utf-8")
+
+    def touch(history: Any) -> AssistantMessage:
+        (inner / "stray.txt").write_text("x", encoding="utf-8")
+        (tmp_path / "outside.txt").write_text("changed", encoding="utf-8")
+        return fill_step(inner)(history)
+
+    llm = ReactiveLLM(
+        [
+            READS,
+            say(CARD),
+            *interview_questions(),
+            READ_DOC,
+            touch,
+            say("DOLDURMA BİTTİ"),
+            say("ok"),
+        ]
+    )
+
+    await drive(agent_for(inner, llm), TASK)
+
+    line = next(ln for ln in last_prompt(llm).splitlines() if ln.startswith("Kapsam ihlali"))
+    assert line == "Kapsam ihlali: stray.txt"  # paths relative to the project, parent files ignored
+
+
+async def test_a_huge_listing_cannot_be_trusted_and_is_reported_as_unchecked(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    git_repo(project)  # no commits: everything is untracked
+    monkeypatch.setattr(dg, "MAX_SNAPSHOT_FILES", 3)
+    llm = ReactiveLLM(full_script(project))
+
+    await drive(agent_for(project, llm), TASK)
+
+    assert "Kapsam ihlali: denetlenemedi" in last_prompt(llm)
+
+
+def test_scope_comparison_catches_deletions_reverts_and_new_files() -> None:
+    same = "5:100:abc"
+    before = {
+        "dirty.txt": same,
+        "gone.txt": "3:1:aaa",
+        "kept.txt": same,
+        "docs/architecture/x": "1:1:a",
+    }
+    after = {"kept.txt": same, "new.txt": "1:1:b", ".openhood/y": "1:1:c"}
+
+    # a deleted file and a reverted (now clean) file are changes; the document folder is not
+    assert dg._changed_outside(before, after) == ["dirty.txt", "gone.txt", "new.txt"]  # pyright: ignore[reportPrivateUsage]
+    assert dg._same(  # pyright: ignore[reportPrivateUsage]
+        "5:100:abc", "5:999:abc"
+    )  # touched, same content  # pyright: ignore[reportPrivateUsage]
+    assert not dg._same(  # pyright: ignore[reportPrivateUsage]
+        "5:100:abc", "5:100:abd"
+    )  # pyright: ignore[reportPrivateUsage]
+    assert dg._same(  # pyright: ignore[reportPrivateUsage]
+        "9:100:", "9:100:"
+    )  # unhashed: size and mtime decide  # pyright: ignore[reportPrivateUsage]
+    assert not dg._same(  # pyright: ignore[reportPrivateUsage]
+        "9:100:", "9:101:"
+    )  # pyright: ignore[reportPrivateUsage]
+
+
+async def test_questions_of_a_guided_run_are_marked_guided_for_every_front_end(
+    project: Path,
+) -> None:
+    llm = ReactiveLLM(
+        [READS, say(CARD), *interactive_questions(), READ_DOC, fill_step(project),
+         say("DOLDURMA BİTTİ"), say("ok")]
+    )  # fmt: skip
+    answers = ["Evet", "Doğru", "30 sn", "Yok", "Tek süreç", "Yapı Denetim Sistemi"]
+
+    events = await drive(agent_for(project, llm, unattended=False), TASK, answers)
+
+    asked = [e for e in events if isinstance(e, QuestionAsked)]
+    assert len(asked) == 6 and all(
+        q.guided is True for q in asked
+    )  # offer, story, four of the model
+    plain = QuestionAsked(step=1, call_id="q", question="x?")
+    assert "guided" not in plain.model_dump_json()  # records of unguided runs are unchanged
+
+
+async def test_the_step_cap_drops_when_the_guide_steps_aside(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("openhood.core.agent.GUIDE_MIN_STEPS", 50)
+    steps = [use(call("read_file", f"r{i}", path="README.md")) for i in range(9)] + [say("özet")]
+    llm = ReactiveLLM(steps)
+    agent = agent_for(project, llm, unattended=False, max_steps=3)
+
+    events = await drive(agent, TASK, ["Hayır, normal devam"])  # declined: a normal task, cap 3
+
+    finished = events[-1]
+    assert isinstance(finished, TaskFinished) and finished.reason == "step_limit"
+    assert finished.steps == 3
+
+
+async def test_the_step_limit_delivers_the_waiting_move_first(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("openhood.core.agent.GUIDE_MIN_STEPS", 2)
+    llm = ReactiveLLM([READS, say(CARD), say("x")])  # the card's move (a question) is waiting
+    agent = agent_for(project, llm, max_steps=2)
+
+    events = await drive(agent, TASK)
+
+    assert isinstance(events[-1], TaskFinished) and events[-1].reason == "step_limit"
+    stages = summaries(events, "stage")
+    assert any("S1 kart tamam" in s for s in stages)  # the waiting move's note was recorded
+    assert any("adım sınırı" in s for s in stages) and (project / dc.DOC).is_file()
+
+
+async def test_a_loose_stop_word_is_an_answer_unless_the_question_is_yes_no(
+    project: Path,
+) -> None:
+    guide = open_interview(project)
+    guide.allows(ask("[kalite] `x` kaç sn?", "1 sn", "2 sn"))
+    said = guide.answer("q", "yeterli")
+    assert not guide.stopped and "«yeterli»" in said.content
+    guide.allows(ask("[kısıt] `docs/plan.md` var mı?", "Evet", "Hayır"))
+    guide.answer("q", "yeterli")
+    assert guide.stopped
+
+
+async def test_the_scripts_temp_folder_is_removed_even_when_it_is_cancelled(
+    project: Path, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    import asyncio
+
+    marker = tmp_path_factory.mktemp("marker") / "temp-path.txt"
+    slow = tmp_path_factory.mktemp("slow2") / "archdoc.py"
+    slow.write_text(
+        "import os, time, pathlib\n"
+        f"pathlib.Path({str(marker)!r}).write_text(os.environ['TEMP'])\n"
+        "time.sleep(30)\n",
+        encoding="utf-8",
+    )
+    guide = make_guide(project, "facts")
+    guide.script = slow
+
+    task = asyncio.ensure_future(guide._run("facts", "."))  # pyright: ignore[reportPrivateUsage]
+    for _ in range(40):
+        await asyncio.sleep(0.25)
+        if marker.exists():
+            break
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    scratch = Path(marker.read_text(encoding="utf-8"))
+    assert scratch.name.startswith("openhood-guide-") and not scratch.exists()

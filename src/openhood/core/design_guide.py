@@ -10,6 +10,7 @@ design_checks.py), araçları aşamaya göre kısar. Bu modül model çağırmaz
 """
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import os
@@ -17,6 +18,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -47,9 +49,15 @@ Stage = Literal["facts", "story", "interview", "skeleton", "fill", "check", "ren
 MAX_FACTS_CHARS = 12_000
 MAX_LISTED = 20
 SCRIPT_TIMEOUT = 180
+DOC_EXISTS_NOTICE = (
+    f"{DOC} already exists; the guided update path is not implemented, so the guide did not start"
+)
 GUIDE_MIN_STEPS = 150  # a guided run needs far more steps than the usual task limit
 # The guide's own state lives outside the project; `.openhood/` is the harness's (tool output).
 SCOPE_EXEMPT = ("docs/architecture/", ".openhood/")
+MAX_SNAPSHOT_FILES = 5000  # a longer `git status` (a home-folder repo) cannot be checked
+MAX_HASHED_FILES = 500
+MAX_HASHED_BYTES = 1_000_000
 STATE_HOME = Path.home() / ".openhood" / "design-guide"  # tests point this at a temp folder
 
 
@@ -328,7 +336,37 @@ def find_python() -> str | None:
     exe = sys.executable
     if exe and not getattr(sys, "frozen", False) and "python" in Path(exe).name.lower():
         return exe
-    return shutil.which("python3") or shutil.which("python")
+    for name in ("python3", "python"):
+        found = shutil.which(name)
+        if found and _runs(found):
+            return found
+    return None
+
+
+def _runs(python: str) -> bool:
+    """The candidate really starts (a Windows Store stub on the PATH does not)."""
+    try:
+        done = subprocess.run(
+            [python, "-c", "import sys"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return done.returncode == 0
+
+
+def doc_state(root: Path) -> Literal["none", "empty", "filled"]:
+    """Whether the architecture document exists; an empty file counts as absent."""
+    path = root / DOC
+    if not path.exists():
+        return "none"
+    try:
+        return "filled" if path.read_text(encoding="utf-8", errors="replace").strip() else "empty"
+    except OSError:
+        return "filled"
 
 
 def _inside(path: str | Path, root: str | Path) -> bool:
@@ -498,54 +536,69 @@ class DesignGuide:
         return done.returncode, _decode(done.stdout, done.stderr, done.returncode)
 
     async def _run(self, *args: str) -> tuple[int, str]:
-        """The skill's script in its own process; cancelling the task kills it."""
+        """The skill's script in its own process; cancelling the task kills it (and, on Windows,
+        the browser it started for a PDF). Its temp files go to a folder removed afterwards."""
         if self.python is None:
             raise ScriptFailed("no python interpreter found for the skill script")
         cmd = [self.python, "-X", "utf8", str(self.script), *args]
+        scratch = tempfile.mkdtemp(prefix="openhood-guide-")
+        env = {**os.environ, "TEMP": scratch, "TMP": scratch, "TMPDIR": scratch}
         try:
-            proc = await asyncio.create_subprocess_exec(
-                *cmd,
-                cwd=self.root,
-                stdin=asyncio.subprocess.DEVNULL,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-        except NotImplementedError:  # an event loop without subprocess support
-            return await asyncio.to_thread(self._run_blocking, cmd, args[0])
-        except OSError as exc:
-            raise ScriptFailed(f"{args[0]}: {exc}") from exc
-        try:
-            out, err = await asyncio.wait_for(proc.communicate(), SCRIPT_TIMEOUT)
-        except TimeoutError as exc:
-            proc.kill()
-            raise ScriptFailed(f"{args[0]}: timed out") from exc
-        except BaseException:  # Esc cancels the task: do not leave the script running
-            proc.kill()
-            raise
-        return proc.returncode or 0, _decode(out, err, proc.returncode or 0)
+            try:
+                proc = await asyncio.create_subprocess_exec(
+                    *cmd,
+                    cwd=self.root,
+                    env=env,
+                    stdin=asyncio.subprocess.DEVNULL,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                )
+            except NotImplementedError:  # an event loop without subprocess support
+                return await asyncio.to_thread(self._run_blocking, cmd, args[0])
+            except OSError as exc:
+                raise ScriptFailed(f"{args[0]}: {exc}") from exc
+            try:
+                out, err = await asyncio.wait_for(proc.communicate(), SCRIPT_TIMEOUT)
+            except TimeoutError as exc:
+                await _kill_tree(proc)
+                raise ScriptFailed(f"{args[0]}: timed out") from exc
+            except BaseException:  # Esc cancels the task: do not leave the script running
+                await _kill_tree(proc)
+                raise
+            return proc.returncode or 0, _decode(out, err, proc.returncode or 0)
+        finally:
+            shutil.rmtree(scratch, ignore_errors=True)
 
     async def _git_snapshot(self) -> dict[str, str] | None:
-        """Path -> content hash of everything git reports as changed or untracked; None without
-        git. Files already dirty at the start are compared by hash, not by name."""
+        """Path (relative to the project) -> change signature of what git reports as changed or
+        untracked under the project folder. The project may sit inside a larger repository: only
+        its own paths count. None when git cannot tell (no repo, or a listing too long to trust,
+        such as a home-folder repository without commits)."""
 
-        def run() -> dict[str, str] | None:
+        def git(*args: str) -> bytes | None:
             try:
                 done = subprocess.run(
-                    ["git", "status", "--porcelain", "-z", "-uall"],
+                    ["git", *args],
                     cwd=self.root,
                     stdin=subprocess.DEVNULL,
                     capture_output=True,
-                    timeout=60,
+                    timeout=30,
                     check=False,
                 )
             except (OSError, subprocess.SubprocessError):
                 return None
-            if done.returncode != 0:
+            return done.stdout if done.returncode == 0 else None
+
+        def run() -> dict[str, str] | None:
+            prefix = git("rev-parse", "--show-prefix")
+            listing = git("status", "--porcelain", "-z", "-uall", "--", ".")
+            if prefix is None or listing is None:
                 return None
+            strip = prefix.decode("utf-8", "replace").strip()
             found: dict[str, str] = {}
-            parts = done.stdout.decode("utf-8", "replace").split("\0")
             skip_next = False
-            for part in parts:
+            hashed = 0
+            for part in listing.decode("utf-8", "replace").split("\0"):
                 if skip_next:  # the origin path of a rename or copy
                     skip_next = False
                     continue
@@ -553,7 +606,13 @@ class DesignGuide:
                     continue
                 skip_next = part[0] in "RC" or part[1] in "RC"
                 path = part[3:]
-                found[path] = _file_hash(self.root / path)
+                if strip and path.startswith(strip):
+                    path = path[len(strip) :]
+                if len(found) >= MAX_SNAPSHOT_FILES:
+                    return None
+                signature, did_hash = _signature(self.root / path, hashed < MAX_HASHED_FILES)
+                hashed += did_hash
+                found[path] = signature
             return found
 
         return await asyncio.to_thread(run)
@@ -575,7 +634,10 @@ class DesignGuide:
         """S0: facts and type by the harness, then the S1 prompt."""
         if not _inside(self.root / DOC, self.root):  # a link or junction must not lead elsewhere
             return self._stop([], f"{DOC} leads outside the project (a link or junction)")
-        if self.doc_path.exists():
+        state = doc_state(self.root)
+        if state == "empty":  # an empty file would keep `write` from using the template
+            self.doc_path.unlink()
+        if state == "filled":
             return self._stop(
                 [],
                 f"{DOC} already exists and the guided update path is not implemented yet; "
@@ -793,11 +855,11 @@ class DesignGuide:
         for skipped in self.queue[:index]:  # the model went past these topics
             self.ledger.append(LedgerEntry(skipped.slot, skipped.question, None, "open", self.day))
         self.queue = self.queue[index + 1 :]
-        stop = checks.wants_stop(reply)
+        stop = checks.wants_stop(reply, yes_no=checks.is_yes_no(asked.options))
         skipped_option = reply is not None and checks.fold(reply) == checks.fold(
             self.texts.skip_option
         )
-        answer = None if skipped_option else checks.classify_answer(reply)
+        answer = None if skipped_option or stop else checks.classify_answer(reply)
         self.asked_total += 1
         number = len(self.ledger) + 1
         self.ledger.append(
@@ -1293,13 +1355,22 @@ def _decode(out: bytes | None, err: bytes | None, code: int) -> str:
     return (text + ("\n" + extra if extra.strip() and code else "")).strip()
 
 
-def _file_hash(path: Path) -> str:
+def _signature(path: Path, may_hash: bool) -> tuple[str, int]:
+    """ "size:mtime:hash" (hash empty for large files or past the hashing budget), and 1 if
+    the file was hashed. A deleted file is "gone"."""
     try:
-        if path.stat().st_size > 5_000_000:
-            return f"size:{path.stat().st_size}"
-        return hashlib.sha1(path.read_bytes()).hexdigest()
+        info = path.stat()
     except OSError:
-        return "gone"
+        return "0:0:gone", 0
+    if may_hash and info.st_size <= MAX_HASHED_BYTES:
+        try:
+            return (
+                f"{info.st_size}:{info.st_mtime_ns}:{hashlib.sha1(path.read_bytes()).hexdigest()}",
+                1,
+            )
+        except OSError:
+            pass
+    return f"{info.st_size}:{info.st_mtime_ns}:", 0
 
 
 def _arguments(call: ToolCall) -> dict[str, Any]:
@@ -1311,9 +1382,40 @@ def _arguments(call: ToolCall) -> dict[str, Any]:
 
 
 def _changed_outside(before: dict[str, str], after: dict[str, str]) -> list[str]:
-    """Paths new or changed since the start, outside the document folder and the harness state."""
+    """Paths added, changed, reverted or deleted since the start (either snapshot), outside the
+    document folder and the harness state."""
     return sorted(
         path
-        for path, digest in after.items()
-        if before.get(path) != digest and not path.replace("\\", "/").startswith(SCOPE_EXEMPT)
+        for path in before.keys() | after.keys()
+        if not _same(before.get(path), after.get(path))
+        and not path.replace("\\", "/").startswith(SCOPE_EXEMPT)
     )
+
+
+def _same(a: str | None, b: str | None) -> bool:
+    if a is None or b is None:
+        return a == b
+    size_a, mtime_a, hash_a = a.split(":", 2)
+    size_b, mtime_b, hash_b = b.split(":", 2)
+    if size_a != size_b:
+        return False
+    if hash_a and hash_b:
+        return hash_a == hash_b
+    return mtime_a == mtime_b
+
+
+async def _kill_tree(proc: asyncio.subprocess.Process) -> None:
+    """Kill the process and its children (a PDF browser), then reap it."""
+    if os.name == "nt" and proc.pid:
+        await asyncio.to_thread(
+            subprocess.run,
+            ["taskkill", "/T", "/F", "/PID", str(proc.pid)],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            check=False,
+        )
+    else:
+        with contextlib.suppress(ProcessLookupError):
+            proc.kill()
+    with contextlib.suppress(Exception):
+        await asyncio.wait_for(proc.wait(), 10)

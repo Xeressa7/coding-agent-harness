@@ -14,7 +14,7 @@ ve cevabı kendisi sormadan, `asend` ile geri gelecek şekilde bekler; cevapsız
 import asyncio
 import hashlib
 import json
-from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Iterator, Sequence
 from contextlib import aclosing
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -42,6 +42,7 @@ from openhood.core.context import grouped, limit_output, spill_output
 from openhood.core.design_checks import should_start
 from openhood.core.design_guide import (
     DEFAULT_TEXTS,
+    DOC_EXISTS_NOTICE,
     GUIDE_MIN_STEPS,
     Ask,
     DesignGuide,
@@ -49,6 +50,7 @@ from openhood.core.design_guide import (
     Move,
     Note,
     builtin_skill,
+    doc_state,
 )
 from openhood.core.design_guide import LAYER as DESIGN_LAYER
 from openhood.core.environment import environment_text, git_snapshot, with_model
@@ -251,6 +253,8 @@ class Agent:
         self.unattended = False
         self._design_texts = design_texts or DEFAULT_TEXTS
         self._design_forced_now = False
+        self._design_notice: str | None = None  # told once: a document exists, no guided update
+        self._design_notice_given = False
         self._design_declined = False  # the user said no to the offer: not asked again
         self._guide: DesignGuide | None = None
 
@@ -383,6 +387,12 @@ class Agent:
             return None
         if not self._design_forced_now and (self._design_declined or not should_start(request)):
             return None
+        if not self._design_forced_now and doc_state(self._root) == "filled":
+            # No offer for a document that exists: the update path is not implemented. Say so once.
+            if not self._design_notice_given:
+                self._design_notice = DOC_EXISTS_NOTICE
+                self._design_notice_given = True
+            return None
         skill = builtin_skill()  # never a project skill of the same name: its script would run
         if skill is None:
             return None
@@ -395,9 +405,9 @@ class Agent:
             texts=self._design_texts,
         )
 
-    def _apply_guide_move(self, move: Move) -> DesignGuide | None:
+    def _apply_guide_move(self, move: Move, *, add_prompt: bool = True) -> DesignGuide | None:
         """Prompt into the history; the guide steps aside when the move says so."""
-        if move.prompt:
+        if move.prompt and add_prompt:
             self.history.append(UserMessage(text=move.prompt))
         if move.declined:
             self._design_declined = True
@@ -411,6 +421,7 @@ class Agent:
             call_id=f"{DESIGN_LAYER}:{ask.kind}",
             question=ask.question,
             options=ask.options,
+            guided=True,
             timestamp=datetime.now(UTC),
         )
 
@@ -447,15 +458,36 @@ class Agent:
             timestamp=datetime.now(UTC),
         )
 
-    def _step_cap(self, guide: DesignGuide | None) -> int:
-        return max(self._max_steps, GUIDE_MIN_STEPS) if guide is not None else self._max_steps
+    def _step_cap(self) -> int:
+        """The guided process needs many steps; once it is gone the usual cap applies again."""
+        guided = self._guide is not None
+        return max(self._max_steps, GUIDE_MIN_STEPS) if guided else self._max_steps
 
-    async def _guide_wrap_up(self, step: int) -> AsyncGenerator[HarnessIntervened]:
-        """Step limit during a guided run: the harness finishes the stages it can without the
-        model, then the closing call reports the result."""
-        if self._guide is None:
+    def _steps(self) -> Iterator[int]:
+        step = 0
+        while step < self._step_cap():
+            step += 1
+            yield step
+
+    async def _guide_wrap_up(
+        self, step: int, pending: Move | None
+    ) -> AsyncGenerator[HarnessIntervened]:
+        """Step limit during a guided run: first the move that was waiting is delivered (its notes
+        are recorded, a question nobody can answer now gets no answer), then the harness finishes
+        the stages it can without the model and the closing call reports the result."""
+        guide = self._guide
+        for _ in range(3):
+            if guide is None or pending is None:
+                break
+            for item in pending.notes:
+                yield self._guide_event(step, item)
+            if pending.question is None:
+                guide = self._apply_guide_move(pending, add_prompt=False)
+                break
+            pending = await guide.receive(None)
+        if guide is None:
             return
-        move = await self._guide.wrap_up()
+        move = await guide.wrap_up()
         for item in move.notes:
             yield self._guide_event(step, item)
         if move.prompt:
@@ -882,10 +914,13 @@ class Agent:
                 raise prepare_error
             for note in prepared:
                 yield note
+            if self._design_notice:
+                yield self._guide_event(0, Note("skip", self._design_notice))
+                self._design_notice = None
             if guide is not None:
                 offer = not (self._design_forced_now or self.unattended)
                 guide_move = await guide.start(offer=offer)
-            for step in range(1, self._step_cap(guide) + 1):
+            for step in self._steps():
                 # Araya giren mesajlar model çağrılmadan önce geçmişe girer: adım sınırı,
                 # araç sonuçlarının tamamlandığı ve geçmişin tutarlı olduğu tek andır.
                 while self._steering:
@@ -1200,6 +1235,7 @@ class Agent:
                                 call_id=call.id,
                                 question=asked.question,
                                 options=self._question_options(asked),
+                                guided=True if self._guide is not None else None,
                                 timestamp=datetime.now(UTC),
                             )
                             given = self._question_answer(
@@ -1226,7 +1262,7 @@ class Agent:
             # kullanıcı "noldu" diye sormak zorunda kalmaz. Adım numarası son iş adımıdır.
             # Son adımda bitiş kontrolü de not eklemiş olabilir: iki kullanıcı mesajı art arda
             # gelir, sağlayıcılar bunu birleştirir ya da kabul eder.
-            async for event in self._guide_wrap_up(step):
+            async for event in self._guide_wrap_up(step, guide_move):
                 yield event
             self.history.append(UserMessage(text=STEP_LIMIT_NOTE))
             yield HarnessIntervened(

@@ -751,7 +751,7 @@ async def run_turn(
                 elif isinstance(event, QuestionAsked):
                     status.stop()
                     # -p and bypass: no answer, the model assumes
-                    guided = event.call_id.startswith("design_guide:")  # asked even in bypass mode
+                    guided = bool(event.guided)  # a guided process asks even in bypass mode
                     skip = quiet or (agent.permissions.bypass and not guided)
                     send = None if skip else _question(event)
                 elif isinstance(event, PromptRefined):
