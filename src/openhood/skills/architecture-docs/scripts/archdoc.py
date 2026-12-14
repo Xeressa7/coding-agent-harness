@@ -85,6 +85,10 @@ MAX_PACKAGE_DEPTH = 3
 MAX_PACKAGE_EDGES = 40
 MAX_PACKAGE_NODES = 30
 TOUR_MODULES = 10
+HUB_FAN_OUT = 4
+MAX_HUBS = 5
+MAX_DOC_TERMS = 10
+MAX_RUN_COMMANDS = 6
 GLOSSARY_TERMS = 15
 DOC_WIDTH = 110
 NEUTRAL_BASES = {"object", "Protocol", "Generic", "ABC"}  # add no unknown methods
@@ -210,16 +214,31 @@ class Facts:
         near = 1 / (1 + 0.25 * dist[cls.module]) if cls.module in dist else 0.5
         return (refs[cls.qname] + 1) * near * (1 + min(len(cls.methods), 20) / 20)
 
+    def hubs(self) -> list[ModuleInfo]:
+        """Wiring modules: many imports, far fewer importers (entry points and packages aside)."""
+        fan = self.fan_in()
+        entries = self.entry_modules()
+        found = [
+            m
+            for m in self.modules.values()
+            if len(m.imports) >= HUB_FAN_OUT
+            and len(m.imports) > 2 * fan[m.name]
+            and not m.path.endswith("__init__.py")
+            and m.name not in entries
+        ]
+        return sorted(found, key=lambda m: (-len(m.imports), m.name))[:MAX_HUBS]
+
     def reading_order(self) -> list[tuple[ModuleInfo, int]]:
-        """Modules to read first: fan-in, weighted by closeness to the entry points and
-        down-weighted when the module is only constants or data. Returns (module, fan-in)."""
+        """Modules to read first: fan-in times closeness to the entry points, down-weighted when
+        the module is only constants or data. Wiring hubs (high fan-out) are listed apart in
+        `hubs`. Returns (module, fan-in)."""
         fan = self.fan_in()
         dist = self.distances()
+        hubs = {m.name for m in self.hubs()}
 
         def score(module: ModuleInfo) -> float:
             near = 1 / (1 + 0.25 * dist[module.name]) if module.name in dist else 0.5
-            hub = fan[module.name] + 0.5 * len(module.imports)  # depended on, or wiring much
-            return hub * near * (0.25 if module.data_only else 1.0)
+            return fan[module.name] * near * (0.25 if module.data_only else 1.0)
 
         ranked = sorted(
             (
@@ -228,6 +247,7 @@ class Facts:
                 if fan[m.name]
                 and not m.path.endswith("__init__.py")
                 and m.name not in self.entry_modules()
+                and m.name not in hubs
             ),
             key=lambda m: (-score(m), m.name),
         )
@@ -1069,26 +1089,187 @@ def tour_block(facts: Facts) -> str:
             )
     else:
         out.append("_Modüller arası import yok._")
+    hubs = facts.hubs()
+    if hubs:
+        fan = facts.fan_in()
+        out += [
+            "",
+            "**Bağlantı merkezleri** (çok modülü birbirine bağlar, kendisine az modül dayanır; "
+            "ayrıntısı sonra okunur):",
+            "",
+            "| Modül | Kullandığı | Kullanan | Ne yapar |",
+            "|---|---|---|---|",
+        ]
+        out += [
+            f"| `{m.name}` | {len(m.imports)} | {fan[m.name]} | {_short(m.doc) or '—'} |"
+            for m in hubs
+        ]
     return "\n".join(out)
 
 
+DOC_FILES = ("README.md", "AGENTS.md")
+STOP_TERMS = {
+    "The", "This", "That", "These", "With", "Bu", "Her", "Bir", "Ancak", "Ama", "Ayrıca", "Yani",
+    "Not", "NOT", "TODO", "True", "False", "None", "Python", "Markdown", "Git", "GitHub",
+}  # fmt: skip
+SENTENCE_END = ".!?:#>|-*0123456789"
+
+
+def doc_texts(root: Path) -> dict[str, str]:
+    """README.md, AGENTS.md and docs/*.md without code fences and HTML comments."""
+    paths = [root / n for n in DOC_FILES] + sorted((root / "docs").glob("*.md"))
+    texts: dict[str, str] = {}
+    for path in paths:
+        if path.is_file():
+            raw = path.read_text(encoding="utf-8", errors="replace")
+            raw = re.sub(r"```.*?```", "", raw, flags=re.DOTALL)
+            texts[path.relative_to(root).as_posix()] = re.sub(r"<!--.*?-->", "", raw, flags=re.DOTALL)
+    return texts
+
+
+def doc_terms(root: Path) -> list[tuple[str, int, list[str]]]:
+    """Domain terms in project docs: `backticked`, **bold**, CamelCase and mid-sentence
+    Capitalised words, seen at least twice. Returns (term, count, files), most frequent first."""
+    count: Counter[str] = Counter()
+    where: dict[str, set[str]] = defaultdict(set)
+    for name, text in doc_texts(root).items():
+        found: list[str] = re.findall(r"`([A-Za-z][\w-]{2,30})`", text)
+        found += [b.strip() for b in re.findall(r"\*\*([^*\n`|]{3,40})\*\*", text)]
+        found += re.findall(r"\b[A-Z][a-z0-9]+(?:[A-Z][a-z0-9]+)+\b", text)
+        for match in re.finditer(r"\b[A-ZÇĞİÖŞÜ][a-zçğıöşü]{3,}\b", text):
+            before = text[: match.start()].rstrip(" \t")
+            previous = before.rsplit(None, 1)[-1] if before else ""
+            if (
+                before
+                and before[-1] not in SENTENCE_END
+                and not before.endswith("\n")
+                and not previous[:1].isupper()  # second word of a phrase
+            ):
+                found.append(match.group(0))
+        for term in dict.fromkeys(found):
+            if term in STOP_TERMS or re.search(r"\.(md|py|toml|json|txt)$", term):
+                continue
+            # a bold phrase counts wherever it is written, not only where it is bold
+            count[term] += text.count(term) if " " in term else found.count(term)
+            where[term].add(name)
+    rows = [(t, n, sorted(where[t])) for t, n in count.items() if n >= 2]
+    return sorted(rows, key=lambda r: (-r[1], r[0]))
+
+
 def glossary_block(facts: Facts) -> str:
-    """Candidate domain terms: the most referenced classes."""
+    """Candidate domain terms: the most referenced classes, then terms from the project docs."""
     refs = facts.class_refs()
     classes = [c for c in facts.classes().values() if not c.name.startswith("_")]
     ranked = sorted(classes, key=lambda c: (-refs[c.qname], c.qname))[:GLOSSARY_TERMS]
-    if not ranked:
+    known = {c.name.lower() for c in classes}
+    terms = [r for r in doc_terms(facts.root) if r[0].lower() not in known][:MAX_DOC_TERMS]
+    if not ranked and not terms:
         return "_Sınıf bulunamadı: terimleri model koddan çıkarır._"
     rows = [
-        "Aday terimler (en çok başvurulan sınıflar; model doğrulayıp 12. bölüme yazar):",
+        "Aday terimler (en çok başvurulan sınıflar ve belgelerde en az iki kez geçen terimler; "
+        "model doğrulayıp 12. bölüme yazar):",
         "",
-        "| Terim | Başvuru | Modül | İlk docstring satırı |",
+        "| Terim | Başvuru | Modül / belge | İlk docstring satırı |",
         "|---|---|---|---|",
     ]
     rows += [
         f"| `{c.name}` | {refs[c.qname]} | `{c.module}` | {_short(c.doc) or '—'} |" for c in ranked
     ]
+    rows += [
+        f"| `{term}` (belge) | {n} | {', '.join(f'`{f}`' for f in files)} | — |"
+        for term, n, files in terms
+    ]
     return "\n".join(rows)
+
+
+# ------------------------------------------------------------------------------ çalıştır ve test et
+
+RUN_WORDS = re.compile(r"\b(run|test|pytest|start|serve|dev|build|install|sync|up)\b|-m\s")
+RUN_TOOLS = re.compile(
+    r"(?:uv|pip3?|python3?|pytest|npm|npx|pnpm|yarn|make|mvn|\./gradlew|gradle|go|cargo|"
+    r"docker(?:-compose)?|just|poetry|tox)\b.*"
+)
+
+
+def readme_commands(root: Path) -> list[str]:
+    """Run/test/install commands inside README code fences, in order, without duplicates."""
+    readme = root / "README.md"
+    if not readme.is_file():
+        return []
+    text = readme.read_text(encoding="utf-8", errors="replace")
+    found: list[str] = []
+    for fence in re.findall(r"```[\w-]*\n(.*?)```", text, flags=re.DOTALL):
+        for line in fence.splitlines():
+            line = re.sub(r"^\s*[$>]\s*", "", line).strip()
+            if RUN_TOOLS.fullmatch(line) and RUN_WORDS.search(line) and line not in found:
+                found.append(line)
+    return found[:MAX_RUN_COMMANDS]
+
+
+def run_block(facts: Facts) -> str:
+    """How to install, run and test, read from manifests, Makefile targets and the README."""
+    root = facts.root
+    rows: list[tuple[str, str, str]] = []
+
+    def has(name: str) -> bool:
+        return (root / name).is_file()
+
+    def read(name: str) -> str:
+        return (root / name).read_text(encoding="utf-8", errors="replace") if has(name) else ""
+
+    data: dict[str, object] = {}
+    if has("pyproject.toml"):
+        try:
+            import tomllib
+
+            data = tomllib.loads(read("pyproject.toml"))
+        except (ImportError, ValueError):
+            data = {}
+    uv = has("uv.lock")
+    prefix = "uv run " if uv else ""
+    if uv:
+        rows.append(("Kur", "uv sync", "uv.lock"))
+    elif has("poetry.lock"):
+        rows.append(("Kur", "poetry install", "poetry.lock"))
+    elif has("requirements.txt"):
+        rows.append(("Kur", "pip install -r requirements.txt", "requirements.txt"))
+    elif has("pyproject.toml"):
+        rows.append(("Kur", "pip install -e .", "pyproject.toml"))
+    for name, _ in entry_aliases(root):
+        rows.append(("Çalıştır", f"{prefix}{name.split('`')[1]}", "pyproject: scripts"))
+        break
+    tool = data.get("tool", {})
+    pytest_config = isinstance(tool, dict) and "pytest" in tool
+    if pytest_config or has("pytest.ini") or (has("pyproject.toml") and "pytest" in read("pyproject.toml")):
+        rows.append(("Test", f"{prefix}pytest", "pyproject: pytest" if pytest_config else "pytest"))
+    if has("package.json"):
+        manager = "pnpm" if has("pnpm-lock.yaml") else "yarn" if has("yarn.lock") else "npm"
+        rows.append(("Kur", f"{manager} install", "package.json"))
+        scripts = re.search(r'"scripts"\s*:\s*\{(.*?)\}', read("package.json"), re.DOTALL)
+        names = re.findall(r'"([\w:.-]+)"\s*:', scripts.group(1)) if scripts else []
+        for name in names[:MAX_RUN_COMMANDS]:
+            purpose = "Test" if name.startswith("test") else "Betik"
+            rows.append((purpose, f"{manager} run {name}", "package.json: scripts"))
+    if has("Makefile"):
+        targets = re.findall(r"^([A-Za-z][\w-]*)\s*:(?!=)", read("Makefile"), re.MULTILINE)
+        for name in list(dict.fromkeys(targets))[:MAX_RUN_COMMANDS]:
+            rows.append(("Test" if name.startswith("test") else "Hedef", f"make {name}", "Makefile"))
+    if has("pom.xml"):
+        rows += [("Derle", "mvn package", "pom.xml"), ("Test", "mvn test", "pom.xml")]
+    if has("go.mod"):
+        rows += [("Çalıştır", "go run .", "go.mod"), ("Test", "go test ./...", "go.mod")]
+    if has("Cargo.toml"):
+        rows += [("Çalıştır", "cargo run", "Cargo.toml"), ("Test", "cargo test", "Cargo.toml")]
+    have = {cmd for _, cmd, _ in rows}
+    rows += [("README", cmd, "README.md") for cmd in readme_commands(root) if cmd not in have]
+    if not rows:
+        return "_Kurulum/çalıştırma/test komutu koddan algılanamadı: README'ye bak ya da `Açık soru:` yaz._"
+    lines = ["| Amaç | Komut | Kaynak |", "|---|---|---|"]
+    lines += [
+        f"| {purpose} | `{cmd.replace('`', '').replace('|', chr(92) + '|')}` | {markdown_safe(src)} |"
+        for purpose, cmd, src in rows
+    ]
+    return "\n".join(lines)
 
 
 # ------------------------------------------------------------------------------ borç ve kararlar
@@ -1326,9 +1507,16 @@ def runtime_constraints(root: Path) -> list[str]:
 # ------------------------------------------------------------------------------ bloklar
 
 
+STAMP = re.compile(r"Koddan üretildi: commit `(\w+)`, (\d{4}-\d{2}-\d{2})")
+
+
+def head_commit(root: Path) -> str:
+    return git(root, "rev-parse", "--short", "HEAD")
+
+
 def blocks(facts: Facts) -> dict[str, str]:
     root = facts.root
-    commit = git(root, "rev-parse", "--short", "HEAD") or "git yok"
+    commit = head_commit(root) or "git yok"
     comps = facts.components()
     edges = facts.component_edges()
     deps = dependencies(root)
@@ -1370,6 +1558,7 @@ def blocks(facts: Facts) -> dict[str, str]:
         "packages": package_diagram(facts),
         "tour": tour_block(facts),
         "glossary": glossary_block(facts),
+        "run": run_block(facts),
         "deployment": "\n".join(deploy_lines)
         or "_Giriş noktası ya da dağıtım dosyası bulunamadı._",
         "git-decisions": decisions_block(facts),
@@ -1767,7 +1956,7 @@ def verify(doc: Path, facts: Facts) -> int:
     text = doc.read_text(encoding="utf-8")
     errors: list[str] = []
     notes: list[str] = []
-    head = git(facts.root, "rev-parse", "--short", "HEAD")
+    head = head_commit(facts.root)
     stamp = re.search(r"commit `(\w+)`", text)
     if head and stamp and stamp.group(1) != head:
         errors.append(f"bayat: doküman `{stamp.group(1)}`ten, HEAD `{head}` → `archdoc.py write`")
@@ -1988,12 +2177,15 @@ def render(argv: list[str]) -> int:
         return 2
     root = Path.cwd()
     out = args.out or args.doc.with_suffix(".html")
+    markdown = args.doc.read_text(encoding="utf-8")
+    stamp = STAMP.search(markdown)  # the doc's own header is the source of truth
+    commit, day = stamp.groups() if stamp else (head_commit(root) or "-", date.today().isoformat())
     page = fill_report(
         REPORT_TEMPLATE.read_text(encoding="utf-8"),
-        args.doc.read_text(encoding="utf-8"),
+        markdown,
         args.project or project_name(root),
-        git(root, "rev-parse", "--short", "HEAD") or "-",
-        date.today().isoformat(),
+        commit,
+        day,
     )
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(page, encoding="utf-8", newline="\n")

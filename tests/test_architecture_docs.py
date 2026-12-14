@@ -973,3 +973,115 @@ def test_git_decisions_list_decision_files_and_dependency_commits(tmp_path: Path
 def test_git_decisions_without_records_asks_for_the_reasons(shop: Path) -> None:
     decisions = block(written(shop), "git-decisions")
     assert "- yok" in decisions and "Açık soru: kararların nedeni" in decisions
+
+
+def test_render_takes_commit_and_date_from_the_doc_header(tmp_path: Path) -> None:
+    doc = tmp_path / "d.md"
+    doc.write_text(
+        "# T\n\n<!-- gen:header -->\n> Koddan üretildi: commit `abc1234`, 2026-01-02. x\n"
+        "<!-- /gen:header -->\n",
+        encoding="utf-8",
+    )
+    assert run("render", doc, cwd=tmp_path).returncode == 0
+    page = (tmp_path / "d.html").read_text(encoding="utf-8")
+    assert '<body data-project="' in page and 'data-commit="abc1234"' in page
+    assert 'data-date="2026-01-02"' in page
+
+    plain = tmp_path / "p.md"
+    plain.write_text("# T\n", encoding="utf-8")
+    run("render", plain, cwd=tmp_path)
+    assert 'data-commit="-"' in (tmp_path / "p.html").read_text(encoding="utf-8")
+
+
+def test_run_block_detects_install_run_and_test_commands(tmp_path: Path) -> None:
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname = "r"\n[project.scripts]\nr = "r.cli:main"\n[tool.pytest.ini_options]\n'
+        'testpaths = ["tests"]\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "uv.lock").write_text("", encoding="utf-8")
+    (tmp_path / "package.json").write_text(
+        '{"scripts": {"build": "x", "test": "y"}}', encoding="utf-8"
+    )
+    (tmp_path / "Makefile").write_text("VAR := 1\n.PHONY: lint\nlint:\n\techo\ntest-all:\n\techo\n")
+    (tmp_path / "README.md").write_text(
+        "# R\n\n```bash\n$ uv run python -m r serve\ncd somewhere\nnpm run build\n```\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "r").mkdir()
+    (tmp_path / "r" / "__init__.py").write_text("", encoding="utf-8")
+    (tmp_path / "r" / "cli.py").write_text("def main():\n    pass\n", encoding="utf-8")
+    run_text = block(written(tmp_path), "run")
+    for row in (
+        "| Kur | `uv sync` | uv.lock |",
+        "| Çalıştır | `uv run r` | pyproject: scripts |",
+        "| Test | `uv run pytest` | pyproject: pytest |",
+        "| Betik | `npm run build` | package.json: scripts |",
+        "| Test | `npm run test` | package.json: scripts |",
+        "| Hedef | `make lint` | Makefile |",
+        "| Test | `make test-all` | Makefile |",
+        "| README | `uv run python -m r serve` | README.md |",
+    ):
+        assert row in run_text, row
+    assert "cd somewhere" not in run_text and "VAR" not in run_text
+    assert run_text.count("npm run build") == 1  # README duplicate is dropped
+
+
+def test_run_block_is_honest_when_nothing_is_found(tmp_path: Path) -> None:
+    tree(tmp_path, {"q/__init__.py": "", "q/a.py": "x = 1\n"})
+    assert "algılanamadı" in block(written(tmp_path), "run")
+
+
+def test_tour_ranks_by_fan_in_and_lists_wiring_hubs_apart(tmp_path: Path) -> None:
+    files = {
+        "w/__init__.py": "",
+        "w/app.py": "from w import wire\n\n\ndef main():\n    wire.go()\n",
+        "w/wire.py": "from w import a, b, c, d, core\n\n\ndef go():\n    core.run()\n",
+        "w/core.py": "def run():\n    print(1)\n\n\ndef two():\n    print(2)\n",
+        "w/a.py": "from w import core\n",
+        "w/b.py": "from w import core\n",
+        "w/c.py": "from w import core\n",
+        "w/d.py": "from w import core\n",
+    }
+    tree(tmp_path, files)
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname = "w"\n[project.scripts]\nw = "w.app:main"\n', encoding="utf-8"
+    )
+    tour = block(written(tmp_path), "tour")
+    main_part, _, hub_part = tour.partition("**Bağlantı merkezleri**")
+    assert "`w.core`" in main_part and "`w.wire`" not in main_part
+    assert "| `w.wire` | 5 | 1 |" in hub_part
+
+
+def test_glossary_adds_repeated_doc_terms_marked_as_document(tmp_path: Path) -> None:
+    tree(tmp_path, {"g/__init__.py": "", "g/m.py": "class Order:\n    pass\n"})
+    (tmp_path / "README.md").write_text(
+        "# G\n\nGeçit akışı **Vardiya Defteri** ile işler. Sonra `ledger` yazılır.\n"
+        "Vardiya Defteri tekrar. Bütün işler Kasa üzerinden; yine Kasa. `ledger` ve Order.\n"
+        "```\nHiddenTerm HiddenTerm\n```\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "AGENTS.md").write_text("Kural: `ledger` değişmez.\n", encoding="utf-8")
+    glossary = block(written(tmp_path), "glossary")
+    assert "| `ledger` (belge) | 3 | `AGENTS.md`, `README.md` | — |" in glossary
+    assert "`Kasa` (belge) | 2 |" in glossary and "HiddenTerm" not in glossary
+    assert "`Order` (belge)" not in glossary and "| `Order` |" in glossary
+    assert "Vardiya Defteri` (belge)" in glossary
+
+
+def test_activity_and_sequence_with_start_end_loop_alt_and_returns_pass_check(
+    project: Path,
+) -> None:
+    doc = project / "docs/architecture/README.md"
+    run("write", doc, ".", cwd=project)
+    flow = (
+        "```mermaid\nsequenceDiagram\n    actor Kullanici\n    Kullanici->>Api: istek\n"
+        "    loop her istek\n        Api->>Store: save()\n        Store-->>Api: tamam\n    end\n"
+        "    alt başarılı\n        Api-->>Kullanici: cevap\n    else hata\n"
+        "        Api-->>Kullanici: hata\n    end\n```\n\n"
+        "```mermaid\nflowchart TD\n    %% activity\n    B([Başlangıç]) --> A[\"handle()\"]\n"
+        "    A --> D{\"save() başarılı mı?\"}\n    D -->|evet| E([Bitiş])\n    D -->|hayır| E\n```"
+    )
+    fill(doc, flow)
+    out = run("check", doc, ".", cwd=project)
+    assert out.returncode == 0, out.stdout

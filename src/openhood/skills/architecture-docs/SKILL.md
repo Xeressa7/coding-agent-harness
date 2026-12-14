@@ -37,7 +37,11 @@ onun mutlak yolu; Windows'ta `python3` yerine `python`. **Bütün komutları pro
    sorumluluk. Diyagram kuralları:
    - Bölüm 0.2 (**ana akış tek resimde**): birincil kullanım senaryosu için TEK `sequenceDiagram`,
      kullanıcıdan giriş noktasına ve çekirdek döngüye kadar; altına 3-5 cümle. 0.1 (okuma sırası)
-     ve 0.3 (sözlük adayları) koddan gelir; 0.3'ü doğrulayıp anlamlarıyla 12. bölüme yaz.
+     ve 0.3 (sözlük adayları; sınıflar ile README/AGENTS/docs'ta ≥2 kez geçen `(belge)` terimleri)
+     koddan gelir; 0.3'ü doğrulayıp anlamlarıyla 12. bölüme yaz. 0.1'de okuma sırası fan-in ve
+     giriş noktasına yakınlığa göre sıralanır, çok modül bağlayan yerler ayrı "Bağlantı
+     merkezleri" listesindedir. 0.4 (çalıştır ve test et) koddan gelir; komut yoksa `Açık soru:`.
+     0.5 (ilk değişiklik nerede) sana kalır: 2-4 madde, dosya yolu ve testinin yoluyla.
    - Bölüm 3: C4 Seviye 1 (`flowchart`): sistem tek kutu, etrafında kullanıcılar ve dış
      sistemler. Dış sistem adaylarını `external-packages` bloğu verir (ör. `httpx` → bir HTTP API).
      Altına dış arayüz tablosu: `Arayüz | Karşı taraf | Protokol/biçim | Yön`.
@@ -49,9 +53,14 @@ onun mutlak yolu; Windows'ta `python3` yerine `python`. **Bütün komutları pro
      çağrıya dayansın: emin değilsen kodu oku. `ad()` biçimli etiketin metodu çağrılan sınıfta
      olmalı; arayan modül çağırılanı import etmeli (`check` ikisini de denetler). Yalnız ters
      yönde import varsa ok geri dönüş (kesikli `-->>`) olmalı; dolaylı çağrıyı gerçek yoluyla çiz.
+     Kodda gerçekten varsa `loop` (döngü) ve `alt`/`opt` (dallanma) bloklarını kullan; önemli
+     çağrıların dönüş mesajını kesikli okla göster (`B-->>A: sonuç`).
    - Bölüm 6.2: ana döngünün etkinlik diyagramı: `flowchart TD`, ilk satır `%% activity`, karar
      düğümleri `{...}`. Koddaki adları `ad()`, `Sinif.metot()` ya da `modul.islev()` yaz; `check`
      varlığını ister (yazım hatası hata; `asyncio.` gibi kütüphane çağrıları yalnız not düşer).
+     Başlangıç ve bitiş düğümü koyma isteğe bağlı değil: kodda gerçek bir başlangıç (giriş
+     işlevi) ve bitiş (dönüş, çıkış, hata) varsa `([Başlangıç])` / `([Bitiş])` yuvarlak düğümleriyle göster;
+     uydurma bitiş ekleme.
    - Paket bağımlılık grafiği (5.1), modül bağımlılıkları (5.2; arc42 yapı taşı seviye 1, C4
      değildir) ve sınıf (5.3) diyagramları koddan gelir: elle çizme. 5.4 (C4 Seviye 2
      konteynerler: süreçler, veri depoları) senin çizdiğin `flowchart`tır. Sınıf

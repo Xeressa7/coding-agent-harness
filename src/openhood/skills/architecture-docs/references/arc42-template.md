@@ -52,7 +52,7 @@ sınıf) kodda gerçekten var olmalıdır; olmayan ok dokümanı geçirmez.
 ## 0. Yeni gelen için tur
 
 <!-- kaynak: kod + çıkarım. Projeye yeni gelen buradan başlar; 10 dakikada "ne yapar, nereden
-okunur, ana akış nedir" cevaplanmalı. -->
+okunur, ana akış nedir, nasıl çalıştırılır, ilk değişiklik nerede" cevaplanmalı. -->
 
 ### 0.1 Okuma sırası
 
@@ -70,6 +70,17 @@ cümleyle akışı anlat. -->
 
 <!-- gen:glossary -->
 <!-- /gen:glossary -->
+
+### 0.4 Çalıştır ve test et
+
+<!-- gen:run -->
+<!-- /gen:run -->
+
+### 0.5 İlk değişiklik nerede
+
+<!-- kaynak: çıkarım. Yeni gelenin küçük bir değişikliği nereden yapacağı: 2-4 madde, her biri
+somut dosya yolu ve ilgili testin yolu (ör. "yeni komut eklemek: `…/commands.py`, testi
+`tests/test_commands.py`"). Okuma sırası ve bağlantı merkezleri tablosundan başla. -->
 
 ## 1. Giriş ve hedefler
 
@@ -137,14 +148,16 @@ tek konteyner yeterlidir ya da bu alt bölümü `Açık soru:` ile bırak. -->
 
 <!-- kaynak: çıkarım. En önemli 1-3 akış için UML sıralama diyagramı (`sequenceDiagram`).
 Katılımcı adları koddaki modül ya da sınıf adı olsun; kullanıcı gibi dış aktörler `actor` ile.
-Doğrulayıcı: arayan modül çağırılanı import etmeli, `ad()` etiketindeki metot çağırılan
+Kodda gerçekten varsa `loop` ve `alt`/`opt` blokları ve önemli çağrıların dönüş mesajları
+(kesikli ok). Doğrulayıcı: arayan modül çağırılanı import etmeli, `ad()` etiketindeki metot çağırılan
 sınıfta bulunmalı. -->
 
 ### 6.2 Ana döngü (etkinlik diyagramı)
 
 <!-- kaynak: çıkarım. Ana döngü için `flowchart TD`; ilk satırı `%% activity`. Karar düğümleri
 `{...}`. Koddaki işlev/metot adlarını `ad()` ya da `Sinif.metot()` biçiminde yaz; doğrulayıcı
-bunların kodda olmasını ister. -->
+bunların kodda olmasını ister. Kodda gerçek bir giriş ve çıkış varsa `([Başlangıç])` ve
+`([Bitiş])` düğümleri koy. -->
 
 ## 7. Dağıtım
 
