@@ -283,8 +283,14 @@ def collect(root: Path) -> Facts:
 def git(root: Path, *args: str) -> str:
     try:
         done = subprocess.run(
-            ["git", *args], cwd=root, capture_output=True, text=True, encoding="utf-8",
-            errors="replace", timeout=20, check=False
+            ["git", *args],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=20,
+            check=False,
         )
     except (OSError, subprocess.TimeoutExpired):
         return ""
