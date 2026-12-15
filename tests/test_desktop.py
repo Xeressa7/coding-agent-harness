@@ -1465,3 +1465,24 @@ async def test_no_task_starts_in_a_folder_while_a_file_is_being_put_back(tmp_pat
         Tab._reverting.remove(tmp_path)  # pyright: ignore[reportPrivateUsage]
     tab.send("başla")
     await settle(lambda: tab.state == "idle")
+
+
+def test_trimmed_matching_gives_the_same_opcodes_as_a_plain_matcher() -> None:
+    import difflib
+
+    from openhood.cli.diff_view import _matcher  # pyright: ignore[reportPrivateUsage]
+
+    letters = list("abcdefghijk")
+    cases = [
+        (letters, [*"abcDefgh", "x", "y", "jk"]),
+        (letters, letters),
+        (letters, []),
+        ([], letters),
+        (letters, ["a", *letters[1:6], "z", *letters[6:]]),
+        (["a", "b", "a", "b"], ["a", "b", "x", "a", "b"]),
+    ]
+    for before, after in cases:
+        plain = difflib.SequenceMatcher(None, before, after, autojunk=False)
+        assert list(_matcher(before, after).get_grouped_opcodes(3)) == list(
+            plain.get_grouped_opcodes(3)
+        )

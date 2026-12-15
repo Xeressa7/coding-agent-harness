@@ -46,10 +46,45 @@ def _read(path: Path) -> str | None:
         return None
 
 
+def _matcher(before: list[str], after: list[str]) -> difflib.SequenceMatcher[str]:
+    """A matcher whose blocks were found on the part that differs: the equal first and last lines
+    are matched directly, so a one-line edit in a long file costs nothing."""
+    head = 0
+    while head < min(len(before), len(after)) and before[head] == after[head]:
+        head += 1
+    tail = 0
+    while tail < min(len(before), len(after)) - head and before[-1 - tail] == after[-1 - tail]:
+        tail += 1
+    inner = difflib.SequenceMatcher(
+        None, before[head : len(before) - tail], after[head : len(after) - tail], autojunk=False
+    )
+    blocks = [(0, 0, head)] if head else []
+    for a, b, size in inner.get_matching_blocks()[:-1]:
+        if blocks and blocks[-1][0] + blocks[-1][2] == a + head:  # keeps equal runs in one block
+            blocks[-1] = (blocks[-1][0], blocks[-1][1], blocks[-1][2] + size)
+        else:
+            blocks.append((a + head, b + head, size))
+    if tail:
+        start = (len(before) - tail, len(after) - tail)
+        if (
+            blocks
+            and blocks[-1][0] + blocks[-1][2] == start[0]
+            and (blocks[-1][1] + blocks[-1][2] == start[1])
+        ):
+            blocks[-1] = (blocks[-1][0], blocks[-1][1], blocks[-1][2] + tail)
+        else:
+            blocks.append((*start, tail))
+    matcher = difflib.SequenceMatcher(None, before, after, autojunk=False)
+    matcher.matching_blocks = [difflib.Match(*b) for b in blocks] + [
+        difflib.Match(len(before), len(after), 0)
+    ]
+    return matcher
+
+
 def diff_lines(old: str, new: str, *, context: int = CONTEXT) -> list[DiffLine]:
     """Changed hunks with `context` unchanged lines around them; "gap" rows between hunks."""
     before, after = old.splitlines(), new.splitlines()
-    matcher = difflib.SequenceMatcher(None, before, after, autojunk=False)
+    matcher = _matcher(before, after)
     rows: list[DiffLine] = []
     for index, group in enumerate(matcher.get_grouped_opcodes(context)):
         if index:
