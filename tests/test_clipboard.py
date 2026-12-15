@@ -1,5 +1,6 @@
 """Sistem panosu: terminal OSC 52'yi yok saysa da kopyala/yapıştır çalışsın."""
 
+import base64
 import subprocess
 from typing import Any
 
@@ -68,3 +69,40 @@ def test_image_type_reads_the_offered_targets(linux: None, monkeypatch: pytest.M
         clipboard.subprocess, "run", FakeRun(stdout=b"TARGETS\nimage/png\nUTF8_STRING\n")
     )
     assert clipboard.image_type() == "image/png"
+
+
+def test_windows_image_paste_returns_png_bytes(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(clipboard.sys, "platform", "win32")
+    monkeypatch.setattr(clipboard.shutil, "which", found)
+    payload = b"\x89PNG\r\n\x1a\nfake"
+    run = FakeRun(stdout=base64.b64encode(payload))
+    monkeypatch.setattr(clipboard.subprocess, "run", run)
+    assert clipboard.image_type() == "image/png"
+    assert clipboard.paste_image() == payload
+    assert run.calls[-1][:5] == [
+        "powershell",
+        "-NoProfile",
+        "-NonInteractive",
+        "-STA",
+        "-Command",
+    ]
+
+
+def test_windows_without_image_is_none(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(clipboard.sys, "platform", "win32")
+    monkeypatch.setattr(clipboard.shutil, "which", found)
+    monkeypatch.setattr(clipboard.subprocess, "run", FakeRun(stdout=b""))
+    assert clipboard.image_type() is None
+    assert clipboard.paste_image() is None
+
+
+def test_windows_without_powershell_is_none(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(clipboard.sys, "platform", "win32")
+    monkeypatch.setattr(clipboard.shutil, "which", missing)
+
+    def boom(*args: Any, **kwargs: Any) -> None:
+        raise AssertionError("subprocess should not run without powershell")
+
+    monkeypatch.setattr(clipboard.subprocess, "run", boom)
+    assert clipboard.image_type() is None
+    assert clipboard.paste_image() is None
