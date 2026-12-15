@@ -1,4 +1,4 @@
-"""What shapes the agent in this project, read from the real configuration (pure; no Qt).
+"""What shapes the agent in this project, read from the real configuration (pure).
 
 Skills, the instruction files and the hooks are read with the same loaders the agent uses, so the
 page shows what the agent gets and not a copy of it. It is read-only: they are plain files, and

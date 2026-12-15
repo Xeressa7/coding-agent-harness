@@ -1,4 +1,4 @@
-"""The project's folder tree and its git history, read-only (pure; no Qt).
+"""The project's folder tree and its git history, read-only (pure).
 
 The tree is read one folder at a time, when the user opens it, so a big project does not have to
 be walked before the page shows. Folders that only hold generated or vendored files are skipped.

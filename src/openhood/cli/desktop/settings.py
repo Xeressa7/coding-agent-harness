@@ -1,4 +1,4 @@
-"""What the settings page shows and changes for one session (pure; no Qt).
+"""What the settings page shows and changes for one session (pure).
 
 Every change goes through the same `ChatSession` commands the terminal chat uses (`/model`,
 `/effort`, `/anatomy`), so the rules, the saved settings and the texts are the same in both.

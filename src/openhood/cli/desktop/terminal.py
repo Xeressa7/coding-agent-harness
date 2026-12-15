@@ -1,4 +1,4 @@
-"""The agent's background jobs, for the terminal page (pure; no Qt).
+"""The agent's background jobs, for the terminal page (pure).
 
 Reading is non-consuming: the model reads a job's output piece by piece (`job_output`), and a page
 that only shows it must not take pieces away from the model. Stopping from here leaves the output

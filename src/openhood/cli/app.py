@@ -12,6 +12,7 @@ Provider, model, effort and layer choices are made inside the chat (`/connect`, 
 
 import asyncio
 import json
+import os
 import queue
 import secrets
 import sys
@@ -1705,6 +1706,7 @@ def _web_app_runner(
     host: str,
     port: int,
     server_box: list[Any] | None = None,
+    token: str | None = None,
 ) -> Callable[[], Coroutine[Any, Any, None]]:
     """Shared by `serve` and `desktop`: httpx + llm_factory + create_app + uvicorn.
 
@@ -1734,6 +1736,7 @@ def _web_app_runner(
                 model=None if demo else config.model,
                 effort=None if demo else config.effort,
                 permission_mode=config.permission_mode,
+                token=token,
             )
             uvicorn_config = uvicorn.Config(web_app, host=host, port=port, log_level="warning")
             server = uvicorn.Server(uvicorn_config)
@@ -1757,6 +1760,8 @@ def serve(
     ollama: Annotated[
         bool, typer.Option("--ollama", hidden=True, help=copy.HELP_OPT_OLLAMA)
     ] = False,
+    token: Annotated[str | None, typer.Option("--token", hidden=True)] = None,
+    watch_parent: Annotated[bool, typer.Option("--watch-parent", hidden=True)] = False,
 ) -> None:
     """Chat in the browser: one page + WebSocket over the same core loop.
 
@@ -1775,89 +1780,128 @@ def serve(
         copy.LABEL_WEB,
     )
     console.print(Text(copy.serve_open(f"http://{host}:{port}"), style="h.ok"))
-    run = _web_app_runner(config, root, prompt, demo, host, port)
+    box: list[Any] = []
+    run = _web_app_runner(config, root, prompt, demo, host, port, box, token)
+    if watch_parent:
+        _stop_when_stdin_closes(box)
     try:
         asyncio.run(run())
     except KeyboardInterrupt:
         console.print(copy.STOPPED)
 
 
-@app.command(help=copy.HELP_CMD_DESKTOP)
-def desktop(
-    demo: Annotated[bool, typer.Option("--demo", help=copy.HELP_OPT_WEB_DEMO)] = False,
+def _stop_when_stdin_closes(server_box: list[Any]) -> None:
+    """The desktop shell holds this process's stdin open. When the shell goes away (closed or
+    crashed) the pipe closes, and the server stops cleanly instead of being left behind with the
+    agent's background jobs."""
+
+    # The watching thread blocks in a read on the pipe. On Windows, a child process that inherits
+    # that same handle (every `git` call does) then blocks on it too. So the thread reads from its
+    # own copy and the process's own stdin becomes the null device.
+    pipe = os.dup(0)
+    null = os.open(os.devnull, os.O_RDONLY)
+    os.dup2(null, 0)
+    os.close(null)
+
+    def watch() -> None:
+        with os.fdopen(pipe, "rb") as source:
+            source.read()  # returns only at end of input
+        for server in server_box:
+            server.should_exit = True
+
+    threading.Thread(target=watch, name="parent-watch", daemon=True).start()
+
+
+def _demo_chat_session(http: httpx.AsyncClient, project: Path) -> ChatSession:
+    """A session with the scripted model: what the demo runs and the shell's tests start."""
+
+    async def no_models(provider: Provider) -> list[ModelInfo]:
+        raise RuntimeError(copy.PLAIN_NO_MODELS)
+
+    return ChatSession(
+        root=project,
+        anatomy=get_preset("files"),  # the scenario calls read_file
+        provider=DEMO_PROVIDER,
+        model=DEMO_PROVIDER.label,
+        effort=None,
+        make_llm=lambda provider, model, effort: ScriptedLLM(DEMO_SCRIPT),
+        load_models=no_models,
+        load_prompt=build_instructions,
+        sessions_dir=sessions_dir(project),
+    )
+
+
+@app.command(hidden=True)
+def sidecar(
+    host: str = "127.0.0.1",
+    port: int = 8765,
+    token: str | None = None,
+    demo: bool = False,
     model: ModelOption = None,
     effort: EffortOption = None,
     anatomy_name: AnatomyOption = None,
     permission_mode: PermissionModeOption = None,
     skip_permissions: SkipPermissionsOption = False,
-    ollama: Annotated[
-        bool, typer.Option("--ollama", hidden=True, help=copy.HELP_OPT_OLLAMA)
-    ] = False,
-    title: Annotated[str, typer.Option(help=copy.HELP_OPT_TITLE)] = "Openhood",
+    project: Annotated[Path | None, typer.Option()] = None,
 ) -> None:
-    """The same chat in a native desktop window (no server/port).
+    """The Python side of the Electron desktop: `DesktopService` behind a token-guarded loopback
+    API. The shell starts it, keeps its stdin open and closes it to stop it (so a crashed shell
+    never leaves this process, or the agent's background jobs, behind)."""
+    from openhood.cli.desktop.projects import PROJECTS_FILE, load_projects
+    from openhood.cli.desktop.service import DesktopService
+    from openhood.cli.desktop.sidebar import PINS_FILE
 
-    Same core loop and options as `chat`; PySide6+qasync is an optional dependency
-    (`uv sync --extra desktop`). When missing, it warns and falls back to `serve`.
-    """
-    from openhood.cli import native
-
-    if not native.available():
-        console.print(Text(native.MISSING, style="h.warn"))
-        serve(
-            demo=demo,
-            model=model,
-            effort=effort,
-            anatomy_name=anatomy_name,
-            permission_mode=permission_mode,
-            skip_permissions=skip_permissions,
-            ollama=ollama,
-        )
-        return
-
+    if project is not None and not project.is_dir():
+        raise typer.BadParameter(copy.DESKTOP_PROJECT_MISSING, param_hint="--project")
     if demo:
-        root = start_session(copy.start_label_demo(copy.LABEL_DESKTOP))
+        root = project or start_session(copy.start_label_demo(copy.LABEL_DESKTOP))
+        config = None
+    else:
+        config, found, _ = _resolve_web_session(
+            model, effort, anatomy_name, permission_mode, skip_permissions, False, False,
+            copy.LABEL_DESKTOP,
+        )  # fmt: skip
+        recent = next((p.path for p in load_projects(PROJECTS_FILE) if p.exists), None)
+        root = project or recent or found
 
-        async def no_models(provider: Provider) -> list[ModelInfo]:
-            raise RuntimeError(copy.PLAIN_NO_MODELS)
+    box: list[Any] = []
+    _stop_when_stdin_closes(box)
 
-        def make_demo_session(http: httpx.AsyncClient, project: Path = root) -> ChatSession:
-            return ChatSession(
-                root=project,
-                anatomy=get_preset("files"),  # the scenario calls read_file
-                provider=DEMO_PROVIDER,
-                model=DEMO_PROVIDER.label,
-                effort=None,
-                make_llm=lambda provider, model, effort: ScriptedLLM(DEMO_SCRIPT),
-                load_models=no_models,
-                load_prompt=build_instructions,
-                sessions_dir=sessions_dir(project),
+    async def run() -> None:
+        import uvicorn
+
+        from openhood.cli.desktop.api import create_desktop_app
+
+        async with httpx.AsyncClient(timeout=120) as http:
+
+            def build(folder: Path) -> ChatSession:
+                if config is None:
+                    return _demo_chat_session(http, folder)
+                return chat_session(folder, config, http)
+
+            service = DesktopService(
+                build(root),
+                lambda: build(root),
+                make_session_in=build,
+                projects_file=None if demo else PROJECTS_FILE,
+                pins_file=None if demo else PINS_FILE,
             )
+            server = uvicorn.Server(
+                uvicorn.Config(
+                    create_desktop_app(service, token), host=host, port=port, log_level="warning"
+                )
+            )
+            box.append(server)
+            await service.reload()
+            try:
+                await server.serve()
+            finally:
+                await service.aclose()
 
-        native.run_native(
-            make_demo_session,
-            title=title,
-            initial_task=DEMO_TASK,
-            make_session_in=make_demo_session,
-            remember_projects=False,
-        )
-        return
-
-    config, root, _ = _resolve_web_session(
-        model,
-        effort,
-        anatomy_name,
-        permission_mode,
-        skip_permissions,
-        False,
-        ollama,
-        copy.LABEL_DESKTOP,
-    )
-    native.run_native(
-        lambda http: chat_session(root, config, http),
-        title=title,
-        make_session_in=lambda http, project: chat_session(project, config, http),
-    )
+    try:
+        asyncio.run(run())
+    except KeyboardInterrupt:
+        console.print(copy.STOPPED)
 
 
 @app.command(name="inspect", help=copy.HELP_CMD_INSPECT)

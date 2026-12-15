@@ -1,8 +1,8 @@
-"""What the desktop workspace shows, derived from the event stream (pure; no Qt).
+"""What the desktop workspace shows, derived from the event stream (pure).
 
 The agent core does not know about windows: it yields events (`core/events.py`). This module is the
 one place that turns them into screen state: messages, stages, the plan, touched files and usage.
-The Qt widgets only draw it, so everything here is testable without a display.
+The window only draws it, so everything here is testable without a display.
 
 Stages are not a fixed pipeline: each tool call has a category (read, write, exec...), and a stage
 row is added when that kind of work starts and closed when something else begins. What the agent

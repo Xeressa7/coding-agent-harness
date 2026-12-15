@@ -32,7 +32,6 @@ openhood eval -m opencode-go/glm-5.3 --anatomy files --anatomy bash -n 3   # den
 openhood eval --report <deney klasörü>  # biten deneyin özetini yeniden göster
 openhood watch [--evals]          # canlı panel: kayıtlar tarayıcıda akar
 openhood serve [-m ...]           # tarayıcıda sohbet (tek sayfa + WebSocket)
-openhood desktop [-m ...]         # chat ile aynı, tarayıcı/sunucu yerine native pencerede
 openhood inspect <kayıt>.jsonl --open   # koşu incelemesini (HTML) üret ve aç
 openhood replay <kayıt>.jsonl     # ayrıntılı terminal gösterimiyle yeniden oynat
 openhood demo [--tui]             # sahte modelle hazır görev (eğitim; sağlayıcı çağrısı yok)
@@ -325,25 +324,26 @@ uv run ruff format --check  # biçim
 uv run pyright              # tip kontrolü (strict)
 ```
 
-### Masaüstü uygulamasını tek `.exe`'ye paketleme
+### Masaüstü uygulaması (Electron)
 
-`openhood desktop`'ı, Python/uv kurulu olmayan bir Windows makinesinde de
-çalışan tek dosyalık bir `.exe`'ye paketler (PyInstaller, `packaging/Openhood.spec`):
+Masaüstü arayüzü `desktop-ui/` içinde (Electron + React + TypeScript). Python tarafı gizli
+`openhood sidecar` komutu: pencere onu rastgele bir portta ve belirteçle başlatır, kapanınca o da durur.
 
 ```sh
-uv sync --extra desktop --extra exe
-uv run pyinstaller packaging/Openhood.spec --noconfirm
+cd desktop-ui
+npm install
+npm run build
+npx electron . --dev-sidecar --demo      # sahte modelle; gerçek model için --demo'suz
 ```
 
-Çıktı: `dist/Openhood.exe` — konsol penceresi açmadan, kendi ikonuyla doğrudan
-`openhood desktop`'ı başlatır. `.spec` dosyasına yeni bir Python-dışı veri
-dosyası (`prompts/`, `native_assets/` gibi) eklenirse `datas` listesine de
-eklenmesi gerekir, yoksa paketlenmiş exe açılışta `FileNotFoundError` verir.
+Tek kurulu klasör (`desktop-ui/release/win-unpacked/Openhood.exe`) için önce Python tarafını paketle:
 
-Boyut (~51 MB): masaüstü saf PySide6'dır (QtCore/QtGui/QtWidgets), WebEngine kullanmaz;
-`.spec` kullanılmayan Qt modüllerini (WebEngine, PDF, QML, 3D...) ve kancanın getirdiği
-yazılım OpenGL'ini, Quick/Qml/PDF kitaplıklarını dışarıda bırakır. Masaüstüne yeni bir Qt
-modülü eklersen `QT_UNUSED`/`QT_DROP` listelerinde olmadığından emin ol.
+```sh
+uv sync --extra exe
+uv run pyinstaller packaging/Sidecar.spec --noconfirm
+cd desktop-ui && npm run pack
+```
 
-`Openhood.exe --demo` sahte modelle açar (kurulum denemesi için). Açılışta çökerse konsol
-olmadığından hata `~/.openhood/desktop-crash.log`'a yazılır ve bir iletişim kutusu çıkar.
+`packaging/Sidecar.spec` içine yeni bir Python-dışı veri dosyası (`prompts/`, `native_assets/` gibi)
+eklenirse `datas` listesine de eklenmelidir, yoksa paketli program açılışta `FileNotFoundError` verir.
+Ayrıntı ve deneme listesi: `docs/electron-gecis-plani.md`, `docs/masaustu-elle-deneme.md`.

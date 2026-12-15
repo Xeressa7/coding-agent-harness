@@ -1,0 +1,127 @@
+// Shapes of what the sidecar returns (cli/desktop/service.py builds them).
+
+export interface DiffRow {
+  kind: "add" | "del" | "ctx" | "gap";
+  number: number;
+  text: string;
+}
+
+export interface Git {
+  branch: string;
+  detached: boolean;
+  changed: string[];
+  line: string;
+}
+
+export interface Session {
+  id: string;
+  title: string;
+  state: "idle" | "running" | "waiting";
+  running: boolean;
+  status: string;
+  project: string;
+  path: string;
+  label: string;
+  messages: { kind: "user" | "agent" | "note" | "error" | "question"; text: string }[];
+  stages: { key: string; label: string; status: "running" | "done" | "failed"; count: number; target: string }[];
+  plan: string[];
+  touched: { path: string; marks: string }[];
+  tokens: string;
+  cost: string;
+  permission: { title: string; name: string; summary: string; diff: DiffRow[] | null } | null;
+  question: { question: string; options: string[] } | null;
+  changes: number;
+  warning: string;
+  git: Git | null;
+  logPath: string;
+}
+
+export interface SidebarRow {
+  key: string;
+  id: string | null;
+  title: string;
+  tip: string;
+  state: "idle" | "running" | "waiting" | "";
+  project: string;
+  changed: number;
+  pinned: boolean;
+}
+
+export interface Sidebar {
+  groups: { key: string; label: string; rows: SidebarRow[] }[];
+  searching: boolean;
+}
+
+export interface TaskRow {
+  key: string;
+  text: string;
+  kind: "done" | "problem" | "stopped";
+  label: string;
+  meta: string;
+}
+
+export interface Home {
+  greeting: string;
+  sub: string;
+  badge: { text: string; tone: "ok" | "warn" | "active" };
+  model: string;
+  project: { name: string; path: string; git: Git | null; sessions: string };
+  stats: { projects: number; open: number; running: number; done: number; problems: number };
+  suggestions: { label: string; prompt: string }[];
+  activity: TaskRow[];
+}
+
+export interface Tasks {
+  live: { id: string; title: string; state: string; label: string; project: string }[];
+  filters: { kind: string; label: string }[];
+  summary: string;
+  history: TaskRow[];
+}
+
+export interface ProjectRow {
+  path: string;
+  name: string;
+  exists: boolean;
+  active: boolean;
+  inUse: boolean;
+  meta: string;
+  git: Git | null;
+}
+
+export interface Review {
+  busy: boolean;
+  message: string;
+  items: {
+    path: string;
+    status: string;
+    code: string;
+    note: string;
+    added: number;
+    removed: number;
+    revertable: boolean;
+    rejectText: string;
+  }[];
+  totals: string;
+  history: { text: string; verdict: string }[];
+  repo: Git | null;
+}
+
+export interface Terminal {
+  reason: string;
+  canRun: boolean;
+  commands: { id: string; command: string; running: boolean; failed: boolean; output: string; outcome: string }[];
+  jobs: { id: string; command: string; running: boolean; state: string; output: string }[];
+  yours: { id: string; command: string; running: boolean; failed: boolean; output: string; background: boolean; state: string }[];
+}
+
+export interface Settings {
+  busy: boolean;
+  model: string;
+  models: { value: string; label: string; current: boolean }[];
+  modelsNote: string;
+  efforts: { value: string; label: string; current: boolean }[];
+  effortsNote: string;
+  layers: { name: string; group: string; title: string; detail: string; long: string; effect: string; on: boolean; differs: boolean }[];
+  connections: { name: string; label: string; ready: boolean }[];
+  themes: { value: string; label: string; current: boolean }[];
+}

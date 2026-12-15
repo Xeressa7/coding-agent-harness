@@ -53,6 +53,46 @@ uv run pytest -q   # 412 passed, 1 skipped bekleniyor
 4. Panelde **Dosyalar** sekmesine geçip hangi dosyaya dokunulduğunu, **Akış**
    defterinde adım adım model/araç sürelerini göstermek sunuma iyi gider.
 
+## Masaüstü uygulaması (Openhood.exe)
+
+Tarayıcı ve terminal yerine tek pencerede aynı ajan (Electron + React, Python tarafı sidecar).
+Derleme: `uv run pyinstaller packaging/Sidecar.spec --noconfirm`, sonra `desktop-ui` içinde
+`npm run pack`, çıktı `desktop-ui/release/win-unpacked/Openhood.exe`. Python kurulu olmayan
+makinede de açılır. Model olarak `opencode-go/glm-5.3` ile denendi (Ayarlar > Model).
+
+**Önerilen sıra (5 dakika):**
+
+1. **Ana sayfa:** bir proje klasörü seç, görevi yaz. "Projeyi analiz et" gibi açık bir
+   görev iyi gider. Üstte token ve maliyet etiketi canlı artar.
+2. **Çalışma alanı:** ortada sohbet ve aşamalar, sağda Durum, Plan, Dokunulan dosyalar.
+   Ajan dosya yazmak isteyince izin kutusu çıkar ve diff'i gösterir. İzin vermeden
+   hiçbir şey yazılmaz.
+3. **Değişiklikler düğmesi:** sohbetin yanında diff paneli açılır, dosya dosya Kabul et
+   ya da Reddet. Reddedince dosya görevden önceki haline döner.
+4. **Terminal:** ajanın çalıştırdığı komutlar ve arka plan işleri. Altta kendi komutunu
+   yazabilirsin. Ajandan ayrıdır, modele ve oturum kaydına girmez. Uzun işler için
+   **Arka planda** düğmesi var.
+5. **Dosyalar:** proje ağacı, önizleme ve git geçmişi. Yalnız okunur.
+6. **Özelleştirme:** ajanın gördüğü skill'ler, talimat dosyaları ve kancalar.
+7. **Kenar çubuğu:** oturumlarda arama, duruma göre gruplar (Senden bekliyor, Çalışıyor,
+   Boşta), sağ tıkla sabitleme.
+
+![Değişiklik paneli](gorseller/masaustu-degisiklik-paneli.png)
+
+![Dosyalar](gorseller/masaustu-dosyalar.png)
+
+![Özelleştirme](gorseller/masaustu-ozellestirme.png)
+
+![Terminal](gorseller/masaustu-terminal.png)
+
+**Dürüst sınırlar** (sorulursa):
+
+- Güvenlik: ajan yazmadan önce her seferinde sorar, anahtarlar ve token'lar komutlara
+  geçmez, bir oturum başka oturumun bağlamına dokunmaz.
+- MCP listesi yok, çünkü projede MCP desteği yok. Boş bir liste göstermek sahte olurdu.
+- Dosyalar ve Git geçmişi geri yükleme yapmaz.
+- Elle deneme listesi: `docs/masaustu-elle-deneme.md`.
+
 ## Yedek plan (bağlantı ya da model sorunu olursa)
 
 - `uv run openhood demo --tui` — tamamen sahte modelle, hiç ağ/sağlayıcı çağrısı

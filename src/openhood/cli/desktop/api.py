@@ -1,0 +1,238 @@
+"""The HTTP side of the desktop service: what the Electron window talks to.
+
+Plain REST for reading and acting, and one WebSocket (`/api/events`) that pushes small change
+messages. The server listens on a loopback port only, and every request and the socket must carry
+the token the shell made for this run: a program that is not our own window gets a 403 (or a closed
+socket) and nothing else. Nothing here ever returns an API key; a provider is only "connected".
+"""
+
+import asyncio
+import contextlib
+import secrets
+from collections.abc import Awaitable, Callable
+from typing import Annotated, Any
+
+from fastapi import Body, FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+
+from openhood.cli.desktop.service import JSON, DesktopService
+
+Text = Annotated[str, Body(embed=True)]
+
+
+def create_desktop_app(service: DesktopService, token: str | None = None) -> FastAPI:
+    app = FastAPI()
+
+    def allowed(given: str | None) -> bool:
+        return token is None or (given is not None and secrets.compare_digest(given, token))
+
+    @app.middleware("http")
+    async def guard(
+        request: Request, call_next: Callable[[Request], Awaitable[Response]]
+    ) -> Response:
+        if not allowed(request.query_params.get("token")):
+            return Response(status_code=403)
+        return await call_next(request)
+
+    def found(value: Any) -> Any:
+        if value is None:
+            raise HTTPException(status_code=404)
+        return value
+
+    @app.get("/health")
+    async def health() -> JSON:
+        return {"status": "ok"}
+
+    @app.get("/theme.css")
+    async def theme() -> Response:
+        return Response(service.theme_css(), media_type="text/css")
+
+    @app.get("/api/texts")
+    async def texts() -> JSON:
+        return service.texts()
+
+    # ---------------------------------------------------------------- sessions
+
+    @app.get("/api/sidebar")
+    async def sidebar(q: str = "") -> JSON:
+        return service.sidebar(q)
+
+    @app.get("/api/home")
+    async def home() -> JSON:
+        return service.home()
+
+    @app.post("/api/sessions")
+    async def start(text: Text) -> JSON:
+        return {"id": service.start(text)}
+
+    @app.post("/api/sessions/open")
+    async def open_saved(key: Text) -> JSON:
+        return {"id": found(service.open_saved(key))}
+
+    @app.get("/api/sessions/{session_id}")
+    async def session(session_id: str) -> JSON:
+        return found(service.session(session_id))
+
+    @app.post("/api/sessions/{session_id}/send")
+    async def send(session_id: str, text: Text) -> JSON:
+        return {"ok": service.send(session_id, text)}
+
+    @app.post("/api/sessions/{session_id}/stop")
+    async def stop(session_id: str) -> JSON:
+        return {"ok": service.stop(session_id)}
+
+    @app.post("/api/sessions/{session_id}/permission")
+    async def permission(session_id: str, choice: Text) -> JSON:
+        return {"ok": service.decide(session_id, choice)}
+
+    @app.delete("/api/sessions/{session_id}")
+    async def close(session_id: str) -> JSON:
+        return {"ok": await service.close(session_id)}
+
+    @app.post("/api/pins")
+    async def pin(key: Text) -> JSON:
+        return {"pinned": service.toggle_pin(key)}
+
+    # ---------------------------------------------------------------- review
+
+    @app.get("/api/sessions/{session_id}/review")
+    async def review(session_id: str) -> JSON:
+        return found(await service.review(session_id))
+
+    @app.get("/api/sessions/{session_id}/review/file")
+    async def review_file(session_id: str, path: str) -> JSON:
+        return found(service.review_file(session_id, path))
+
+    @app.post("/api/sessions/{session_id}/review/accept")
+    async def accept(session_id: str, path: Annotated[str | None, Body(embed=True)] = None) -> JSON:
+        return {"ok": service.accept(session_id, path)}
+
+    @app.post("/api/sessions/{session_id}/review/reject")
+    async def reject(session_id: str, path: Text) -> JSON:
+        return {"error": await service.reject(session_id, path)}
+
+    # ---------------------------------------------------------------- terminal
+
+    @app.get("/api/sessions/{session_id}/terminal")
+    async def terminal(session_id: str) -> JSON:
+        return found(service.terminal(session_id))
+
+    @app.post("/api/sessions/{session_id}/terminal/run")
+    async def run(
+        session_id: str, text: Text, background: Annotated[bool, Body(embed=True)] = False
+    ) -> JSON:
+        return {"ok": await service.run_command(session_id, text, background=background)}
+
+    @app.post("/api/sessions/{session_id}/terminal/stop")
+    async def stop_command(
+        session_id: str,
+        scope: Annotated[str, Body(embed=True)],
+        target: Annotated[str, Body(embed=True)],
+    ) -> JSON:
+        return {"ok": await service.stop_command(session_id, scope, target)}
+
+    # ---------------------------------------------------------------- projects, files
+
+    @app.get("/api/projects")
+    async def projects() -> JSON:
+        return await service.projects_view()
+
+    @app.post("/api/projects/open")
+    async def open_project(path: Text) -> JSON:
+        return {"ok": service.open_project(path)}
+
+    @app.post("/api/projects/remove")
+    async def remove_project(path: Text) -> JSON:
+        return {"ok": service.remove_project(path)}
+
+    @app.get("/api/files")
+    async def files(path: str = "") -> JSON:
+        return service.files(path)
+
+    @app.get("/api/file")
+    async def file(path: str) -> JSON:
+        return service.file_text(path)
+
+    @app.get("/api/gitlog")
+    async def gitlog() -> JSON:
+        return await service.git_log()
+
+    # ---------------------------------------------------------------- tasks, memory, custom
+
+    @app.get("/api/tasks")
+    async def tasks(kind: str = "all", q: str = "") -> JSON:
+        return service.tasks(kind, q)
+
+    @app.get("/api/memory")
+    async def memory(q: str = "") -> JSON:
+        return await service.memory(q)
+
+    @app.get("/api/memory/note")
+    async def memory_note(rel: str) -> JSON:
+        return {"text": found(await service.memory_note(rel))}
+
+    @app.get("/api/customizations")
+    async def customizations() -> JSON:
+        return await service.customizations()
+
+    # ---------------------------------------------------------------- settings
+
+    @app.get("/api/settings")
+    async def settings(session: str | None = None) -> JSON:
+        return await service.settings(session)
+
+    @app.post("/api/settings/model")
+    async def set_model(value: Text, session: str | None = None) -> JSON:
+        return {"text": await service.set_model(session, value)}
+
+    @app.post("/api/settings/effort")
+    async def set_effort(value: Text, session: str | None = None) -> JSON:
+        return {"text": await service.set_effort(session, value)}
+
+    @app.post("/api/settings/layers")
+    async def set_layers(
+        on: Annotated[list[str], Body(embed=True)], session: str | None = None
+    ) -> JSON:
+        return {"text": service.set_layers(session, on)}
+
+    @app.post("/api/settings/theme")
+    async def set_theme(value: Text) -> JSON:
+        return {"ok": service.set_theme(value)}
+
+    # ---------------------------------------------------------------- push
+
+    @app.websocket("/api/events")
+    async def events(websocket: WebSocket) -> None:
+        if not allowed(websocket.query_params.get("token")):
+            await websocket.close(code=1008)  # policy violation: not our own window
+            return
+        await websocket.accept()
+        queue = service.subscribe()
+
+        async def pump() -> None:
+            while True:
+                await websocket.send_json(await queue.get())
+
+        sender = asyncio.ensure_future(pump())
+        try:
+            while True:
+                await websocket.receive_text()  # the window sends nothing; this notices a close
+        except WebSocketDisconnect:
+            pass
+        finally:
+            sender.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await sender
+            service.unsubscribe(queue)
+
+    @app.exception_handler(ValueError)
+    async def bad_value(_: Request, exc: ValueError) -> JSONResponse:
+        return JSONResponse({"error": "bad request"}, status_code=400)
+
+    # The window is a local file, so its origin is "null": the token (not the origin) is what
+    # lets a request in. Added last, so it answers the preflight before the token check does.
+    app.add_middleware(
+        CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"]
+    )
+    return app

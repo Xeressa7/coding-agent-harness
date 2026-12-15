@@ -1,4 +1,4 @@
-"""One session tab: its own `ChatSession`, its own view and its own running task (no Qt).
+"""One session tab: its own `ChatSession`, its own view and its own running task.
 
 Sessions never share state. Each tab owns an `Agent` (history, permissions, checkpoints, tools and
 their commands) through its `ChatSession`, a log file and a `SessionView`; the only things tabs
@@ -106,7 +106,10 @@ class Tab:
 
     @property
     def user_commands(self) -> list[UserCommand]:
-        return self._shell.commands if self._shell is not None else []
+        if self._shell is None:
+            return []
+        self._shell.sync()  # background commands keep printing
+        return self._shell.commands
 
     @property
     def can_run_command(self) -> bool:
@@ -119,9 +122,22 @@ class Tab:
         task log and the model never sees it."""
         if not self.can_run_command:
             return None
+        return await self._user_shell().run(text)
+
+    def start_command(self, text: str) -> UserCommand | None:
+        """Like `run_command`, but in the background: the line is free for the next command at
+        once and this one keeps running until it ends or the person stops it."""
+        if self.running:
+            return None
+        return self._user_shell().start(text)
+
+    async def stop_command(self, command_id: str) -> bool:
+        return self._shell is not None and await self._shell.stop(command_id)
+
+    def _user_shell(self) -> UserShell:
         if self._shell is None:
             self._shell = UserShell(LocalEnvironment(self.session.root))
-        return await self._shell.run(text)
+        return self._shell
 
     async def refresh_review(self) -> None:
         """Reads what this session changed; not while a task runs (the files are still moving)."""

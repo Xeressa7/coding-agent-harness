@@ -1,0 +1,14 @@
+import { _electron as electron } from "playwright-core";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const app = await electron.launch({ args: [root, "--dev-sidecar", "--demo"], timeout: 120000 });
+const page = await app.firstWindow();
+page.on("console", (m) => console.log("console:", m.type(), m.text()));
+page.on("pageerror", (e) => console.log("pageerror:", e.message));
+await new Promise((r) => setTimeout(r, 4000));
+await page.locator(".composer textarea").fill("deneme");
+await page.keyboard.press("Enter");
+await new Promise((r) => setTimeout(r, 20000));
+console.log("text:", (await page.locator("main").innerText()).slice(0, 900));
+await app.close();

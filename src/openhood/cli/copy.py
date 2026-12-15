@@ -1602,7 +1602,6 @@ HELP_CMD_EVAL_EPILOG = (
 )
 HELP_CMD_WATCH = "Oturum kayıtlarını tarayıcıda canlı izle"
 HELP_CMD_SERVE = "Oturumu tarayıcıda aç"
-HELP_CMD_DESKTOP = "Oturumu masaüstü penceresinde aç"
 HELP_CMD_INSPECT = "Oturum kaydından inceleme sayfası üret"
 
 
@@ -2081,10 +2080,6 @@ def eval_stop_reason(reason: str) -> str:
 
 
 # --- Desktop window ------------------------------------------------------------------------------
-NATIVE_MISSING = (
-    "Masaüstü penceresi kurulu değil · tarayıcıda açılıyor. Kurmak için: `uv sync --extra desktop`"
-)
-NATIVE_ROLES = {"user": ROLE_USER, "agent": ROLE_AGENT, "question": ROLE_AGENT_ASKING}
 NATIVE_PLACEHOLDER = "Mesaj yaz…"
 NATIVE_SEND = "Gönder"
 NATIVE_STOP = "Durdur"
@@ -2259,7 +2254,11 @@ DESKTOP_TERMINAL_YOURS = "Senin komutların"
 DESKTOP_TERMINAL_INPUT = "Komut yaz, Enter ile çalıştır"
 DESKTOP_TERMINAL_RUN = "Çalıştır"
 DESKTOP_TERMINAL_BUSY_TASK = "Görev sürerken komut yazılmaz."
-DESKTOP_TERMINAL_BUSY_COMMAND = "Önceki komut bitince yazabilirsin."
+DESKTOP_TERMINAL_BUSY_COMMAND = (
+    "Önceki komut bitince yazabilirsin. Uzun işleri Arka planda düğmesiyle başlat."
+)
+DESKTOP_TERMINAL_BACKGROUND = "Arka planda"
+DESKTOP_TERMINAL_TOO_MANY = "Çok fazla arka plan işi çalışıyor, önce birini durdur."
 DESKTOP_TERMINAL_TIMEOUT = "zaman aşımı"
 DESKTOP_TERMINAL_COMMANDS = "Komutlar"
 DESKTOP_TERMINAL_JOBS = "Arka plan işleri"
@@ -2374,6 +2373,20 @@ DESKTOP_CLOSE_RUNNING = "Bu oturumda bir görev sürüyor. Kapatırsan görev du
 DESKTOP_CLOSE_YES = "Kapat ve durdur"
 DESKTOP_CLOSE_NO = "Vazgeç"
 DESKTOP_TAB_NEW = "Yeni oturum aç"
+DESKTOP_VIEW_WORK = "Çalışma"
+DESKTOP_LINK_CONNECTING = "Bağlanıyor…"
+DESKTOP_LINK_LOST = "Bağlantı koptu. Uygulamayı yeniden aç."
+DESKTOP_COMPOSER_HINT = "Enter gönderir, Shift+Enter yeni satır açar."
+DESKTOP_COMPOSER_BUSY = "Görev sürüyor. Bitince yeni mesaj yazabilirsin."
+DESKTOP_QUESTION_PLACEHOLDER = "Cevabını yaz"
+DESKTOP_ANSWER_SEND = "Cevapla"
+DESKTOP_SESSION_GONE = "Bu oturum artık açık değil."
+DESKTOP_SESSION_EMPTY_TITLE = "Yeni oturum"
+DESKTOP_SESSION_EMPTY_TEXT = (
+    "Ajana ne yapmasını istediğini yaz. Önce planı, sonra yaptıklarını burada görürsün."
+)
+DESKTOP_FOLDER_UP = "Üst klasör"
+DESKTOP_PANEL_CONTEXT = "Bağlam"
 
 
 def desktop_tasks_summary(total: int, done: int, problems: int, stopped: int, cost: str) -> str:

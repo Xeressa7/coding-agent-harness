@@ -1,4 +1,4 @@
-"""What the start page and the workspace panel say about the project (pure; no Qt).
+"""What the start page and the workspace panel say about the project (pure).
 
 Everything here is read from the project itself: `git` for the branch and the changed files, the
 session logs for the history. Nothing is made up: a folder that is not a git repository has no

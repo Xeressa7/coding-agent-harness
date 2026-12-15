@@ -398,6 +398,20 @@ def web_css() -> str:
     )
 
 
+def desktop_css(palette: Palette) -> str:
+    """The desktop window's palette as CSS variables: one theme (the one the user picked), no
+    media query. The window's own style files hold no colour, only these names."""
+    variables = {
+        **web_vars(palette),
+        "card": palette.card,
+        "fill": palette.button_fill,
+        "add-bg": palette.tinted("success"),
+        "del-bg": palette.tinted("error"),
+    }
+    body = " ".join(f"--{k.replace('surface2', 'surface-2')}: {v};" for k, v in variables.items())
+    return f":root {{ color-scheme: {'dark' if palette.dark else 'light'}; {body} }}"
+
+
 def report_vars(palette: Palette) -> dict[str, str]:
     """İnceleme raporunun değişkenleri: arayüz rolleri + kategori renkleri."""
     ink2 = _mix(palette.foreground, palette.muted, 0.5)

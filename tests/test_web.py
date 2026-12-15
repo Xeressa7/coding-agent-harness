@@ -277,3 +277,37 @@ def test_each_connection_writes_its_own_session_log(tmp_path: Path) -> None:
     assert isinstance(first, TaskStarted)
     assert (first.provider, first.model, first.root) == ("opencode-go", "glm-5.3", str(project))
     assert events[-1].kind == "task_finished"
+
+
+def test_with_a_token_only_the_holder_can_reach_the_page_the_health_check_and_the_socket(
+    tmp_path: Path,
+) -> None:
+    import pytest
+    from starlette.websockets import WebSocketDisconnect
+
+    app = create_app(get_preset("raw"), tmp_path, "kural", lambda: ScriptedLLM([]), token="gizli")
+    client = TestClient(app)
+
+    assert client.get("/health").status_code == 403
+    assert client.get("/").status_code == 403
+    assert client.get("/health", params={"token": "yanlis"}).status_code == 403
+    assert client.get("/health", params={"token": "gizli"}).json() == {"status": "ok"}
+    assert client.get("/", params={"token": "gizli"}).status_code == 200
+
+    with pytest.raises(WebSocketDisconnect), client.websocket_connect("/ws") as ws:
+        ws.send_json({"task": "selam"})
+        ws.receive_json()
+    with client.websocket_connect("/ws?token=gizli") as ws:  # the holder gets through
+        ws.send_json({"task": "  "})  # an empty task is ignored, the socket stays open
+
+
+def test_without_a_token_the_server_stays_open_as_before(tmp_path: Path) -> None:
+    app = create_app(get_preset("raw"), tmp_path, "kural", lambda: ScriptedLLM([]))
+    assert TestClient(app).get("/health").status_code == 200
+
+
+def test_theme_css_serves_the_palette_variables(tmp_path: Path) -> None:
+    app = create_app(get_preset("raw"), tmp_path, "kural", lambda: ScriptedLLM([]), token="t")
+    reply = TestClient(app).get("/theme.css", params={"token": "t"})
+    assert reply.status_code == 200 and reply.headers["content-type"].startswith("text/css")
+    assert "--accent" in reply.text and "--bg" in reply.text

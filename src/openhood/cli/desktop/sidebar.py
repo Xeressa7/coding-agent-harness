@@ -1,8 +1,8 @@
-"""What the sidebar's session list shows, as plain data (no Qt).
+"""What the sidebar's session list shows, as plain data.
 
 Open sessions are grouped by what they need from the user (waiting for an answer, working, idle),
 pinned ones come first, and a search box narrows everything by words in the session's text. The
-Qt list only draws these rows. Pins are remembered in a small file of their own.
+window only draws these rows. Pins are remembered in a small file of their own.
 """
 
 import json

@@ -1,4 +1,4 @@
-"""The project's canonical memory (`.memory`: Markdown notes in a Git repo), read-only (no Qt).
+"""The project's canonical memory (`.memory`: Markdown notes in a Git repo), read-only.
 
 The notes are plain files, so they are read directly: this works without the `ctx` tool and shows
 what is on disk, which is what `git log` / `git diff` also see. Nothing is written from here. How

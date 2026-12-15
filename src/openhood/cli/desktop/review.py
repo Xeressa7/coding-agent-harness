@@ -1,4 +1,4 @@
-"""What the agent changed in one session, and what the user decided about it (pure; no Qt).
+"""What the agent changed in one session, and what the user decided about it (pure).
 
 The list comes from the session's checkpoints (`core/checkpoints.py`): the folder as it was before
 the session's first task against the folder now, so a change made by a shell command shows up as

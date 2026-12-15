@@ -1,4 +1,4 @@
-"""Runs one task of a session and feeds its events to the view (pure asyncio; no Qt).
+"""Runs one task of a session and feeds its events to the view (pure asyncio).
 
 Same contract as the other front ends: `Agent.run()` is driven with `asend()`; a permission
 request is answered with a bool, a question with text. The window supplies the two prompts, so the

@@ -1,4 +1,4 @@
-"""The project's task history, read from its session logs (pure; no Qt).
+"""The project's task history, read from its session logs (pure).
 
 A task is one user request and everything the agent did for it, from `task_started` to
 `task_finished`. A task that has no end in the log was cut off (the window closed, the process was

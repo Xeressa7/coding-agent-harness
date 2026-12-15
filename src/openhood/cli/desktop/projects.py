@@ -1,4 +1,4 @@
-"""The projects the desktop app has worked in (pure; no Qt).
+"""The projects the desktop app has worked in (pure).
 
 The session logs do not record which folder they belong to (their folder name is a hash of the
 path), so the list of projects is its own small file: `~/.openhood/projects.json`, written when a

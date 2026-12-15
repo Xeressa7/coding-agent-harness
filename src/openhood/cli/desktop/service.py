@@ -1,0 +1,968 @@
+"""The desktop's brain without a window: sessions, projects, review, terminal, settings.
+
+The Electron window draws what this class returns and tells it what the person did; it holds no
+state of its own. Everything is plain Python over the session modules (`Tab`, `Review`,
+`SessionView`, the data readers), so one session can never reach another's context: every call that
+touches a session names its id and only that tab's objects are used.
+
+Changes are pushed, not polled: a subscriber gets small messages (`{"type": "session", ...}`) and
+reads what it needs. A session's snapshot is sent after a short delay, so a streaming reply does
+not produce a message per token.
+"""
+
+import asyncio
+import uuid
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from openhood.cli import copy
+from openhood.cli.commands import ChatSession
+from openhood.cli.desktop import settings as settings_data
+from openhood.cli.desktop.customizations import load_customizations
+from openhood.cli.desktop.files import MAX_ENTRIES, list_dir, read_log
+from openhood.cli.desktop.memory import load_memory, read_note, search
+from openhood.cli.desktop.overview import GitInfo, project_overview, read_git
+from openhood.cli.desktop.projects import (
+    Project,
+    forget,
+    load_projects,
+    remember,
+    same_folder,
+    save_projects,
+)
+from openhood.cli.desktop.review import analyse
+from openhood.cli.desktop.sidebar import SessionRow, build_groups, load_pins, save_pins
+from openhood.cli.desktop.tab import Tab
+from openhood.cli.desktop.tasks import (
+    TASK_KINDS,
+    TaskRecord,
+    filter_tasks,
+    kind_of,
+    scan_tasks,
+    totals,
+    when_text,
+)
+from openhood.cli.desktop.terminal import job_rows, stop_job
+from openhood.cli.diff_view import DiffLine, edit_diff
+from openhood.cli.summary import cost_text, elapsed
+from openhood.cli.themes import desktop_css, palette_for
+from openhood.core.config import project_sessions_dir
+from openhood.core.session_log import SessionSummary, list_sessions
+from openhood.environments.local import shutdown_all
+from openhood.tools.base import short
+
+JSON = dict[str, Any]
+PUSH_DELAY = 0.05  # seconds: a burst of changes becomes one message
+RECENT = 8  # saved sessions in the sidebar when nothing is searched
+RECENT_TASKS = 8  # tasks on the start page
+MAX_PREVIEW = 100_000  # characters of a file the file view reads
+MAX_CHANGED_SHOWN = 6
+
+
+def _rows(rows: list[DiffLine]) -> list[JSON]:
+    return [{"kind": r.kind, "number": r.number, "text": r.text} for r in rows]
+
+
+@dataclass
+class Open:
+    """An open session: its id (stable while it is open) and its tab."""
+
+    id: str
+    tab: Tab
+
+
+class DesktopService:
+    def __init__(
+        self,
+        first: ChatSession,
+        make_session: Callable[[], ChatSession],
+        *,
+        make_session_in: Callable[[Path], ChatSession] | None = None,
+        settings_path: Path | None = None,
+        projects_file: Path | None = None,
+        pins_file: Path | None = None,
+    ) -> None:
+        self._make_session = make_session
+        self._make_session_in = make_session_in  # None: one project only
+        self._settings_path = settings_path  # None: the user's settings file
+        self._projects_file = projects_file  # None: kept in memory, never written
+        self._pins_file = pins_file
+        self._spare: ChatSession | None = first  # the session the next tab will use
+        self._first = first.root
+        self._first_dir = first.sessions_dir
+        self._home_dir = first.sessions_dir.parent
+        self._active = first.root
+        self._pins: set[str] = load_pins(pins_file) if pins_file else set()
+        self.projects: list[Project] = load_projects(projects_file) if projects_file else []
+        self._remember(first.root)
+        self.opened: list[Open] = []
+        self._found: list[SessionSummary] = []
+        self._tasks: list[TaskRecord] = []
+        self._git: GitInfo | None = None
+        self._theme = settings_data.saved_theme(settings_path)
+        self._subscribers: set[asyncio.Queue[JSON]] = set()
+        self._pending: set[str] = set()
+        self._signature: dict[str, tuple[object, ...]] = {}
+        self._background: set[asyncio.Future[Any]] = set()
+
+    # ------------------------------------------------------------------ pushing
+
+    def subscribe(self) -> asyncio.Queue[JSON]:
+        queue: asyncio.Queue[JSON] = asyncio.Queue()
+        self._subscribers.add(queue)
+        return queue
+
+    def unsubscribe(self, queue: asyncio.Queue[JSON]) -> None:
+        self._subscribers.discard(queue)
+
+    def publish(self, message: JSON) -> None:
+        for queue in self._subscribers:
+            queue.put_nowait(message)
+
+    def _later(self, work: Awaitable[Any]) -> None:
+        task = asyncio.ensure_future(work)
+        self._background.add(task)
+        task.add_done_callback(self._background.discard)
+
+    def _touch(self, entry: Open) -> None:
+        """A tab's view changed: its snapshot goes out in a moment (streaming sends many)."""
+        if entry.id in self._pending:
+            return
+        self._pending.add(entry.id)
+        asyncio.get_running_loop().call_later(PUSH_DELAY, self._flush, entry.id)
+
+    def _flush(self, session_id: str) -> None:
+        self._pending.discard(session_id)
+        entry = self._entry(session_id)
+        if entry is None:
+            return
+        self.publish({"type": "session", "id": session_id, "data": self.snapshot(entry)})
+        signature = (entry.tab.state, entry.tab.title, len(entry.tab.review.items))
+        if self._signature.get(session_id) != signature:  # the sidebar shows exactly these
+            self._signature[session_id] = signature
+            self.publish({"type": "sidebar"})
+
+    # ------------------------------------------------------------------ lookups
+
+    def _entry(self, session_id: str) -> Open | None:
+        return next((e for e in self.opened if e.id == session_id), None)
+
+    @property
+    def active(self) -> Path:
+        return self._active
+
+    def _dir_of(self, root: Path) -> Path:
+        if same_folder(root, self._first):
+            return self._first_dir
+        return project_sessions_dir(root, self._home_dir)
+
+    def _remember(self, root: Path) -> None:
+        self.projects = remember(self.projects, root.resolve(), datetime.now())
+        if self._projects_file is not None:
+            save_projects(self.projects, self._projects_file)
+
+    def _build_session(self, root: Path) -> ChatSession:
+        if same_folder(root, self._first) or self._make_session_in is None:
+            return self._make_session()
+        return self._make_session_in(root)
+
+    def _ensure_spare(self) -> ChatSession:
+        """The session kept ready for the next tab: always one of the active project."""
+        spare = self._spare
+        if spare is not None and same_folder(spare.root, self._active):
+            return spare
+        fresh = self._build_session(self._active)
+        self._spare = fresh
+        if spare is not None:
+            self._later(spare.aclose(own_only=True))
+        return fresh
+
+    def _settings_session(self, session_id: str | None) -> ChatSession:
+        entry = self._entry(session_id) if session_id else None
+        return entry.tab.session if entry is not None else self._ensure_spare()
+
+    def _folder_busy(self, tab: Tab) -> bool:
+        """A task runs in this tab or in any tab on the same folder: they share one checkpoint
+        repository, so the list is a moving target and a reject could undo the other task."""
+        return any(
+            e.tab.running and same_folder(e.tab.session.root, tab.session.root) for e in self.opened
+        )
+
+    # ------------------------------------------------------------------ texts and theme
+
+    @staticmethod
+    def texts() -> JSON:
+        """Every user-visible text the window needs, straight from `copy.py`: constants only (a
+        text with a number in it is made here, in the data the window reads)."""
+        out: JSON = {}
+        for name in dir(copy):
+            if not name.startswith(
+                ("DESKTOP_", "ACTIVITY_", "THEME_LABELS", "FINISH_", "PERM_", "NATIVE_", "ROLE_")
+            ):
+                continue
+            value = getattr(copy, name)
+            if isinstance(value, str | dict | tuple | list):
+                out[name] = value
+        out["UNFINISHED"] = copy.UNFINISHED
+        return out
+
+    def theme_css(self) -> str:
+        return desktop_css(palette_for(self._theme))
+
+    # ------------------------------------------------------------------ session snapshots
+
+    def snapshot(self, entry: Open) -> JSON:
+        tab, view = entry.tab, entry.tab.view
+        summary = view.summary
+        asking = view.permission
+        permission: JSON | None = None
+        if asking is not None:
+            diff = edit_diff(asking.call, tab.session.root)
+            permission = {
+                "title": copy.permission_title(asking.call.name, asking.summary),
+                "name": asking.call.name,
+                "summary": asking.summary,
+                "diff": _rows(diff) if diff else None,
+            }
+        total = summary.input_tokens + summary.output_tokens
+        warning = ""
+        if (
+            tab.running
+            and sum(
+                e.tab.running and same_folder(e.tab.session.root, tab.session.root)
+                for e in self.opened
+            )
+            > 1
+        ):
+            warning = copy.DESKTOP_SHARED_FOLDER
+        return {
+            "id": entry.id,
+            "title": tab.title,
+            "state": tab.state,
+            "running": tab.running,
+            "status": view.status,
+            "project": tab.session.root.name,
+            "path": str(tab.session.root),
+            "label": tab.session.label,
+            "messages": [{"kind": m.kind, "text": m.text} for m in view.messages],
+            "stages": [
+                {
+                    "key": s.key,
+                    "label": s.label,
+                    "status": s.status,
+                    "count": s.count,
+                    "target": s.target,
+                }
+                for s in view.stages
+            ],
+            "plan": list(summary.plan),
+            "touched": [
+                {"path": p, "marks": copy.desktop_file_marks(codes)}
+                for p, codes in summary.files.items()
+            ],
+            "tokens": copy.desktop_tokens(total) if summary.usage_seen else "",
+            "cost": cost_text(summary.cost) if summary.cost is not None else "",
+            "permission": permission,
+            "question": (
+                {"question": view.question.question, "options": list(view.question.options)}
+                if view.question is not None
+                else None
+            ),
+            "changes": len(tab.review.items),
+            "warning": warning,
+            "git": self._git_json(self._git),
+            "logPath": str(tab.log_path),
+        }
+
+    @staticmethod
+    def _git_json(git: GitInfo | None) -> JSON | None:
+        if git is None:
+            return None
+        return {
+            "branch": git.branch,
+            "detached": git.detached,
+            "changed": list(git.changed),
+            "line": copy.desktop_git_line(git.branch, len(git.changed)),
+        }
+
+    def session(self, session_id: str) -> JSON | None:
+        entry = self._entry(session_id)
+        return self.snapshot(entry) if entry is not None else None
+
+    # ------------------------------------------------------------------ sessions (open, run)
+
+    def _new_tab(self) -> Open:
+        session, self._spare = self._ensure_spare(), None
+        self._remember(session.root)
+        entry = Open(uuid.uuid4().hex[:12], Tab(session, finished=self._on_finished))
+        entry.tab.view.changed = lambda: self._touch(entry)
+        self.opened.append(entry)
+        self.publish({"type": "sidebar"})
+        return entry
+
+    def _usable(self) -> Open:
+        """A blank tab of the active project, else a new one."""
+        for entry in self.opened:
+            if entry.tab.blank and same_folder(entry.tab.session.root, self._active):
+                return entry
+        return self._new_tab()
+
+    def start(self, text: str) -> str:
+        """A task from the start page: runs in a blank tab (or a new one); the id of the tab."""
+        entry = self._usable()
+        entry.tab.send(text)
+        self._touch(entry)
+        return entry.id
+
+    def send(self, session_id: str, text: str) -> bool:
+        entry = self._entry(session_id)
+        if entry is None or not text.strip():
+            return False
+        entry.tab.send(text)
+        self._touch(entry)
+        return True
+
+    def stop(self, session_id: str) -> bool:
+        entry = self._entry(session_id)
+        if entry is None:
+            return False
+        entry.tab.stop()
+        return True
+
+    def decide(self, session_id: str, choice: str) -> bool:
+        entry = self._entry(session_id)
+        if entry is None or choice not in ("allow", "always", "deny"):
+            return False
+        entry.tab.choose_permission(choice)  # type: ignore[arg-type]
+        return True
+
+    async def close(self, session_id: str) -> bool:
+        entry = self._entry(session_id)
+        if entry is None:
+            return False
+        self.opened.remove(entry)
+        self._signature.pop(session_id, None)
+        await entry.tab.aclose()
+        self.publish({"type": "closed", "id": session_id})
+        await self.reload()
+        return True
+
+    def open_saved(self, key: str) -> str | None:
+        """A saved session of the project: its tab when it is open already (a log is never open
+        twice), else a tab that resumes it. None for a path that is not one of the project's."""
+        path = Path(key)
+        for entry in self.opened:
+            if entry.tab.log_path == path:
+                return entry.id
+        known = {s.path for s in self._found}
+        if path not in known:
+            return None
+        entry = self._usable()
+        entry.tab.resume(path)
+        self._touch(entry)
+        return entry.id
+
+    def _on_finished(self) -> None:
+        for entry in self.opened:
+            self._touch(entry)
+        self._later(self._after_task())
+
+    async def _after_task(self) -> None:
+        await self.reload()
+        for entry in self.opened:
+            await entry.tab.refresh_review()
+            self._touch(entry)
+
+    # ------------------------------------------------------------------ start page and sidebar
+
+    async def reload(self) -> None:
+        """Reads the logs and git off the loop's thread, then tells everyone."""
+        root = self._active
+        folder = self._dir_of(root)
+        found = await asyncio.to_thread(lambda: list_sessions(folder) if folder.is_dir() else [])
+        tasks = await asyncio.to_thread(scan_tasks, folder)
+        overview = await asyncio.to_thread(project_overview, root, [s.updated for s in found])
+        if not same_folder(root, self._active):  # another project was opened while this read
+            return
+        self._found, self._tasks, self._git = found, tasks, overview.git
+        self.publish({"type": "sidebar"})
+        self.publish({"type": "home"})
+
+    def sidebar(self, query: str = "") -> JSON:
+        open_paths = {e.tab.log_path for e in self.opened}
+        projects = {e.tab.session.root.name for e in self.opened}
+        firsts = [
+            next((m.text for m in e.tab.view.messages if m.kind == "user"), "") for e in self.opened
+        ]
+        rows = [
+            SessionRow(
+                key=str(e.tab.log_path),
+                title=" ".join(firsts[i].split()) or e.tab.title,
+                first=firsts[i],
+                state=e.tab.state,
+                project=e.tab.session.root.name if len(projects) > 1 else "",
+                changed=len(e.tab.review.items),
+                index=i,
+            )
+            for i, e in enumerate(self.opened)
+        ]
+        saved = [
+            SessionRow(str(s.path), s.first_task.replace("\n", " "), s.first_task, "", "")
+            for s in self._found
+            if s.path not in open_paths
+        ]
+        groups = build_groups(rows, saved[:RECENT] if not query else saved, self._pins, query)
+        return {
+            "groups": [
+                {
+                    "key": group.key,
+                    "label": copy.label_of(copy.DESKTOP_SIDE_GROUPS, group.key),
+                    "rows": [
+                        {
+                            "key": r.key,
+                            "id": self.opened[r.index].id if r.index is not None else None,
+                            "title": short(r.title, 60),
+                            "tip": short(r.first.replace("\n", " "), 200) or r.title,
+                            "state": r.state,
+                            "project": r.project,
+                            "changed": r.changed,
+                            "pinned": r.key in self._pins,
+                        }
+                        for r in group.rows
+                    ],
+                }
+                for group in groups
+            ],
+            "searching": bool(query.strip()),
+        }
+
+    def toggle_pin(self, key: str) -> bool:
+        self._pins ^= {key}
+        if self._pins_file is not None:
+            save_pins(self._pins, self._pins_file)
+        self.publish({"type": "sidebar"})
+        return key in self._pins
+
+    def _task_json(self, task: TaskRecord) -> JSON:
+        label = (
+            copy.UNFINISHED
+            if task.reason is None
+            else copy.label_of(copy.FINISH_LABELS, task.reason)
+        )
+        return {
+            "key": str(task.path),
+            "text": short(task.text.replace("\n", " "), 120),
+            "kind": kind_of(task),
+            "label": label,
+            "meta": copy.desktop_task_meta(
+                label,
+                when_text(task.when),
+                task.steps,
+                elapsed(task.seconds) if task.seconds is not None else "",
+                cost_text(task.cost) if task.cost is not None else "",
+            ),
+        }
+
+    def _history(self) -> list[TaskRecord]:
+        working = {e.tab.log_path for e in self.opened if e.tab.running}
+        return [t for t in self._tasks if not (t.reason is None and t.path in working)]
+
+    def home(self) -> JSON:
+        history = self._history()
+        count = totals(history)
+        running = sum(e.tab.running for e in self.opened)
+        waiting = sum(e.tab.state == "waiting" for e in self.opened)
+        if waiting:
+            badge = {"text": copy.desktop_busy(running, waiting), "tone": "warn"}
+        elif running:
+            badge = {"text": copy.desktop_busy(running, 0), "tone": "active"}
+        else:
+            badge = {"text": copy.DESKTOP_READY, "tone": "ok"}
+        last = max((s.updated for s in self._found), default=None)
+        return {
+            "greeting": copy.desktop_greeting(datetime.now().hour),
+            "sub": copy.desktop_home_sub(self._active.name),
+            "badge": badge,
+            "model": self._ensure_spare().label,
+            "project": {
+                "name": self._active.name,
+                "path": str(self._active),
+                "git": self._git_json(self._git),
+                "sessions": copy.desktop_project_sessions(
+                    len(self._found), when_text(last) if last else ""
+                ),
+            },
+            "stats": {
+                "projects": len(self.projects),
+                "open": len(self.opened),
+                "running": running,
+                "done": count.done,
+                "problems": count.problems,
+            },
+            "suggestions": [{"label": a, "prompt": b} for a, b in copy.DESKTOP_SUGGESTIONS],
+            "activity": [self._task_json(t) for t in history[:RECENT_TASKS]],
+        }
+
+    def tasks(self, kind: str = "all", query: str = "") -> JSON:
+        history = self._history()
+        live = [
+            {
+                "id": e.id,
+                "title": e.tab.title,
+                "state": e.tab.state,
+                "label": copy.label_of(copy.DESKTOP_TAB_STATE, e.tab.state),
+                "project": e.tab.session.root.name,
+            }
+            for e in self.opened
+        ]
+        count = totals(history)
+        cost = cost_text(count.cost) if count.cost is not None else ""
+        return {
+            "live": live,
+            "filters": [
+                {
+                    "kind": k,
+                    "label": copy.desktop_filter_label(
+                        k, len(filter_tasks(history, k)) if k != "all" else len(history)
+                    ),
+                }
+                for k in TASK_KINDS
+            ],
+            "summary": copy.desktop_tasks_summary(
+                count.total, count.done, count.problems, count.stopped, cost
+            ),
+            "history": [
+                self._task_json(t)
+                for t in filter_tasks(history, kind if kind in TASK_KINDS else "all", query)
+            ],
+        }
+
+    # ------------------------------------------------------------------ projects
+
+    async def projects_view(self) -> JSON:
+        gits = await asyncio.to_thread(
+            lambda: {p.path: read_git(p.path) for p in self.projects if p.exists}
+        )
+        rows: list[JSON] = []
+        for project in self.projects:
+            active = same_folder(project.path, self._active)
+            sessions = sum(same_folder(e.tab.session.root, project.path) for e in self.opened)
+            rows.append(
+                {
+                    "path": str(project.path),
+                    "name": project.name,
+                    "exists": project.exists,
+                    "active": active,
+                    "inUse": active or sessions > 0,
+                    "meta": copy.desktop_project_meta(sessions, when_text(project.opened)),
+                    "git": self._git_json(gits.get(project.path)),
+                }
+            )
+        return {"projects": rows, "canAdd": self._make_session_in is not None}
+
+    def open_project(self, path: str) -> bool:
+        """Makes `path` the project new tasks start in. False (nothing changes) when it is no
+        folder, or this window cannot open other projects."""
+        root = Path(path).expanduser().resolve()
+        if not root.is_dir() or (
+            self._make_session_in is None and not same_folder(root, self._first)
+        ):
+            return False
+        self._remember(root)
+        if not same_folder(root, self._active):
+            self._active = root
+            self._later(self.reload())
+        self.publish({"type": "project"})
+        return True
+
+    def remove_project(self, path: str) -> bool:
+        """Drops a project from the list; never the active one or one with an open session, and
+        never anything on disk."""
+        target = Path(path)
+        if same_folder(target, self._active) or any(
+            same_folder(e.tab.session.root, target) for e in self.opened
+        ):
+            return False
+        self.projects = forget(self.projects, target)
+        if self._projects_file is not None:
+            save_projects(self.projects, self._projects_file)
+        self.publish({"type": "project"})
+        return True
+
+    # ------------------------------------------------------------------ review
+
+    async def review(self, session_id: str) -> JSON | None:
+        entry = self._entry(session_id)
+        if entry is None:
+            return None
+        tab = entry.tab
+        busy = self._folder_busy(tab)
+        if not busy:
+            await tab.refresh_review()
+        review = tab.review
+        items: list[JSON] = []
+        for change in review.items:
+            analysis = analyse(change)
+            added, removed = analysis.stat
+            items.append(
+                {
+                    "path": change.path,
+                    "status": copy.label_of(copy.DESKTOP_CHANGE_STATUS, change.status),
+                    "code": change.status,
+                    "note": copy.label_of(copy.DESKTOP_CHANGE_NOTES, change.note)
+                    if change.note
+                    else "",
+                    "added": added,
+                    "removed": removed,
+                    "revertable": change.revertable,
+                    "rejectText": copy.desktop_reject_text(change.path),
+                }
+            )
+        return {
+            "busy": busy,
+            "message": review.message,
+            "items": [] if busy else items,
+            "totals": copy.desktop_review_stat(
+                len(items), sum(i["added"] for i in items), sum(i["removed"] for i in items)
+            ),
+            "history": [
+                {
+                    "text": copy.desktop_decision(
+                        d.path,
+                        copy.label_of(copy.DESKTOP_REVIEW_DECISIONS, d.verdict),
+                        when_text(d.when),
+                    ),
+                    "verdict": d.verdict,
+                }
+                for d in review.history
+            ],
+            "repo": self._git_json(self._git),
+        }
+
+    def review_file(self, session_id: str, path: str) -> JSON | None:
+        entry = self._entry(session_id)
+        change = entry.tab.review.get(path) if entry is not None else None
+        if change is None:
+            return None
+        analysis = analyse(change)
+        return {
+            "path": change.path,
+            "rows": _rows(analysis.rows),
+            "cut": copy.desktop_diff_cut(len(analysis.rows), analysis.cut) if analysis.cut else "",
+            "tooLong": analysis.too_long,
+        }
+
+    def accept(self, session_id: str, path: str | None) -> bool:
+        entry = self._entry(session_id)
+        if entry is None:
+            return False
+        if path is None:
+            entry.tab.review.accept_all()
+        else:
+            entry.tab.review.accept(path)
+        self._touch(entry)
+        self.publish({"type": "sidebar"})
+        return True
+
+    async def reject(self, session_id: str, path: str) -> str | None:
+        """Puts one file back; the error text, or None when it worked."""
+        entry = self._entry(session_id)
+        if entry is None:
+            return copy.desktop_reject_failed(path)
+        error = (
+            copy.DESKTOP_REVIEW_RUNNING
+            if self._folder_busy(entry.tab)
+            else await entry.tab.reject(path)
+        )
+        self._touch(entry)
+        self.publish({"type": "sidebar"})
+        return error
+
+    # ------------------------------------------------------------------ terminal
+
+    def terminal(self, session_id: str) -> JSON | None:
+        entry = self._entry(session_id)
+        if entry is None:
+            return None
+        tab = entry.tab
+        reason = ""
+        if tab.running:
+            reason = copy.DESKTOP_TERMINAL_BUSY_TASK
+        elif not tab.can_run_command:
+            reason = copy.DESKTOP_TERMINAL_BUSY_COMMAND
+        return {
+            "reason": reason,
+            "canRun": not reason,
+            "commands": [
+                {
+                    "id": c.call_id,
+                    "command": c.command,
+                    "running": c.running,
+                    "failed": c.failed,
+                    "output": c.output,
+                    "outcome": c.outcome,
+                }
+                for c in tab.view.commands
+            ],
+            "jobs": [
+                {
+                    "id": j.job_id,
+                    "command": j.command,
+                    "running": j.running,
+                    "state": copy.desktop_job_state(j.running, j.exit_code),
+                    "output": j.output,
+                }
+                for j in job_rows(tab.session)
+            ],
+            "yours": [
+                {
+                    "id": c.command_id,
+                    "command": c.command,
+                    "running": c.running,
+                    "failed": c.failed,
+                    "output": c.output,
+                    "background": c.job is not None,
+                    "state": (
+                        copy.DESKTOP_TERMINAL_TIMEOUT
+                        if c.timed_out
+                        else copy.desktop_job_state(c.running, c.exit_code)
+                    ),
+                }
+                for c in tab.user_commands
+            ],
+        }
+
+    async def run_command(self, session_id: str, text: str, *, background: bool) -> bool:
+        entry = self._entry(session_id)
+        if entry is None or not text.strip():
+            return False
+        tab = entry.tab
+        if background:
+            started = tab.start_command(text) is not None
+        else:
+            if not tab.can_run_command:
+                return False
+            self._later(tab.run_command(text))
+            await asyncio.sleep(0)  # the command is listed as running at once
+            started = True
+        self._touch(entry)
+        return started
+
+    async def stop_command(self, session_id: str, scope: str, command_id: str) -> bool:
+        entry = self._entry(session_id)
+        if entry is None:
+            return False
+        if scope == "yours":
+            return await entry.tab.stop_command(command_id)
+        return await stop_job(entry.tab.session, command_id)
+
+    # ------------------------------------------------------------------ project files
+
+    def _inside(self, rel: str) -> Path | None:
+        root = self._active.resolve()
+        target = (root / rel).resolve()
+        return target if target == root or root in target.parents else None
+
+    def files(self, rel: str = "") -> JSON:
+        target = self._inside(rel)
+        if target is None or not target.is_dir():
+            return {"entries": [], "hidden": 0, "note": copy.DESKTOP_TREE_PICK}
+        listing = list_dir(target)
+        root = self._active.resolve()
+        return {
+            "entries": [
+                {
+                    "name": e.name,
+                    "path": e.path.resolve().relative_to(root).as_posix(),
+                    "dir": e.is_dir,
+                }
+                for e in listing.entries
+            ],
+            "hidden": listing.hidden,
+            "hiddenText": copy.desktop_files_hidden(listing.hidden) if listing.hidden else "",
+            "limit": MAX_ENTRIES,
+        }
+
+    def file_text(self, rel: str) -> JSON:
+        target = self._inside(rel)
+        if target is None or not target.is_file():
+            return {"text": None, "note": copy.DESKTOP_TREE_PICK}
+        try:
+            with target.open("rb") as stream:
+                raw = stream.read(MAX_PREVIEW)
+        except OSError:
+            return {"text": None, "note": copy.DESKTOP_TREE_BINARY}
+        if b"\0" in raw:
+            return {"text": None, "note": copy.DESKTOP_TREE_BINARY}
+        return {"text": raw.decode("utf-8", "replace"), "note": ""}
+
+    async def git_log(self) -> JSON:
+        commits = await asyncio.to_thread(read_log, self._active)
+        if commits is None:
+            return {"commits": [], "note": copy.DESKTOP_TREE_NO_GIT}
+        return {
+            "commits": [
+                {"short": c.short, "subject": c.subject, "author": c.author, "when": c.when}
+                for c in commits
+            ],
+            "note": "" if commits else copy.DESKTOP_TREE_NO_COMMITS,
+        }
+
+    # ------------------------------------------------------------------ memory, customization
+
+    async def memory(self, query: str = "") -> JSON:
+        state = await asyncio.to_thread(
+            load_memory, self._active, layer_on=self._ensure_spare().anatomy.memory
+        )
+        notes = search(state.notes, query) if query.strip() else state.notes
+        if state.memory_dir is None:
+            note = copy.DESKTOP_MEMORY_NONE
+        elif not state.notes:
+            note = copy.DESKTOP_MEMORY_EMPTY
+        else:
+            note = ""
+        status = copy.DESKTOP_MEMORY_LAYER_ON if state.layer_on else copy.DESKTOP_MEMORY_LAYER_OFF
+        warnings: list[str] = []
+        if not state.ctx_found:
+            warnings.append(copy.DESKTOP_MEMORY_NO_CTX)
+        if not state.configured:
+            warnings.append(copy.DESKTOP_MEMORY_NO_CONFIG)
+        return {
+            "note": note,
+            "status": status,
+            "warnings": warnings,
+            "count": copy.desktop_memory_count(len(notes), len(state.notes), state.truncated),
+            "notes": [
+                {
+                    "rel": n.rel,
+                    "folder": n.folder,
+                    "title": n.title,
+                    "summary": n.summary,
+                }
+                for n in notes
+            ],
+        }
+
+    async def memory_note(self, rel: str) -> str | None:
+        state = await asyncio.to_thread(
+            load_memory, self._active, layer_on=self._ensure_spare().anatomy.memory
+        )
+        found = next((n for n in state.notes if n.rel == rel), None)
+        return read_note(found) if found is not None else None
+
+    async def customizations(self) -> JSON:
+        data = await asyncio.to_thread(load_customizations, self._active)
+        return {
+            "skills": [
+                {
+                    "name": s.name,
+                    "description": s.description,
+                    "source": copy.label_of(copy.DESKTOP_CUSTOM_SKILL_SOURCES, s.source),
+                }
+                for s in data.skills
+            ],
+            "skillProblems": copy.desktop_custom_problems(data.skill_problems)
+            if data.skill_problems
+            else "",
+            "instructions": [
+                {
+                    "kind": copy.label_of(copy.DESKTOP_CUSTOM_INSTRUCTION_KINDS, i.kind),
+                    "text": copy.desktop_instruction_size(i.path.name, i.chars),
+                }
+                for i in data.instructions
+            ],
+            "hooks": [
+                {
+                    "event": copy.label_of(copy.DESKTOP_CUSTOM_HOOK_EVENTS, h.event),
+                    "matcher": copy.desktop_hook_matcher(h.matcher),
+                    "command": h.command,
+                }
+                for h in data.hooks
+            ],
+            "hookProblems": copy.desktop_custom_problems(data.hook_problems)
+            if data.hook_problems
+            else "",
+        }
+
+    # ------------------------------------------------------------------ settings
+
+    async def settings(self, session_id: str | None = None) -> JSON:
+        session = self._settings_session(session_id)
+        data = await settings_data.load(session)
+        entry = self._entry(session_id) if session_id else None
+        layers = data.layers
+        return {
+            "busy": entry is not None and entry.tab.running,
+            "model": data.model,
+            "models": [
+                {"value": o.value, "label": o.label, "current": o.current} for o in data.models
+            ],
+            "modelsNote": data.models_note,
+            "efforts": [
+                {"value": o.value, "label": o.label, "current": o.current} for o in data.efforts
+            ],
+            "effortsNote": data.efforts_note,
+            "layers": [
+                {
+                    "name": r.name,
+                    "group": r.group,
+                    "title": r.title,
+                    "detail": r.detail,
+                    "long": r.long,
+                    "effect": r.effect,
+                    "on": r.on,
+                    "differs": r.differs,
+                }
+                for r in (layers.rows if layers is not None else ())
+            ],
+            "connections": [
+                {"name": c.name, "label": c.label, "ready": c.ready} for c in data.connections
+            ],
+            "themes": [
+                {"value": o.value, "label": o.label, "current": o.value == self._theme}
+                for o in settings_data.theme_options(self._theme)
+            ],
+        }
+
+    def _locked(self, session_id: str | None) -> bool:
+        entry = self._entry(session_id) if session_id else None
+        return entry is not None and entry.tab.running
+
+    async def set_model(self, session_id: str | None, value: str) -> str:
+        if self._locked(session_id):
+            return copy.DESKTOP_SETTINGS_BUSY
+        text = await settings_data.set_model(self._settings_session(session_id), value)
+        self.publish({"type": "home"})
+        return text
+
+    async def set_effort(self, session_id: str | None, value: str) -> str:
+        if self._locked(session_id):
+            return copy.DESKTOP_SETTINGS_BUSY
+        return await settings_data.set_effort(self._settings_session(session_id), value)
+
+    def set_layers(self, session_id: str | None, on: list[str]) -> str:
+        if self._locked(session_id):
+            return copy.DESKTOP_SETTINGS_BUSY
+        return settings_data.set_layers(self._settings_session(session_id), frozenset(on))
+
+    def set_theme(self, name: str) -> bool:
+        if palette_for(name).name != name:
+            return False
+        self._theme = name
+        settings_data.save_theme(name, self._settings_path)
+        self.publish({"type": "theme"})
+        return True
+
+    # ------------------------------------------------------------------ shutdown
+
+    async def aclose(self) -> None:
+        """Every task stops and every session is released, then nothing of ours runs on."""
+        await asyncio.gather(*(e.tab.aclose() for e in self.opened))
+        if self._spare is not None:
+            await self._spare.aclose(own_only=True)
+        for task in list(self._background):
+            task.cancel()
+        shutdown_all()

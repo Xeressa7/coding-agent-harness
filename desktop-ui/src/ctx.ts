@@ -1,0 +1,34 @@
+// What every view shares: where the window is, the open sessions and the "something changed"
+// counters the sidecar's pushes bump.
+import { createContext, useContext } from "react";
+import type { Session } from "./types";
+
+export type View = "work" | "changes" | "terminal" | "files";
+export type Route =
+  | { page: "home" }
+  | { page: "session"; id: string; view: View }
+  | { page: "projects" | "tasks" | "memory" | "custom" | "settings" };
+
+export interface App {
+  route: Route;
+  go: (route: Route) => void;
+  sessions: Record<string, Session>;
+  /** The session last looked at: settings apply to it. */
+  front: string | undefined;
+  ticks: { sidebar: number; home: number; project: number };
+  start: (text: string) => Promise<void>;
+  openSaved: (key: string) => Promise<void>;
+  close: (id: string) => Promise<void>;
+  /** A text waiting in the start page's box (a suggestion, a review request). */
+  seed: { text: string; n: number } | undefined;
+  suggest: (text: string) => void;
+  bump: () => void;
+}
+
+export const AppContext = createContext<App | null>(null);
+
+export function useApp(): App {
+  const value = useContext(AppContext);
+  if (!value) throw new Error("no app context");
+  return value;
+}

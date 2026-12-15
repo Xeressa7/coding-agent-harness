@@ -1,0 +1,52 @@
+{
+  "name": "openhood-desktop",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Openhood masaüstü arayüzü (Electron + React). Python sidecar'ı başlatır.",
+  "main": "electron/main.mjs",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "start": "npm run build && electron . --dev-sidecar",
+    "typecheck": "tsc --noEmit",
+    "pack": "npm run build && electron-builder --dir"
+  },
+  "dependencies": {
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^5.0.0",
+    "electron": "^38.0.0",
+    "electron-builder": "^26.18.0",
+    "playwright-core": "^1.66.0",
+    "typescript": "^5.6.0",
+    "vite": "^7.0.0"
+  },
+  "build": {
+    "appId": "app.openhood.desktop",
+    "productName": "Openhood",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**",
+      "electron/**",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "../dist/openhood-sidecar",
+        "to": "sidecar"
+      }
+    ],
+    "win": {
+      "target": "dir",
+      "icon": "../src/openhood/cli/native_assets/icon.ico"
+    },
+    "asar": true
+  }
+}

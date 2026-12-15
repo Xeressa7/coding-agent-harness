@@ -11,11 +11,12 @@ With `log_dir` each connection writes its own session log (same format as the TU
 flow): the live panel, the map, `openhood inspect` and `-c` see browser chats too.
 """
 
-from collections.abc import Callable
+import secrets
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse
 from pydantic import TypeAdapter
 
@@ -46,10 +47,37 @@ def create_app(
     model: str | None = None,
     effort: str | None = None,
     permission_mode: PermissionMode = PermissionMode.DEFAULT,
+    token: str | None = None,
 ) -> FastAPI:
     """`llm_factory` is called once per WebSocket connection (it yields a fresh client, e.g.
-    for a ScriptedLLM that can run out)."""
+    for a ScriptedLLM that can run out).
+
+    With `token` every request and socket must carry it (`?token=` in the address): the desktop
+    shell starts this server on a loopback port that any local program could reach, and the token
+    is what tells its own window apart from them. Without one the server is open, as `serve` always
+    was."""
     app = FastAPI()
+
+    def allowed(given: str | None) -> bool:
+        return token is None or (given is not None and secrets.compare_digest(given, token))
+
+    @app.middleware("http")
+    async def guard(
+        request: Request, call_next: Callable[[Request], Awaitable[Response]]
+    ) -> Response:
+        if not allowed(request.query_params.get("token")):
+            return Response(status_code=403)
+        return await call_next(request)
+
+    @app.get("/health")
+    async def health() -> dict[str, str]:
+        return {"status": "ok"}
+
+    @app.get("/theme.css")
+    async def theme() -> Response:
+        """The colours as CSS variables, from `themes.py`: the desktop window's own style files
+        hold none, so the palette stays defined in one place."""
+        return Response(web_css(), media_type="text/css")
 
     @app.get("/")
     async def index() -> HTMLResponse:
@@ -58,6 +86,9 @@ def create_app(
 
     @app.websocket("/ws")
     async def ws(websocket: WebSocket) -> None:
+        if not allowed(websocket.query_params.get("token")):
+            await websocket.close(code=1008)  # policy violation: not our own window
+            return
         await websocket.accept()
         tools = anatomy.tool_registry(root)
         permissions = PermissionManager(root, tools, permission_mode)
