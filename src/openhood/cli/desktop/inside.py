@@ -7,11 +7,13 @@ context fullness, tokens, cost and the plan limits. Nothing here changes the ses
 """
 
 import json
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 
 from openhood.cli import copy
 from openhood.cli.layer_menu import build_menu
+from openhood.cli.summary import cost_text
 from openhood.core.anatomy import Anatomy
 from openhood.core.pruning import CHARS_PER_TOKEN
 from openhood.llm.limits import LimitWindow
@@ -136,4 +138,40 @@ def context_view(used: int | None, window: int | None) -> dict[str, object] | No
         "window": window,
         "percent": percent,
         "tone": tone_of(percent, CONTEXT_WARN_AT, CONTEXT_DANGER_AT),
+        "sentence": copy.desktop_ring_text(round(percent)) if percent is not None else "",
+    }
+
+
+def step_series(calls: Sequence[tuple[int, float | None, int | None]]) -> dict[str, object]:
+    """The per-step line: cost when any step has a price, else tokens, else nothing to draw.
+
+    The peak is marked only when one step is clearly the biggest (not for a single step or a tie).
+    """
+    costs = [c for _, c, _ in calls if c]
+    tokens = [t for _, _, t in calls if t]
+    basis = "cost" if costs else "tokens" if tokens else None
+    if basis is None:
+        return {"basis": None, "points": [], "peak": None}
+    rows = [
+        (n, float(cost or 0) if basis == "cost" else float(used or 0), cost, used)
+        for n, cost, used in calls
+    ]
+
+    def text(cost: float | None, used: int | None) -> str:
+        return cost_text(cost or 0.0) if basis == "cost" else f"{used or 0:,}".replace(",", ".")
+
+    top = max(value for _, value, _, _ in rows)
+    best = [row for row in rows if row[1] == top]
+    peak: dict[str, object] | None = None
+    if len(rows) > 1 and len(best) == 1:
+        n, _, cost, used = best[0]
+        peak = {
+            "n": n,
+            "text": text(cost, used),
+            "label": copy.desktop_peak_text(basis, n, text(cost, used)),
+        }
+    return {
+        "basis": basis,
+        "points": [{"n": n, "value": value, "text": text(c, u)} for n, value, c, u in rows],
+        "peak": peak,
     }

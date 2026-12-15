@@ -349,4 +349,12 @@ Kurulum gerektirmeyen klasör için `npm run pack` (`release/win-unpacked/Openho
 
 `packaging/Sidecar.spec` içine yeni bir Python-dışı veri dosyası (`prompts/`, `native_assets/` gibi)
 eklenirse `datas` listesine de eklenmelidir, yoksa paketli program açılışta `FileNotFoundError` verir.
+Pencerede ürünün içini gösteren yerler:
+
+- **Kaput**: modele her adımda giden talimat bölümleri, araçlar ve katmanlar token sayılarıyla, bağlam doluluk halkası ve adım adım maliyet çizgisi.
+- **Akış**: çalışan görevin adımları düşey bir zaman çizelgesinde (ne yaptı, ne kadar sürdü, hangi katman araya girdi).
+- **Çizelge**: her görevin değiştirdiği dosyalar, bir göreve dönme. Oturumu kapatıp açınca çizelge geri gelir.
+- **Katman denemesi**: aynı görevi iki katman ayarıyla projenin kopyalarında koşturur, yan yana karşılaştırır (tek koşu kanıt sayılmaz, çok tekrar için `harness eval`).
+- **Bağlantılar**: sağlayıcı kartları (hesapla giriş, API anahtarı, yerel).
+
 Ayrıntı ve deneme listesi: `docs/electron-gecis-plani.md`, `docs/masaustu-elle-deneme.md`.

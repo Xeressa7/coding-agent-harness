@@ -66,6 +66,45 @@ class Stage:
         return copy.label_of(copy.DESKTOP_STAGE_LABELS, self.key)
 
 
+MAX_CALLS = 120  # model calls kept for the cost line (the latest ones)
+MAX_FLOW = 200  # steps kept for the live flow; older ones scroll out of memory
+
+
+@dataclass(frozen=True)
+class CallUse:
+    """What one model call used: its number in the session, its cost and tokens when known."""
+
+    n: int
+    cost: float | None
+    tokens: int | None
+
+
+@dataclass
+class FlowItem:
+    """One row of the live flow: a tool call (a step) or a harness layer stepping in (a note).
+
+    Only what the events carry is here: what was done, on what, how long it took and the tool's own
+    short outcome. Nothing is guessed: whether a test passed is not in the events, so it is not
+    shown.
+    """
+
+    kind: Literal["step", "note"]
+    key: str = ""  # step: which verb ("read", "search", "write", "exec", ...)
+    detail: str = ""  # step: what it acted on. note: what the layer said
+    outcome: str = ""  # step: the tool's short outcome ("40 satır", "çıkış kodu 1")
+    seconds: float | None = None
+    status: StageStatus = "running"
+    call_id: str = ""
+
+
+# Tools whose category says too little ("ask_user" is a plan-category tool): the name decides.
+_VERB_OF_TOOL = {"ask_user": "ask", "update_plan": "plan"}
+
+
+def _verb_of(name: str, category: str | None) -> str:
+    return _VERB_OF_TOOL.get(name) or (category if category in copy.DESKTOP_FLOW_DONE else "other")
+
+
 MAX_COMMAND_OUTPUT = 20_000  # characters of one command's output kept for the terminal page
 MAX_COMMANDS = 200
 
@@ -113,6 +152,8 @@ class SessionView:
     summary: WorkSummary = field(default_factory=WorkSummary)
     commands: list[CommandRun] = field(default_factory=lambda: [])
     memory: list[str] = field(default_factory=lambda: [])  # what the memory layer did
+    flow: list[FlowItem] = field(default_factory=lambda: [])
+    calls: list[CallUse] = field(default_factory=lambda: [])
     status: str = ""
     running: bool = False
     permission: PermissionAsk | None = None
@@ -143,6 +184,8 @@ class SessionView:
         self.summary.reset()
         self.commands.clear()
         self.memory.clear()
+        self.flow.clear()
+        self.calls.clear()
         self.permission = None
         self.question = None
         self.running = False
@@ -155,6 +198,7 @@ class SessionView:
         match event:
             case TaskStarted():
                 self.stages.clear()
+                self.flow.clear()
                 self.running = True
                 self._open_stage("analyze")
             case ModelStarted():
@@ -168,7 +212,12 @@ class SessionView:
                 self.status = copy.ACTIVITY_WRITING
             case ModelReasoningDelta():
                 self.status = copy.ACTIVITY_THINKING  # the reasoning text itself is not shown
-            case ModelReplied(text=text):
+            case ModelReplied(text=text, usage=usage, cost_usd=cost):
+                tokens = None
+                if usage is not None and (usage.input_tokens is not None or usage.output_tokens):
+                    tokens = (usage.input_tokens or 0) + (usage.output_tokens or 0)
+                self.calls.append(CallUse(self.summary.model_calls + 1, cost, tokens))
+                del self.calls[:-MAX_CALLS]
                 if self._reply is None and text:
                     self.messages.append(Message("agent", text))
                 self._reply = None
@@ -180,9 +229,18 @@ class SessionView:
                 lines = [f"{i}. {option}" for i, option in enumerate(options, 1)]
                 self.messages.append(Message("question", "\n".join([question, *lines])))
                 self.status = copy.ACTIVITY_WAITING_ANSWER
-            case ToolStarted(call=call, category=category):
+            case ToolStarted(call=call, category=category, summary=summary):
                 self.permission = None
                 self._tool_started(call, category)
+                self.flow.append(
+                    FlowItem(
+                        "step",
+                        _verb_of(call.name, category),
+                        summary or call_target(call),
+                        call_id=call.id,
+                    )
+                )
+                del self.flow[:-MAX_FLOW]
                 if call.name == "bash":
                     self.commands.append(CommandRun(call.id, _command_of(call)))
                     del self.commands[:-MAX_COMMANDS]
@@ -195,6 +253,10 @@ class SessionView:
                     details=details,
                 ) as done
             ):
+                step = next((f for f in reversed(self.flow) if f.call_id == call.id), None)
+                if step is not None:
+                    step.status = "failed" if result.is_error else "done"
+                    step.seconds, step.outcome = seconds, outcome
                 if result.is_error and self.stages:
                     self.stages[-1].status = "failed"
                 run = next((c for c in reversed(self.commands) if c.call_id == call.id), None)
@@ -212,6 +274,8 @@ class SessionView:
                     )
             case HarnessIntervened(layer=layer, summary=text, action=action):
                 self.messages.append(Message("note", copy.native_intervention(layer, text)))
+                self.flow.append(FlowItem("note", detail=copy.native_intervention(layer, text)))
+                del self.flow[:-MAX_FLOW]
                 if layer == "memory":
                     self.memory.append(copy.desktop_memory_line(action, text))
             case TaskFinished(reason=reason, error=error):
@@ -246,6 +310,9 @@ class SessionView:
         failed = reason == "error"
         if self.stages and self.stages[-1].status == "running":
             self.stages[-1].status = "failed" if failed else "done"
+        for step in self.flow:
+            if step.status == "running":  # a call that never reported back (denied, stopped)
+                step.status = "failed" if failed else "done"
         done = Stage("done", "failed" if failed else "done")
         self.stages.append(done)
         self.running = False

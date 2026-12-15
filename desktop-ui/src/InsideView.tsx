@@ -2,8 +2,9 @@
 // to it. Closing a layer here changes the fixed load at once, so the cost of each layer is seen.
 import { useState } from "react";
 import { post } from "./api";
-import { Gauge, number } from "./Meter";
-import { T } from "./texts";
+import { Ring, StepLine } from "./Charts";
+import { number } from "./Meter";
+import { L, T } from "./texts";
 import type { Inside, Session } from "./types";
 import { Badge, Card, useResource } from "./ui";
 
@@ -41,22 +42,43 @@ export function InsideView({ session }: { session: Session }) {
         </Card>
         <Card title={T("DESKTOP_INSIDE_CONTEXT")}>
           {data.context ? (
-            <>
-              <p className="big">
-                {data.context.percent !== null ? `%${Math.round(data.context.percent)}` : number(data.context.used)}{" "}
-                <span className="muted small">
-                  {number(data.context.used)}
-                  {data.context.window ? ` / ${number(data.context.window)}` : ""} {T("DESKTOP_TOKEN_UNIT")}
-                </span>
-              </p>
-              {data.context.percent !== null ? <Gauge gauge={data.context} wide /> : <p className="muted small">{T("DESKTOP_INSIDE_CONTEXT_UNKNOWN")}</p>}
-              {data.estimated && <p className="muted small">{T("DESKTOP_INSIDE_ESTIMATED")}</p>}
-            </>
+            <div className="ring-row">
+              {data.context.percent !== null && <Ring gauge={data.context} />}
+              <div>
+                <p className="big">
+                  {data.context.percent === null && number(data.context.used)}
+                  <span className="muted small">
+                    {data.context.percent !== null && number(data.context.used)}
+                    {data.context.window ? ` / ${number(data.context.window)}` : ""} {T("DESKTOP_TOKEN_UNIT")}
+                  </span>
+                </p>
+                {data.context.sentence && <p className="muted small">{data.context.sentence}</p>}
+                {data.context.percent === null && <p className="muted small">{T("DESKTOP_INSIDE_CONTEXT_UNKNOWN")}</p>}
+                {data.estimated && <p className="muted small">{T("DESKTOP_INSIDE_ESTIMATED")}</p>}
+              </div>
+            </div>
           ) : (
             <p className="muted small">{T("DESKTOP_INSIDE_CONTEXT_UNKNOWN")}</p>
           )}
         </Card>
       </div>
+
+      <Card title={data.steps.basis === "tokens" ? `${T("DESKTOP_STEPS_TITLE")} · ${L("DESKTOP_STEPS_BASIS", "tokens")}` : T("DESKTOP_STEPS_TITLE")}>
+        {data.steps.basis === null ? (
+          <p className="muted small">{T("DESKTOP_STEPS_NONE")}</p>
+        ) : (
+          <>
+            <StepLine series={data.steps} />
+            {data.steps.peak && <p className="small">{data.steps.peak.label}</p>}
+            {data.steps.points.length > 0 && (
+              <p className="muted small">
+                {T("DESKTOP_STEPS_LAST")}: {data.steps.points[data.steps.points.length - 1]?.n} · {data.steps.points[data.steps.points.length - 1]?.text}
+              </p>
+            )}
+            {data.steps.basis === "tokens" && <p className="muted small">{T("DESKTOP_STEPS_TOKENS_NOTE")}</p>}
+          </>
+        )}
+      </Card>
 
       <Card title={T("DESKTOP_INSIDE_SECTIONS")}>
         <ul className="plain">

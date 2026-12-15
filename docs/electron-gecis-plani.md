@@ -135,3 +135,19 @@ programla geçiyor.
 yardımcılar (`tab`, `viewmodel`, `runner`, `review`, `tasks`, `projects`, `sidebar`, `files`, `memory`...).
 Qt'siz mantık testleri `tests/test_desktop_core.py`'ye taşındı (40 test), pencere testleri gitti
 ve yerini `test_desktop_service.py` ile Electron duman testleri aldı. Git geçmişi eski kodu tutar.
+
+**Aşama 6: ürünü görünür kılan eklemeler (2026-12-15).** Hepsi aynı sidecar üstünde, yeni bağımlılık yok.
+- **Kaput** (modele giden her şey): talimat bölümleri, araçlar, katmanlar, düz SVG bağlam halkası ve adım
+  adım maliyet çizgisi. Çizgi `ModelReplied.usage/cost_usd` değerlerinden gelir: önce maliyet, yoksa token,
+  ikisi de yoksa işaret yok. En pahalı adım yalnız tek bir net zirve varsa işaretlenir.
+- **Akış**: `ToolStarted/ToolFinished/HarnessIntervened` olaylarından kurulan düğüm zaman çizelgesi
+  (`viewmodel.FlowItem`, anlık görüntüde `flow`). Olayın taşımadığı ayrıntı gösterilmez.
+- **Sağlayıcı kartları**: dokuz sağlayıcı koddan okunur (`copy.DESKTOP_CONN_*`), üç grup, tek düğme.
+- **Çizelge kalıcılığı**: noktalar (görev özeti, görüntü kimliği, zaman) gölge deponun içinde
+  `points/<oturum>.json` dosyasına yazılır, oturum açılınca geri yüklenir (`Checkpoints.load`).
+  SQLite yok. Dosya yoksa, bozuksa ya da bir kayıt depoda yoksa uygulama çökmez: o kayıt atlanır ve
+  çizelge tek cümleyle nedenini söyler (`restore_problem`).
+- **Katman denemesi arayüzü**: iki kol yan yana, kazanan ölçü vurgusu, kurulum farkı işareti, canlı
+  `compare` itmesi, uyarı penceresi, durdur ve kopyaları sil.
+- **Doğrulanmayanlar**: gerçek sağlayıcı kotası, bildirimlerin sistemde çıkması, gerçek ChatGPT girişi ve
+  kurulum dosyasının uçtan uca denemesi elle denenmeli (`docs/masaustu-elle-deneme.md`).

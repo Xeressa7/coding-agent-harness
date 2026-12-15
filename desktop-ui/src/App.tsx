@@ -24,14 +24,14 @@ export default function App() {
   const [palette, setPalette] = useState(false);
   const seen = useRef<Record<string, Session>>({});
   const open = useRef<(id: string) => void>(() => {});
-  const [ticks, setTicks] = useState({ sidebar: 0, home: 0, project: 0, connections: 0 });
+  const [ticks, setTicks] = useState({ sidebar: 0, home: 0, project: 0, connections: 0, compare: 0 });
   const [theme, setTheme] = useState(0);
   const [seed, setSeed] = useState<{ text: string; n: number }>();
   const [collapsed, setCollapsed] = useState(false);
   const [error, setError] = useState(false);
   const [header, setHeader] = useState({ project: "", branch: "" });
 
-  const bump = useCallback((what: "sidebar" | "home" | "project" | "connections" = "project") => setTicks((t) => ({ ...t, [what]: t[what] + 1 })), []);
+  const bump = useCallback((what: "sidebar" | "home" | "project" | "connections" | "compare" = "project") => setTicks((t) => ({ ...t, [what]: t[what] + 1 })), []);
 
   useEffect(() => {
     let stop = () => {};

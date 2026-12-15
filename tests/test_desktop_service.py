@@ -396,6 +396,8 @@ async def test_a_key_is_saved_and_the_window_only_ever_sees_that_it_is_connected
     assert link_of(after, "deepseek") == {
         "name": "deepseek",
         "label": link_of(after, "deepseek")["label"],
+        "title": copy.DESKTOP_CONN_NAMES["deepseek"],
+        "blurb": copy.DESKTOP_CONN_BLURBS["deepseek"],
         "kind": "key",
         "ready": True,
         "source": "file",
@@ -593,6 +595,18 @@ async def test_the_timeline_shows_the_task_its_file_and_its_diff(writing: Api) -
         f"/api/sessions/{session_id}/timeline/file", index="0", path="notlar.txt"
     )
     assert detail["path"] == "notlar.txt" and detail["rows"]
+    assert timeline["note"] == ""  # nothing was lost: no explanation
+
+
+@pytest.mark.anyio
+async def test_the_timeline_says_in_one_sentence_why_a_resumed_one_is_short(writing: Api) -> None:
+    session_id = await written(writing)
+    points = writing.service._entry(session_id).tab.session.checkpoints  # type: ignore[union-attr]  # pyright: ignore[reportPrivateUsage]
+    assert points is not None
+    for problem, text in copy.DESKTOP_TIMELINE_RESTORE_PROBLEMS.items():
+        points.restore_problem = problem
+        timeline = await writing.get(f"/api/sessions/{session_id}/timeline")
+        assert timeline["note"] == text and text.count(".") == 1
 
 
 @pytest.mark.anyio
@@ -682,6 +696,27 @@ async def test_a_comparison_runs_both_arms_in_copies_and_leaves_the_project_alon
 
 
 @pytest.mark.anyio
+async def test_a_comparison_pushes_its_progress_and_says_whether_the_setups_differ(
+    comparing: Api,
+) -> None:
+    session_id, on = await open_inside(comparing)
+    queue = comparing.service.subscribe()
+    cid = (
+        await comparing.post(
+            f"/api/sessions/{session_id}/compare", task="x yaz", layers=on[1:], check=""
+        )
+    )["id"]
+    await until(lambda: not comparing.service.compare(cid)["running"], seconds=20)  # type: ignore[index]
+    await asyncio.sleep(0.5)  # the last push is held back a moment
+    pushed: list[dict[str, object]] = []
+    while not queue.empty():
+        pushed.append(queue.get_nowait())
+    assert {"type": "compare", "id": cid} in pushed
+    view = await comparing.get(f"/api/compare/{cid}")
+    assert isinstance(view["sameSetup"], bool)  # both arms were built, so it is known
+
+
+@pytest.mark.anyio
 async def test_closing_a_comparison_deletes_its_copies(comparing: Api) -> None:
     session_id, on = await open_inside(comparing)
     cid = (
@@ -767,3 +802,76 @@ async def test_a_service_that_cannot_build_sessions_elsewhere_refuses_a_comparis
     session_id = await started(api)
     reply = await api.post(f"/api/sessions/{session_id}/compare", task="x", layers=[])
     assert reply["ok"] is False and reply["text"] == copy.DESKTOP_COMPARE_UNAVAILABLE
+
+
+def test_every_provider_has_a_card_name_and_a_one_line_description() -> None:
+    from openhood.llm.providers import PROVIDERS
+
+    for name in PROVIDERS:
+        assert copy.DESKTOP_CONN_NAMES.get(name), name
+        assert copy.DESKTOP_CONN_BLURBS.get(name), name
+
+
+def test_the_step_line_uses_cost_then_tokens_and_marks_one_clear_peak() -> None:
+    from openhood.cli.desktop.inside import step_series
+
+    by_cost = step_series([(1, 0.01, 100), (2, 0.05, 900), (3, 0.02, 300)])
+    assert by_cost["basis"] == "cost"
+    assert by_cost["peak"] == {
+        "n": 2,
+        "text": "$0.05",
+        "label": copy.desktop_peak_text("cost", 2, "$0.05"),
+    }
+    assert [p["value"] for p in by_cost["points"]] == [0.01, 0.05, 0.02]  # type: ignore[attr-defined,index]
+
+    # No price anywhere (or all zero): tokens decide, and the line says so by its basis.
+    by_tokens = step_series([(1, None, 1200), (2, 0.0, 3400)])
+    assert by_tokens["basis"] == "tokens"
+    assert by_tokens["peak"] == {
+        "n": 2,
+        "text": "3.400",
+        "label": copy.desktop_peak_text("tokens", 2, "3.400"),
+    }
+
+    # Nothing known: nothing drawn and nothing marked.
+    assert step_series([(1, None, None), (2, 0.0, None)]) == {
+        "basis": None,
+        "points": [],
+        "peak": None,
+    }
+    assert step_series([]) == {"basis": None, "points": [], "peak": None}
+
+    # One step, or a tie at the top, marks nobody.
+    assert step_series([(1, 0.02, None)])["peak"] is None
+    assert step_series([(1, 0.02, None), (2, 0.02, None)])["peak"] is None
+
+
+@pytest.mark.anyio
+async def test_a_comparison_arm_that_asks_a_question_is_not_left_waiting(tmp_path: Path) -> None:
+    """Nobody can answer inside a comparison: the arm gets the no-answer reply and goes on."""
+    project = tmp_path / "proje"
+    project.mkdir()
+    ask = ToolCall(id="q1", name="ask_user", arguments=json.dumps({"question": "B nedir?"}))
+    script = [AssistantMessage(tool_calls=(ask,)), AssistantMessage(text="varsayımla bitirdim")]
+    service = DesktopService(
+        make_session(project, [AssistantMessage(text="selam")]),
+        lambda: make_session(project, [AssistantMessage(text="selam")]),
+        make_session_in=lambda root: make_session(root, list(script)),
+    )
+    transport = httpx.ASGITransport(app=create_desktop_app(service, TOKEN))
+    async with httpx.AsyncClient(transport=transport, base_url="http://masaustu") as client:
+        api = Api(service, client)
+        session_id, on = await open_inside(api)
+        cid = (
+            await api.post(
+                f"/api/sessions/{session_id}/compare",
+                task="belirsiz",
+                layers=[*on, "ask_user"],
+                check="",
+            )
+        )["id"]
+        await until(lambda: not service.compare(cid)["running"], seconds=15)  # type: ignore[index]
+        arms = (await api.get(f"/api/compare/{cid}"))["arms"]
+        assert [arm["state"] for arm in arms] == ["done", "done"]
+        assert all("varsayımla bitirdim" in arm["answer"] for arm in arms)
+    await service.aclose()

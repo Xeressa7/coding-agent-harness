@@ -18,6 +18,7 @@ declare global {
 export type Push =
   | { type: "session"; id: string; data: unknown }
   | { type: "sidebar" | "home" | "project" | "theme" | "connections" }
+  | { type: "compare"; id: string }
   | { type: "closed"; id: string };
 
 let endpoint: Endpoint | null = null;

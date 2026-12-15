@@ -21,6 +21,7 @@ from openhood.core.anatomy import get_preset
 from openhood.core.events import (
     HarnessIntervened,
     ModelReasoningDelta,
+    ModelReplied,
     ModelStarted,
     ModelTextDelta,
     PermissionRequested,
@@ -919,3 +920,79 @@ def test_inside_names_the_sections_the_code_names_in_english() -> None:
     ]
     assert rows[1].source == copy.SECTION_SOURCES["runtime"]
     assert rows[0].source == "prompts/system.md"
+
+
+def test_the_flow_lists_each_step_with_what_the_events_carry_and_no_more() -> None:
+    view = SessionView()
+    view.apply(TaskStarted(task="t", timestamp=NOW))
+    view.apply(
+        HarnessIntervened(
+            step=0, layer="loop_guard", action="warn", summary="aynı çağrı", timestamp=NOW
+        )
+    )
+    read = call("read_file", path="a.py")
+    view.apply(ToolStarted(call=read, category="read", summary="a.py · satır 1–40", timestamp=NOW))
+    assert [(f.kind, f.key, f.status) for f in view.flow] == [
+        ("note", "", "running"),
+        ("step", "read", "running"),
+    ]
+    view.apply(
+        ToolFinished(
+            call=read,
+            result=ToolResult(tool_call_id=read.id, content="x"),
+            duration_seconds=1.24,
+            outcome="40 satır",
+            timestamp=NOW,
+        )
+    )
+    step = view.flow[1]
+    assert (step.detail, step.outcome, step.seconds, step.status) == (
+        "a.py · satır 1–40",
+        "40 satır",
+        1.24,
+        "done",
+    )
+
+    ask = call("ask_user", question="hangisi")
+    view.apply(ToolStarted(call=ask, category="plan", timestamp=NOW))
+    assert view.flow[-1].key == "ask"  # a plan-category tool, but it is a question
+    view.apply(started("bash", "exec", command="pytest"))
+    view.apply(TaskFinished(reason="error", steps=1, error="boom", timestamp=NOW))
+    assert [f.status for f in view.flow[2:]] == ["failed", "failed"]  # nothing is left running
+    view.apply(TaskStarted(task="u", timestamp=NOW))
+    assert view.flow == []  # the flow is the current task's
+
+
+def test_the_flow_keeps_only_the_latest_steps() -> None:
+    from openhood.cli.desktop.viewmodel import MAX_FLOW
+
+    view = SessionView()
+    view.apply(TaskStarted(task="t", timestamp=NOW))
+    for i in range(MAX_FLOW + 20):
+        view.apply(started("read_file", "read", path=f"f{i}.py"))
+    assert len(view.flow) == MAX_FLOW
+    assert view.flow[-1].detail == f"f{MAX_FLOW + 19}.py"
+
+
+def test_each_model_call_leaves_its_cost_and_tokens_for_the_step_line() -> None:
+    from openhood.cli.desktop.viewmodel import MAX_CALLS
+    from openhood.messages import TokenUsage
+
+    view = SessionView()
+    view.apply(TaskStarted(task="t", timestamp=NOW))
+    view.apply(
+        ModelReplied(
+            step=1,
+            text="a",
+            usage=TokenUsage(input_tokens=100, output_tokens=20),
+            cost_usd=0.003,
+            timestamp=NOW,
+        )
+    )
+    view.apply(ModelReplied(step=1, text="b", timestamp=NOW))  # no usage, no price
+    assert [(c.n, c.cost, c.tokens) for c in view.calls] == [(1, 0.003, 120), (2, None, None)]
+    for _ in range(MAX_CALLS + 5):
+        view.apply(ModelReplied(step=1, text="c", timestamp=NOW))
+    assert len(view.calls) == MAX_CALLS
+    view.reset()
+    assert view.calls == []

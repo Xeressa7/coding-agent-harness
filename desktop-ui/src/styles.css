@@ -323,3 +323,58 @@ code, pre, .mono { font-family: "Cascadia Mono", Consolas, ui-monospace, monospa
 .compare-table th, .compare-table td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--border); }
 .compare-table thead th { color: var(--muted); font-weight: 500; }
 .compare pre { white-space: pre-wrap; word-break: break-word; max-height: 160px; overflow: auto; }
+.compare-task { font-weight: 600; margin: 4px 0; }
+.compare .setup { display: flex; align-items: center; gap: 7px; }
+.dot-mark { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); flex: none; }
+.dot-mark.same { background: var(--ok); }
+.dot-mark.diff { background: var(--warn); }
+.compare-table th:not(:first-child) { white-space: nowrap; }
+.compare-table td { width: 38%; }
+.compare-table td.win { color: var(--accent); font-weight: 600; box-shadow: inset 2px 0 0 var(--accent); }
+.compare-diff { margin-top: 10px; max-height: 320px; overflow: auto; border-top: 1px solid var(--border); padding-top: 8px; }
+
+/* provider cards */
+.conn-group { margin-top: 14px; }
+.conn-group h4 { margin: 0 0 8px; color: var(--muted); font-size: 12px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; }
+.conn-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 12px; }
+.conn-card { display: flex; flex-direction: column; gap: 8px; padding: 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--card); min-width: 0; }
+.conn-card.on { opacity: .72; }
+.conn-card.on:hover, .conn-card.on:focus-within { opacity: 1; }
+.conn-head { display: flex; align-items: center; gap: 10px; }
+.conn-title { display: flex; flex-direction: column; gap: 3px; align-items: flex-start; min-width: 0; }
+.conn-blurb { flex: 1; margin: 0; }
+.conn-manage { flex-wrap: wrap; }
+.conn-key { display: flex; flex-direction: column; gap: 8px; }
+.logo { flex: none; width: 32px; height: 32px; display: inline-flex; align-items: center; justify-content: center; color: var(--text); }
+.logo svg { width: 100%; height: 100%; fill: currentColor; }
+.logo.initial { border-radius: 50%; border: 1px solid var(--border); background: var(--surface); font-weight: 600; color: var(--muted); }
+
+/* live flow */
+@keyframes flow-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .4; } }
+.flow { list-style: none; margin: 0; padding: 0; max-height: 340px; overflow-y: auto; }
+.flow-step { display: grid; grid-template-columns: 24px minmax(0, 1fr) auto; column-gap: 10px; position: relative; padding-bottom: 14px; }
+.flow-step::before { content: ""; position: absolute; left: 11px; top: 24px; bottom: 0; width: 1px; background: var(--border); }
+.flow-step:last-child { padding-bottom: 0; }
+.flow-step:last-child::before { display: none; }
+.flow-dot { width: 24px; height: 24px; border-radius: 50%; border: 1px solid var(--border); background: var(--surface); display: inline-flex; align-items: center; justify-content: center; font-size: 11px; color: var(--muted); z-index: 1; transition: background .2s, border-color .2s, color .2s; }
+.flow-step.done .flow-dot { color: var(--text); }
+.flow-step.failed .flow-dot { border-color: var(--err); color: var(--err); }
+.flow-step.running .flow-dot { border-color: var(--accent); color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, var(--surface)); animation: flow-pulse 1.8s ease-in-out infinite; }
+.flow-body { display: flex; flex-direction: column; min-width: 0; padding-top: 2px; }
+.flow-verb { font-weight: 500; }
+.flow-time { padding-top: 3px; white-space: nowrap; }
+.flow-note { margin: 0 0 12px 34px; padding: 6px 10px; border: 1px solid color-mix(in srgb, var(--warn) 45%, transparent); border-radius: 8px; background: color-mix(in srgb, var(--warn) 12%, transparent); color: var(--warn); font-size: 12.5px; overflow-wrap: anywhere; }
+@media (prefers-reduced-motion: reduce) { .flow-step.running .flow-dot { animation: none; } }
+
+/* charts */
+.ring-row { display: flex; align-items: center; gap: 16px; }
+.ring { width: 88px; height: 88px; flex: none; }
+.ring-track { fill: none; stroke: var(--border); stroke-width: 4; }
+.ring-fill { fill: none; stroke: var(--ok); stroke-width: 4; stroke-linecap: round; transition: stroke-dasharray .3s; }
+.ring-fill.warn { stroke: var(--warn); } .ring-fill.err { stroke: var(--err); }
+.ring-text { fill: var(--text); font-size: 8px; font-weight: 600; }
+.stepline { position: relative; height: 72px; margin: 6px 0 10px; }
+.stepline svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.stepline polyline { fill: none; stroke: var(--accent); stroke-width: 2; vector-effect: non-scaling-stroke; stroke-linejoin: round; }
+.stepline-dot { position: absolute; width: 6px; height: 6px; margin: -3px 0 0 -3px; border-radius: 50%; background: var(--accent); opacity: .55; }
+.stepline-dot.peak { width: 10px; height: 10px; margin: -5px 0 0 -5px; opacity: 1; box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 25%, transparent); }

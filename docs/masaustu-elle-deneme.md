@@ -63,13 +63,18 @@ gerçek fare ve klavye, paketli program. Görmediğin bir şey bulgudur: en altt
 ## 5b. Kaput, Çizelge, üst çubuk, palet, yan yana, Katman denemesi
 
 - [ ] **Kaput** sekmesi: modelin her adımda aldığı parçalar (talimat bölümleri, araç listesi) token sayılarıyla listeleniyor. Bir katmanı kapatınca "sabit yük" hemen düşüyor. Görev sürerken katman anahtarları kilitli.
+- [ ] **Bağlam halkası ve adım çizgisi** (Kaput): halkanın ortasında yüzde ve yanında tek cümle var. "Adım adım maliyet" çizgisi her model çağrısının maliyetini çizer, en pahalı adım işaretli ve sayılar yazılı. Fiyat bilinmiyorsa token sayısına göre çizer ve bunu söyler. İkisi de yoksa hiçbir adımı işaretlemez, sakin bir boş metin çıkar. Tek adımda ya da eşitlikte işaret yok.
+- [ ] **Akış** (Bağlam paneli): her adım düşey çizgide bir düğüm, düz Türkçe fiil, tek satır ayrıntı ve sağda süre. Yalnız çalışan adım yavaşça atar. Kontrol noktası, talimat ve katman müdahaleleri ayrı uyarı renkli satırlar. Olayda olmayan ayrıntı (ör. "test geçti") yazmıyor.
+- [ ] **Sağlayıcı kartları** (Ayarlar > Bağlantılar ve ana sayfadaki "Sağlayıcı bağla"): "Hesapla giriş", "API anahtarı", "Yerel" grupları. Her kartta ad, tek satır açıklama, durum ve tek düğme (Bağlan, Yönet, Kontrol et). Bağlı kartlar daha soluk. Logo yerine baş harf dairesi var (logo eklemek için `desktop-ui/src/logos/README.md`).
 - [ ] **Üst çubuk**: bağlam yüzdesi, token ve maliyet görünüyor. Kota satırları yalnız sağlayıcı verirse çıkıyor, veri yoksa çubuk boş kalmıyor, hiç görünmüyor.
 - [ ] **Çizelge** sekmesi: her görev bir satır, dosyalara tıklayınca diff açılıyor. "Klasör bu noktaya dönsün" sorudan sonra dosyaları görev öncesine getiriyor ve o görev ile sonrakileri çizelgeden siliyor.
+- [ ] **Çizelge kalıcılığı**: görev yap, uygulamayı kapatıp aç, oturumu kenar çubuğundan aç. Çizelge aynı görevlerle geri gelmeli ve "Bu görevden önceki hâle dön" çalışmalı. Noktalar `~/.openhood/checkpoints/<klasör>/points/<oturum>.json` dosyasında. Dosyayı silip ya da bozup açınca uygulama çökmemeli, çizelge boş kalmalı ve tek cümlelik bir açıklama çıkmalı.
 - [ ] **Ctrl+K** komut paleti: eylemler, oturumun sekmeleri, sayfalar ve oturum arama. Ok tuşları, Enter, Esc.
 - [ ] **Yan yana göster** (geniş pencerede): sohbet bir yanda, dosyalar ya da çizelge öbür yanda. Dar pencerede düğme gizli.
 - [ ] **Bildirim**: Ayarlar > Görünüm'den açılır. Pencere odakta değilken görev "Bitti" ya da "İzin bekliyor" olunca sistem bildirimi gelir.
 - [ ] **Hafıza satırı**: Bağlam panelindeki "Hafıza" bölümü, görevde hafıza katmanının ne yaptığını (not haritası, anılan notlar) listeler. Hafıza katmanı kapalıysa "kullanılmadı" yazar.
 - [ ] **Katman denemesi** sekmesi: görev yaz, B kolunda kapatılacak katmanları seç, **Karşılaştır**. Uyarı penceresi iki kat kota harcadığını ve izin sormadan çalıştığını söylüyor. İki kol projenin ayrı kopyasında koşuyor, asıl proje değişmiyor. "Kapat ve kopyaları sil" geçici klasörleri siliyor.
+- [ ] **Katman denemesi sonucu**: A ve B yan yana, her kolda adım, araç, token, maliyet, süre, değişen dosyalar, kontrol sonucu, son cevap ve dosya farkı. Kazanan ölçü hafifçe vurgulu. "Tek koşu kanıt sayılmaz" notu ekranda. Küçük bir işaret iki kolun talimat ve araç şemasının aynı olup olmadığını söylüyor. Koşu sürerken ekran **Durdur**'a kadar canlı güncelleniyor (itme iletisi, yoklama yok).
 
 ## 6. Ayarlar (gerçek model)
 
@@ -103,7 +108,10 @@ gerçek fare ve klavye, paketli program. Görmediğin bir şey bulgudur: en altt
 - Proje listesi yalnız açtığın klasörleri hatırlar, klasörleri taramaz.
 - Sağlayıcı girişi pencerede var, ama gerçek ChatGPT OAuth akışı yalnız elle denendi (otomatik testte sahte giriş kullanıldı).
 - Görsel yapıştırma yok. Hafıza ve Dosyalar salt okunur.
-- Çizelge görev görev ilerler, adım adım değil: anlık görüntü her görevden önce alınır.
+- Çizelge görev görev ilerler, adım adım değil: anlık görüntü her görevden önce alınır. Önceki oturumun noktaları kontrol deposundaki görüntülere bağlıdır: depo temizlenmişse o kayıtlar atlanır.
+- Sağlayıcı kartlarında marka logosu yok (baş harf dairesi). Logo dosyası eklenirse `desktop-ui/src/logos/<sağlayıcı>.svg` olarak, tek renk ve `currentColor` ile.
+- Müdahale notları (kontrol noktası, talimat) hem sohbette hem Akış'ta görünür.
+- Adım maliyet çizgisi son 120 model çağrısını gösterir. Sağlayıcı kullanım sayısı vermezse çizgi boş kalır.
 - Katman denemesi tek koşudur, istatistik vermez. Çok tekrarlı ölçüm için `harness eval` var. Kontrol komutu kopyada çalışır ve bilgisayarın başka yerlerine de erişebilir.
 - Üst çubuktaki bağlam penceresi ve kota, gerçek sağlayıcı verisiyle denenmedi (sahte modelde sayı yok).
 - Paket: kod imzası yok, yalnız Windows 11 x64'te denendi.

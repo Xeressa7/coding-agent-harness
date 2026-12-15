@@ -118,6 +118,7 @@ class DesktopService:
         self._background: set[asyncio.Future[Any]] = set()
         self._login: JSON = {"state": "idle", "message": "", "url": ""}  # the browser login
         self._comparisons: dict[str, Comparison] = {}
+        self._compare_pending: set[str] = set()
 
     # ------------------------------------------------------------------ pushing
 
@@ -268,6 +269,17 @@ class DesktopService:
                     "target": s.target,
                 }
                 for s in view.stages
+            ],
+            "flow": [
+                {
+                    "kind": f.kind,
+                    "key": f.key,
+                    "detail": f.detail,
+                    "outcome": f.outcome,
+                    "seconds": None if f.seconds is None else round(f.seconds, 1),
+                    "status": f.status,
+                }
+                for f in view.flow
             ],
             "plan": list(summary.plan),
             "memory": list(view.memory),
@@ -703,8 +715,9 @@ class DesktopService:
         points = entry.tab.session.checkpoints
         if points is None or points.broken is not None:
             return {"available": False, "busy": False, "steps": []}
+        note = copy.label_of(copy.DESKTOP_TIMELINE_RESTORE_PROBLEMS, points.restore_problem)
         if self._folder_busy(entry.tab):
-            return {"available": True, "busy": True, "steps": []}
+            return {"available": True, "busy": True, "steps": [], "note": note}
         try:
             steps = await asyncio.to_thread(points.timeline)
         except CheckpointUnavailable:
@@ -713,6 +726,7 @@ class DesktopService:
         return {
             "available": True,
             "busy": False,
+            "note": note,
             "steps": [
                 {
                     "index": step.index,
@@ -1089,6 +1103,9 @@ class DesktopService:
             "fixed": sum(r.tokens for r in sections) + sum(r.tokens for r in tools),
             "context": inside_data.context_view(used, window),
             "estimated": not counted,
+            "steps": inside_data.step_series(
+                [(c.n, c.cost, c.tokens) for c in entry.tab.view.calls]
+            ),
             "busy": entry.tab.running,
             "model": session.label,
         }
@@ -1148,10 +1165,23 @@ class DesktopService:
             task.strip(),
             frozenset(layers),
             check.strip()[:500],
+            lambda: self._compare_changed(comparison.id),
         )
         comparison.start()
         self._comparisons[comparison.id] = comparison
         return {"ok": True, "id": comparison.id}
+
+    def _compare_changed(self, comparison_id: str) -> None:
+        """A comparison moved on: the window hears about it, at most a few times a second."""
+        if comparison_id in self._compare_pending:
+            return
+        self._compare_pending.add(comparison_id)
+
+        def flush() -> None:
+            self._compare_pending.discard(comparison_id)
+            self.publish({"type": "compare", "id": comparison_id})
+
+        asyncio.get_running_loop().call_later(0.3, flush)
 
     def compare(self, comparison_id: str) -> JSON | None:
         found = self._comparisons.get(comparison_id)
@@ -1193,6 +1223,8 @@ class DesktopService:
                 {
                     "name": c.name,
                     "label": c.label,
+                    "title": copy.DESKTOP_CONN_NAMES.get(c.name, c.label),
+                    "blurb": copy.DESKTOP_CONN_BLURBS.get(c.name, ""),
                     "kind": c.kind,
                     "ready": c.ready,
                     "source": c.source,

@@ -1,11 +1,13 @@
 // The layer experiment: the same task twice, with two layer settings, in two throw-away copies of
-// the project. Side by side it shows what each arm did. One run proves nothing, and the note says so.
+// the project. The arms sit side by side: the numbers, then each arm's files, diff and answer.
+// One run proves nothing, and the screen says so. Progress arrives by the sidecar's `compare` push.
 import { useEffect, useState } from "react";
 import { del, post } from "./api";
+import { useApp } from "./ctx";
 import { useConfirm } from "./Dialog";
 import { DiffView } from "./DiffView";
 import { T, L } from "./texts";
-import type { Compare, DiffRow, Inside, Session } from "./types";
+import type { Compare, CompareArm, DiffRow, Inside, Session } from "./types";
 import { Badge, Button, Card, useResource } from "./ui";
 
 interface Detail {
@@ -17,8 +19,32 @@ interface Detail {
 
 const TONE = { done: "ok", running: "active", waiting: "active", stopped: "warn", error: "err" } as const;
 const money = (value: number | null) => (value === null ? "–" : `$${value.toFixed(4)}`);
+const count = (value: number | null) => (value === null ? "–" : value.toLocaleString("tr"));
+
+type Side = "a" | "b" | "";
+
+/** Which arm is better on a row (lower is better), or none when they tie or a value is missing. */
+function lower(a: number | null, b: number | null): Side {
+  if (a === null || b === null || a === b) return "";
+  return a < b ? "a" : "b";
+}
+
+function rowsOf(a: CompareArm, b: CompareArm, checked: boolean) {
+  const pass = (arm: CompareArm) => (arm.check ? (arm.check.ok ? T("DESKTOP_COMPARE_CHECK_PASSED") : T("DESKTOP_COMPARE_CHECK_FAILED")) : "–");
+  const checkWin: Side = a.check && b.check && a.check.ok !== b.check.ok ? (a.check.ok ? "a" : "b") : "";
+  return [
+    { key: "steps", a: String(a.steps), b: String(b.steps), win: lower(a.steps, b.steps) },
+    { key: "tools", a: `${a.toolCalls} (${a.toolErrors})`, b: `${b.toolCalls} (${b.toolErrors})`, win: lower(a.toolCalls, b.toolCalls) },
+    { key: "tokens", a: count(a.tokens), b: count(b.tokens), win: lower(a.tokens, b.tokens) },
+    { key: "cost", a: money(a.cost), b: money(b.cost), win: lower(a.cost, b.cost) },
+    { key: "seconds", a: String(a.seconds), b: String(b.seconds), win: lower(a.seconds, b.seconds) },
+    { key: "files", a: String(a.files.length), b: String(b.files.length), win: "" as Side },
+    ...(checked ? [{ key: "check", a: pass(a), b: pass(b), win: checkWin }] : []),
+  ];
+}
 
 export function CompareView({ session }: { session: Session }) {
+  const app = useApp();
   const [dialog, confirm] = useConfirm();
   const [id, setId] = useState("");
   const [task, setTask] = useState("");
@@ -26,16 +52,9 @@ export function CompareView({ session }: { session: Session }) {
   const [off, setOff] = useState<string[]>([]);
   const [problem, setProblem] = useState("");
   const [picked, setPicked] = useState<{ arm: string; path: string } | null>(null);
-  const [tick, setTick] = useState(0);
   const { data: inside } = useResource<Inside>(`/api/sessions/${session.id}/inside`);
-  const { data } = useResource<Compare>(id ? `/api/compare/${id}` : null, {}, tick);
+  const { data } = useResource<Compare>(id ? `/api/compare/${id}` : null, {}, app.ticks.compare);
   const { data: detail } = useResource<Detail>(id && picked ? `/api/compare/${id}/file` : null, picked ?? {});
-
-  useEffect(() => {
-    if (!data?.running) return;
-    const timer = window.setInterval(() => setTick((t) => t + 1), 1000);
-    return () => window.clearInterval(timer);
-  }, [data?.running]);
 
   // A comparison belongs to the session it was started in; its copies go when the window closes it.
   useEffect(() => {
@@ -95,15 +114,8 @@ export function CompareView({ session }: { session: Session }) {
   }
 
   const [a, b] = data.arms;
-  const rows: { key: string; a: string; b: string }[] = [
-    { key: "steps", a: String(a.steps), b: String(b.steps) },
-    { key: "tools", a: `${a.toolCalls} (${a.toolErrors})`, b: `${b.toolCalls} (${b.toolErrors})` },
-    { key: "tokens", a: a.tokens === null ? "–" : a.tokens.toLocaleString("tr"), b: b.tokens === null ? "–" : b.tokens.toLocaleString("tr") },
-    { key: "cost", a: money(a.cost), b: money(b.cost) },
-    { key: "seconds", a: String(a.seconds), b: String(b.seconds) },
-    { key: "files", a: String(a.files.length), b: String(b.files.length) },
-    ...(data.check ? [{ key: "check", a: a.check ? (a.check.ok ? T("DESKTOP_COMPARE_CHECK_PASSED") : T("DESKTOP_COMPARE_CHECK_FAILED")) : "–", b: b.check ? (b.check.ok ? T("DESKTOP_COMPARE_CHECK_PASSED") : T("DESKTOP_COMPARE_CHECK_FAILED")) : "–" }] : []),
-  ];
+  const finished = !data.running;
+  const rows = rowsOf(a, b, Boolean(data.check));
   return (
     <div className="view-pad compare">
       {dialog}
@@ -116,21 +128,19 @@ export function CompareView({ session }: { session: Session }) {
           </Button>
         </div>
       </div>
-      <p className="muted small">{data.task}</p>
-      <p className="muted small">{T("DESKTOP_COMPARE_NOTE")}</p>
-
-      <div className="pair">
-        {data.arms.map((arm) => (
-          <Card key={arm.key} title={arm.label}>
-            <Badge tone={TONE[arm.state as keyof typeof TONE]}>{L("DESKTOP_COMPARE_STATES", arm.state)}</Badge>
-            {arm.problem && <p className="note err">{arm.problem}</p>}
-          </Card>
-        ))}
-      </div>
-      {(data.layerDiff.onlyA.length > 0 || data.layerDiff.onlyB.length > 0) && (
-        <p className="muted small">
-          {data.layerDiff.onlyA.length > 0 && `${T("DESKTOP_COMPARE_ONLY_A")}: ${data.layerDiff.onlyA.join(", ")}. `}
-          {data.layerDiff.onlyB.length > 0 && `${T("DESKTOP_COMPARE_ONLY_B")}: ${data.layerDiff.onlyB.join(", ")}.`}
+      <p className="compare-task break">{data.task}</p>
+      <p className="muted small">{T("DESKTOP_COMPARE_ONE_RUN")}</p>
+      {data.sameSetup !== null && (
+        <p className="muted small setup">
+          <span className={`dot-mark ${data.sameSetup ? "same" : "diff"}`} aria-hidden="true" />
+          {T(data.sameSetup ? "DESKTOP_COMPARE_SETUP_SAME" : "DESKTOP_COMPARE_SETUP_DIFF")}
+          {(data.layerDiff.onlyA.length > 0 || data.layerDiff.onlyB.length > 0) && (
+            <>
+              {" · "}
+              {data.layerDiff.onlyA.length > 0 && `${T("DESKTOP_COMPARE_ONLY_A")}: ${data.layerDiff.onlyA.join(", ")}. `}
+              {data.layerDiff.onlyB.length > 0 && `${T("DESKTOP_COMPARE_ONLY_B")}: ${data.layerDiff.onlyB.join(", ")}.`}
+            </>
+          )}
         </p>
       )}
 
@@ -138,16 +148,25 @@ export function CompareView({ session }: { session: Session }) {
         <thead>
           <tr>
             <th />
-            <th>{a.label}</th>
-            <th>{b.label}</th>
+            {data.arms.map((arm) => (
+              <th key={arm.key}>
+                <span>{arm.label}</span> <Badge tone={TONE[arm.state as keyof typeof TONE]}>{L("DESKTOP_COMPARE_STATES", arm.state)}</Badge>
+              </th>
+            ))}
           </tr>
         </thead>
         <tbody>
           {rows.map((row) => (
             <tr key={row.key}>
               <th>{L("DESKTOP_COMPARE_ROWS", row.key)}</th>
-              <td>{row.a}</td>
-              <td>{row.b}</td>
+              {(["a", "b"] as const).map((side) => {
+                const better = finished && row.win === side;
+                return (
+                  <td key={side} className={better ? "win" : ""} title={better ? T("DESKTOP_COMPARE_BETTER") : undefined}>
+                    {row[side]}
+                  </td>
+                );
+              })}
             </tr>
           ))}
         </tbody>
@@ -155,7 +174,8 @@ export function CompareView({ session }: { session: Session }) {
 
       <div className="pair">
         {data.arms.map((arm) => (
-          <Card key={arm.key} title={T("DESKTOP_COMPARE_FILES")}>
+          <Card key={arm.key} title={`${arm.label} · ${T("DESKTOP_COMPARE_FILES")}`}>
+            {arm.problem && <p className="note err">{arm.problem}</p>}
             {arm.files.length === 0 ? (
               <p className="muted small">{T("DESKTOP_TIMELINE_NO_FILES")}</p>
             ) : (
@@ -170,21 +190,19 @@ export function CompareView({ session }: { session: Session }) {
                 ))}
               </ul>
             )}
+            {picked?.arm === arm.key && detail && (
+              <div className="compare-diff">{detail.tooLong ? <p className="muted small">{T("DESKTOP_TIMELINE_EMPTY_TEXT")}</p> : <DiffView rows={detail.rows} cut={detail.cut} />}</div>
+            )}
+            {arm.check && !arm.check.ok && arm.check.output && <pre className="small">{arm.check.output}</pre>}
             {arm.answer && (
               <>
                 <h4>{T("DESKTOP_COMPARE_ANSWER")}</h4>
                 <p className="small">{arm.answer}</p>
               </>
             )}
-            {arm.check && !arm.check.ok && arm.check.output && <pre className="small">{arm.check.output}</pre>}
           </Card>
         ))}
       </div>
-      {picked && detail && (
-        <Card title={`${picked.arm.toUpperCase()} · ${detail.path}`}>
-          {detail.tooLong ? <p className="muted small">{T("DESKTOP_TIMELINE_EMPTY_TEXT")}</p> : <DiffView rows={detail.rows} cut={detail.cut} />}
-        </Card>
-      )}
     </div>
   );
 }

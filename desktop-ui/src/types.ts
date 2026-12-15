@@ -24,6 +24,7 @@ export interface Session {
   label: string;
   messages: { kind: "user" | "agent" | "note" | "error" | "question"; text: string }[];
   stages: { key: string; label: string; status: "running" | "done" | "failed"; count: number; target: string }[];
+  flow: FlowItem[];
   plan: string[];
   memory: string[];
   touched: { path: string; marks: string }[];
@@ -127,9 +128,20 @@ export interface Settings {
   themes: { value: string; label: string; current: boolean }[];
 }
 
+export interface FlowItem {
+  kind: "step" | "note";
+  key: string;
+  detail: string;
+  outcome: string;
+  seconds: number | null;
+  status: "running" | "done" | "failed";
+}
+
 export interface ConnectionItem {
   name: string;
   label: string;
+  title: string;
+  blurb: string;
   kind: "login" | "key" | "local";
   ready: boolean;
   source: string;
@@ -149,6 +161,7 @@ export interface ContextGauge {
   used: number;
   window: number | null;
   percent: number | null;
+  sentence?: string;
   tone: "" | "ok" | "warn" | "err";
 }
 
@@ -159,6 +172,12 @@ export interface Meter {
   limits: { label: string; percent: number | null; detail: string; resets: string; tone: "" | "ok" | "warn" | "err" }[];
 }
 
+export interface StepSeries {
+  basis: "cost" | "tokens" | null;
+  points: { n: number; value: number; text: string }[];
+  peak: { n: number; text: string; label: string } | null;
+}
+
 export interface Inside {
   sections: { kind: string; label: string; name: string; source: string; tokens: number }[];
   tools: { name: string; description: string; tokens: number }[];
@@ -166,6 +185,7 @@ export interface Inside {
   fixed: number;
   context: ContextGauge | null;
   estimated: boolean;
+  steps: StepSeries;
   busy: boolean;
   model: string;
 }
@@ -191,6 +211,7 @@ export interface Compare {
   task: string;
   check: string;
   running: boolean;
+  sameSetup: boolean | null;
   layerDiff: { onlyA: string[]; onlyB: string[] };
   arms: [CompareArm, CompareArm];
 }
@@ -207,5 +228,6 @@ export interface TimelineStep {
 export interface Timeline {
   available: boolean;
   busy: boolean;
+  note?: string;
   steps: TimelineStep[];
 }

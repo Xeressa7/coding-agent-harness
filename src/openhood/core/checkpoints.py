@@ -11,13 +11,16 @@ bittikten sonra kullanıcının elle yaptığı değişiklikler de buna dahildir
 """
 
 import hashlib
+import json
 import os
+import re
 import shutil
 import subprocess
 import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from typing import cast
 
 CHECKPOINTS_HOME = Path.home() / ".openhood" / "checkpoints"
 GIT_TIMEOUT_SECONDS = 60  # büyük ve .gitignore'suz klasörde ilk görüntü uzun sürebilir
@@ -38,6 +41,9 @@ _GIT_CONFIG = (
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)  # no console flash from a windowed app
 _GITLINK_MODE = "160000"  # a nested git repository: no file content to show or revert
 _ABSENT_MODE = "000000"
+_TREE_ID = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")  # sha-1 or sha-256 object id
+POINTS_VERSION = 1
+MAX_STORED_POINTS = 500  # a longer list is not a timeline anyone made by hand: it is not read back
 
 
 # Chats of one process that work in the same folder share one shadow repo (one index file): a
@@ -100,14 +106,17 @@ class _Point:
 class Checkpoints:
     """Tur öncesi görüntülerin yığını: `save` turdan önce, `undo` son değişen turu geri alır."""
 
-    def __init__(self, root: Path, home: Path | None = None) -> None:
+    def __init__(self, root: Path, home: Path | None = None, session: str | None = None) -> None:
         self.root = root.resolve()
+        self._session = session  # names this chat's points file; None: points stay in memory only
         # normcase: Windows'ta harf duyarsız, POSIX'te birebir. `.lower()` POSIX'te
         # yalnız harf farkıyla ayrılan iki projeyi aynı gölge depoya düşürüyordu.
         key = hashlib.sha256(os.path.normcase(str(self.root)).encode()).hexdigest()[:16]
         self._git_dir = (home or CHECKPOINTS_HOME) / key
         self._points: list[_Point] = []
         self.broken: str | None = None  # ilk hatadan sonra bu oturumda bir daha denenmez
+        # Why the timeline of a resumed chat is not whole: "", "missing", "corrupt" or "partial".
+        self.restore_problem = ""
 
     def __len__(self) -> int:
         return len(self._points)
@@ -120,6 +129,7 @@ class Checkpoints:
             self.broken = str(exc)
             raise
         self._points.append(_Point(tree, _short(label), time.time()))
+        self._store()
         return tree
 
     def undo(self) -> Restored | None:
@@ -132,13 +142,16 @@ class Checkpoints:
 
     def _undo_locked(self) -> Restored | None:
         now = self._snapshot()
-        while self._points:
-            point = self._points.pop()
-            changes = self._diff(point.tree, now)
-            if not changes:
-                continue
-            return self._put_back(point, changes)
-        return None
+        try:
+            while self._points:
+                point = self._points.pop()
+                changes = self._diff(point.tree, now)
+                if not changes:
+                    continue
+                return self._put_back(point, changes)
+            return None
+        finally:
+            self._store()
 
     def _put_back(self, point: _Point, changes: list[tuple[str, str]]) -> Restored:
         """Writes the folder back to `point`: created files go, changed and deleted ones return."""
@@ -163,6 +176,105 @@ class Checkpoints:
         with _SHADOW_LOCK:
             shutil.rmtree(self._git_dir, ignore_errors=True)
             self._points.clear()
+
+    # ---------------------------------------------------------------- persistence
+
+    def points_file(self) -> Path | None:
+        if not self._session or Path(self._session).name != self._session:
+            return None
+        return self._git_dir / "points" / f"{self._session}.json"
+
+    def _store(self) -> None:
+        """Writes this chat's points (task text, snapshot id, time) so a resumed chat has its
+        timeline back. A failed write only costs the restore: the chat itself goes on."""
+        path = self.points_file()
+        if path is None:
+            return
+        data = {
+            "version": POINTS_VERSION,
+            "points": [{"tree": p.tree, "label": p.label, "at": p.at} for p in self._points],
+        }
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            temp = path.with_suffix(".tmp")
+            temp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+            temp.replace(path)
+        except OSError:
+            pass
+
+    def load(self, expected: bool) -> None:
+        """Brings back the points of a resumed chat; `expected`: the chat ran tasks before.
+
+        A missing or unreadable file, or a record the shadow repo does not know any more, never
+        raises: that record is skipped and `restore_problem` says why the timeline is short."""
+        self._points.clear()
+        self.restore_problem = ""
+        path = self.points_file()
+        if path is None:
+            return
+        try:
+            raw = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            self.restore_problem = "missing" if expected else ""
+            return
+        except (OSError, ValueError):
+            self.restore_problem = "corrupt"
+            return
+        parsed = self._parse(raw)
+        if parsed is None:
+            self.restore_problem = "corrupt"
+            return
+        records, written = parsed
+        known = self._known_trees([p.tree for p in records])
+        kept = [p for p in records if p.tree in known]
+        self._points.extend(kept)
+        if len(kept) < written:
+            self.restore_problem = "partial"
+        elif expected and not kept:
+            self.restore_problem = "missing"
+
+    @staticmethod
+    def _parse(raw: str) -> tuple[list[_Point], int] | None:
+        """The usable points and how many records the file holds; None when the file is not one
+        this module wrote."""
+        try:
+            data: object = json.loads(raw)
+        except ValueError:
+            return None
+        found: object = (
+            cast("dict[str, object]", data).get("points") if isinstance(data, dict) else None
+        )
+        if not isinstance(found, list):
+            return None
+        items = cast("list[object]", found)
+        if len(items) > MAX_STORED_POINTS:
+            return None
+        points: list[_Point] = []
+        for item in items:  # a bad record is skipped, the good ones stay
+            if not isinstance(item, dict):
+                continue
+            record = cast("dict[str, object]", item)
+            tree, label, at = record.get("tree"), record.get("label"), record.get("at")
+            if (
+                isinstance(tree, str)
+                and _TREE_ID.fullmatch(tree)
+                and isinstance(label, str)
+                and isinstance(at, int | float)
+                and not isinstance(at, bool)
+            ):
+                points.append(_Point(tree, _short(label), float(at)))
+        return points, len(items)
+
+    def _known_trees(self, trees: list[str]) -> set[str]:
+        """Which of these snapshot ids the shadow repo still has."""
+        if not trees or not (self._git_dir / "HEAD").is_file():
+            return set()
+        try:
+            out = self._git("cat-file", "--batch-check", stdin="\n".join(trees).encode() + b"\n")
+        except CheckpointUnavailable:
+            return set()
+        rows = [line.split() for line in out.splitlines()]
+        return {row[0] for row in rows if len(row) >= 2 and row[1] == "tree"}
 
     # ---------------------------------------------------------------- timeline
 
@@ -215,6 +327,7 @@ class Checkpoints:
             point = self._points[index]
             changes = self._diff(point.tree, now)
             del self._points[index:]
+            self._store()
             return self._put_back(point, changes) if changes else None
 
     # ---------------------------------------------------------------- review

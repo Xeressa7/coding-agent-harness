@@ -2332,7 +2332,31 @@ DESKTOP_CONN_LOGIN_WAITING = (
     "Tarayıcıda giriş yapıyorsun. Bitince burası kendiliğinden güncellenir."
 )
 DESKTOP_CONN_LOGIN_URL = "Tarayıcı açılmadıysa bu adresi kendin aç"
-DESKTOP_CONN_ADD_KEY = "Anahtar gir"
+DESKTOP_CONN_CONNECT = "Bağlan"
+DESKTOP_CONN_MANAGE = "Yönet"
+DESKTOP_CONN_GROUPS = {"login": "Hesapla giriş", "key": "API anahtarı", "local": "Yerel"}
+DESKTOP_CONN_NAMES = {
+    "chatgpt": "ChatGPT",
+    "openai": "OpenAI API",
+    "anthropic": "Anthropic",
+    "openrouter": "OpenRouter",
+    "deepseek": "DeepSeek",
+    "opencode": "OpenCode Zen",
+    "opencode-go": "OpenCode Go",
+    "ollama": "Ollama",
+    "lmstudio": "LM Studio",
+}
+DESKTOP_CONN_BLURBS = {
+    "chatgpt": "Ücretli ChatGPT planınla tarayıcıdan giriş yaparsın.",
+    "openai": "OpenAI modelleri, kendi API anahtarınla.",
+    "anthropic": "Claude modelleri, kendi API anahtarınla.",
+    "openrouter": "Tek anahtarla birçok sağlayıcının modelleri.",
+    "deepseek": "DeepSeek modelleri, API anahtarıyla.",
+    "opencode": "GPT, Claude, Kimi, GLM gibi modeller, kullandıkça öde.",
+    "opencode-go": "OpenCode'un aylık abonelik planı.",
+    "ollama": "Bilgisayarında çalışan Ollama sunucusu.",
+    "lmstudio": "Bilgisayarında çalışan LM Studio sunucusu.",
+}
 DESKTOP_CONN_CHANGE_KEY = "Anahtarı değiştir"
 DESKTOP_CONN_KEY_LABEL = "API anahtarı"
 DESKTOP_CONN_KEY_PLACEHOLDER = "Anahtarı yapıştır"
@@ -2404,8 +2428,7 @@ DESKTOP_STAGES_TITLE = "Aşamalar"
 DESKTOP_STAGES_NONE = "Görev başlayınca aşamalar burada görünür."
 DESKTOP_PLAN_TITLE = "Plan"
 DESKTOP_PLAN_NONE = "Ajan henüz plan yazmadı."
-DESKTOP_MEMORY_TITLE = "Hafıza"
-DESKTOP_MEMORY_NONE = "Bu oturumda hafıza notu kullanılmadı."
+DESKTOP_SESSION_MEMORY_NONE = "Bu oturumda hafıza notu kullanılmadı."
 DESKTOP_MEMORY_ACTIONS = {"inject": "Not haritası", "recall": "Not anıldı", "skip": "Kapalı"}
 DESKTOP_FILES_TITLE = "Dokunulan dosyalar"
 DESKTOP_FILES_NONE = "Henüz bir dosyaya dokunulmadı."
@@ -2419,6 +2442,30 @@ DESKTOP_STAGE_LABELS = {
     "exec": "Komut çalıştırma",
     "network": "Ağ erişimi",
     "done": "Bitti",
+}
+DESKTOP_FLOW_TITLE = "Akış"
+DESKTOP_FLOW_NONE = "Görev başlayınca adımlar burada sırayla görünür."
+DESKTOP_FLOW_NOW = "şimdi"
+DESKTOP_FLOW_SECONDS = "sn"
+DESKTOP_FLOW_DONE = {
+    "read": "Okudu",
+    "search": "Aradı",
+    "write": "Dosyayı değiştirdi",
+    "exec": "Komut çalıştırdı",
+    "network": "Ağdan istedi",
+    "plan": "Plan yazdı",
+    "ask": "Soru sordu",
+    "other": "Araç kullandı",
+}
+DESKTOP_FLOW_RUNNING = {
+    "read": "Okuyor",
+    "search": "Arıyor",
+    "write": "Dosyayı değiştiriyor",
+    "exec": "Komut çalıştırıyor",
+    "network": "Ağdan istiyor",
+    "plan": "Plan yazıyor",
+    "ask": "Soru soruyor",
+    "other": "Araç kullanıyor",
 }
 DESKTOP_FILE_MARKS = {"r": "okundu", "e": "düzenlendi", "w": "yazıldı", "d": "silindi"}
 DESKTOP_RESUMED = "Oturum açıldı. Yeni mesajla devam edebilirsin."
@@ -2448,11 +2495,15 @@ DESKTOP_COMPARE_CLOSE = "Kapat ve kopyaları sil"
 DESKTOP_COMPARE_SAME = "İki kolun katmanları aynı. En az bir katmanı değiştir."
 DESKTOP_COMPARE_CONFIRM_TITLE = "Karşılaştırma başlasın mı?"
 DESKTOP_COMPARE_CONFIRM_TEXT = (
-    "Model görevi iki kez çalıştırır, yani kota ve maliyet iki katı harcanır. "
-    "İki kol izin sormadan çalışır. Komutlar kopya klasörde başlar ama bilgisayarının "
-    "başka yerlerine de erişebilir. Yalnız güvendiğin görevlerde kullan."
+    "Model görevi iki kez çalıştırır, maliyet iki katına çıkar. "
+    "İki kol da kopyalarda izin sormadan çalışır. Komutlar kopya klasörde başlar "
+    "ama bilgisayarının başka yerlerine de erişebilir. Yalnız güvendiğin görevlerde kullan."
 )
 DESKTOP_COMPARE_CONFIRM_YES = "Başlat"
+DESKTOP_COMPARE_ONE_RUN = "Tek koşu kanıt sayılmaz. Sayılar yalnız bu sefer ne olduğunu gösterir."
+DESKTOP_COMPARE_SETUP_SAME = "İki kolun talimatı ve araç şeması aynı"
+DESKTOP_COMPARE_SETUP_DIFF = "İki kolun talimatı ve araç şeması farklı"
+DESKTOP_COMPARE_BETTER = "Bu satırda daha iyi"
 DESKTOP_COMPARE_ARM_A = "A · şimdiki ayar"
 DESKTOP_COMPARE_ARM_B = "B · değiştirilen ayar"
 DESKTOP_COMPARE_ONLY_A = "Yalnız A'da açık"
@@ -2518,12 +2569,37 @@ DESKTOP_TIMELINE_LATEST = "Son görev"
 DESKTOP_TIMELINE_RESTORE = "Bu görevden önceki hâle dön"
 DESKTOP_TIMELINE_RESTORE_YES = "Geri dön"
 DESKTOP_TIMELINE_RESTORE_TITLE = "Klasör geri dönsün mü?"
+DESKTOP_TIMELINE_RESTORE_PROBLEMS = {
+    "missing": "Bu oturumun önceki çizelgesi bulunamadı, yeni görevlerden başlıyor.",
+    "corrupt": "Önceki çizelge okunamadı, yeni görevlerden başlıyor.",
+    "partial": "Önceki çizelgenin bazı görevleri kontrol deposunda yok, onlar atlandı.",
+}
 DESKTOP_TIMELINE_NOTHING = "Bu görev dosyaya dokunmamıştı, yalnız çizelgeden kalktı."
 DESKTOP_TOKEN_UNIT = "token"
 DESKTOP_METER_CONTEXT = "Bağlam"
 DESKTOP_METER_TIP = (
     "Bağlam doluluğu, token, maliyet ve plan limiti. Ayrıntı için Kaput sekmesini aç."
 )
+DESKTOP_STEPS_TITLE = "Adım adım maliyet"
+DESKTOP_STEPS_LAST = "Son adım"
+DESKTOP_STEPS_NONE = "Henüz adım maliyeti yok. Sağlayıcı sayı verince burada görünür."
+DESKTOP_STEPS_TOKENS_NOTE = "Fiyat bilinmiyor, çizgi token sayısına göre."
+DESKTOP_STEPS_PEAK = {"cost": "En pahalı adım", "tokens": "En çok token giden adım"}
+DESKTOP_STEPS_BASIS = {"cost": "", "tokens": "token sayısı"}
+
+
+def desktop_step_n(n: int) -> str:
+    return f"{n}. adım"
+
+
+def desktop_peak_text(basis: str, n: int, text: str) -> str:
+    return f"{label_of(DESKTOP_STEPS_PEAK, basis)}: {desktop_step_n(n)} ({text})"
+
+
+def desktop_ring_text(percent: int) -> str:
+    return f"Ajanın aynı anda aklında tutabildiği yer: %{percent} dolu."
+
+
 DESKTOP_INSIDE_TITLE = "Modele giden her şey"
 DESKTOP_INSIDE_NOTE = (
     "Model her adımda bu talimat bölümlerini ve araç listesini görür. "

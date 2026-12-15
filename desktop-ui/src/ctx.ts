@@ -15,7 +15,7 @@ export interface App {
   sessions: Record<string, Session>;
   /** The session last looked at: settings apply to it. */
   front: string | undefined;
-  ticks: { sidebar: number; home: number; project: number; connections: number };
+  ticks: { sidebar: number; home: number; project: number; connections: number; compare: number };
   start: (text: string) => Promise<void>;
   openSaved: (key: string) => Promise<void>;
   close: (id: string) => Promise<void>;

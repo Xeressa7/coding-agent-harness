@@ -40,7 +40,7 @@ export function TimelineView({ session }: { session: Session }) {
         <Empty
           icon="history"
           title={data.busy ? T("DESKTOP_TIMELINE_TITLE") : T("DESKTOP_TIMELINE_EMPTY")}
-          text={!data.available ? T("DESKTOP_TIMELINE_OFF") : data.busy ? T("DESKTOP_REVIEW_RUNNING") : T("DESKTOP_TIMELINE_EMPTY_TEXT")}
+          text={!data.available ? T("DESKTOP_TIMELINE_OFF") : data.busy ? T("DESKTOP_REVIEW_RUNNING") : data.note || T("DESKTOP_TIMELINE_EMPTY_TEXT")}
         />
       </div>
     );
@@ -61,6 +61,7 @@ export function TimelineView({ session }: { session: Session }) {
         <div className="pane-head">
           <span className="muted small">{T("DESKTOP_TIMELINE_NOTE")}</span>
         </div>
+        {data.note && <p className="muted small pad">{data.note}</p>}
         {message && <p className="note pad">{message}</p>}
         <ol className="plain steps">
           {data.steps.map((step) => (

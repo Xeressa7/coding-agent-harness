@@ -1,13 +1,14 @@
 // The session's working view: the conversation with permission and question cards, the box to
-// write in, and the context panel (stages, plan, touched files, usage, git).
+// write in, and the context panel (flow, plan, touched files, usage, git).
 import { useEffect, useRef, useState } from "react";
 import { post } from "./api";
 import { Composer } from "./Composer";
 import { DiffView } from "./DiffView";
+import { Flow } from "./Flow";
 import { Markdown } from "./markdown";
-import { L, T } from "./texts";
+import { T } from "./texts";
 import type { Session } from "./types";
-import { Button, Empty, Icon, IconButton } from "./ui";
+import { Button, Empty, IconButton } from "./ui";
 
 export function WorkView({ session }: { session: Session }) {
   const [panel, setPanel] = useState(true);
@@ -101,25 +102,8 @@ function Context({ session }: { session: Session }) {
         <p className={session.running ? "" : "muted"}>{session.status || T("DESKTOP_CURRENT_TASK_NONE")}</p>
       </section>
       <section>
-        <h4>{T("DESKTOP_STAGES_TITLE")}</h4>
-        {session.stages.length === 0 ? (
-          <p className="muted small">{T("DESKTOP_STAGES_NONE")}</p>
-        ) : (
-          <ol className="stages">
-            {session.stages.map((stage, index) => (
-              <li key={index} className={stage.status}>
-                <span className="stage-mark" aria-hidden="true">
-                  {stage.status === "done" ? <Icon name="check" size={12} /> : null}
-                </span>
-                <span className="stage-text">
-                  <span>{L("DESKTOP_STAGE_LABELS", stage.key)}</span>
-                  {stage.target && <span className="muted small break">{stage.target}</span>}
-                </span>
-                {stage.count > 1 && <span className="count">{stage.count}</span>}
-              </li>
-            ))}
-          </ol>
-        )}
+        <h4>{T("DESKTOP_FLOW_TITLE")}</h4>
+        <Flow session={session} />
       </section>
       <section>
         <h4>{T("DESKTOP_PLAN_TITLE")}</h4>
@@ -136,7 +120,7 @@ function Context({ session }: { session: Session }) {
       <section>
         <h4>{T("DESKTOP_MEMORY_TITLE")}</h4>
         {session.memory.length === 0 ? (
-          <p className="muted small">{T("DESKTOP_MEMORY_NONE")}</p>
+          <p className="muted small">{T("DESKTOP_SESSION_MEMORY_NONE")}</p>
         ) : (
           <ul className="plain small">
             {session.memory.map((line, index) => (

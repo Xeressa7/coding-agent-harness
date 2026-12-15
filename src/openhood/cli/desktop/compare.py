@@ -97,6 +97,7 @@ class Arm:
     check_output: str = ""
     problem: str = ""
     by_user: bool = False  # the person stopped it
+    setup: str = ""  # fingerprint of the instructions and tool schemas this arm runs with
 
 
 class Comparison:
@@ -109,11 +110,13 @@ class Comparison:
         task: str,
         layers_b: frozenset[str],
         check: str,
+        changed: Callable[[], None] = lambda: None,
     ) -> None:
         self.id = uuid.uuid4().hex[:12]
         self.task = task
         self.check = check
         self._make_session = make_session
+        self._changed = changed
         self._work = Path(tempfile.mkdtemp(prefix="openhood-compare-"))
         self._source = base.root
         layers_a = build_menu(base.anatomy).on
@@ -143,6 +146,7 @@ class Comparison:
         except Exception as exc:  # the window must never be left waiting on a failed setup
             for arm in self.arms:
                 arm.state, arm.problem = "error", copy.error_text(exc)
+        self._changed()
 
     def _prepare(self) -> None:
         for arm in self.arms:
@@ -155,15 +159,21 @@ class Comparison:
         session.apply_layers(arm.layers)
         session.allow(["all"])
         arm.session = session
-        arm.tab = Tab(session)
+        arm.setup = session.agent.fingerprint
+        arm.tab = Tab(session, finished=self._changed)
+        arm.tab.view.changed = self._changed
         arm.state = "running"
+        self._changed()
         started = time.monotonic()
         arm.tab.send(self.task)
         while arm.tab.running:
+            if arm.tab.state == "waiting":
+                arm.tab.send("")  # nobody is there to answer: the model gets the no-answer reply
             await asyncio.sleep(0.1)
         arm.seconds = time.monotonic() - started
         await self._collect(arm)  # the arm counts as finished only once its result is read
         arm.state = "stopped" if arm.by_user else "done"
+        self._changed()
 
     async def _collect(self, arm: Arm) -> None:
         points = arm.session.checkpoints if arm.session is not None else None
@@ -224,12 +234,19 @@ class Comparison:
             "task": self.task,
             "check": self.check,
             "running": self.running,
+            "sameSetup": self._same_setup(),
             "layerDiff": {
                 "onlyA": sorted(a.layers - b.layers),
                 "onlyB": sorted(b.layers - a.layers),
             },
             "arms": [self._arm_view(arm) for arm in self.arms],
         }
+
+    def _same_setup(self) -> bool | None:
+        """Whether both arms send the model the same instructions and tool schemas (None until
+        both arms are built)."""
+        a, b = self.arms
+        return a.setup == b.setup if a.setup and b.setup else None
 
     @staticmethod
     def _arm_view(arm: Arm) -> dict[str, object]:

@@ -420,3 +420,98 @@ def test_restore_to_with_nothing_changed_still_forgets_the_tasks(tmp_path: Path)
     points.save("sadece okudu")
     assert points.restore_to(0) is None
     assert len(points) == 0
+
+
+async def _two_tasks_then_resume(tmp_path: Path) -> tuple[ChatSession, str]:
+    """A chat runs two tasks; a second chat object then resumes its log like a restarted app."""
+    (tmp_path / "proje").mkdir()
+    first = session_for(
+        tmp_path,
+        [
+            AssistantMessage(tool_calls=(write("c1", "a.py", "1\n"),)),
+            AssistantMessage(text="bir"),
+            AssistantMessage(tool_calls=(write("c2", "b.py", "2\n"),)),
+            AssistantMessage(text="iki"),
+        ],
+    )
+    for task in ("a yaz", "b yaz"):  # what the chat does: every event also goes to the log
+        async for event in first.agent.run(task):
+            first.log.write(event)
+    second = session_for(tmp_path, [])
+    return second, first.log.path.stem
+
+
+async def test_a_resumed_chat_gets_its_timeline_back(tmp_path: Path) -> None:
+    second, name = await _two_tasks_then_resume(tmp_path)
+    assert second.resume_session(name) is not None
+    points = second.checkpoints
+    assert points is not None and points.restore_problem == ""
+    steps = points.timeline()
+    assert [s.label for s in steps] == ["a yaz", "b yaz"]
+    assert [s.files for s in steps] == [(("A", "a.py"),), (("A", "b.py"),)]
+    # The way back still works after the resume: the second task goes, the first stays.
+    restored = points.restore_to(1)
+    assert restored is not None and restored.removed == ("b.py",)
+    assert (tmp_path / "proje" / "a.py").exists() and not (tmp_path / "proje" / "b.py").exists()
+    assert len(points) == 1
+
+
+async def test_a_missing_or_brokenpoints_file_gives_an_empty_timeline_and_a_reason(
+    tmp_path: Path,
+) -> None:
+    second, name = await _two_tasks_then_resume(tmp_path)
+    points = Checkpoints(tmp_path / "proje", session=name)
+    file = points.points_file()
+    assert file is not None and file.is_file()
+
+    file.unlink()
+    assert second.resume_session(name) is not None
+    assert second.checkpoints is not None
+    assert second.checkpoints.timeline() == []
+    assert second.checkpoints.restore_problem == "missing"
+
+    for broken in ("{not json", "[]", '{"points": "x"}', "\x00\x01"):
+        file.write_text(broken, encoding="utf-8")
+        assert second.resume_session(name) is not None
+        assert second.checkpoints is not None
+        assert second.checkpoints.timeline() == []
+        assert second.checkpoints.restore_problem == "corrupt"
+
+
+async def test_a_record_the_shadow_repo_does_not_know_is_skipped_not_fatal(
+    tmp_path: Path,
+) -> None:
+    second, name = await _two_tasks_then_resume(tmp_path)
+    file = Checkpoints(tmp_path / "proje", session=name).points_file()
+    assert file is not None
+    data = json.loads(file.read_text(encoding="utf-8"))
+    gone = {"tree": "0123456789abcdef" * 2 + "01234567", "label": "silinmiş", "at": 1.0}
+    data["points"] = [gone, data["points"][1], {"tree": 5}, "x", {**gone, "tree": "zz"}]
+    file.write_text(json.dumps(data), encoding="utf-8")
+
+    assert second.resume_session(name) is not None
+    points = second.checkpoints
+    assert points is not None and points.restore_problem == "partial"
+    assert [s.label for s in points.timeline()] == ["b yaz"]
+
+    # Nothing the repo knows: an empty timeline, still no crash.
+    data["points"] = [gone]
+    file.write_text(json.dumps(data), encoding="utf-8")
+    assert second.resume_session(name) is not None
+    assert second.checkpoints is not None
+    assert second.checkpoints.timeline() == [] and second.checkpoints.restore_problem == "partial"
+
+
+async def test_the_points_follow_undo_and_a_fresh_chat_has_no_problem(tmp_path: Path) -> None:
+    second, name = await _two_tasks_then_resume(tmp_path)
+    file = Checkpoints(tmp_path / "proje", session=name).points_file()
+    assert file is not None
+    assert len(json.loads(file.read_text(encoding="utf-8"))["points"]) == 2
+    assert second.resume_session(name) is not None
+    assert second.checkpoints is not None
+    second.checkpoints.undo()
+    assert len(json.loads(file.read_text(encoding="utf-8"))["points"]) == 1
+    # A chat with no earlier tasks and no file is simply new: nothing to explain.
+    fresh = Checkpoints(tmp_path / "proje", session="yeni")
+    fresh.load(expected=False)
+    assert fresh.restore_problem == "" and len(fresh) == 0

@@ -544,7 +544,9 @@ class ChatSession:
                 await self._limits_of(PROVIDERS[name])
 
     def _new_checkpoints(self) -> Checkpoints | None:
-        return Checkpoints(self.root) if self._use_checkpoints else None
+        if not self._use_checkpoints:
+            return None
+        return Checkpoints(self.root, session=self.log.path.stem)
 
     @property
     def label(self) -> str:
@@ -1851,6 +1853,9 @@ class ChatSession:
         self.log = SessionLogger(path)
         self.permissions = self._new_permissions()
         self.checkpoints = self._new_checkpoints()
+        if self.checkpoints is not None:  # the timeline of the earlier run comes back
+            ran = any(isinstance(event, TaskStarted) for event in events)
+            self.checkpoints.load(expected=ran)
         self.agent = self._build_agent(history_from_events(events))
         transcript: list[tuple[str, str]] = []
         anatomies: set[str] = set()
