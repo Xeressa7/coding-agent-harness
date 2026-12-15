@@ -82,7 +82,7 @@ PALETTES: dict[str, Palette] = {
             warning="#f0e442",
             error="#e8743b",
             harness="#f0a23b",
-            agent="#f0e442",
+            agent="#cfd6dd",
         ),
         Palette(
             name="light",
@@ -104,7 +104,7 @@ PALETTES: dict[str, Palette] = {
             name="high-contrast",
             description="siyah zemin, en yüksek okunurluk",
             dark=True,
-            primary="#ffd400",
+            primary="#40c4ff",
             foreground="#ffffff",
             background="#000000",
             surface="#000000",
@@ -118,7 +118,8 @@ PALETTES: dict[str, Palette] = {
         ),
         Palette(
             # Okabe-Ito: kırmızı-yeşil ayrımı yapamayanlar için seçilmiş renkler. harness =
-            # turuncu-kehribar (#f0a23b), uyarı = sarı (#f0e442) ki ikisi karışmasın.
+            # turuncu-kehribar (#f0a23b), uyarı = sarı (#f0e442); ajan başlığı nötr açık gri
+            # (model sesi nötr): renkli roller Okabe-Ito setinde kalır, hiçbiri çakışmaz.
             name="colorblind",
             description="kırmızı/yeşil yerine mavi/turuncu ayrımı (Okabe-Ito)",
             dark=True,
@@ -132,7 +133,7 @@ PALETTES: dict[str, Palette] = {
             warning="#f0e442",
             error="#e8743b",
             harness="#f0a23b",
-            agent="#f0e442",
+            agent="#cfd6dd",
         ),
         # Önceden yalnız canlı panelde tanımlı üç tema; artık her ön yüzde aynı.
         Palette(
@@ -163,7 +164,7 @@ PALETTES: dict[str, Palette] = {
             border="#d8cba8",
             success="#44691f",
             warning="#6b6410",
-            error="#a33030",
+            error="#b81f2a",
             harness="#8a5c00",
             agent="#7a3f6e",
         ),
@@ -177,7 +178,7 @@ PALETTES: dict[str, Palette] = {
             surface="#0a140a",
             muted="#5fa65a",
             border="#1d3a1d",
-            success="#39ff14",
+            success="#00d68f",
             warning="#e6ff3a",
             error="#ff5f56",
             harness="#ffb000",

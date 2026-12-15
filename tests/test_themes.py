@@ -1,5 +1,6 @@
 """Renk temaları: hazır paletler, kişisel tema dosyası, /theme ve stil adlarının tamlığı."""
 
+import itertools
 import re
 from pathlib import Path
 
@@ -174,9 +175,10 @@ def _delta_e(a: str, b: str) -> float:
     return sum((p - q) ** 2 for p, q in zip(_lab(a), _lab(b), strict=True)) ** 0.5
 
 
-def test_harness_amber_stays_distinct_from_other_voices() -> None:
-    # Harness = amber; it must not blur into warning, error, primary or the agent's color.
+def test_semantic_roles_are_pairwise_distinct_in_every_palette() -> None:
+    # One color, one meaning: harness (amber), warning, error, success, primary, agent.
+    roles = ("harness", "warning", "error", "success", "primary", "agent")
     for name, palette in themes.PALETTES.items():
-        for role in ("warning", "error", "primary", "agent"):
-            distance = _delta_e(palette.harness, getattr(palette, role))
-            assert distance >= 20, f"{name}: harness ~ {role} (ΔE {distance:.1f})"
+        for a, b in itertools.combinations(roles, 2):
+            distance = _delta_e(getattr(palette, a), getattr(palette, b))
+            assert distance >= 20, f"{name}: {a} ~ {b} (ΔE {distance:.1f})"
