@@ -505,3 +505,74 @@ async def test_review_page_shows_the_diff_and_the_window_counts_changes(tmp_path
     await window.aclose()
     window.close()
     del app
+
+
+def log_line(**record: object) -> str:
+    return json.dumps(record, ensure_ascii=False) + "\n"
+
+
+def test_task_history_reads_outcome_cost_and_cut_off_tasks(tmp_path: Path) -> None:
+    from openhood.cli.desktop.tasks import scan_tasks, totals
+
+    started = {"kind": "task_started", "timestamp": "2026-12-15T10:00:00"}
+    lines = [
+        log_line(**started, task="birinci"),
+        log_line(kind="model_replied", step=1, text="x", cost_usd=0.01),
+        log_line(kind="model_replied", step=2, text="y", cost_usd=0.02),
+        log_line(kind="task_finished", reason="done", steps=2, duration_seconds=4.5),
+        log_line(**started, task="ikinci", request="ikinci (düzeltilmiş)"),
+        log_line(kind="task_finished", reason="cancelled", steps=1, duration_seconds=1.0),
+        log_line(**started, task="üçüncü"),  # no end: the process was killed
+        '{"kind": "model_replied", "step": 1, "te',  # half-written last line
+    ]
+    (tmp_path / "a.jsonl").write_text("".join(lines), encoding="utf-8")
+    (tmp_path / "bos.jsonl").write_text("", encoding="utf-8")
+    found = scan_tasks(tmp_path)
+    by_text = {t.text: t for t in found}
+    assert set(by_text) == {"birinci", "ikinci (düzeltilmiş)", "üçüncü"}
+    first = by_text["birinci"]
+    assert (first.reason, first.steps, first.seconds) == ("done", 2, 4.5)
+    assert first.cost == pytest.approx(0.03)
+    assert by_text["ikinci (düzeltilmiş)"].cost is None  # no price known
+    assert by_text["üçüncü"].reason is None
+    count = totals(found)
+    assert (count.total, count.done, count.stopped, count.problems) == (3, 1, 1, 1)
+    assert scan_tasks(tmp_path / "yok") == []
+
+
+@pytest.mark.anyio
+async def test_tasks_page_lists_open_sessions_and_the_history(tmp_path: Path) -> None:
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    from openhood.cli.desktop.window import TASKS, MainWindow
+
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow(chat_session(tmp_path, write_script("n.txt")), lambda: None)  # type: ignore[arg-type,return-value]
+    window.show()
+    window.show_tasks()
+    await settle(lambda: window.tasks_page.history_none.isVisible())
+    assert window.stack.currentIndex() == TASKS
+    assert window.tasks_page.live_none.isVisible()  # no tab yet
+
+    window.start_task("not yaz")
+    await settle(lambda: window.tabs[0].state == "waiting")
+    window.show_tasks()
+    waiting = window.tasks_page.live.item(0).text() if window.tasks_page.live.count() else ""
+    assert waiting.startswith(g.ASK) and copy.DESKTOP_TAB_STATE["waiting"] in waiting
+    assert window.tasks_page.history.count() == 0  # the running task is not history yet
+
+    window.tabs[0].choose_permission("allow")
+    await settle(lambda: not window.running)
+    window.show_tasks()
+    await settle(lambda: window.tasks_page.history.count() == 1)
+    text = window.tasks_page.history.item(0).text()
+    assert text.startswith(g.OK) and "not yaz" in text and copy.DONE in text
+    assert "1 görev" in window.tasks_page.summary.text()
+
+    window.show_home()
+    window.tasks_page._focus(window.tasks_page.live.item(0))  # pyright: ignore[reportPrivateUsage]
+    assert window.stack.currentIndex() != TASKS and window.bar.currentIndex() == 0
+    await window.aclose()
+    window.close()
+    del app

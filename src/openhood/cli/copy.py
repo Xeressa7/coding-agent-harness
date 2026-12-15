@@ -2122,6 +2122,17 @@ DESKTOP_HOME_PLACEHOLDER = "Örnek: login testlerindeki hatayı bul ve düzelt"
 DESKTOP_START = "Başlat"
 DESKTOP_NEW_SESSION = "Yeni oturum"
 DESKTOP_NAV_REVIEW = "İnceleme"
+DESKTOP_NAV_TASKS = "Görevler"
+DESKTOP_TASKS_TITLE = "Görevler"
+DESKTOP_TASKS_LIVE = "Şimdi"
+DESKTOP_TASKS_LIVE_NONE = "Açık oturum yok."
+DESKTOP_TASKS_HISTORY = "Geçmiş"
+DESKTOP_TASKS_NONE = "Bu projede henüz görev yok."
+DESKTOP_TAB_STATE = {
+    "idle": "Boşta",
+    "running": "Çalışıyor",
+    "waiting": "Senden bekliyor",
+}
 DESKTOP_REVIEW_TITLE = "Değişiklikler"
 DESKTOP_REVIEW_NONE = "İncelenecek değişiklik yok."
 DESKTOP_REVIEW_OFF = "Bu oturumda değişiklikler izlenmiyor (kontrol noktası kapalı)."
@@ -2164,6 +2175,25 @@ DESKTOP_CLOSE_RUNNING = "Bu oturumda bir görev sürüyor. Kapatırsan görev du
 DESKTOP_CLOSE_YES = "Kapat ve durdur"
 DESKTOP_CLOSE_NO = "Vazgeç"
 DESKTOP_TAB_NEW = "Yeni oturum aç"
+
+
+def desktop_tasks_summary(total: int, done: int, problems: int, stopped: int, cost: str) -> str:
+    parts = [f"{total} görev", f"{done} bitti"]
+    if stopped:
+        parts.append(f"{stopped} durduruldu")
+    if problems:
+        parts.append(f"{problems} sorunlu")
+    if cost:
+        parts.append(cost)
+    return " · ".join(parts)
+
+
+def desktop_task_meta(label: str, when: str, steps: int | None, seconds: str, cost: str) -> str:
+    parts = [label, when]
+    if steps is not None:
+        parts.append(f"{steps} adım")
+    parts += [part for part in (seconds, cost) if part]
+    return " · ".join(parts)
 
 
 def desktop_review_nav(count: int) -> str:

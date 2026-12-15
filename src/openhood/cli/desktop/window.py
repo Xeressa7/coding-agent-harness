@@ -39,6 +39,8 @@ from openhood.cli.desktop.qss import stylesheet
 from openhood.cli.desktop.review import Review
 from openhood.cli.desktop.review_page import ReviewPage
 from openhood.cli.desktop.tab import Tab
+from openhood.cli.desktop.tasks import TaskRecord, scan_tasks
+from openhood.cli.desktop.tasks_page import TasksPage
 from openhood.cli.desktop.widgets import make_button, make_label
 from openhood.cli.themes import PALETTES, Palette, palette_for
 from openhood.core.config import load_settings
@@ -47,7 +49,7 @@ from openhood.environments.local import shutdown_all
 from openhood.tools.base import short
 
 ICON_PATH = Path(__file__).parent.parent / "native_assets" / "icon.ico"
-HOME, WORKSPACE, REVIEW = 0, 1, 2
+HOME, WORKSPACE, REVIEW, TASKS = 0, 1, 2, 3
 PANEL_MIN_WIDTH = 1020  # below this window width the context panel hides
 RECENT = 8
 _STATE_GLYPH = {"running": g.RUNNING, "waiting": g.ASK}
@@ -86,6 +88,9 @@ class MainWindow(QMainWindow):
             palette, self.accept_change, self.accept_all_changes, self.reject_change
         )
         self.stack.addWidget(self.review_page)
+        self.tasks_page = TasksPage(self._focus_tab, self.open_session)
+        self.stack.addWidget(self.tasks_page)
+        self._tasks: list[TaskRecord] = []
         self.bar = QTabBar()
         self.bar.setExpanding(False)
         self.bar.setDrawBase(False)
@@ -135,6 +140,7 @@ class MainWindow(QMainWindow):
             (HOME, copy.DESKTOP_NAV_HOME, self.show_home),
             (WORKSPACE, copy.DESKTOP_NAV_WORKSPACE, self.show_workspace),
             (REVIEW, copy.DESKTOP_NAV_REVIEW, self.show_review),
+            (TASKS, copy.DESKTOP_NAV_TASKS, self.show_tasks),
         )
         for page, text, show in pages:
             button = make_button(text)
@@ -212,6 +218,27 @@ class MainWindow(QMainWindow):
         found = await asyncio.to_thread(self._scan_sessions)
         self.home.show_sessions(found)
         self.side_sessions.show_sessions(found)
+        folder = self._sessions_dir
+        self._tasks = await asyncio.to_thread(scan_tasks, folder)
+        self._redraw_tasks()
+
+    def show_tasks(self) -> None:
+        self.stack.setCurrentIndex(TASKS)
+        self._mark_nav(TASKS)
+        self._redraw_tasks()
+        asyncio.ensure_future(self.reload_sessions())
+
+    def _redraw_tasks(self) -> None:
+        """Open sessions, and the history without the task a tab is still working on."""
+        working = {tab.log_path for tab in self.tabs if tab.running}
+        history = [t for t in self._tasks if not (t.reason is None and t.path in working)]
+        self.tasks_page.show_live(self.tabs)
+        self.tasks_page.show_history(history)
+
+    def _focus_tab(self, index: int) -> None:
+        if 0 <= index < len(self.tabs):
+            self.bar.setCurrentIndex(index)
+            self.show_workspace()
 
     def _scan_sessions(self) -> list[SessionSummary]:
         folder = self._sessions_dir
@@ -258,6 +285,8 @@ class MainWindow(QMainWindow):
         label = f"{glyph} {tab.title}" if glyph else tab.title
         self.bar.setTabText(self.tabs.index(tab), label)
         self._update_warning()
+        if self.stack.currentIndex() == TASKS:
+            self._redraw_tasks()
 
     def _update_warning(self) -> None:
         """Two tasks in one folder can edit the same file: say so on the busy tabs."""
