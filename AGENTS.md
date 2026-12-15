@@ -11,6 +11,11 @@ Hafıza canlı kodun yerine geçmez: `git log` ve `git diff` her ikisinden de ot
 Oturum sonunda capture kararı ver: kalıcı bulgu varsa nota yazıp `ctx close --not <yol>`,
 yoksa `ctx close --yok "<gerekçe>"` — karar vermemek geçersizdir.
 
+## Masaüstü arayüzü
+
+`desktop-ui/` (Electron + React) işinde hedef tasarım bağlayıcıdır: `docs/tasarim/masaustu/DESIGN.md`
+ve tıklanabilir taslak `docs/tasarim/masaustu/index.html`. Kurallar `desktop-ui/AGENTS.md`'de.
+
 <!-- ctx:index:basla -->
 ### Hafıza haritası — coding_harness · kapsam: current · 38 not
 
