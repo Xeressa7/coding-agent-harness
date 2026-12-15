@@ -1,5 +1,6 @@
 """Renk temaları: hazır paletler, kişisel tema dosyası, /theme ve stil adlarının tamlığı."""
 
+import colorsys
 import itertools
 import math
 import re
@@ -268,3 +269,12 @@ def test_colorblind_palette_roles_stay_distinct_under_color_vision_deficiency() 
         for a, b in itertools.combinations(roles, 2):
             distance = _delta_e_cvd(getattr(palette, a), getattr(palette, b), kind)
             assert distance >= MIN_DELTA_E_CVD, f"{kind}: {a} ~ {b} (ΔE00 {distance:.1f})"
+
+
+def test_no_semantic_role_is_pink_in_any_palette() -> None:
+    # The harness is amber and nothing else may read as pink/magenta (hue 300-350, saturated).
+    for name, palette in themes.PALETTES.items():
+        for role in ROLES:
+            r, g, b = (int(getattr(palette, role)[i : i + 2], 16) / 255 for i in (1, 3, 5))
+            hue, _, sat = colorsys.rgb_to_hls(r, g, b)
+            assert not (300 <= hue * 360 <= 350 and sat > 0.2), f"{name}.{role} is pink"
