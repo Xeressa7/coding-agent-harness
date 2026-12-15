@@ -1821,9 +1821,9 @@ def desktop(
         async def no_models(provider: Provider) -> list[ModelInfo]:
             raise RuntimeError(copy.PLAIN_NO_MODELS)
 
-        def make_demo_session(http: httpx.AsyncClient) -> ChatSession:
+        def make_demo_session(http: httpx.AsyncClient, project: Path = root) -> ChatSession:
             return ChatSession(
-                root=root,
+                root=project,
                 anatomy=get_preset("files"),  # the scenario calls read_file
                 provider=DEMO_PROVIDER,
                 model=DEMO_PROVIDER.label,
@@ -1831,10 +1831,16 @@ def desktop(
                 make_llm=lambda provider, model, effort: ScriptedLLM(DEMO_SCRIPT),
                 load_models=no_models,
                 load_prompt=build_instructions,
-                sessions_dir=sessions_dir(root),
+                sessions_dir=sessions_dir(project),
             )
 
-        native.run_native(make_demo_session, title=title, initial_task=DEMO_TASK)
+        native.run_native(
+            make_demo_session,
+            title=title,
+            initial_task=DEMO_TASK,
+            make_session_in=make_demo_session,
+            remember_projects=False,
+        )
         return
 
     config, root, _ = _resolve_web_session(
@@ -1847,7 +1853,11 @@ def desktop(
         ollama,
         copy.LABEL_DESKTOP,
     )
-    native.run_native(lambda http: chat_session(root, config, http), title=title)
+    native.run_native(
+        lambda http: chat_session(root, config, http),
+        title=title,
+        make_session_in=lambda http, project: chat_session(project, config, http),
+    )
 
 
 @app.command(name="inspect", help=copy.HELP_CMD_INSPECT)

@@ -14,10 +14,11 @@ from PySide6.QtWidgets import (
 
 from openhood.cli import copy
 from openhood.cli.desktop.memory import MemoryState, Note, read_note, search
-from openhood.cli.desktop.widgets import header_item, make_label
+from openhood.cli.desktop.widgets import ChipRow, header_item, make_label
 from openhood.tools.base import short
 
 PATH_ROLE = Qt.ItemDataRole.UserRole
+ALL = "*"  # the chip that lists every folder; no folder is called this
 
 
 class MemoryPage(QWidget):
@@ -43,6 +44,8 @@ class MemoryPage(QWidget):
         self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(self._filter)
         outer.addWidget(self.search)
+        self.folders = ChipRow(lambda _value: self._filter())
+        outer.addWidget(self.folders)
         self.count = make_label("", "muted", wrap=False)
         outer.addWidget(self.count)
         row = QHBoxLayout()
@@ -80,7 +83,20 @@ class MemoryPage(QWidget):
         elif not state.notes:
             self.empty.setText(copy.DESKTOP_MEMORY_EMPTY)
         if shown:
+            self.folders.set_options(self._folder_options(state))
             self._filter()
+
+    @staticmethod
+    def _folder_options(state: MemoryState) -> list[tuple[str, str]]:
+        """ "all" and then each folder that has notes. With one folder there is nothing to pick."""
+        names = sorted({n.folder for n in state.notes})
+        if len(names) < 2:
+            return []
+        labels = [
+            (n, copy.label_of(copy.DESKTOP_MEMORY_FOLDERS, n) if n else copy.DESKTOP_MEMORY_TOP)
+            for n in names
+        ]
+        return [(ALL, copy.DESKTOP_MEMORY_ALL), *labels]
 
     @staticmethod
     def _status_text(state: MemoryState) -> str:
@@ -94,6 +110,8 @@ class MemoryPage(QWidget):
     def _filter(self) -> None:
         chosen = self.current_rel()
         found = search(self._state.notes, self.search.text())
+        if self.folders.value not in ("", ALL) and self.folders.chips:
+            found = [n for n in found if n.folder == self.folders.value]
         self.items.blockSignals(True)
         self.items.clear()
         folder = None

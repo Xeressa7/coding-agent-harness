@@ -5,14 +5,23 @@ from collections.abc import Callable
 from pathlib import Path
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QListWidget, QListWidgetItem, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QButtonGroup,
+    QHBoxLayout,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
 
 from openhood.cli import copy
 from openhood.cli import glyphs as g
 from openhood.cli.desktop.pages import PATH_ROLE
 from openhood.cli.desktop.tab import Tab
-from openhood.cli.desktop.tasks import TaskRecord, task_row, totals
-from openhood.cli.desktop.widgets import make_label
+from openhood.cli.desktop.tasks import TASK_KINDS, TaskRecord, filter_tasks, task_row, totals
+from openhood.cli.desktop.widgets import make_button, make_label
 from openhood.cli.summary import cost_text
 from openhood.tools.base import short
 
@@ -53,10 +62,34 @@ class TasksPage(QWidget):
         column.addWidget(self.live_none)
 
         column.addWidget(make_label(copy.DESKTOP_TASKS_HISTORY, "section", wrap=False))
+        self._tasks: list[TaskRecord] = []
+        self._kind = "all"
+        filters = QHBoxLayout()
+        filters.setSpacing(6)
+        self._group = QButtonGroup(self)
+        self._group.setExclusive(True)
+        self.filters: dict[str, QPushButton] = {}
+        for kind in TASK_KINDS:
+            button = make_button(copy.desktop_filter_label(kind, 0), "chip")
+            button.setCheckable(True)
+            button.setChecked(kind == "all")
+            button.clicked.connect(lambda _=False, kind=kind: self._pick(kind))
+            self._group.addButton(button)
+            self.filters[kind] = button
+            filters.addWidget(button)
+        filters.addStretch(1)
+        self.search = QLineEdit()
+        self.search.setPlaceholderText(copy.DESKTOP_TASKS_SEARCH)
+        self.search.setClearButtonEnabled(True)
+        self.search.setFixedWidth(240)
+        self.search.textChanged.connect(self._apply)
+        filters.addWidget(self.search)
+        column.addLayout(filters)
         self.history = _list(self._open)
         column.addWidget(self.history, stretch=1)
         self.history_none = make_label(copy.DESKTOP_TASKS_NONE, "muted")
         column.addWidget(self.history_none)
+        column.addStretch(0)  # a hidden list leaves the rest at its own height, not spread
 
     def show_live(self, tabs: list[Tab]) -> None:
         self.live.clear()
@@ -70,13 +103,11 @@ class TasksPage(QWidget):
         self.live_none.setVisible(not tabs)
 
     def show_history(self, tasks: list[TaskRecord]) -> None:
-        self.history.clear()
-        for task in tasks:
-            item = QListWidgetItem(task_row(task))
-            item.setData(PATH_ROLE, str(task.path))
-            self.history.addItem(item)
-        self.history.setVisible(bool(tasks))
-        self.history_none.setVisible(not tasks)
+        """The whole history. The group buttons and the search box decide what is listed."""
+        self._tasks = tasks
+        for kind, button in self.filters.items():
+            button.setText(copy.desktop_filter_label(kind, len(filter_tasks(tasks, kind))))
+        self._apply()
         count = totals(tasks)
         self.summary.setVisible(bool(tasks))
         self.summary.setText(
@@ -88,6 +119,23 @@ class TasksPage(QWidget):
                 cost_text(count.cost) if count.cost is not None else "",
             )
         )
+
+    def _pick(self, kind: str) -> None:
+        self._kind = kind
+        self._apply()
+
+    def _apply(self) -> None:
+        shown = filter_tasks(self._tasks, self._kind, self.search.text())
+        self.history.clear()
+        for task in shown:
+            item = QListWidgetItem(task_row(task))
+            item.setData(PATH_ROLE, str(task.path))
+            self.history.addItem(item)
+        self.history.setVisible(bool(shown))
+        self.history_none.setText(
+            copy.DESKTOP_TASKS_NO_MATCH if self._tasks else copy.DESKTOP_TASKS_NONE
+        )
+        self.history_none.setVisible(not shown)
 
     def _focus(self, item: QListWidgetItem) -> None:
         self._on_focus(int(item.data(TAB_ROLE)))

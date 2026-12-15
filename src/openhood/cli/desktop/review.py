@@ -9,12 +9,14 @@ again if the file changes afterwards.
 
 import asyncio
 from dataclasses import dataclass, field
+from datetime import datetime
 
 from openhood.cli import copy
 from openhood.cli.commands import ChatSession
 from openhood.cli.diff_view import DiffLine, diff_lines, diff_stat
 from openhood.core.checkpoints import Checkpoints, CheckpointUnavailable, FileChange
 
+MAX_HISTORY = 50  # decisions kept for the list of recent reviews
 MAX_ROWS = 2000  # a longer diff is cut; the file itself is untouched
 
 
@@ -29,9 +31,19 @@ def stat_of(change: FileChange) -> tuple[int, int]:
     return diff_stat(diff_of(change))
 
 
+@dataclass(frozen=True)
+class Decision:
+    """What the user decided about one change: kept it (`accepted`) or put the file back."""
+
+    path: str
+    verdict: str  # accepted | rejected
+    when: datetime
+
+
 @dataclass
 class Review:
     items: list[FileChange] = field(default_factory=lambda: [])
+    history: list[Decision] = field(default_factory=lambda: [])  # the newest first
     message: str = ""  # why there is no list (checkpoints off, a git error); "" when there is one
     _accepted: dict[str, str] = field(default_factory=lambda: {}, repr=False)
     _source: Checkpoints | None = field(default=None, repr=False)
@@ -45,6 +57,7 @@ class Review:
         points = session.checkpoints
         if points is not self._source:  # a new or resumed session: earlier decisions are void
             self._accepted.clear()
+            self.history.clear()
             self._source = points
         if points is None:
             self.items, self.message = [], copy.DESKTOP_REVIEW_OFF
@@ -62,6 +75,7 @@ class Review:
         if change is not None:
             self._accepted[path] = self._key(change)
             self.items.remove(change)
+            self._decided(path, "accepted")
 
     def accept_all(self) -> None:
         for change in list(self.items):
@@ -78,7 +92,12 @@ class Review:
             return copy.desktop_reject_failed(str(exc))
         self.items = [c for c in self.items if c.path != path]
         self._accepted.pop(path, None)
+        self._decided(path, "rejected")
         return None
+
+    def _decided(self, path: str, verdict: str) -> None:
+        self.history.insert(0, Decision(path, verdict, datetime.now()))
+        del self.history[MAX_HISTORY:]
 
     def get(self, path: str) -> FileChange | None:
         return next((c for c in self.items if c.path == path), None)

@@ -91,6 +91,9 @@ QPushButton[kind="chip"] {{
     background: {p.card}; color: {p.foreground}; border: 1px solid {p.border};
     border-radius: 14px; padding: 5px 14px; font-size: 12px;
 }}
+QPushButton[kind="chip"]:checked {{
+    background: {p.button_fill}; border: 1px solid {p.button_fill};
+}}
 QPushButton[kind="chip"]:hover {{ border: 1px solid {p.button_fill}; color: {p.primary}; }}
 QPushButton[kind="link"] {{
     background: transparent; border: none; color: {p.primary}; padding: 0; text-align: left;

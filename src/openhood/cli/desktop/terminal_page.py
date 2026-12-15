@@ -28,9 +28,11 @@ KEY_ROLE = Qt.ItemDataRole.UserRole
 
 
 class TerminalPage(QWidget):
-    def __init__(self, on_stop: Callable[[str], None]) -> None:
+    def __init__(self, on_stop: Callable[[str], None], on_pick: Callable[[int], None]) -> None:
         super().__init__()
-        self._on_stop = on_stop
+        self._on_stop, self._on_pick = on_stop, on_pick
+        self._sessions: list[str] = []
+        self._chosen = -1
         self._commands: dict[str, CommandRun] = {}
         self._jobs: dict[str, JobRow] = {}
         column = QVBoxLayout(self)
@@ -38,6 +40,9 @@ class TerminalPage(QWidget):
         column.setSpacing(8)
         column.addWidget(make_label(copy.DESKTOP_TERMINAL_TITLE, "hero", wrap=False))
         column.addWidget(make_label(copy.DESKTOP_TERMINAL_NOTE, "muted"))
+        self.session_row = QHBoxLayout()
+        self.session_row.setSpacing(6)
+        column.addLayout(self.session_row)
         self.empty = make_label(copy.DESKTOP_TERMINAL_NONE, "muted")
         column.addWidget(self.empty)
 
@@ -70,6 +75,27 @@ class TerminalPage(QWidget):
         column.addWidget(self.body, stretch=1)
 
     # ------------------------------------------------------------------ drawing
+
+    def show_sessions(self, titles: list[str], chosen: int) -> None:
+        """One chip per open session; the chosen one is the session whose terminal is drawn.
+        Rebuilt only when the sessions or the choice change (the page redraws every second)."""
+        if titles == self._sessions and chosen == self._chosen:
+            return
+        self._sessions, self._chosen = list(titles), chosen
+        while self.session_row.count():
+            item = self.session_row.takeAt(0)
+            widget = item.widget() if item is not None else None
+            if widget is not None:
+                widget.setParent(None)
+                widget.deleteLater()
+        if len(titles) > 1:  # with one session there is nothing to switch
+            for index, title in enumerate(titles):
+                chip = make_button(short(title, 28), "chip")
+                chip.setCheckable(True)
+                chip.setChecked(index == chosen)
+                chip.clicked.connect(lambda _=False, index=index: self._on_pick(index))
+                self.session_row.addWidget(chip)
+            self.session_row.addStretch(1)
 
     def show_terminal(self, commands: list[CommandRun], jobs: list[JobRow]) -> None:
         chosen = self.current_key()

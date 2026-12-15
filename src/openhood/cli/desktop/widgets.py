@@ -90,6 +90,51 @@ class Card(QFrame):
         self.box.setSpacing(6)
 
 
+class ChipRow(QWidget):
+    """A row of exclusive chips: one value is chosen, `on_pick(value)` says which.
+
+    Used where a page holds groups (memory folders, setting categories) and shows one at a time."""
+
+    def __init__(self, on_pick: Callable[[str], None]) -> None:
+        super().__init__()
+        self._on_pick = on_pick
+        self._options: list[tuple[str, str]] = []
+        self.value = ""
+        self._row = QHBoxLayout(self)
+        self._row.setContentsMargins(0, 0, 0, 0)
+        self._row.setSpacing(6)
+        self.chips: dict[str, QPushButton] = {}
+
+    def set_options(self, options: list[tuple[str, str]], value: str = "") -> None:
+        """`options`: (value, label) pairs. The chosen value stays when it is still offered."""
+        keep = self.value if any(v == self.value for v, _ in options) else ""
+        value = value or keep or (options[0][0] if options else "")
+        if options == self._options and value == self.value:
+            return
+        self._options, self.value = list(options), value
+        while self._row.count():
+            item = self._row.takeAt(0)
+            widget = item.widget() if item is not None else None
+            if widget is not None:
+                widget.setParent(None)
+                widget.deleteLater()
+        self.chips.clear()
+        for option, label in options:
+            chip = make_button(label, "chip")
+            chip.setCheckable(True)
+            chip.setChecked(option == value)
+            chip.clicked.connect(lambda _=False, option=option: self.pick(option))
+            self.chips[option] = chip
+            self._row.addWidget(chip)
+        self._row.addStretch(1)
+
+    def pick(self, value: str) -> None:
+        self.value = value
+        for option, chip in self.chips.items():
+            chip.setChecked(option == value)
+        self._on_pick(value)
+
+
 class StatCard(Card):
     """One number and what it counts. The number is real or the card is not shown."""
 
@@ -105,10 +150,17 @@ class StatCard(Card):
 
 
 class EmptyState(Card):
-    """A place with nothing in it yet: what it is for, and the button that starts it."""
+    """A place with nothing in it yet: what it is for, and the buttons that start it.
+
+    `also` is a second button (label, callback), drawn before the main one."""
 
     def __init__(
-        self, title: str, text: str, action: str = "", on_click: Callable[[], None] | None = None
+        self,
+        title: str,
+        text: str,
+        action: str = "",
+        on_click: Callable[[], None] | None = None,
+        also: tuple[str, Callable[[], None]] | None = None,
     ) -> None:
         super().__init__()
         self.box.setSpacing(6)
@@ -116,6 +168,8 @@ class EmptyState(Card):
         self.box.addWidget(make_label(text, "muted"))
         if action and on_click is not None:
             row = QHBoxLayout()
+            if also is not None:
+                row.addWidget(make_button(also[0], "", also[1]))
             row.addWidget(make_button(action, "primary", on_click))
             row.addStretch(1)
             self.box.addLayout(row)
@@ -164,6 +218,7 @@ class StageList(Card):
             item = self.rows.takeAt(0)
             widget = item.widget() if item is not None else None
             if widget is not None:
+                widget.setParent(None)  # gone now, not at the next event loop turn
                 widget.deleteLater()
         if not stages:
             self.rows.addWidget(make_label(copy.DESKTOP_STAGES_NONE, "muted"))

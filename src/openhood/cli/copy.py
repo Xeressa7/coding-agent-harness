@@ -2126,6 +2126,21 @@ DESKTOP_NAV_TASKS = "Görevler"
 DESKTOP_NAV_SETTINGS = "Ayarlar"
 DESKTOP_NAV_TERMINAL = "Terminal"
 DESKTOP_NAV_MEMORY = "Hafıza"
+DESKTOP_NAV_PROJECTS = "Projeler"
+DESKTOP_PROJECTS_TITLE = "Projeler"
+DESKTOP_PROJECTS_NOTE = "Çalıştığın klasörler. Her projenin oturumları ve izinleri ayrı tutulur."
+DESKTOP_PROJECT_ADD = "Proje ekle"
+DESKTOP_PROJECT_PICK = "Proje klasörünü seç"
+DESKTOP_PROJECT_OPEN = "Aç"
+DESKTOP_PROJECT_REMOVE = "Listeden kaldır"
+DESKTOP_PROJECT_REMOVE_TIP = "Klasör silinmez, yalnız listeden çıkar"
+DESKTOP_PROJECT_REMOVE_BUSY = "Etkin projeyi ya da açık oturumu olan projeyi kaldıramazsın"
+DESKTOP_PROJECT_ACTIVE = "Etkin"
+DESKTOP_PROJECT_MISSING = "Klasör bulunamadı"
+DESKTOP_PROJECT_FAILED_TITLE = "Proje açılamadı"
+DESKTOP_PROJECT_FAILED = "Bu klasör açılamadı. Var olan bir klasör seçtiğinden emin ol."
+DESKTOP_STAT_PROJECTS = "Proje"
+DESKTOP_ALL_PROJECTS = "Tüm projeler"
 DESKTOP_SECTION_WORK = "Çalışma"
 DESKTOP_SECTION_DEV = "Geliştirme"
 DESKTOP_SECTION_KNOWLEDGE = "Bilgi"
@@ -2190,6 +2205,7 @@ DESKTOP_MEMORY_FOLDERS = {
     "sessions": "Oturumlar",
 }
 DESKTOP_MEMORY_TOP = "Genel"
+DESKTOP_MEMORY_ALL = "Tümü"
 DESKTOP_TERMINAL_TITLE = "Terminal"
 DESKTOP_TERMINAL_NOTE = "Ajanın bu oturumda çalıştırdığı komutlar. Buraya komut yazılmaz."
 DESKTOP_TERMINAL_COMMANDS = "Komutlar"
@@ -2203,6 +2219,13 @@ DESKTOP_TERMINAL_STOP_YES = "Durdur"
 DESKTOP_TERMINAL_STOPPED = "İş durduruldu."
 DESKTOP_TERMINAL_STATE = {"running": "çalışıyor", "ok": "bitti", "failed": "hata"}
 DESKTOP_SETTINGS_TITLE = "Ayarlar"
+DESKTOP_SETTINGS_CATEGORIES = {
+    "model": "Model",
+    "look": "Görünüm",
+    "permission": "İzinler",
+    "layers": "Katmanlar",
+    "connections": "Bağlantılar",
+}
 DESKTOP_SETTINGS_SCOPE = "Seçimler öndeki oturum için geçerli. Yeni oturumlar da bunları kullanır."
 DESKTOP_SETTINGS_BUSY = "Görev sürerken ayar değişmez. Görev bitince burada."
 DESKTOP_SETTINGS_LOADING = "Yükleniyor…"
@@ -2237,6 +2260,24 @@ DESKTOP_TAB_STATE = {
 }
 DESKTOP_REVIEW_TITLE = "Değişiklikler"
 DESKTOP_REVIEW_NONE = "İncelenecek değişiklik yok."
+DESKTOP_REVIEW_EMPTY_TEXT = (
+    "Ajan dosya değiştirince burada listelenir. Kabul ettiklerin ya da geri aldıkların aşağıda."
+)
+DESKTOP_REVIEW_REFRESH = "Yenile"
+DESKTOP_REVIEW_ASK = "İnceleme görevi ver"
+DESKTOP_REVIEW_PROMPT = (
+    "Son değişiklikleri incele: hataları, eksik testleri ve sadeleştirilecek yerleri listele."
+)
+DESKTOP_REVIEW_HISTORY = "Son incelemeler"
+DESKTOP_REVIEW_DECISIONS = {"accepted": "Kabul edildi", "rejected": "Geri alındı"}
+DESKTOP_TASKS_FILTERS = {
+    "all": "Tümü",
+    "done": "Biten",
+    "problem": "Sorunlu",
+    "stopped": "Durduruldu",
+}
+DESKTOP_TASKS_SEARCH = "Görevlerde ara"
+DESKTOP_TASKS_NO_MATCH = "Eşleşen görev yok."
 DESKTOP_REVIEW_OFF = "Bu oturumda değişiklikler izlenmiyor (kontrol noktası kapalı)."
 DESKTOP_REVIEW_RUNNING = "Görev sürerken inceleme yapılmaz. Görev bitince değişiklikler burada."
 DESKTOP_REVIEW_PICK = "Soldan bir dosya seç."
@@ -2626,3 +2667,19 @@ def desktop_more_files(count: int) -> str:
 
 def desktop_project_sessions(count: int, last: str) -> str:
     return f"{count} oturum · son çalışma {last}" if last else f"{count} oturum"
+
+
+def desktop_project_meta(open_sessions: int, last: str) -> str:
+    return f"{open_sessions} açık oturum · son açılış {last}"
+
+
+def desktop_filter_label(kind: str, count: int) -> str:
+    return f"{DESKTOP_TASKS_FILTERS[kind]} ({count})"
+
+
+def desktop_decision(path: str, verdict: str, when: str) -> str:
+    return f"{path}  ·  {label_of(DESKTOP_REVIEW_DECISIONS, verdict)} · {when}"
+
+
+def desktop_review_stat(files: int, added: int, removed: int) -> str:
+    return f"{files} dosya · +{added} −{removed}"

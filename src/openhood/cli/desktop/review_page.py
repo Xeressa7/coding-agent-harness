@@ -14,11 +14,15 @@ from PySide6.QtWidgets import (
 )
 
 from openhood.cli import copy
+from openhood.cli import glyphs as g
+from openhood.cli.desktop.overview import GitInfo
 from openhood.cli.desktop.review import Review, diff_of, stat_of
-from openhood.cli.desktop.widgets import DiffView, make_button, make_label
+from openhood.cli.desktop.tasks import when_text
+from openhood.cli.desktop.widgets import DiffView, EmptyState, make_button, make_label
 from openhood.cli.themes import Palette
 
 PATH_ROLE = Qt.ItemDataRole.UserRole
+HISTORY_ROWS, HISTORY_ROW_HEIGHT = 4, 30  # recent decisions listed, and a row's height
 
 
 class ReviewPage(QWidget):
@@ -30,6 +34,8 @@ class ReviewPage(QWidget):
         on_accept: Callable[[str], None],
         on_accept_all: Callable[[], None],
         on_reject: Callable[[str], None],
+        on_refresh: Callable[[], None],
+        on_ask: Callable[[], None],
     ) -> None:
         super().__init__()
         self._on_accept, self._on_reject = on_accept, on_reject
@@ -45,8 +51,18 @@ class ReviewPage(QWidget):
         self.accept_all = make_button(copy.DESKTOP_ACCEPT_ALL, "", on_accept_all)
         head.addWidget(self.accept_all)
         column.addLayout(head)
+        self.repo = make_label("", "muted", wrap=False)
+        column.addWidget(self.repo)
         self.message = make_label("", "muted")
         column.addWidget(self.message)
+        self.empty = EmptyState(
+            copy.DESKTOP_REVIEW_NONE,
+            copy.DESKTOP_REVIEW_EMPTY_TEXT,
+            copy.DESKTOP_REVIEW_ASK,
+            on_ask,
+            also=(copy.DESKTOP_REVIEW_REFRESH, on_refresh),
+        )
+        column.addWidget(self.empty)
 
         self.body = QWidget()
         row = QHBoxLayout(self.body)
@@ -75,6 +91,17 @@ class ReviewPage(QWidget):
         right.addLayout(buttons)
         row.addLayout(right, stretch=1)
         column.addWidget(self.body, stretch=1)
+        column.setAlignment(self.empty, Qt.AlignmentFlag.AlignTop)
+        self.history_title = make_label(copy.DESKTOP_REVIEW_HISTORY, "section", wrap=False)
+        column.addWidget(self.history_title)
+        self.history = QListWidget()
+        self.history.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.history.setTextElideMode(Qt.TextElideMode.ElideMiddle)
+        self.history.setFixedHeight(HISTORY_ROWS * HISTORY_ROW_HEIGHT + 8)
+        column.addWidget(self.history)
+        self.history.setVisible(False)  # nothing decided yet
+        self.history_title.setVisible(False)
+        column.addStretch(0)  # keeps the empty state at its own height when the list is hidden
 
     # ------------------------------------------------------------------ drawing
 
@@ -96,13 +123,40 @@ class ReviewPage(QWidget):
         shown = not busy and bool(review.items)
         self.body.setVisible(shown)
         self.accept_all.setVisible(shown)
-        self.count.setText(copy.desktop_files_count(len(review.items)) if shown else "")
-        self.message.setVisible(not shown)
-        self.message.setText(
-            copy.DESKTOP_REVIEW_RUNNING if busy else review.message or copy.DESKTOP_REVIEW_NONE
-        )
+        if shown:
+            stats = [stat_of(c) for c in review.items]
+            self.count.setText(
+                copy.desktop_review_stat(
+                    len(review.items), sum(a for a, _ in stats), sum(r for _, r in stats)
+                )
+            )
+        else:
+            self.count.setText("")
+        text = copy.DESKTOP_REVIEW_RUNNING if busy else review.message
+        self.message.setVisible(not shown and bool(text))
+        self.message.setText(text)
+        self.empty.setVisible(not shown and not text)  # nothing to review: what to do next
+        self._show_history(review)
         if shown:
             self._select(chosen)
+
+    def show_repo(self, git: GitInfo | None) -> None:
+        """The branch and how many files git sees changed (what the agent did and what the user
+        did by hand). Empty when the folder is no git repository."""
+        if git is None:
+            self.repo.setText("")
+        else:
+            self.repo.setText(f"{g.BRANCH} {copy.desktop_git_line(git.branch, len(git.changed))}")
+        self.repo.setVisible(git is not None)
+
+    def _show_history(self, review: Review) -> None:
+        self.history.clear()
+        for decision in review.history[:HISTORY_ROWS]:
+            glyph = g.OK if decision.verdict == "accepted" else g.OFF
+            line = copy.desktop_decision(decision.path, decision.verdict, when_text(decision.when))
+            self.history.addItem(QListWidgetItem(f"{glyph} {line}"))
+        self.history.setVisible(bool(review.history))
+        self.history_title.setVisible(bool(review.history))
 
     def current_path(self) -> str | None:
         item = self.files.currentItem()

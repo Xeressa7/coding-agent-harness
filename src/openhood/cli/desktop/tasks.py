@@ -143,3 +143,24 @@ def task_row(task: TaskRecord, width: int = 80) -> str:
     )
     glyph = OUTCOME_GLYPHS.get(task.reason or "", g.WARN)
     return f"{glyph} {short(task.text.replace(chr(10), ' '), width)}\n{meta}"
+
+
+TASK_KINDS = ("all", "done", "problem", "stopped")
+
+
+def kind_of(task: TaskRecord) -> str:
+    """The group a task belongs to: finished, stopped by the user, or anything that went wrong
+    (an error, the step limit, a task that has no end in the log)."""
+    if task.reason == "done":
+        return "done"
+    return "stopped" if task.reason == "cancelled" else "problem"
+
+
+def filter_tasks(tasks: list[TaskRecord], kind: str = "all", query: str = "") -> list[TaskRecord]:
+    """The tasks of one group whose text has every word of `query` (case does not matter)."""
+    words = query.casefold().split()
+    return [
+        t
+        for t in tasks
+        if (kind == "all" or kind_of(t) == kind) and all(w in t.text.casefold() for w in words)
+    ]

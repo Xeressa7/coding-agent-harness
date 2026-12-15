@@ -37,6 +37,7 @@ UPGRADE = "↑"  # a role model that lists above the main model
 CHANGED = "≠"  # differs from the product default
 FOCUS = "❯"  # focused option in an inline prompt
 NAV_HOME = "⌂"  # desktop sidebar: one icon per page, so a narrow sidebar still reads
+NAV_PROJECTS = "▦"
 NAV_WORKSPACE = "▤"
 NAV_REVIEW = "±"
 NAV_TASKS = "☑"

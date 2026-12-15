@@ -42,6 +42,30 @@ Sahte modelle hızlı duman testi: `Openhood.exe --demo`.
 - [ ] Sağ panelde Durum (durum rozeti, model, şu anki görev) ve Git değişiklikleri kartları var.
 - [ ] Kenar çubuğunda açık oturumlar durum simgesiyle (`●` çalışıyor, `?` senden bekliyor, `·` boşta) görünüyor. Uzun ad kesiliyor, üzerine gelince tamamı çıkıyor.
 
+## 1c. Projeler (Aşama B)
+
+- [ ] Kenar çubuğunda "Projeler" var. Sayfada açtığın klasörler kartlarla listeleniyor: ad, yol, git dalı, değişen dosya sayısı, açık oturum sayısı, son açılış.
+- [ ] **Proje ekle**: klasör penceresinden gerçek bir klasör seç. Ana sayfa o projeye geçiyor ("... projesinde çalışıyorsun"), Proje sayısı artıyor.
+- [ ] Yeni projede bir görev başlat: oturum o klasörde çalışıyor (ajanın yazdığı dosya o klasörde, öbüründe değil).
+- [ ] İki projede iki görevi aynı anda çalıştır: "aynı klasörde başka oturum" uyarısı çıkmıyor (farklı klasörler). Aynı projede iki görevde çıkıyor.
+- [ ] Kenar çubuğunda açık oturumlar proje adının altında gruplanıyor.
+- [ ] Etkin olan projede "Aç" yok. Başka projede **Aç** ana sayfayı o projeye çeviriyor.
+- [ ] **Listeden kaldır**: yalnız listeden çıkarıyor, klasör diskte duruyor. Etkin proje ya da açık oturumu olan proje kaldırılamıyor (düğme kapalı, nedeni tooltip'te).
+- [ ] Klasörü silinmiş proje "Klasör bulunamadı" rozetiyle çıkıyor, açılamıyor, kaldırılabiliyor.
+- [ ] Uygulamayı kapat-aç: proje listesi duruyor (`~/.openhood/projects.json`). Dosyayı bozunca uygulama yine açılıyor.
+- [ ] `Openhood.exe --demo` projeleri kullanıcı dosyasına yazmıyor.
+- [ ] Başka projede Hafıza sayfası o projenin `.memory` klasörünü gösteriyor.
+
+## 1d. Görevler, İnceleme, Terminal, Hafıza, Ayarlar (Aşama C)
+
+- [ ] **Görevler**: Geçmiş'in üstünde Tümü / Biten / Sorunlu / Durduruldu düğmeleri, her birinde sayı var. Birine basınca liste daralıyor, arama kutusu görev metninde arıyor. Hiç görev yokken "Henüz görev yok", filtre sonuç vermezken "Eşleşen görev yok".
+- [ ] **İnceleme**: Başlığın yanında "N dosya · +x −y" toplamı, altında git dalı ve değişen dosya sayısı (klasör git deposu değilse satır yok).
+- [ ] İncelenecek bir şey yokken kart çıkıyor: "Yenile" ve "İnceleme görevi ver". İkincisi Ana sayfadaki kutuya bir inceleme isteği yazıyor, kendisi başlatmıyor.
+- [ ] Kabul et / Reddet sonrası altta "Son incelemeler" listesinde dosya, karar ve saat görünüyor. Yeni oturumda liste sıfırlanıyor.
+- [ ] **Terminal**: İki oturum açıkken üstte her oturum için bir düğme var. Birine basınca o oturumun komutları ve arka plan işleri görünüyor. Tek oturumda düğme yok.
+- [ ] **Hafıza**: Birden çok klasör varsa (Bilgiler, Kararlar, ...) Tümü ve klasör düğmeleri var, biri listeyi o klasöre daraltıyor. Arama onunla birlikte çalışıyor.
+- [ ] **Ayarlar**: Model / Görünüm / İzinler / Katmanlar / Bağlantılar düğmeleri, her biri yalnız kendi kartını gösteriyor. Model ve katman değişikliği eskisi gibi çalışıyor, görev sürerken kilitli.
+
 ## 2. Ana sayfa ve ilk görev (gerçek model)
 
 - [ ] Ana sayfada kutuya `app.py dosyasındaki selam fonksiyonunu ad yazdıracak şekilde düzelt` yaz, **Enter** ile gönder. Yeni sekme açılıyor, görev çalışıyor.
@@ -140,6 +164,8 @@ Sahte modelle hızlı duman testi: `Openhood.exe --demo`.
 - Aynı klasörde iki sekme aynı dosyayı değiştirirse son yazan kazanır; yalnızca uyarı var, engel yok.
 - İnceleme/reddetme tüm klasörü görev öncesi anlık görüntüyle karşılaştırır; elle değişiklik de geri alınabilir.
 - Eski oturum açılınca Terminal sayfasında önceki komutlar yok (yalnızca yenileri).
+- Proje listesi yalnız açtığın klasörleri hatırlar, klasörleri taramaz.
+- Görev geçmişi, İnceleme ve Terminal etkin projeye ya da öndeki sekmeye göre çalışır, projeler arası toplam yok.
 - Tema seçici yalnız Ayarlar'da; terminal sohbetinin temasından ayrı kaydedilir.
 - Anahtar girme ve giriş yapma masaüstünde yok; terminalde `/connect`.
 - Komut girişi yok (Terminal salt okunur), Hafıza salt okunur.

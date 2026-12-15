@@ -485,7 +485,7 @@ async def test_review_page_shows_the_diff_and_the_window_counts_changes(tmp_path
     )
     window.show()
     window.show_review()
-    await settle(lambda: window.review_page.message.text() == copy.DESKTOP_REVIEW_NONE)
+    await settle(lambda: not window.review_page.empty.isHidden())  # nothing to review yet
 
     window.start_task("değiştir")
     await settle(lambda: window.tabs[0].state == "waiting")
@@ -501,7 +501,8 @@ async def test_review_page_shows_the_diff_and_the_window_counts_changes(tmp_path
 
     window.accept_change("eski.txt")
     assert window.review_page.files.count() == 0
-    assert window.review_page.message.text() == copy.DESKTOP_REVIEW_NONE
+    assert [d.verdict for d in window.tabs[0].review.history] == ["accepted"]
+    assert not window.review_page.empty.isHidden()  # the empty state again, with its actions
     await window.aclose()
     window.close()
     del app
@@ -1025,7 +1026,7 @@ async def test_sidebar_groups_collapses_and_marks_the_state_of_open_sessions(
     # the tab's view reaches the window through Qt's own timer, so Qt's events are pumped
     pump = app.processEvents
     await settle(lambda: any(t.startswith("?") and "not yaz" in t for t in texts()), pump=pump)
-    assert copy.DESKTOP_SIDE_OPEN in texts()  # an open session asks for the user: "?"
+    assert window.tabs[0].session.root.name in texts()  # open sessions sit under their project
     await settle(lambda: window.home.badge.text() == copy.desktop_busy(1, 1), pump=pump)
     window.tabs[0].choose_permission("deny")
     await settle(lambda: not window.running)
@@ -1070,4 +1071,316 @@ async def test_workspace_panel_closes_and_shows_state_and_git(tmp_path: Path) ->
     assert copy.label_of(copy.DESKTOP_TAB_STATE, "idle") in state and "selam" in state
     await window.aclose()
     window.close()
+    del app
+
+
+def test_project_list_remembers_forgets_and_survives_a_broken_file(tmp_path: Path) -> None:
+    from datetime import datetime, timedelta
+
+    from openhood.cli.desktop.projects import (
+        MAX_PROJECTS,
+        Project,
+        forget,
+        load_projects,
+        remember,
+        same_folder,
+        save_projects,
+    )
+
+    (tmp_path / "x").mkdir()
+    assert same_folder(tmp_path / "x", tmp_path / "x" / ".." / "x")  # one folder, two spellings
+    assert not same_folder(tmp_path / "x", tmp_path)
+    file = tmp_path / "projects.json"
+    assert load_projects(file) == []  # no file yet
+    now = datetime(2026, 12, 15, 12, 0)
+    a, b = tmp_path / "a", tmp_path / "b"
+    listed = remember(remember([], a, now), b, now + timedelta(minutes=1))
+    assert [p.path for p in listed] == [b, a]  # the last one opened first
+    listed = remember(listed, a, now + timedelta(minutes=2))
+    assert [p.path for p in listed] == [a, b] and len(listed) == 2  # no duplicate
+    save_projects(listed, file)
+    assert [p.path for p in load_projects(file)] == [a, b]
+    assert [p.path for p in forget(listed, a)] == [b]
+    many = [remember([], tmp_path / str(i), now + timedelta(seconds=i))[0] for i in range(60)]
+    kept: list[Project] = []
+    for project in many:
+        kept = remember(kept, project.path, project.opened)
+    assert len(kept) == MAX_PROJECTS
+    file.write_text("{ not json", encoding="utf-8")
+    assert load_projects(file) == []  # the app still starts
+    file.write_text('[{"path": 3}]', encoding="utf-8")
+    assert load_projects(file) == []
+
+
+@pytest.mark.anyio
+async def test_opening_another_project_keeps_its_sessions_apart(tmp_path: Path) -> None:
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    from openhood.cli.desktop.projects import load_projects
+    from openhood.cli.desktop.window import HOME, MainWindow
+
+    app = QApplication.instance() or QApplication([])
+    one, two = tmp_path / "one", tmp_path / "two"
+    one.mkdir()
+    two.mkdir()
+    file = tmp_path / "projects.json"
+    window = MainWindow(
+        chat_session(one, write_script("n.txt")),  # type: ignore[arg-type]
+        lambda: chat_session(one, write_script("n.txt")),
+        make_session_in=lambda root: chat_session(root, write_script("n.txt")),
+        projects_file=file,
+    )
+    window.show()
+    assert [p.path for p in window.projects] == [one]
+    assert not window.open_project(tmp_path / "yok")  # no such folder: nothing changes
+    assert window.open_project(two)
+    assert window.stack.currentIndex() == HOME
+    assert window.home.sub.text() == copy.desktop_home_sub("two")
+    assert [p.path.name for p in load_projects(file)] == ["two", "one"]
+    assert window.home.stat_projects.value.text() == "2"
+
+    window.start_task("iki icin not yaz")
+    await settle(lambda: window.tabs[0].state == "waiting")
+    assert window.tabs[0].session.root == two.resolve()  # the task went to the opened project
+    window.tabs[0].choose_permission("allow")
+    await settle(lambda: not window.running)
+    assert (two / "n.txt").exists() and not (one / "n.txt").exists()
+
+    assert window.open_project(one)  # back to the first one: a new tab there, not the old one
+    window.start_task("bir icin not yaz")
+    await settle(lambda: window.tabs[1].state == "waiting")
+    assert [t.session.root.name for t in window.tabs] == ["two", "one"]
+    assert window.tabs[0].session is not window.tabs[1].session
+    window.tabs[1].choose_permission("deny")
+    await settle(lambda: not window.running)
+    assert not (one / "n.txt").exists()  # one denied write did not reach the other's folder
+    await window.aclose()
+    window.close()
+    del app
+
+
+@pytest.mark.anyio
+async def test_projects_page_lists_opens_and_removes_only_unused_projects(tmp_path: Path) -> None:
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication, QPushButton
+
+    from openhood.cli.desktop.window import PROJECTS, MainWindow
+
+    app = QApplication.instance() or QApplication([])
+    one, two, gone = tmp_path / "one", tmp_path / "two", tmp_path / "gone"
+    for folder in (one, two, gone):
+        folder.mkdir()
+    window = MainWindow(
+        chat_session(one, [AssistantMessage(text="x")]),  # type: ignore[arg-type]
+        lambda: chat_session(one, [AssistantMessage(text="x")]),
+        make_session_in=lambda root: chat_session(root, [AssistantMessage(text="x")]),
+    )
+    window.show()
+    window.open_project(gone)
+    window.open_project(two)
+    gone.rmdir()  # a folder that was deleted since: listed, flagged, cannot be opened
+    window.show_projects()
+    page = window.projects_page
+    await settle(lambda: len(page.cards) == 3)
+
+    def buttons(card: object) -> dict[str, QPushButton]:
+        return {b.text(): b for b in card.findChildren(QPushButton)}  # type: ignore[attr-defined]
+
+    from PySide6.QtWidgets import QLabel
+
+    texts = {lab.text() for card in page.cards for lab in card.findChildren(QLabel)}
+    assert {
+        "one",
+        "two",
+        "gone",
+        copy.DESKTOP_PROJECT_ACTIVE,
+        copy.DESKTOP_PROJECT_MISSING,
+    } <= texts
+    assert window.stack.currentIndex() == PROJECTS
+    cards = {c: buttons(c) for c in page.cards}
+    removable = [b[copy.DESKTOP_PROJECT_REMOVE] for b in cards.values()]
+    assert [r.isEnabled() for r in removable].count(False) == 1  # the active project stays
+    openers = [b for b in cards.values() if copy.DESKTOP_PROJECT_OPEN in b]
+    assert len(openers) == 1  # the active one has no Open, the deleted one cannot be opened
+
+    window.remove_project(two)  # the active project: refused
+    assert any(p.path == two.resolve() for p in window.projects)
+    window.remove_project(gone)
+    assert not any(p.path == gone for p in window.projects)
+    assert gone.parent.exists()  # only the list changed
+    await window.aclose()
+    window.close()
+    del app
+
+
+def test_tasks_are_grouped_and_searched_by_their_outcome_and_words(tmp_path: Path) -> None:
+    from openhood.cli.desktop.tasks import TaskRecord, filter_tasks, kind_of
+
+    def task(text: str, reason: str | None) -> TaskRecord:
+        return TaskRecord(tmp_path / f"{text}.jsonl", text, reason, 1, 1.0, None, datetime.now())
+
+    tasks = [
+        task("login testi yaz", "done"),
+        task("login hatasını düzelt", "error"),
+        task("belge çevir", "cancelled"),
+        task("yarım iş", None),
+        task("adım sınırı", "max_steps"),
+    ]
+    assert [kind_of(t) for t in tasks] == ["done", "problem", "stopped", "problem", "problem"]
+    assert len(filter_tasks(tasks)) == 5
+    assert [t.text for t in filter_tasks(tasks, "done")] == ["login testi yaz"]
+    assert len(filter_tasks(tasks, "problem")) == 3
+    assert [t.text for t in filter_tasks(tasks, "stopped")] == ["belge çevir"]
+    assert len(filter_tasks(tasks, "all", "LOGIN")) == 2  # case does not matter
+    assert [t.text for t in filter_tasks(tasks, "problem", "login")] == ["login hatasını düzelt"]
+    assert filter_tasks(tasks, "all", "yok böyle") == []
+
+
+@pytest.mark.anyio
+async def test_tasks_page_filter_chips_count_and_narrow_the_list(tmp_path: Path) -> None:
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    from openhood.cli.desktop.tasks import TaskRecord
+    from openhood.cli.desktop.window import MainWindow
+
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow(chat_session(tmp_path, [AssistantMessage(text="x")]), lambda: None)  # type: ignore[arg-type,return-value]
+    window.show()
+    page = window.tasks_page
+    done = TaskRecord(tmp_path / "a.jsonl", "bir iş", "done", 3, 2.0, None, datetime.now())
+    bad = TaskRecord(tmp_path / "b.jsonl", "bozuk iş", "error", 1, 1.0, None, datetime.now())
+    page.show_history([done, bad])
+    assert page.history.count() == 2
+    assert page.filters["done"].text() == copy.desktop_filter_label("done", 1)
+    page.filters["problem"].click()
+    assert page.history.count() == 1 and "bozuk iş" in page.history.item(0).text()
+    page.search.setText("yokböyle")
+    assert page.history.count() == 0 and page.history_none.text() == copy.DESKTOP_TASKS_NO_MATCH
+    page.search.setText("")
+    page.show_history([])  # nothing at all: the plain empty text, not "no match"
+    assert page.history_none.text() == copy.DESKTOP_TASKS_NONE
+    await window.aclose()
+    window.close()
+    del app
+
+
+@pytest.mark.anyio
+async def test_review_remembers_decisions_and_shows_the_repo_state(tmp_path: Path) -> None:
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    from openhood.cli.desktop.overview import GitInfo
+    from openhood.cli.desktop.window import MainWindow
+
+    app = QApplication.instance() or QApplication([])
+    (tmp_path / "a.txt").write_text("bir\n", encoding="utf-8")
+    (tmp_path / "b.txt").write_text("bir\n", encoding="utf-8")
+    window = MainWindow(
+        chat_session(tmp_path, overwrite_script("a.txt", "iki\n")),
+        lambda: None,  # type: ignore[arg-type,return-value]
+    )
+    window.show()
+    window.show_review()
+    page = window.review_page
+    page.show_repo(GitInfo("main", ("a.txt", "b.txt")))
+    assert "main" in page.repo.text() and page.repo.isVisibleTo(page)
+    page.show_repo(None)
+    assert not page.repo.isVisibleTo(page)  # no repository: no line
+    assert not page.history.isVisibleTo(page)  # nothing decided yet
+
+    window.start_task("değiştir")
+    await settle(lambda: window.tabs[0].state == "waiting")
+    window.tabs[0].choose_permission("allow")
+    await settle(lambda: not window.running)
+    window.show_review()
+    await settle(lambda: page.files.count() == 1)
+    assert "+1" in page.count.text()  # the totals line
+    window.accept_change("a.txt")
+    assert page.history.isVisibleTo(page) and page.history.count() == 1
+    assert copy.DESKTOP_REVIEW_DECISIONS["accepted"] in page.history.item(0).text()
+    await window.aclose()
+    window.close()
+    del app
+
+
+@pytest.mark.anyio
+async def test_terminal_switches_between_sessions_and_memory_and_settings_group_their_cards(
+    tmp_path: Path,
+) -> None:
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    from openhood.cli.desktop.window import MainWindow
+
+    app = QApplication.instance() or QApplication([])
+    memory_project(tmp_path)
+    window = MainWindow(
+        chat_session(tmp_path, bash_script("echo birinci"), "bash"),
+        lambda: chat_session(tmp_path, bash_script("echo ikinci"), "bash"),
+    )
+    window.show()
+    window.start_task("ilk")
+    await settle(lambda: window.tabs[0].state == "waiting")
+    window.tabs[0].choose_permission("allow")
+    await settle(lambda: not window.running)
+    window.start_task("ikinci")
+    await settle(lambda: window.tabs[1].state == "waiting")
+    window.tabs[1].choose_permission("allow")
+    await settle(lambda: not window.running)
+
+    window.show_terminal()
+    page = window.terminal_page
+    assert page.session_row.count() > 0 and "ikinci" in page.output.toPlainText()  # the front tab
+    page._on_pick(0)  # pyright: ignore[reportPrivateUsage]
+    assert "birinci" in page.output.toPlainText()  # another session's terminal
+    assert window._terminal_target() is window.tabs[0]  # pyright: ignore[reportPrivateUsage]
+
+    window.show_memory()
+    await settle(lambda: page_count(window.memory_page) > 0)
+    memory = window.memory_page
+    assert set(memory.folders.chips) == {"*", "decisions", "facts", "tasks"}
+    memory.folders.pick("facts")
+    assert [memory.items.item(i).text() for i in range(memory.items.count())][1:] == [
+        n.title
+        for n in memory._state.notes  # pyright: ignore[reportPrivateUsage]
+        if n.folder == "facts"
+    ]
+    memory.folders.pick("*")
+    assert memory.items.count() == 6
+
+    settings = window.settings_page
+    assert settings.categories.value == "model" and settings.model[2].isVisibleTo(settings)
+    assert not settings.layers_card.isVisibleTo(settings)
+    settings.categories.pick("layers")
+    assert settings.layers_card.isVisibleTo(settings) and not settings.model[2].isVisibleTo(
+        settings
+    )
+    await window.aclose()
+    window.close()
+    del app
+
+
+def page_count(page: object) -> int:
+    return page.items.count()  # type: ignore[attr-defined]
+
+
+def test_a_rebuilt_card_leaves_none_of_its_old_widgets_behind() -> None:
+    """`deleteLater` alone keeps a removed label painted over the new one until the next event
+    loop turn, which showed as clipped, doubled text in the side panel."""
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication, QLabel
+
+    from openhood.cli.desktop.pages import _reset  # pyright: ignore[reportPrivateUsage]
+    from openhood.cli.desktop.widgets import Card, make_label
+
+    app = QApplication.instance() or QApplication([])
+    card = Card()
+    _reset(card, "Durum")
+    card.box.addWidget(make_label("eski görev metni"))
+    _reset(card, "Durum")
+    card.box.addWidget(make_label("yeni görev metni"))
+    texts = [label.text() for label in card.findChildren(QLabel)]
+    assert texts == ["Durum", "yeni görev metni"]  # no old label until the next event loop turn
     del app

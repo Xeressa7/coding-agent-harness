@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
 from openhood.cli import copy
 from openhood.cli import glyphs as g
 from openhood.cli.desktop.settings import Option, SettingsData
-from openhood.cli.desktop.widgets import Card, make_button, make_label
+from openhood.cli.desktop.widgets import Card, ChipRow, make_button, make_label
 from openhood.cli.layer_menu import GROUPS
 
 
@@ -43,6 +43,9 @@ class SettingsPage(QWidget):
         self.message = make_label("", "muted")
         outer.addWidget(self.message)
 
+        self.categories = ChipRow(self._show_category)
+        outer.addWidget(self.categories)
+        self._cards: dict[str, list[QWidget]] = {}
         self.area = QScrollArea()
         self.area.setWidgetResizable(True)
         self.area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -53,19 +56,25 @@ class SettingsPage(QWidget):
         self.area.setWidget(self.body)
         outer.addWidget(self.area, stretch=1)
 
+        self._category = "model"
         self.model = self._picker(copy.DESKTOP_SETTINGS_MODEL, self._apply_model)
         self.effort = self._picker(copy.DESKTOP_SETTINGS_EFFORT, self._apply_effort)
         self.model_note, self.effort_note = self.model[3], self.effort[3]
 
+        self._category = "look"
         self.theme = self._picker(copy.DESKTOP_SETTINGS_THEME, self._apply_theme)
         self.theme[3].setText(copy.DESKTOP_SETTINGS_THEME_NOTE)
 
+        self._category = "permission"
         card = Card()
+        self._cards["permission"] = [card]
         card.box.addWidget(make_label(copy.DESKTOP_SETTINGS_PERMISSION, "title", wrap=False))
         card.box.addWidget(make_label(copy.DESKTOP_SETTINGS_PERMISSION_TEXT, "muted"))
         self.column.addWidget(card)
 
+        self._category = "layers"
         self.layers_card = Card()
+        self._cards["layers"] = [self.layers_card]
         self.layers_card.box.addWidget(
             make_label(copy.DESKTOP_SETTINGS_LAYERS, "title", wrap=False)
         )
@@ -84,6 +93,7 @@ class SettingsPage(QWidget):
         self.column.addWidget(self.layers_card)
 
         self.connections_card = Card()
+        self._cards["connections"] = [self.connections_card]
         self.connections_card.box.addWidget(
             make_label(copy.DESKTOP_SETTINGS_CONNECTIONS, "title", wrap=False)
         )
@@ -95,6 +105,8 @@ class SettingsPage(QWidget):
         self.column.addWidget(self.connections_card)
         self.column.addStretch(1)
         self._enabled = True
+        self.categories.set_options(list(copy.DESKTOP_SETTINGS_CATEGORIES.items()), "model")
+        self._show_category("model")
 
     def _picker(self, title: str, apply: Callable[[], None]):
         card = Card()
@@ -110,7 +122,14 @@ class SettingsPage(QWidget):
         note = make_label("", "muted")
         card.box.addWidget(note)
         self.column.addWidget(card)
+        self._cards.setdefault(self._category, []).append(card)
         return combo, button, card, note
+
+    def _show_category(self, value: str) -> None:
+        """One category at a time: the list of cards would otherwise be one long scroll."""
+        for category, cards in self._cards.items():
+            for card in cards:
+                card.setVisible(category == value)
 
     # ------------------------------------------------------------------ drawing
 
@@ -220,4 +239,5 @@ def _clear(layout: QVBoxLayout) -> None:
         item = layout.takeAt(0)
         widget = item.widget() if item is not None else None
         if widget is not None:
+            widget.setParent(None)  # gone now, not at the next event loop turn
             widget.deleteLater()

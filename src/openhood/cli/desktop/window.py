@@ -10,6 +10,7 @@ and qasync import (Qt + qasync).
 import asyncio
 import sys
 from collections.abc import Awaitable, Callable
+from datetime import datetime
 from pathlib import Path
 
 import httpx
@@ -37,8 +38,19 @@ from openhood.cli.commands import ChatSession
 from openhood.cli.desktop import settings as settings_data
 from openhood.cli.desktop.memory import load_memory
 from openhood.cli.desktop.memory_page import MemoryPage
-from openhood.cli.desktop.overview import GitInfo, project_overview
+from openhood.cli.desktop.overview import GitInfo, project_overview, read_git
 from openhood.cli.desktop.pages import PATH_ROLE, HomePage, WorkspacePage
+from openhood.cli.desktop.projects import (
+    PROJECTS_FILE,
+    Project,
+    ProjectRow,
+    forget,
+    load_projects,
+    remember,
+    same_folder,
+    save_projects,
+)
+from openhood.cli.desktop.projects_page import ProjectsPage
 from openhood.cli.desktop.qss import stylesheet
 from openhood.cli.desktop.review import Review
 from openhood.cli.desktop.review_page import ReviewPage
@@ -50,12 +62,13 @@ from openhood.cli.desktop.terminal import job_rows, stop_job
 from openhood.cli.desktop.terminal_page import TerminalPage
 from openhood.cli.desktop.widgets import header_item, make_button, make_label, repolish
 from openhood.cli.themes import PALETTES, Palette, palette_for
+from openhood.core.config import project_sessions_dir
 from openhood.core.session_log import SessionSummary, list_sessions
 from openhood.environments.local import shutdown_all
 from openhood.tools.base import short
 
 ICON_PATH = Path(__file__).parent.parent / "native_assets" / "icon.ico"
-HOME, WORKSPACE, REVIEW, TASKS, TERMINAL, MEMORY, SETTINGS = 0, 1, 2, 3, 4, 5, 6
+HOME, PROJECTS, WORKSPACE, REVIEW, TASKS, TERMINAL, MEMORY, SETTINGS = range(8)
 # The desktop's own look is the purple design until the user picks another in the settings. The
 # terminal chat's saved theme is a different setting and is never read here.
 DESKTOP_THEME = settings_data.DEFAULT_THEME
@@ -72,6 +85,7 @@ NAV_GROUPS = (
         copy.DESKTOP_SECTION_WORK,
         (
             (HOME, g.NAV_HOME, copy.DESKTOP_NAV_HOME),
+            (PROJECTS, g.NAV_PROJECTS, copy.DESKTOP_NAV_PROJECTS),
             (WORKSPACE, g.NAV_WORKSPACE, copy.DESKTOP_NAV_WORKSPACE),
         ),
     ),
@@ -97,15 +111,23 @@ class MainWindow(QMainWindow):
         title: str = "Openhood",
         palette: Palette = PALETTES["violet"],
         settings_path: Path | None = None,
+        make_session_in: Callable[[Path], ChatSession] | None = None,
+        projects_file: Path | None = None,
     ) -> None:
         super().__init__()
         self._palette = palette
         self._settings_path = settings_path  # None: the user's settings file
         self._make_session = make_session
         self._spare: ChatSession | None = first  # the first tab's session, until it is needed
-        self._project = first.root
-        self._sessions_dir = first.sessions_dir
+        self._first = first.root  # the folder the app was opened in
+        self._active = first.root  # the project new tasks start in
+        self._make_session_in = make_session_in  # None: this window works in one project only
+        self._projects_file = projects_file  # None: the list is kept in memory, not written
+        self._first_dir = first.sessions_dir
+        self._home_dir = first.sessions_dir.parent
         self._label = first.label
+        self.projects: list[Project] = load_projects(projects_file) if projects_file else []
+        self._remember(first.root)
         self.tabs: list[Tab] = []
         self.pages: list[WorkspacePage] = []
         self.last_log: Path = first.log.path  # the session in front when the window closes
@@ -119,20 +141,33 @@ class MainWindow(QMainWindow):
         self.setMinimumSize(860, 560)
 
         self.home = HomePage(
-            self._project, self._label, self.start_task, self.open_session, self.show_settings
+            self._active,
+            self._label,
+            self.start_task,
+            self.open_session,
+            self.show_settings,
+            self.show_projects,
         )
         self.workspaces = QStackedWidget()
         self.stack = QStackedWidget()
         self.stack.addWidget(self.home)
+        self.projects_page = ProjectsPage(self._open_clicked, self.add_project, self.remove_project)
+        self.stack.addWidget(self.projects_page)
         self.stack.addWidget(self.workspaces)
         self.review_page = ReviewPage(
-            palette, self.accept_change, self.accept_all_changes, self.reject_change
+            palette,
+            self.accept_change,
+            self.accept_all_changes,
+            self.reject_change,
+            self.refresh_review,
+            self.ask_for_review,
         )
         self.stack.addWidget(self.review_page)
         self.tasks_page = TasksPage(self._focus_tab, self.open_session)
         self.stack.addWidget(self.tasks_page)
         self._tasks: list[TaskRecord] = []
-        self.terminal_page = TerminalPage(self._stop_job)
+        self.terminal_page = TerminalPage(self._stop_job, self._pick_terminal)
+        self._terminal_tab: Tab | None = None  # the session whose terminal is shown
         self.stack.addWidget(self.terminal_page)
         self.memory_page = MemoryPage()
         self.stack.addWidget(self.memory_page)
@@ -197,6 +232,7 @@ class MainWindow(QMainWindow):
         group.setExclusive(True)
         shows = {
             HOME: self.show_home,
+            PROJECTS: self.show_projects,
             WORKSPACE: self.show_workspace,
             REVIEW: self.show_review,
             TASKS: self.show_tasks,
@@ -274,6 +310,94 @@ class MainWindow(QMainWindow):
         self._mark_nav(HOME)
         self.home.composer.setFocus()
 
+    # ------------------------------------------------------------------ projects
+
+    def _dir_of(self, root: Path) -> Path:
+        """Where the session logs of a project live."""
+        if same_folder(root, self._first):
+            return self._first_dir
+        return project_sessions_dir(root, self._home_dir)
+
+    def _remember(self, root: Path) -> None:
+        self.projects = remember(self.projects, root.resolve(), datetime.now())
+        if self._projects_file is not None:
+            save_projects(self.projects, self._projects_file)
+
+    def _build_session(self, root: Path) -> ChatSession:
+        if same_folder(root, self._first) or self._make_session_in is None:
+            return self._make_session()
+        return self._make_session_in(root)
+
+    def _set_active(self, root: Path) -> None:
+        """New tasks, the start page and the memory follow this project."""
+        if same_folder(root, self._active):
+            return
+        self._active = root
+        self.home.set_project(root)
+        asyncio.ensure_future(self.reload_sessions())
+
+    def show_projects(self) -> None:
+        self.stack.setCurrentIndex(PROJECTS)
+        self._mark_nav(PROJECTS)
+        asyncio.ensure_future(self._load_projects())
+
+    async def _load_projects(self) -> None:
+        """The list at once, then each project's git state read off the UI thread."""
+        rows = self._project_rows({})
+        self.projects_page.show_projects(rows)
+        gits = await asyncio.to_thread(
+            lambda: {r.project.path: read_git(r.project.path) for r in rows if r.project.exists}
+        )
+        self.projects_page.show_projects(self._project_rows(gits))
+        self.home.show_projects(len(self.projects))
+
+    def _project_rows(self, gits: dict[Path, GitInfo | None]) -> list[ProjectRow]:
+        return [
+            ProjectRow(
+                project,
+                same_folder(project.path, self._active),
+                sum(same_folder(t.session.root, project.path) for t in self.tabs),
+                gits.get(project.path),
+            )
+            for project in self.projects
+        ]
+
+    def open_project(self, path: Path) -> bool:
+        """Makes `path` the project new tasks start in and shows its start page. False (and
+        nothing changes) when it is no folder, or this window cannot open other projects."""
+        root = path.expanduser().resolve()
+        if not root.is_dir() or (
+            self._make_session_in is None and not same_folder(root, self._first)
+        ):
+            return False
+        self._remember(root)
+        self._set_active(root)
+        self.home.show_projects(len(self.projects))
+        self.show_home()
+        return True
+
+    def _open_clicked(self, path: Path) -> None:
+        self.open_project(path)
+
+    def add_project(self, path: Path) -> None:
+        if not self.open_project(path):
+            QMessageBox.warning(
+                self, copy.DESKTOP_PROJECT_FAILED_TITLE, copy.DESKTOP_PROJECT_FAILED
+            )
+
+    def remove_project(self, path: Path) -> None:
+        """Drops a project from the list. Never the active one or one with an open session, and
+        never anything on disk."""
+        in_use = same_folder(path, self._active) or any(
+            same_folder(t.session.root, path) for t in self.tabs
+        )
+        if in_use:
+            return
+        self.projects = forget(self.projects, path)
+        if self._projects_file is not None:
+            save_projects(self.projects, self._projects_file)
+        asyncio.ensure_future(self._load_projects())
+
     def show_workspace(self) -> None:
         if not self.tabs:
             self.show_home()
@@ -287,6 +411,16 @@ class MainWindow(QMainWindow):
         self._mark_nav(REVIEW)
         asyncio.ensure_future(self._load_review())
 
+    def refresh_review(self) -> None:
+        """Reads the agent's changes and git again."""
+        asyncio.ensure_future(self._load_review())
+        asyncio.ensure_future(self.reload_sessions())
+
+    def ask_for_review(self) -> None:
+        """Puts a review request into the start page's box. The user reads it and starts it."""
+        self.show_home()
+        self.home.suggest(copy.DESKTOP_REVIEW_PROMPT)
+
     async def _load_review(self) -> None:
         tab = self.current
         if tab is not None:
@@ -296,6 +430,7 @@ class MainWindow(QMainWindow):
     def _redraw_review(self) -> None:
         tab = self.current
         review = tab.review if tab is not None else Review()
+        self.review_page.show_repo(self._git)
         self.review_page.show_review(review, busy=tab is not None and tab.running)
         count = len(review.items) if tab is not None and not tab.running else 0
         self._review_count = count
@@ -325,15 +460,19 @@ class MainWindow(QMainWindow):
 
     async def reload_sessions(self) -> None:
         """Reads the logs and git off the UI thread, then redraws everything that shows them."""
-        self._found = await asyncio.to_thread(self._scan_sessions)
-        self._tasks = await asyncio.to_thread(scan_tasks, self._sessions_dir)
-        overview = await asyncio.to_thread(
-            project_overview, self._project, [s.updated for s in self._found]
-        )
-        self._git = overview.git
+        root = self._active
+        folder = self._dir_of(root)
+        found = await asyncio.to_thread(self._scan_sessions, folder)
+        tasks = await asyncio.to_thread(scan_tasks, folder)
+        overview = await asyncio.to_thread(project_overview, root, [s.updated for s in found])
+        if not same_folder(root, self._active):  # another project was opened while this read
+            return
+        self._found, self._tasks, self._git = found, tasks, overview.git
         for page in self.pages:
             page.show_git(self._git)
         self.home.show_overview(overview)
+        self.home.show_projects(len(self.projects))
+        self.review_page.show_repo(self._git)
         self._redraw_sessions()
         self._redraw_tasks()
 
@@ -361,23 +500,38 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------------ terminal
 
+    def _terminal_target(self) -> Tab | None:
+        """The session the Terminal page shows: the one picked there, else the front tab."""
+        if self._terminal_tab is not None and self._terminal_tab in self.tabs:
+            return self._terminal_tab
+        return self.current
+
+    def _pick_terminal(self, index: int) -> None:
+        if 0 <= index < len(self.tabs):
+            self._terminal_tab = self.tabs[index]
+            self._redraw_terminal()
+
     def show_terminal(self) -> None:
+        self._terminal_tab = None  # opening the page starts at the front tab
         self.stack.setCurrentIndex(TERMINAL)
         self._mark_nav(TERMINAL)
         self._redraw_terminal()
         self._terminal_timer.start()
 
     def _redraw_terminal(self) -> None:
-        tab = self.current
+        tab = self._terminal_target()
         if self.stack.currentIndex() != TERMINAL:
             self._terminal_timer.stop()
             return
+        self.terminal_page.show_sessions(
+            [t.title for t in self.tabs], self.tabs.index(tab) if tab in self.tabs else -1
+        )
         commands = tab.view.commands if tab is not None else []
         jobs = job_rows(tab.session) if tab is not None else []
         self.terminal_page.show_terminal(commands, jobs)
 
     def _stop_job(self, job_id: str) -> None:
-        tab = self.current
+        tab = self._terminal_target()
         if tab is not None:
             asyncio.ensure_future(self._stop(tab.session, job_id))
 
@@ -394,7 +548,7 @@ class MainWindow(QMainWindow):
 
     async def _load_memory(self) -> None:
         session = self._settings_session()
-        state = await asyncio.to_thread(load_memory, session.root, layer_on=session.anatomy.memory)
+        state = await asyncio.to_thread(load_memory, self._active, layer_on=session.anatomy.memory)
         self.memory_page.show_memory(state)
 
     # ------------------------------------------------------------------ settings
@@ -403,9 +557,18 @@ class MainWindow(QMainWindow):
         """The session the settings apply to: the tab in front, else the one kept for the next."""
         if self.current is not None:
             return self.current.session
-        if self._spare is None:
-            self._spare = self._make_session()
-        return self._spare
+        return self._ensure_spare()
+
+    def _ensure_spare(self) -> ChatSession:
+        """The session kept ready for the next tab: always one of the active project."""
+        spare = self._spare
+        if spare is not None and same_folder(spare.root, self._active):
+            return spare
+        fresh = self._build_session(self._active)
+        self._spare = fresh
+        if spare is not None:
+            asyncio.ensure_future(spare.aclose(own_only=True))
+        return fresh
 
     def tabs_or_spare_layers(self) -> list[str]:
         """The open layers of the session the settings apply to."""
@@ -478,14 +641,15 @@ class MainWindow(QMainWindow):
             self.bar.setCurrentIndex(index)
             self.show_workspace()
 
-    def _scan_sessions(self) -> list[SessionSummary]:
-        folder = self._sessions_dir
+    @staticmethod
+    def _scan_sessions(folder: Path) -> list[SessionSummary]:
         return list_sessions(folder) if folder.is_dir() else []
 
     # ------------------------------------------------------------------ tabs
 
     def _new_tab(self) -> Tab:
-        session, self._spare = self._spare or self._make_session(), None
+        session, self._spare = self._ensure_spare(), None
+        self._remember(session.root)
         tab = Tab(session, finished=self._on_finished)
         page = WorkspacePage(
             tab.view,
@@ -515,6 +679,7 @@ class MainWindow(QMainWindow):
     def _select(self, index: int) -> None:
         if 0 <= index < len(self.pages):
             self.workspaces.setCurrentWidget(self.pages[index])
+            self._set_active(self.tabs[index].session.root)
         if self.stack.currentIndex() == REVIEW:  # the review follows the tab in front
             self.show_review()
         if self.stack.currentIndex() == TERMINAL:
@@ -536,9 +701,12 @@ class MainWindow(QMainWindow):
 
     def _update_warning(self) -> None:
         """Two tasks in one folder can edit the same file: say so on the busy tabs."""
-        shared = sum(tab.running for tab in self.tabs) > 1
         for tab, page in zip(self.tabs, self.pages, strict=True):
-            page.set_warning(copy.DESKTOP_SHARED_FOLDER if shared and tab.running else "")
+            busy_here = sum(
+                other.running and same_folder(other.session.root, tab.session.root)
+                for other in self.tabs
+            )
+            page.set_warning(copy.DESKTOP_SHARED_FOLDER if tab.running and busy_here > 1 else "")
 
     def _on_finished(self) -> None:
         self._update_warning()
@@ -579,7 +747,11 @@ class MainWindow(QMainWindow):
     def _usable_tab(self) -> Tab:
         """The tab a new task goes to: the one in front when it is blank, else a new one."""
         current = self.current
-        if current is not None and current.blank:
+        if (
+            current is not None
+            and current.blank
+            and same_folder(current.session.root, self._active)
+        ):
             return current
         return self._new_tab()
 
@@ -640,14 +812,18 @@ class _SessionList(QListWidget):
         self, tabs: list[Tab], recent: list[SessionSummary], states: dict[Path, str]
     ) -> None:
         self.clear()
-        if tabs:
-            self.addItem(header_item(copy.DESKTOP_SIDE_OPEN))
+        groups: dict[str, list[int]] = {}  # project name -> the indexes of its open tabs
         for index, tab in enumerate(tabs):
-            first = next((m.text for m in tab.view.messages if m.kind == "user"), "")
-            item = QListWidgetItem(f"{_TAB_GLYPH[tab.state]} {short(tab.title, 22)}")
-            item.setData(TAB_ROLE, index)
-            item.setToolTip(short(first.replace("\n", " "), 200) or copy.DESKTOP_NEW_SESSION)
-            self.addItem(item)
+            groups.setdefault(tab.session.root.name, []).append(index)
+        for project, indexes in groups.items():
+            self.addItem(header_item(project))
+            for index in indexes:
+                tab = tabs[index]
+                first = next((m.text for m in tab.view.messages if m.kind == "user"), "")
+                item = QListWidgetItem(f"{_TAB_GLYPH[tab.state]} {short(tab.title, 22)}")
+                item.setData(TAB_ROLE, index)
+                item.setToolTip(short(first.replace("\n", " "), 200) or copy.DESKTOP_NEW_SESSION)
+                self.addItem(item)
         saved = [s for s in recent if s.path not in states]
         if saved:
             self.addItem(header_item(copy.DESKTOP_RECENT))
@@ -670,6 +846,8 @@ def run_desktop(
     *,
     title: str = "Openhood",
     initial_task: str | None = None,
+    make_session_in: Callable[[httpx.AsyncClient, Path], ChatSession] | None = None,
+    remember_projects: bool = True,
 ) -> Path:
     """Opens the desktop app; returns the log path of the session in front when it closes."""
     app = QApplication.instance() or QApplication(sys.argv)
@@ -684,7 +862,15 @@ def run_desktop(
     async def run() -> Path:
         async with httpx.AsyncClient(timeout=120) as http:
             first = make_session(http)
-            window = MainWindow(first, lambda: make_session(http), title=title, palette=palette)
+            build_in = make_session_in
+            window = MainWindow(
+                first,
+                lambda: make_session(http),
+                title=title,
+                palette=palette,
+                make_session_in=(lambda root: build_in(http, root)) if build_in else None,
+                projects_file=PROJECTS_FILE if remember_projects else None,
+            )
             window.show()
             if initial_task is not None:
                 window.start_task(initial_task)

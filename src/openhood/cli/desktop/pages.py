@@ -60,8 +60,11 @@ class HomePage(QWidget):
         on_start: Callable[[str], None],
         on_open: Callable[[Path], None],
         on_settings: Callable[[], None],
+        on_projects: Callable[[], None],
     ) -> None:
         super().__init__()
+        self._on_projects = on_projects
+        self._overview: ProjectOverview | None = None
         self._on_start = on_start
         self._on_open = on_open
         self._project = project
@@ -82,7 +85,8 @@ class HomePage(QWidget):
         words = QVBoxLayout()
         words.setSpacing(2)
         words.addWidget(make_label(copy.desktop_greeting(datetime.now().hour), "hero", wrap=False))
-        words.addWidget(make_label(copy.desktop_home_sub(project.name), "muted"))
+        self.sub = make_label(copy.desktop_home_sub(project.name), "muted")
+        words.addWidget(self.sub)
         head.addLayout(words, stretch=1)
         self.badge = make_badge(copy.DESKTOP_READY, "ok")
         head.addWidget(self.badge, alignment=Qt.AlignmentFlag.AlignTop)
@@ -117,7 +121,14 @@ class HomePage(QWidget):
         self.stat_running = StatCard("0", copy.DESKTOP_STAT_RUNNING)
         self.stat_done = StatCard("0", copy.DESKTOP_STAT_DONE)
         self.stat_problems = StatCard("0", copy.DESKTOP_STAT_PROBLEMS)
-        for card in (self.stat_open, self.stat_running, self.stat_done, self.stat_problems):
+        self.stat_projects = StatCard("1", copy.DESKTOP_STAT_PROJECTS)
+        for card in (
+            self.stat_projects,
+            self.stat_open,
+            self.stat_running,
+            self.stat_done,
+            self.stat_problems,
+        ):
             stats.addWidget(card, stretch=1)
         column.addLayout(stats)
 
@@ -154,7 +165,19 @@ class HomePage(QWidget):
         self.model.setText(copy.desktop_model_chip(label))
 
     def show_overview(self, overview: ProjectOverview) -> None:
+        self._overview = overview
         self._draw_project(overview)
+
+    def show_projects(self, count: int) -> None:
+        self.stat_projects.set_value(str(count))
+
+    def set_project(self, project: Path) -> None:
+        """Another project is in front: its numbers follow when they are read."""
+        self._project = project
+        self._overview = None
+        self.sub.setText(copy.desktop_home_sub(project.name))
+        self._draw_project(None)
+        self.show_activity([])
 
     def _draw_project(self, overview: ProjectOverview | None) -> None:
         _reset(self.project_card, copy.DESKTOP_PROJECT_TITLE)
@@ -181,6 +204,7 @@ class HomePage(QWidget):
                     box.addWidget(make_label(more, "muted"))
         last = when_text(overview.last_work) if overview.last_work else ""
         box.addWidget(make_label(copy.desktop_project_sessions(overview.sessions, last), "muted"))
+        box.addWidget(make_button(copy.DESKTOP_ALL_PROJECTS, "link", self._on_projects))
 
     def show_activity(self, tasks: list[TaskRecord]) -> None:
         """The last tasks (a click opens its session), or what to do when there is none."""
@@ -364,6 +388,7 @@ class WorkspacePage(QWidget):
         messages = view.messages
         if len(messages) < len(self._bubbles):  # reset / another session
             for bubble in self._bubbles:
+                bubble.setParent(None)
                 bubble.deleteLater()
             self._bubbles.clear()
         for index, message in enumerate(messages):
@@ -492,5 +517,6 @@ def _reset(card: Card, title: str) -> None:
         entry = card.box.takeAt(0)
         widget = entry.widget() if entry is not None else None
         if widget is not None:
+            widget.setParent(None)  # gone now, not at the next event loop turn
             widget.deleteLater()
     card.box.addWidget(make_label(title, "title"))

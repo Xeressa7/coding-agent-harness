@@ -87,8 +87,14 @@ def run_native(
     *,
     title: str = "Openhood",
     initial_task: str | None = None,
+    make_session_in: Callable[[httpx.AsyncClient, Path], ChatSession] | None = None,
+    remember_projects: bool = True,
 ) -> Path:
     """Opens the native window; returns the session log path when it closes.
+
+    `make_session_in` builds a session in another project folder (the Projects page); without it
+    the window works in the one project it was opened in. `remember_projects=False` (the demo)
+    keeps the list of projects out of the user's file.
 
     `make_session` has the same signature as in `run_tui()` of `cli/tui/`, so the same
     `ChatSession` factories (e.g. `cli/app.py:chat_session`) can be passed directly. The real
@@ -97,4 +103,10 @@ def run_native(
     """
     from openhood.cli.desktop.window import run_desktop
 
-    return run_desktop(make_session, title=title, initial_task=initial_task)
+    return run_desktop(
+        make_session,
+        title=title,
+        initial_task=initial_task,
+        make_session_in=make_session_in,
+        remember_projects=remember_projects,
+    )
