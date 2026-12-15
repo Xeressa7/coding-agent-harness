@@ -2217,7 +2217,7 @@ DESKTOP_TERMINAL_STOP = "İşi durdur"
 DESKTOP_TERMINAL_STOP_TITLE = "İşi durdur"
 DESKTOP_TERMINAL_STOP_YES = "Durdur"
 DESKTOP_TERMINAL_STOPPED = "İş durduruldu."
-DESKTOP_TERMINAL_STATE = {"running": "çalışıyor", "ok": "bitti", "failed": "hata"}
+DESKTOP_TERMINAL_STATE = {"running": "çalışıyor", "ok": "bitti"}
 DESKTOP_SETTINGS_TITLE = "Ayarlar"
 DESKTOP_SETTINGS_CATEGORIES = {
     "model": "Model",

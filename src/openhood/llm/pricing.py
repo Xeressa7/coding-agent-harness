@@ -252,23 +252,6 @@ def cost_usd(
     return base * peak_factor(provider, at)
 
 
-def cheapest_model(provider: str, *, exclude: str | None = None) -> str | None:
-    """Tabloda bu sağlayıcı için en ucuz girdi fiyatlı model; tabloda hiç yoksa None.
-
-    Canlı bir katalog çağrısı gerektirmez (`PRICES` zaten yerel) — bu yüzden routing
-    gibi senkron karar noktalarında kullanılabilir. Uzun bağlamda daha pahalı olan
-    `Tiered` girişler taban fiyatıyla karşılaştırılır (en kötü durumu değil, giriş
-    bedelini sıralar).
-    """
-    candidates = (
-        (model, entry.base if isinstance(entry, Tiered) else entry)
-        for (p, model), entry in PRICES.items()
-        if p == provider and model != (exclude or "").lower()
-    )
-    cheapest = min(candidates, key=lambda pair: pair[1].input, default=None)
-    return cheapest[0] if cheapest else None
-
-
 def total_cost(costs: Iterable[float | None]) -> float | None:
     """Oturum toplamı: bilinen adımların toplamı; hiçbiri bilinmiyorsa None."""
     known = [c for c in costs if c is not None]
