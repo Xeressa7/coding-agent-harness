@@ -5,16 +5,34 @@ Terminal (VTE) ignore it and the copied text silently disappears. For reading, t
 passes on only what arrives with Ctrl+Shift+V; Ctrl+V pastes the app's own clipboard. This module
 calls the operating system's clipboard tools directly: wl-copy/wl-paste (Wayland) or xclip (X11,
 XWayland) on Linux, pbcopy/pbpaste on macOS, clip/PowerShell on Windows. With none of them it
-returns False/None silently; the caller tells the user what to do.
+returns False/None silently; the caller tells the user what to do. Image paste reads the
+clipboard on Linux and Windows (PowerShell/System.Windows.Forms); macOS reads text only.
 """
 
+import base64
+import binascii
 import os
 import shutil
 import subprocess
 import sys
 
 TIMEOUT_SECONDS = 2.0
+# PowerShell starts slower than the Linux clipboard tools; allow for the module load too.
+WINDOWS_IMAGE_TIMEOUT_SECONDS = 6.0
 IMAGE_TYPES = ("image/png", "image/jpeg", "image/webp", "image/gif")
+# System.Windows.Forms.Clipboard needs an STA thread; the image is written as PNG and returned
+# as base64 so stdout stays plain ASCII.
+_WINDOWS_IMAGE_SCRIPT = (
+    "Add-Type -AssemblyName System.Windows.Forms; "
+    "$img = [System.Windows.Forms.Clipboard]::GetImage(); "
+    "if ($img -eq $null) { "
+    "$data = [System.Windows.Forms.Clipboard]::GetDataObject(); "
+    "if ($data -ne $null -and $data.GetDataPresent('PNG')) { "
+    "$img = [System.Drawing.Image]::FromStream($data.GetData('PNG')) } }; "
+    "if ($img -ne $null) { $ms = New-Object System.IO.MemoryStream; "
+    "$img.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png); "
+    "[Console]::Out.Write([Convert]::ToBase64String($ms.ToArray())) }"
+)
 
 
 def _wayland() -> bool:
@@ -74,10 +92,40 @@ def paste_text() -> str | None:
     return None
 
 
+def _windows_image() -> bytes | None:
+    """PNG bytes of the image on the Windows clipboard; None when there is none or no tool."""
+    if shutil.which("powershell") is None:
+        return None
+    command = [
+        "powershell",
+        "-NoProfile",
+        "-NonInteractive",
+        "-STA",
+        "-Command",
+        _WINDOWS_IMAGE_SCRIPT,
+    ]
+    try:
+        done = subprocess.run(
+            command,
+            capture_output=True,
+            check=True,
+            timeout=WINDOWS_IMAGE_TIMEOUT_SECONDS,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    try:
+        data = base64.b64decode(done.stdout.strip(), validate=True)
+    except (ValueError, binascii.Error):
+        return None
+    return data or None
+
+
 def image_type() -> str | None:
     """Type of an image on the clipboard (e.g. image/png); None when absent or unknown."""
-    if sys.platform in {"win32", "darwin"}:
-        return None  # reading images is not supported on these systems
+    if sys.platform == "win32":
+        return "image/png" if _windows_image() is not None else None
+    if sys.platform == "darwin":
+        return None  # reading images is not supported on this system
     listings = [["wl-paste", "--list-types"]] if _wayland() else []
     listings.append(["xclip", "-selection", "clipboard", "-t", "TARGETS", "-o"])
     for command in listings:
@@ -94,6 +142,8 @@ def image_type() -> str | None:
 
 def paste_image() -> bytes | None:
     """Bytes of the image on the clipboard; None when there is none or it cannot be read."""
+    if sys.platform == "win32":
+        return _windows_image()
     kind = image_type()
     if kind is None:
         return None

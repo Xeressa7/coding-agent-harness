@@ -210,7 +210,7 @@ Alt satırdaki kısayol listesi değişikliği gösterir.
 
 **Görsel ekleme.** Mesaja görsel üç yoldan eklenir:
 
-- Panoda metin yoksa **Ctrl+V** panodaki görseli ekler (ekran görüntüsü). Linux'ta `wl-paste` ya da `xclip` gerekir.
+- Panoda metin yoksa **Ctrl+V** panodaki görseli ekler (ekran görüntüsü). Linux'ta `wl-paste` ya da `xclip`, Windows'ta PowerShell gerekir.
 - Görsel dosyasını terminale **sürükleyip bırakmak** onu ekler. Terminal yolu yapıştırır; tırnaklı, `file://` ya da kaçışlı boşluklu yollar tanınır. Yapıştırılanın tamamı var olan görsel dosyaları değilse metin olarak kalır.
 - Tek görevde `openhood -p "bu ne?" -i ekran.png` (`--image` tekrarlanabilir; sohbette değil, yalnız `-p` ile).
 
