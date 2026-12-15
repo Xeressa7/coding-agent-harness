@@ -40,10 +40,8 @@ from openhood.core.instructions import Instructions
 from openhood.core.metrics import read_stats, work_stats
 from openhood.core.permissions import PermissionManager
 from openhood.core.roles import RoleRouter
-from openhood.core.router import RoutingPolicy
 from openhood.core.session_log import SessionLogger
 from openhood.llm.base import LLMClient
-from openhood.llm.providers import Provider
 
 
 @dataclass(frozen=True)
@@ -80,7 +78,7 @@ class TaskResult:
     # (`provider/model`): the main model plus any model a role used.
     cost_usd: float | None = None
     model_costs: dict[str, float] = field(default_factory=lambda: {})
-    # Calls per model (`provider/model`); a single key unless the per-step router switched.
+    # Calls per model (`provider/model`); a single key unless a role used another model.
     model_usage: dict[str, int] | None = None
     cost_by_model_usd: dict[str, float] | None = None  # main-loop reply cost only (no side jobs)
 
@@ -102,10 +100,6 @@ class Variant:
     effort: str | None = None
     # Fresh role router per run (anatomy `model_roles`); None: every call uses the main model.
     roles: Callable[[], RoleRouter] | None = None
-    # Adım başına yönlendirme (core/router.py); ikisi de None (varsayılan) ise bu
-    # varyant router'sız, bugünkü davranığın aynısı koşar.
-    router: RoutingPolicy | None = None
-    llm_factory: Callable[[Provider, str, str | None], LLMClient] | None = None
 
 
 async def run_task(
@@ -120,8 +114,6 @@ async def run_task(
     model: str | None = None,
     effort: str | None = None,
     roles: RoleRouter | None = None,
-    router: RoutingPolicy | None = None,
-    llm_factory: Callable[[Provider, str, str | None], LLMClient] | None = None,
 ) -> TaskResult:
     """Bir görevi geçici bir kopyada çalıştırır, bitince gizli testlerle değerlendirir."""
     task_id = task_dir.name
@@ -153,8 +145,6 @@ async def run_task(
             model_label=model,
             effort=effort,
             roles=roles,
-            router=router,
-            llm_factory=llm_factory,
         )
         agent.unattended = True  # nobody answers an evaluation run
 
@@ -316,8 +306,6 @@ async def run_matrix(
                     model=variant.model,
                     effort=variant.effort,
                     roles=variant.roles() if variant.roles else None,
-                    router=variant.router,
-                    llm_factory=variant.llm_factory,
                 )
                 result = replace(result, variant=variant.label, repeat=repeat)
                 results.append(result)

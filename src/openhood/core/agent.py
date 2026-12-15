@@ -96,7 +96,6 @@ from openhood.core.prompt_refine import (
 )
 from openhood.core.pruning import ContextPruner
 from openhood.core.roles import Acquired, RoleRouter, Target, portable
-from openhood.core.router import Phase, RoutingPolicy, has_edited
 from openhood.core.tool_call_fallback import recover_tool_calls
 from openhood.llm import pricing
 from openhood.llm.base import (
@@ -107,7 +106,6 @@ from openhood.llm.base import (
     StreamingLLMClient,
     is_context_overflow,
 )
-from openhood.llm.providers import PROVIDERS, Provider
 from openhood.llm.retry import RetryingLLM, Waited
 from openhood.messages import (
     AssistantMessage,
@@ -164,8 +162,6 @@ class Agent:
         memory_session_id: str | None = None,
         checkpoints: Checkpoints | None = None,
         hooks: Hooks | None = None,
-        router: RoutingPolicy | None = None,
-        llm_factory: Callable[[Provider, str, str | None], LLMClient] | None = None,
         context_window: int | None = None,
         max_output: int | None = None,
         window_loader: Callable[[], Awaitable[ContextBudget | int | None]] | None = None,
@@ -187,13 +183,6 @@ class Agent:
 
         hooks: `hooks` katmanının kancaları; verilmezse ayar dosyalarından okunur.
 
-        router: adım başına model yönlendirmesi (core/router.py); verilmezse (varsayılan)
-        bugünkü davranış birebir korunur. `llm_factory` de verilmeden tek başına hiçbir
-        şey yapmaz (yeni bir LLMClient kuracak yolu yok).
-
-        llm_factory: router yeni bir model isteyince `LLMClient` kuran geri çağırım
-        (sağlayıcı/anahtar okuma mantığı core'a sızmasın diye `cli` katmanından geçirilir).
-
         context_window / max_output / window_loader: modelin bağlam penceresi (token) ve bir
         cevabın en çok çıktısı, ya da onları ilk ihtiyaçta bulan kanca (`ContextBudget` ya da
         yalnız pencere döner). Pencere bilinmiyorsa `compaction` katmanı kendiliğinden
@@ -207,15 +196,13 @@ class Agent:
             raise ValueError("Kod bloklarını kaydeden anatomi bir çalışma dizini (root) ister.")
         self._model_label = model_label
         self.side_costs: list[tuple[str, float]] = []  # (provider/model, USD) of refine calls
-        # Roles apply only with the layer on; the router is the chat's, shared across rebuilds.
+        # Roles apply only with the layer on.
         self._roles = roles if anatomy is not None and anatomy.model_roles else None
         self._provider = provider
         self._anatomy = anatomy
         self._root = root
         self._effort = effort
         self._llm: LLMClient = llm
-        self._router: RoutingPolicy | None = router
-        self._llm_factory: Callable[[Provider, str, str | None], LLMClient] | None = llm_factory
         self._last_context_tokens = 0
         self._tools = tools
         self.permissions = permissions
@@ -281,7 +268,7 @@ class Agent:
     @property
     def _routed(self) -> bool:
         """Events name the answering model only when more than one model can answer."""
-        return self._roles is not None or self._router is not None
+        return self._roles is not None
 
     @property
     def running(self) -> bool:
@@ -1019,37 +1006,6 @@ class Agent:
                             summary=report.summary(),
                             timestamp=datetime.now(UTC),
                         )
-                router, llm_factory = self._router, self._llm_factory
-                if router is not None and llm_factory is not None:
-                    provider_obj = PROVIDERS.get(self._provider or "")
-                    if provider_obj is not None:
-                        phase: Phase = "düzenleme" if has_edited(self.history) else "keşif"
-                        choice = router(step, phase, self._last_context_tokens, provider_obj)
-                        if choice is not None and (choice.provider, choice.model) != (
-                            self._provider,
-                            self._model_label,
-                        ):
-                            old_model = self._model_label
-                            new_llm = llm_factory(provider_obj, choice.model, choice.effort)
-                            self._llm = new_llm
-                            # Yeni istemcinin kendi bekleme kaydı var — canlı retry olayları
-                            # eski modelin kaydını dinlemeye devam etmesin.
-                            self._waits = None
-                            if isinstance(new_llm, RetryingLLM):
-                                if not isinstance(new_llm.waits, _WaitLog):
-                                    new_llm.waits = _WaitLog(new_llm.waits)
-                                self._waits = new_llm.waits
-                            self._provider = choice.provider
-                            self._model_label = choice.model
-                            if choice.effort is not None:
-                                self._effort = choice.effort
-                            yield HarnessIntervened(
-                                step=step,
-                                layer="router",
-                                action="switch",
-                                summary=f"{phase}: {old_model} -> {choice.model}",
-                                timestamp=datetime.now(UTC),
-                            )
                 overflow_retried = False
                 while True:
                     messages = tuple(self.history)
