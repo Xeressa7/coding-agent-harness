@@ -29,9 +29,11 @@ class SettingsPage(QWidget):
         on_model: Callable[[str], None],
         on_effort: Callable[[str], None],
         on_layers: Callable[[frozenset[str]], None],
+        on_theme: Callable[[str], None],
     ) -> None:
         super().__init__()
         self._on_model, self._on_effort, self._on_layers = on_model, on_effort, on_layers
+        self._on_theme = on_theme
         self._boxes: dict[str, QCheckBox] = {}
         outer = QVBoxLayout(self)
         outer.setContentsMargins(20, 16, 20, 0)
@@ -54,6 +56,9 @@ class SettingsPage(QWidget):
         self.model = self._picker(copy.DESKTOP_SETTINGS_MODEL, self._apply_model)
         self.effort = self._picker(copy.DESKTOP_SETTINGS_EFFORT, self._apply_effort)
         self.model_note, self.effort_note = self.model[3], self.effort[3]
+
+        self.theme = self._picker(copy.DESKTOP_SETTINGS_THEME, self._apply_theme)
+        self.theme[3].setText(copy.DESKTOP_SETTINGS_THEME_NOTE)
 
         card = Card()
         card.box.addWidget(make_label(copy.DESKTOP_SETTINGS_PERMISSION, "title", wrap=False))
@@ -119,6 +124,17 @@ class SettingsPage(QWidget):
         self._fill_layers(data)
         self._fill_connections(data)
         self.layers_apply.setEnabled(not busy)
+
+    def show_themes(self, options: list[Option]) -> None:
+        """The themes to pick from. Changing one applies at once, so the button is not locked
+        while a task runs."""
+        combo = self.theme[0]
+        combo.clear()
+        for option in options:
+            combo.addItem(option.label, option.value)
+        at = next((i for i, o in enumerate(options) if o.current), 0)
+        if options:
+            combo.setCurrentIndex(at)
 
     def show_loading(self) -> None:
         self.message.setText(copy.DESKTOP_SETTINGS_LOADING)
@@ -190,6 +206,10 @@ class SettingsPage(QWidget):
     def _apply_effort(self) -> None:
         if (value := self.effort[0].currentData()) is not None:
             self._on_effort(str(value))
+
+    def _apply_theme(self) -> None:
+        if (value := self.theme[0].currentData()) is not None:
+            self._on_theme(str(value))
 
     def _apply_layers(self) -> None:
         self._on_layers(self.chosen_layers())

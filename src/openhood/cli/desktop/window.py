@@ -55,9 +55,9 @@ from openhood.tools.base import short
 
 ICON_PATH = Path(__file__).parent.parent / "native_assets" / "icon.ico"
 HOME, WORKSPACE, REVIEW, TASKS, TERMINAL, MEMORY, SETTINGS = 0, 1, 2, 3, 4, 5, 6
-# The desktop has one look (the purple design). The saved theme belongs to the terminal chat; the
-# desktop has no theme picker, so it must not inherit that one.
-DESKTOP_THEME = "violet"
+# The desktop's own look is the purple design until the user picks another in the settings. The
+# terminal chat's saved theme is a different setting and is never read here.
+DESKTOP_THEME = settings_data.DEFAULT_THEME
 TERMINAL_REFRESH_MS = 1000  # a running job's output is read again this often
 PANEL_MIN_WIDTH = 1020  # below this window width the context panel hides
 RECENT = 8
@@ -72,9 +72,11 @@ class MainWindow(QMainWindow):
         *,
         title: str = "Openhood",
         palette: Palette = PALETTES["violet"],
+        settings_path: Path | None = None,
     ) -> None:
         super().__init__()
         self._palette = palette
+        self._settings_path = settings_path  # None: the user's settings file
         self._make_session = make_session
         self._spare: ChatSession | None = first  # the first tab's session, until it is needed
         self._project = first.root
@@ -104,7 +106,9 @@ class MainWindow(QMainWindow):
         self.stack.addWidget(self.terminal_page)
         self.memory_page = MemoryPage()
         self.stack.addWidget(self.memory_page)
-        self.settings_page = SettingsPage(self._set_model, self._set_effort, self._set_layers)
+        self.settings_page = SettingsPage(
+            self._set_model, self._set_effort, self._set_layers, self._set_theme
+        )
         self.stack.addWidget(self.settings_page)
         self._terminal_timer = QTimer(self)
         self._terminal_timer.setInterval(TERMINAL_REFRESH_MS)
@@ -313,8 +317,27 @@ class MainWindow(QMainWindow):
         self._mark_nav(SETTINGS)
         asyncio.ensure_future(self._load_settings())
 
+    def _set_theme(self, name: str) -> None:
+        """A theme picked: the whole window wears it at once, and it is remembered."""
+        palette = palette_for(name)
+        if palette.name != name:  # no such theme any more (a removed theme.toml)
+            return
+        self.apply_palette(palette)
+        settings_data.save_theme(name, self._settings_path)
+
+    def apply_palette(self, palette: Palette) -> None:
+        """Restyles the window live: the stylesheet and the widgets with colors of their own."""
+        self._palette = palette
+        app = QApplication.instance()
+        if isinstance(app, QApplication):
+            app.setStyleSheet(stylesheet(palette))
+        self.review_page.diff.set_palette(palette)
+        for page in self.pages:
+            page.permission.diff.set_palette(palette)
+
     async def _load_settings(self) -> None:
         self.settings_page.show_loading()
+        self.settings_page.show_themes(settings_data.theme_options(self._palette.name))
         session = self._settings_session()
         data = await settings_data.load(session)
         busy = self.current is not None and self.current.running
@@ -524,7 +547,7 @@ def run_desktop(
     app = QApplication.instance() or QApplication(sys.argv)
     assert isinstance(app, QApplication)
     app.setStyle("Fusion")
-    palette = palette_for(DESKTOP_THEME)
+    palette = palette_for(settings_data.saved_theme())
     app.setStyleSheet(stylesheet(palette))
     app.setWindowIcon(QIcon(str(ICON_PATH)))
     loop = qasync.QEventLoop(app)

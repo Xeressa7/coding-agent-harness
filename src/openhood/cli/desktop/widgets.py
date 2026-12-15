@@ -152,13 +152,23 @@ class DiffView(QTextEdit):
         self.setReadOnly(True)
         self.setLineWrapMode(QTextEdit.LineWrapMode.NoWrap)
         self.setProperty("kind", "code")
+        self._rows: list[DiffLine] = []
+        self._wash: dict[str, QColor] = {}
+        self._muted = QColor()
+        self.set_palette(palette)
+
+    def set_palette(self, palette: Palette) -> None:
+        """A theme change: the washes follow, and what is shown is drawn again."""
         self._wash = {
             "add": QColor(palette.tinted("success")),
             "del": QColor(palette.tinted("error")),
         }
         self._muted = QColor(palette.muted)
+        if self._rows:
+            self.show_rows(self._rows)
 
     def show_rows(self, rows: list[DiffLine]) -> None:
+        self._rows = rows
         self.clear()
         shown = rows[:MAX_DIFF_ROWS]
         width = max((len(str(r.number)) for r in shown), default=1)
@@ -180,6 +190,7 @@ class DiffView(QTextEdit):
         self.moveCursor(cursor.MoveOperation.Start)
 
     def show_text(self, text: str) -> None:
+        self._rows = []
         self.setPlainText(text)
 
 

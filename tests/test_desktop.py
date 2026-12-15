@@ -835,3 +835,67 @@ async def test_memory_page_lists_searches_and_shows_a_note(tmp_path: Path) -> No
     await window.aclose()
     window.close()
     del app
+
+
+def test_desktop_theme_is_its_own_setting_and_falls_back_to_violet(tmp_path: Path) -> None:
+    from openhood.cli.desktop import settings as settings_data
+    from openhood.core.config import Settings, load_settings, save_settings
+
+    path = tmp_path / "settings.json"
+    assert settings_data.saved_theme(path) == settings_data.DEFAULT_THEME
+    # the terminal chat's theme is a different setting: the desktop never inherits it
+    save_settings(Settings(theme="paper"), path)
+    assert settings_data.saved_theme(path) == settings_data.DEFAULT_THEME
+
+    assert settings_data.save_theme("paper", path)
+    assert settings_data.saved_theme(path) == "paper"
+    saved = load_settings(path)
+    assert saved.desktop_theme == "paper" and saved.theme == "paper"  # the other fields stay
+
+    assert not settings_data.save_theme("yok-boyle-tema", path)
+    assert settings_data.saved_theme(path) == "paper"
+    save_settings(saved.model_copy(update={"desktop_theme": "silinmis"}), path)
+    assert settings_data.saved_theme(path) == settings_data.DEFAULT_THEME
+
+    options = settings_data.theme_options("paper")
+    assert [o.value for o in options if o.current] == ["paper"]
+    assert {"violet", "light", "dark"} <= {o.value for o in options}
+
+
+@pytest.mark.anyio
+async def test_picking_a_theme_restyles_the_window_at_once_and_remembers_it(
+    tmp_path: Path,
+) -> None:
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    from openhood.cli.desktop.qss import stylesheet
+    from openhood.cli.desktop.window import MainWindow
+    from openhood.cli.themes import palette_for
+    from openhood.core.config import load_settings
+
+    app = QApplication.instance() or QApplication([])
+    assert isinstance(app, QApplication)
+    path = tmp_path / "settings.json"
+    window = MainWindow(
+        chat_session(tmp_path, [AssistantMessage(text="x")]),  # type: ignore[arg-type]
+        lambda: None,  # type: ignore[arg-type,return-value]
+        settings_path=path,
+    )
+    window.show()
+    window.show_settings()
+    page = window.settings_page
+    combo = page.theme[0]
+    await settle(lambda: combo.count() > 1)
+    assert combo.currentData() == "violet"
+
+    light = palette_for("light")
+    combo.setCurrentIndex(combo.findData("light"))
+    page.theme[1].click()
+    await settle(lambda: app.styleSheet() == stylesheet(light))
+    assert load_settings(path).desktop_theme == "light"
+    assert window.review_page.diff._wash["add"].name() == light.tinted("success")  # pyright: ignore[reportPrivateUsage]
+
+    await window.aclose()
+    window.close()
+    app.setStyleSheet("")

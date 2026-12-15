@@ -73,6 +73,9 @@ class Settings(BaseModel):
     anatomy: str | None = None
     revision: int = SETTINGS_REVISION  # dosyada yoksa eski sürümden gelmiştir
     theme: str | None = None  # None: varsayılan renk teması (cli/themes.py)
+    # Masaüstü uygulamasının teması; terminal sohbetinin `theme`inden ayrı (ikisi ayrı arayüzler).
+    # None: masaüstünün kendi varsayılanı (mor).
+    desktop_theme: str | None = None
     panel: str | None = None  # None: varsayılan sağ panel görünümü (cli/commands.py)
     thinking: str | None = None  # None: varsayılan düşünce görünümü (cli/commands.py)
     # Ajanın cevap dili (ör. "Turkish"); talimata sabit satır olarak girer. None: kullanıcının

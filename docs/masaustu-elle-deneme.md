@@ -101,6 +101,9 @@ Sahte modelle hızlı duman testi: `Openhood.exe --demo`.
 - [ ] Düşünme düzeyi listesi modele göre doluyor; düzey desteklemeyen modelde liste kapalı ve nedeni yazıyor.
 - [ ] Bir katmanı kapat/aç, **Uygula**: "Katmanlar: ..." sonucu çıkıyor; `≠` işareti varsayılandan farklı olanları gösteriyor.
 - [ ] Görev sürerken sayfa kilitli.
+- [ ] **Görünüm:** listeden başka bir tema seç, **Uygula**: bütün pencere (kenar çubuğu, kartlar, diff renkleri) hemen o temaya geçiyor, yeniden başlatmak gerekmiyor. Açık tema ve Kağıt temasında yazılar okunuyor.
+- [ ] Temayı kapat-aç sonrası hatırlıyor; terminal sohbetinde `/theme` ayrı kalıyor (biri diğerini değiştirmiyor).
+- [ ] İzin kartı açıkken tema değiştir: karttaki diff renkleri de yeni temaya uyuyor.
 - [ ] Bağlantılar: bağlı olanlar `✓ bağlı`. **Anahtar değeri hiçbir yerde görünmüyor.**
 - [ ] Ayarları değiştirip uygulamayı kapat-aç: model seçimi kalıcı mı (terminal sohbetiyle aynı ayar dosyası). Terminal sohbetinde `/status` ile aynı modeli gösteriyor mu?
 
@@ -124,7 +127,7 @@ Sahte modelle hızlı duman testi: `Openhood.exe --demo`.
 - Aynı klasörde iki sekme aynı dosyayı değiştirirse son yazan kazanır; yalnızca uyarı var, engel yok.
 - İnceleme/reddetme tüm klasörü görev öncesi anlık görüntüyle karşılaştırır; elle değişiklik de geri alınabilir.
 - Eski oturum açılınca Terminal sayfasında önceki komutlar yok (yalnızca yenileri).
-- Tema seçici yok; masaüstü her zaman mor.
+- Tema seçici yalnız Ayarlar'da; terminal sohbetinin temasından ayrı kaydedilir.
 - Anahtar girme ve giriş yapma masaüstünde yok; terminalde `/connect`.
 - Komut girişi yok (Terminal salt okunur), Hafıza salt okunur.
 - Exe: kod imzası yok, yalnızca Windows 11 x64'te denendi.
