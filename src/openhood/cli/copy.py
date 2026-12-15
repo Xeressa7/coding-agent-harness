@@ -2280,7 +2280,7 @@ DESKTOP_TASKS_SEARCH = "Görevlerde ara"
 DESKTOP_TASKS_NO_MATCH = "Eşleşen görev yok."
 DESKTOP_REVIEW_OFF = "Bu oturumda değişiklikler izlenmiyor (kontrol noktası kapalı)."
 DESKTOP_REVIEW_RUNNING = "Görev sürerken inceleme yapılmaz. Görev bitince değişiklikler burada."
-DESKTOP_REVIEW_REVERTING = "Bir dosya geri alınıyor; bitince görevi yeniden başlat."
+DESKTOP_REVIEW_REVERTING = "Bir dosya geri alınıyor. Bitince görevi yeniden başlat."
 DESKTOP_REVIEW_PICK = "Soldan bir dosya seç."
 DESKTOP_ACCEPT = "Kabul et"
 DESKTOP_ACCEPT_ALL = "Hepsini kabul et"
@@ -2292,7 +2292,7 @@ DESKTOP_CHANGE_NOTES = {
     "binary": "İkili dosya, içeriği gösterilmiyor.",
     "large": "Dosya çok büyük, içeriği gösterilmiyor.",
     "long": "Fark çok uzun, tamamı gösterilmiyor.",
-    "nested": "Bu dosya iç depoya dönüştü; geri alınamaz.",
+    "nested": "Bu dosya iç depoya dönüştü. Geri alınamaz.",
 }
 DESKTOP_LABEL_PROJECT = "Proje"
 DESKTOP_LABEL_MODEL = "Model"
