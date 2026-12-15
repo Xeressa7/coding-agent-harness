@@ -896,3 +896,26 @@ def test_what_the_memory_layer_did_is_listed_apart_from_other_layer_notes() -> N
     assert len(view.messages) == 3  # every layer still shows as a note in the chat
     view.reset()
     assert view.memory == []
+
+
+def test_inside_names_the_sections_the_code_names_in_english() -> None:
+    from openhood.cli.desktop.inside import section_rows
+
+    rows = section_rows(
+        [
+            ("base", "system.md", "prompts/system.md", 400),
+            ("env", "environment", "runtime", 40),
+            ("language", "user's language", "default", 8),
+            ("layer", "narrow_scope", "prompts/narrow_scope.md", 40),
+            ("project", "AGENTS.md", "AGENTS.md · 84 karakter", 84),
+        ]
+    )
+    assert [r.name for r in rows] == [
+        "Ana talimat",
+        "Ortam bilgisi",
+        "Yanıt dili",
+        copy.label_of(copy.LAYER_TITLES, "narrow_scope"),
+        "AGENTS.md",  # a file keeps its own name
+    ]
+    assert rows[1].source == copy.SECTION_SOURCES["runtime"]
+    assert rows[0].source == "prompts/system.md"

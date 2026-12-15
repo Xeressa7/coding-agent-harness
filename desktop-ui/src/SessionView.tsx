@@ -72,7 +72,7 @@ export function SessionView({ session, view }: { session: Session; view: View })
           </span>
         </div>
         <div className="row">
-          <button type="button" className="chip" onClick={() => app.go({ page: "settings" })} title={T("DESKTOP_MODEL_TIP")}>
+          <button type="button" className="chip" onClick={() => app.go({ page: "settings" })} title={`${session.label} · ${T("DESKTOP_MODEL_TIP")}`}>
             {session.label}
           </button>
           <Meter session={session} />

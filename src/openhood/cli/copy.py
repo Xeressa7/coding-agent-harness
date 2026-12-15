@@ -412,6 +412,23 @@ SECTION_KINDS = {
     "env": "ortam",
     "language": "dil",
 }
+# Kaput: names of instruction sections the code gives in English, as the person reads them.
+SECTION_NAMES = {
+    ("base", "system.md"): "Ana talimat",
+    ("base", "minimal.md"): "Asgari talimat",
+    ("base", "raw.md"): "Ham talimat",
+    ("base", "custom"): "Verilen talimat",
+    ("env", "environment"): "Ortam bilgisi",
+    ("language", "user's language"): "Yanıt dili",
+    ("memory", "ctx"): "Hafıza not haritası",
+    ("skills", "skills"): "Skill listesi",
+}
+SECTION_SOURCES = {
+    "runtime": "oturum başlarken",
+    "default": "varsayılan",
+    "caller": "çağıran kod",
+    "settings.language": "ayarlardaki dil",
+}
 ITEM_STATUS = "Durum"
 ITEM_TASK_TIME = "Görev süresi"
 ITEM_MODEL_TIME = "Model süresi"

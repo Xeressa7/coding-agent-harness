@@ -156,6 +156,8 @@ code, pre, .mono { font-family: "Cascadia Mono", Consolas, ui-monospace, monospa
 /* ---- session ---- */
 .session-view { display: flex; flex-direction: column; flex: 1; min-height: 0; }
 .session-head { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 14px 24px 8px; }
+.session-head > .row { min-width: 0; flex: 0 1 auto; }
+.session-head .chip { max-width: 300px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 0 1 auto; min-width: 0; }
 .session-name { min-width: 0; display: flex; flex-direction: column; }
 .session-name h1 { font-size: 18px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .session-name .small { display: inline-flex; align-items: center; gap: 4px; }
