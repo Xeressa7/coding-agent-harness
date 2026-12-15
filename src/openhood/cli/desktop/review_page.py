@@ -172,8 +172,8 @@ class ReviewPage(QWidget):
     def _show_current(self) -> None:
         path = self.current_path()
         change = self._review.get(path) if self._review is not None and path else None
-        for widget in (self.accept, self.reject):
-            widget.setEnabled(change is not None)
+        self.accept.setEnabled(change is not None)
+        self.reject.setEnabled(change is not None and change.revertable)
         if change is None:
             self.title.setText("")
             self.note.setText(copy.DESKTOP_REVIEW_PICK)
@@ -182,7 +182,9 @@ class ReviewPage(QWidget):
         self.title.setText(change.path)
         analysis = analyse(change)
         note = copy.label_of(copy.DESKTOP_CHANGE_NOTES, change.note) if change.note else ""
-        if analysis.too_long:
+        if not change.revertable:
+            note = copy.label_of(copy.DESKTOP_CHANGE_NOTES, "nested")
+        elif analysis.too_long:
             note = copy.label_of(copy.DESKTOP_CHANGE_NOTES, "long")
         elif analysis.cut:
             note = copy.desktop_diff_cut(MAX_ROWS, analysis.cut)

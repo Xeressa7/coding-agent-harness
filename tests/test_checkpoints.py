@@ -301,3 +301,61 @@ def test_undo_leaves_a_nested_repository_added_after_the_snapshot_alone(tmp_path
     assert restored is not None and restored.rewritten == ("a.txt",)
     assert (root / "a.txt").read_text(encoding="utf-8") == "x"
     assert (root / "ic" / "f.txt").read_text(encoding="utf-8") == "i"
+
+
+def _nested_repo(path: Path) -> None:
+    inner = ["git", "-C", str(path), "-c", "user.name=t", "-c", "user.email=t@t"]
+    path.mkdir(exist_ok=True)
+    subprocess.run([*inner, "init", "--quiet"], check=True)
+    (path / "f.txt").write_text("i", encoding="utf-8")
+    subprocess.run([*inner, "add", "."], check=True)
+    subprocess.run([*inner, "commit", "--quiet", "-m", "i"], check=True)
+
+
+def test_a_nested_repository_added_after_the_snapshot_is_not_listed(tmp_path: Path) -> None:
+    root = tmp_path / "proje"
+    root.mkdir()
+    (root / "a.txt").write_text("x", encoding="utf-8")
+    points = Checkpoints(root, tmp_path / "shadow")
+    points.save("görev")
+    (root / "a.txt").write_text("y", encoding="utf-8")
+    _nested_repo(root / "ic")
+    assert [c.path for c in points.changes()] == ["a.txt"]
+
+
+def test_a_nested_repository_removed_after_the_snapshot_is_not_listed(tmp_path: Path) -> None:
+    import shutil
+    import stat
+
+    root = tmp_path / "proje"
+    root.mkdir()
+    (root / "a.txt").write_text("x", encoding="utf-8")
+    _nested_repo(root / "ic")
+    points = Checkpoints(root, tmp_path / "shadow")
+    points.save("görev")
+    (root / "a.txt").write_text("y", encoding="utf-8")
+
+    def writable(func: Callable[[str], object], name: str, _exc: object) -> None:
+        Path(name).chmod(stat.S_IWRITE)
+        func(name)
+
+    shutil.rmtree(root / "ic", onerror=writable)
+    assert [c.path for c in points.changes()] == ["a.txt"]
+
+
+def test_a_file_that_became_a_nested_repository_cannot_be_reverted(tmp_path: Path) -> None:
+    root = tmp_path / "proje"
+    root.mkdir()
+    (root / "ic").write_text("dosya", encoding="utf-8")
+    points = Checkpoints(root, tmp_path / "shadow")
+    points.save("görev")
+    (root / "ic").unlink()
+    _nested_repo(root / "ic")
+    (root / "ic" / "izlenmeyen.txt").write_text("u", encoding="utf-8")
+    listed = {c.path: c for c in points.changes()}
+    assert listed["ic"].status == "D" and not listed["ic"].revertable
+    with pytest.raises(CheckpointUnavailable):
+        points.revert("ic")
+    assert (root / "ic" / ".git").is_dir()
+    assert (root / "ic" / "f.txt").read_text(encoding="utf-8") == "i"
+    assert (root / "ic" / "izlenmeyen.txt").read_text(encoding="utf-8") == "u"

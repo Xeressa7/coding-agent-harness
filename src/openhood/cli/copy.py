@@ -2292,6 +2292,7 @@ DESKTOP_CHANGE_NOTES = {
     "binary": "İkili dosya, içeriği gösterilmiyor.",
     "large": "Dosya çok büyük, içeriği gösterilmiyor.",
     "long": "Fark çok uzun, tamamı gösterilmiyor.",
+    "nested": "Bu dosya iç depoya dönüştü; geri alınamaz.",
 }
 DESKTOP_LABEL_PROJECT = "Proje"
 DESKTOP_LABEL_MODEL = "Model"
