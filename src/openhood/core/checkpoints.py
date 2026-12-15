@@ -31,7 +31,10 @@ _GIT_CONFIG = (
     "core.quotepath=false",
     "-c",
     "core.longpaths=true",
+    "--literal-pathspecs",  # a file name like `a[1].txt` is a name, never a glob
 )
+_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)  # no console flash from a windowed app
+_GITLINK_MODE = "160000"  # a nested git repository: no file content to show or revert
 
 
 # Chats of one process that work in the same folder share one shadow repo (one index file): a
@@ -168,8 +171,11 @@ class Checkpoints:
         stays as it is. Raises ValueError for any other path."""
         with _SHADOW_LOCK:
             wanted = next((c for c in self._raw_changes() if c[1] == path), None)
-            target = (self.root / path).resolve()
-            if wanted is None or self.root not in target.parents:
+            target = self.root / path
+            # the folder is resolved for containment; the entry itself is not (a symlink is removed,
+            # never its target)
+            folder = target.parent.resolve()
+            if wanted is None or (folder != self.root and self.root not in folder.parents):
                 raise ValueError(path)
             if wanted[0] == "A":
                 target.unlink(missing_ok=True)
@@ -197,7 +203,7 @@ class Checkpoints:
         changes: list[tuple[str, str, str, str]] = []
         for index in range(0, len(fields) - 1, 2):
             meta = fields[index].split()  # ":100644 100644 <old> <new> <status>"
-            if len(meta) == 5:
+            if len(meta) == 5 and _GITLINK_MODE not in meta[:2]:
                 changes.append((meta[4][0], fields[index + 1], meta[2], meta[3]))
         return changes
 
@@ -235,6 +241,7 @@ class Checkpoints:
                 capture_output=True,
                 timeout=GIT_TIMEOUT_SECONDS,
                 check=False,
+                creationflags=_NO_WINDOW,
             )
         except FileNotFoundError as e:
             raise CheckpointUnavailable("git bulunamadı; geri alma için git kurulu olmalı.") from e

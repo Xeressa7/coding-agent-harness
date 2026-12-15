@@ -2,6 +2,7 @@
 
 import json
 import subprocess
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -231,3 +232,50 @@ async def test_single_shot_sessions_take_no_snapshots(tmp_path: Path) -> None:
 
     assert not [e for e in events if isinstance(e, HarnessIntervened)]
     assert (await session.run("/undo")).text == copy.UNDO_CHAT_ONLY
+
+
+def test_revert_treats_the_path_literally_not_as_a_glob(tmp_path: Path) -> None:
+    root = tmp_path / "proje"
+    root.mkdir()
+    (root / "a[1].txt").write_text("x", encoding="utf-8")
+    (root / "a1.txt").write_text("x", encoding="utf-8")
+    points = Checkpoints(root, tmp_path / "shadow")
+    points.save("görev")
+    (root / "a[1].txt").write_text("y", encoding="utf-8")
+    (root / "a1.txt").write_text("elle", encoding="utf-8")
+    points.revert("a[1].txt")
+    assert (root / "a[1].txt").read_text(encoding="utf-8") == "x"
+    assert (root / "a1.txt").read_text(encoding="utf-8") == "elle"
+
+
+def test_a_nested_repository_does_not_break_the_change_list(tmp_path: Path) -> None:
+    root = tmp_path / "proje"
+    (root / "ic").mkdir(parents=True)
+    (root / "a.txt").write_text("x", encoding="utf-8")
+    inner = ["git", "-C", str(root / "ic"), "-c", "user.name=t", "-c", "user.email=t@t"]
+    subprocess.run([*inner, "init", "--quiet"], check=True)
+    (root / "ic" / "f.txt").write_text("i", encoding="utf-8")
+    subprocess.run([*inner, "add", "."], check=True)
+    subprocess.run([*inner, "commit", "--quiet", "-m", "i"], check=True)
+    points = Checkpoints(root, tmp_path / "shadow")
+    points.save("görev")
+    (root / "a.txt").write_text("y", encoding="utf-8")
+    (root / "ic" / "g.txt").write_text("z", encoding="utf-8")
+    subprocess.run([*inner, "add", "."], check=True)
+    subprocess.run([*inner, "commit", "--quiet", "-m", "j"], check=True)
+    assert [c.path for c in points.changes()] == ["a.txt"]
+
+
+def test_reverting_an_added_symlink_removes_the_link_not_its_target(
+    tmp_path: Path, symlink: Callable[[str | Path, Path], None]
+) -> None:
+    root = tmp_path / "proje"
+    root.mkdir()
+    (root / "hedef.txt").write_text("x", encoding="utf-8")
+    points = Checkpoints(root, tmp_path / "shadow")
+    points.save("görev")
+    symlink("hedef.txt", root / "bag.txt")
+    assert "bag.txt" in [c.path for c in points.changes()]
+    points.revert("bag.txt")
+    assert not (root / "bag.txt").is_symlink()
+    assert (root / "hedef.txt").read_text(encoding="utf-8") == "x"
