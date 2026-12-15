@@ -22,6 +22,7 @@ from openhood.cli.desktop.widgets import DiffView, EmptyState, make_button, make
 from openhood.cli.themes import Palette
 
 PATH_ROLE = Qt.ItemDataRole.UserRole
+COMPACT_LIST = 200  # width of the file list beside the chat
 HISTORY_ROWS, HISTORY_ROW_HEIGHT = 4, 30  # recent decisions listed, and a row's height
 
 
@@ -36,8 +37,13 @@ class ReviewPage(QWidget):
         on_reject: Callable[[str], None],
         on_refresh: Callable[[], None],
         on_ask: Callable[[], None],
+        *,
+        compact: bool = False,
     ) -> None:
+        """`compact`: the copy that sits beside the chat in the workspace: only the files, the diff
+        and the buttons (no repo line, no empty-state card, no list of earlier decisions)."""
         super().__init__()
+        self._compact = compact
         self._on_accept, self._on_reject = on_accept, on_reject
         self._review: Review | None = None
         column = QVBoxLayout(self)
@@ -69,7 +75,7 @@ class ReviewPage(QWidget):
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(12)
         self.files = QListWidget()
-        self.files.setFixedWidth(280)
+        self.files.setFixedWidth(COMPACT_LIST if compact else 280)
         self.files.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.files.setTextElideMode(Qt.TextElideMode.ElideLeft)
         self.files.currentItemChanged.connect(self._show_current)
@@ -133,9 +139,12 @@ class ReviewPage(QWidget):
         else:
             self.count.setText("")
         text = copy.DESKTOP_REVIEW_RUNNING if busy else review.message
+        if self._compact and not text:
+            text = copy.DESKTOP_REVIEW_NONE
         self.message.setVisible(not shown and bool(text))
         self.message.setText(text)
-        self.empty.setVisible(not shown and not text)  # nothing to review: what to do next
+        # nothing to review: what to do next (the beside-the-chat copy just says so)
+        self.empty.setVisible(not shown and not text)
         self._show_history(review)
         if shown:
             self._select(chosen)
@@ -147,7 +156,7 @@ class ReviewPage(QWidget):
             self.repo.setText("")
         else:
             self.repo.setText(f"{g.BRANCH} {copy.desktop_git_line(git.branch, len(git.changed))}")
-        self.repo.setVisible(git is not None)
+        self.repo.setVisible(git is not None and not self._compact)
 
     def _show_history(self, review: Review) -> None:
         self.history.clear()
@@ -155,8 +164,9 @@ class ReviewPage(QWidget):
             glyph = g.OK if decision.verdict == "accepted" else g.OFF
             line = copy.desktop_decision(decision.path, decision.verdict, when_text(decision.when))
             self.history.addItem(QListWidgetItem(f"{glyph} {line}"))
-        self.history.setVisible(bool(review.history))
-        self.history_title.setVisible(bool(review.history))
+        shown = bool(review.history) and not self._compact
+        self.history.setVisible(shown)
+        self.history_title.setVisible(shown)
 
     def current_path(self) -> str | None:
         item = self.files.currentItem()

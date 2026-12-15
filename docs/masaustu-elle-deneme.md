@@ -77,6 +77,18 @@ Sahte modelle hızlı duman testi: `Openhood.exe --demo`.
 - [ ] Bir dosyayı değiştiren komuttan sonra İnceleme'de o dosya görünüyor (ajanın değişikliğiyle birlikte, ayırt edilmiyor).
 - [ ] İki oturumda komut, seçili oturumun klasöründe çalışıyor. 120 saniyeyi aşan komut "zaman aşımı" ile kesiliyor.
 
+## 1f. Kenar çubuğu, sayaç, Dosyalar, Özelleştirme, değişiklik paneli
+
+- [ ] Kenar çubuğunda "Oturumlarda ara" kutusu var. Yazınca açık ve kayıtlı oturumlar daralıyor, sonuç yoksa "Eşleşen oturum yok".
+- [ ] Açık oturumlar duruma göre gruplanıyor: Senden bekliyor, Çalışıyor, Boşta. Birden çok proje açıksa satırın sonunda proje adı var. Ajan dosya değiştirince satırda +N görünüyor.
+- [ ] Bir oturuma sağ tıkla: Sabitle. Sabitlenenler en üstte. Uygulamayı kapat-aç, sabit duruyor (`~/.openhood/pins.json`). Aynı menüyle kaldırılıyor.
+- [ ] Uzun oturum adı satırda kesiliyor, fareyi üstüne getirince tamamı tooltip'te.
+- [ ] Çalışma alanının üstünde token ve maliyet etiketi var (görev bittikten sonra). Fiyatı bilinmeyen modelde yalnız token yazıyor.
+- [ ] **Dosyalar**: proje klasörünün ağacı, klasör açılınca içi okunuyor. Dosyaya basınca sağda önizleme (ikili dosyada "metin değil"). .git, node_modules gibi klasörler listede yok.
+- [ ] Dosyalar > Git geçmişi: son commit'ler, saat ya da tarihle. Git deposu değilse "git deposu değil".
+- [ ] **Özelleştirme**: Skill'ler (kaynağıyla), Talimatlar (kullanıcı ve proje dosyası) ve Kancalar sayıyla listeleniyor. Bozuk bir skill varsa "N kayıt okunamadı" uyarısı çıkıyor. Düzenleme yok, salt okunur.
+- [ ] Çalışma alanında "Değişiklikler (N)" düğmesi sohbetin yanında diff panelini açıyor, sağ paneli geçici gizliyor. Kabul et ve Reddet orada da çalışıyor, İnceleme sayfasıyla aynı listeyi gösteriyor. Dar pencerede düğme yok.
+
 ## 2. Ana sayfa ve ilk görev (gerçek model)
 
 - [ ] Ana sayfada kutuya `app.py dosyasındaki selam fonksiyonunu ad yazdıracak şekilde düzelt` yaz, **Enter** ile gönder. Yeni sekme açılıyor, görev çalışıyor.
@@ -175,6 +187,7 @@ Sahte modelle hızlı duman testi: `Openhood.exe --demo`.
 - Aynı klasörde iki sekme aynı dosyayı değiştirirse son yazan kazanır; yalnızca uyarı var, engel yok.
 - İnceleme/reddetme tüm klasörü görev öncesi anlık görüntüyle karşılaştırır; elle değişiklik de geri alınabilir.
 - Eski oturum açılınca Terminal sayfasında önceki komutlar yok (yalnızca yenileri).
+- MCP ve eklenti listesi yok: projede MCP desteği yok, her zaman boş bir liste sahte olurdu.
 - Proje listesi yalnız açtığın klasörleri hatırlar, klasörleri taramaz.
 - Görev geçmişi, İnceleme ve Terminal etkin projeye ya da öndeki sekmeye göre çalışır, projeler arası toplam yok.
 - Tema seçici yalnız Ayarlar'da; terminal sohbetinin temasından ayrı kaydedilir.

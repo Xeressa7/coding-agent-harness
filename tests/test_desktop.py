@@ -36,7 +36,7 @@ from openhood.core.events import (
 from openhood.llm.base import ModelInfo
 from openhood.llm.providers import get_provider
 from openhood.llm.scripted import ScriptedLLM
-from openhood.messages import AssistantMessage, ToolCall, ToolResult
+from openhood.messages import AssistantMessage, TokenUsage, ToolCall, ToolResult
 
 NOW = datetime.now(UTC)
 HAS_QT = importlib.util.find_spec("PySide6") is not None and importlib.util.find_spec("qasync")
@@ -1045,7 +1045,7 @@ async def test_sidebar_groups_collapses_and_marks_the_state_of_open_sessions(
     # the tab's view reaches the window through Qt's own timer, so Qt's events are pumped
     pump = app.processEvents
     await settle(lambda: any(t.startswith("?") and "not yaz" in t for t in texts()), pump=pump)
-    assert window.tabs[0].session.root.name in texts()  # open sessions sit under their project
+    assert copy.DESKTOP_SIDE_GROUPS["waiting"] in texts()  # grouped by what it needs from you
     await settle(lambda: window.home.badge.text() == copy.desktop_busy(1, 1), pump=pump)
     window.tabs[0].choose_permission("deny")
     await settle(lambda: not window.running)
@@ -1064,12 +1064,14 @@ async def test_workspace_panel_closes_and_shows_state_and_git(tmp_path: Path) ->
     from openhood.cli.desktop.window import MainWindow
 
     app = QApplication.instance() or QApplication([])
-    window = MainWindow(chat_session(tmp_path, [AssistantMessage(text="x")]), lambda: None)  # type: ignore[arg-type,return-value]
+    said = AssistantMessage(text="x", usage=TokenUsage(input_tokens=1200, output_tokens=30))
+    window = MainWindow(chat_session(tmp_path, [said]), lambda: None)  # type: ignore[arg-type,return-value]
     window.resize(1400, 800)
     window.show()
     window.start_task("selam")
     await settle(lambda: not window.running)
     page = window.pages[0]
+    assert not page.usage_chip.isHidden() and "1.230 token" in page.usage_chip.text()
     assert page.panel.isVisible()
     page.toggle_panel()
     assert not page.panel.isVisible() and page.panel_toggle.text() == copy.DESKTOP_PANEL_SHOW
@@ -1521,6 +1523,230 @@ async def test_terminal_page_runs_what_the_user_types_and_locks_while_a_task_run
     assert page.line.text() == "" and page.current_key() == "usr:u1"
     assert len(window.tabs[0].session.agent.history) == history  # the model never saw it
     assert window.tabs[0].log_path.stat().st_size == log_size  # nor did the session log
+    await window.aclose()
+    window.close()
+    del app
+
+
+def test_sidebar_groups_by_need_pins_first_and_search_narrows(tmp_path: Path) -> None:
+    from openhood.cli.desktop.sidebar import SessionRow, build_groups, load_pins, save_pins
+
+    def row(key: str, title: str, state: str, index: int | None = None) -> SessionRow:
+        return SessionRow(key, title, title, state, "proje", index=index)
+
+    opened = [
+        row("a", "login testi", "idle", 0),
+        row("b", "rapor yaz", "running", 1),
+        row("c", "izin bekliyor", "waiting", 2),
+    ]
+    saved = [row("d", "eski oturum", ""), row("e", "login hatası", "")]
+    groups = build_groups(opened, saved, set())
+    assert [g_.key for g_ in groups] == ["waiting", "running", "idle", "recent"]
+    pinned = build_groups(opened, saved, {"e", "a"})
+    assert [g_.key for g_ in pinned][0] == "pinned"
+    assert [r.key for r in pinned[0].rows] == ["a", "e"]  # open ones first, then saved
+    assert all(r.key not in {"a", "e"} for g_ in pinned[1:] for r in g_.rows)
+    found = build_groups(opened, saved, set(), "LOGIN")
+    assert [r.key for g_ in found for r in g_.rows] == ["a", "e"]  # case does not matter
+    assert build_groups(opened, saved, set(), "yokböyle") == []
+
+    file = tmp_path / "pins.json"
+    assert load_pins(file) == set()
+    assert save_pins({"x", "y"}, file) and load_pins(file) == {"x", "y"}
+    file.write_text("{bozuk", encoding="utf-8")
+    assert load_pins(file) == set()
+
+
+@pytest.mark.anyio
+async def test_sidebar_search_filters_and_pinning_is_remembered(tmp_path: Path) -> None:
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    from openhood.cli.desktop.window import MainWindow
+
+    app = QApplication.instance() or QApplication([])
+    pins = tmp_path / "pins.json"
+    window = MainWindow(
+        chat_session(tmp_path, write_script("n.txt")),
+        lambda: None,  # type: ignore[arg-type,return-value]
+        pins_file=pins,
+    )
+    window.show()
+    window.start_task("not yaz")
+    await settle(lambda: window.tabs[0].state == "waiting")
+    rows = window.side_sessions
+    await settle(
+        lambda: any("not yaz" in rows.item(i).text() for i in range(rows.count())),
+        pump=app.processEvents,
+    )
+    window.side_search.setText("yokböyle")
+    assert rows.count() == 1 and rows.item(0).text() == copy.DESKTOP_SIDE_NO_MATCH
+    window.side_search.setText("")
+    key = str(window.tabs[0].log_path)
+    window.toggle_pin(key)
+    assert copy.DESKTOP_SIDE_GROUPS["pinned"] in [rows.item(i).text() for i in range(rows.count())]
+    assert key in pins.read_text(encoding="utf-8").replace("\\\\", "\\")
+    window.tabs[0].choose_permission("deny")
+    await settle(lambda: not window.running)
+    await window.aclose()
+    window.close()
+    del app
+
+
+def test_customizations_read_skills_instructions_and_hooks_from_real_files(
+    tmp_path: Path,
+) -> None:
+    from openhood.cli.desktop.customizations import load_customizations
+
+    root, home = tmp_path / "proje", tmp_path / "ev" / ".openhood"
+    skill = root / ".agents" / "skills" / "kendi-skill"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text(
+        "---\nname: kendi-skill\ndescription: Bir iş için hazır talimat.\n---\ngövde\n",
+        encoding="utf-8",
+    )
+    broken = root / ".agents" / "skills" / "bozuk"
+    broken.mkdir()
+    (broken / "SKILL.md").write_text("ön bilgi yok", encoding="utf-8")
+    (root / "AGENTS.md").write_text("Proje kuralları", encoding="utf-8")
+    (root / "CLAUDE.md").write_text("ikincisi okunmaz", encoding="utf-8")
+    home.mkdir(parents=True)
+    (home / "AGENTS.md").write_text("Benim kurallarım", encoding="utf-8")
+    (root / ".openhood").mkdir()
+    (root / ".openhood" / "settings.json").write_text(
+        '{"hooks": {"PreToolUse": [{"matcher": "bash", "hooks": '
+        '[{"type": "command", "command": "echo kontrol"}]}]}}',
+        encoding="utf-8",
+    )
+
+    data = load_customizations(root, home)
+    mine = next(s for s in data.skills if s.name == "kendi-skill")
+    assert mine.source == "project" and "hazır talimat" in mine.description
+    assert data.skill_problems == 1  # the broken one is counted, not hidden
+    assert [(i.kind, i.path.name) for i in data.instructions] == [
+        ("user", "AGENTS.md"),
+        ("project", "AGENTS.md"),  # one project file: AGENTS.md wins over CLAUDE.md
+    ]
+    assert [(h.event, h.matcher, h.command) for h in data.hooks] == [
+        ("pre", "bash", "echo kontrol")
+    ]
+    empty = load_customizations(tmp_path / "bos", tmp_path / "yok")
+    assert not empty.instructions and not empty.hooks
+
+
+def test_file_tree_lists_one_folder_and_skips_generated_ones(tmp_path: Path) -> None:
+    from openhood.cli.desktop.files import list_dir
+
+    (tmp_path / "src").mkdir()
+    (tmp_path / "node_modules").mkdir()
+    (tmp_path / ".git").mkdir()
+    (tmp_path / "b.txt").write_text("b", encoding="utf-8")
+    (tmp_path / "A.txt").write_text("a", encoding="utf-8")
+    listing = list_dir(tmp_path)
+    assert [e.name for e in listing.entries] == ["src", "A.txt", "b.txt"]  # folders first
+    assert list_dir(tmp_path / "yok").entries == []  # unreadable: empty, no error
+
+
+def test_git_log_of_a_real_repository_and_of_a_plain_folder(tmp_path: Path) -> None:
+    import subprocess
+
+    from openhood.cli.desktop.files import read_log
+
+    assert read_log(tmp_path) is None  # no repository
+    repo = tmp_path / "depo"
+    repo.mkdir()
+
+    def git(*args: str) -> None:
+        subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
+
+    git("init", "-b", "main")
+    assert read_log(repo) == []  # a repository with no commit yet
+    git("config", "user.email", "a@b.c")
+    git("config", "user.name", "Deneme")
+    (repo / "a.txt").write_text("1", encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-m", "ilk commit")
+    commits = read_log(repo)
+    assert commits is not None and len(commits) == 1
+    assert commits[0].subject == "ilk commit" and commits[0].author == "Deneme"
+
+
+@pytest.mark.anyio
+async def test_files_and_customization_pages_show_the_project(tmp_path: Path) -> None:
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    from openhood.cli.desktop.window import CUSTOM, FILES, MainWindow
+
+    app = QApplication.instance() or QApplication([])
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "a.py").write_text("print('merhaba')\n", encoding="utf-8")
+    (tmp_path / "ikili.bin").write_bytes(b"\0\1\2")
+    (tmp_path / "AGENTS.md").write_text("Kural", encoding="utf-8")
+    window = MainWindow(chat_session(tmp_path, [AssistantMessage(text="x")]), lambda: None)  # type: ignore[arg-type,return-value]
+    window.show()
+    window.show_files()
+    page = window.files_page
+    assert window.stack.currentIndex() == FILES and page.tree.topLevelItemCount() == 3
+    folder = page.tree.topLevelItem(0)
+    assert folder is not None and folder.childCount() == 1  # the placeholder
+    folder.setExpanded(True)  # the folder is read when it opens
+    child = folder.child(0)
+    assert child is not None and child.text(0) == "a.py"
+    page.tree.setCurrentItem(child)
+    assert "merhaba" in page.preview.toPlainText()
+    binary = page.tree.topLevelItem(2)  # src, AGENTS.md, ikili.bin
+    assert binary is not None and binary.text(0) == "ikili.bin"
+    page.tree.setCurrentItem(binary)
+    assert page.preview.toPlainText() == copy.DESKTOP_TREE_BINARY
+    await settle(lambda: page.log_note.text() == copy.DESKTOP_TREE_NO_GIT)  # not a repository
+    page.tabs.pick("log")
+    assert page.pages.currentIndex() == 1
+
+    window.show_custom()
+    custom = window.custom_page
+    assert window.stack.currentIndex() == CUSTOM
+    await settle(lambda: len(custom.instructions_card.findChildren(type(page.name))) > 1)
+    texts = [lab.text() for lab in custom.instructions_card.findChildren(type(page.name))]
+    assert any(copy.DESKTOP_CUSTOM_INSTRUCTION_KINDS["project"] == t for t in texts)
+    await window.aclose()
+    window.close()
+    del app
+
+
+@pytest.mark.anyio
+async def test_changes_open_beside_the_chat_and_replace_the_side_panel(tmp_path: Path) -> None:
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    from openhood.cli.desktop.window import MainWindow
+
+    app = QApplication.instance() or QApplication([])
+    (tmp_path / "eski.txt").write_bytes(b"bir\nortak\n")
+    window = MainWindow(
+        chat_session(tmp_path, overwrite_script("eski.txt", "iki\nortak\n")),
+        lambda: None,  # type: ignore[arg-type,return-value]
+    )
+    window.resize(1500, 800)
+    window.show()
+    window.start_task("değiştir")
+    await settle(lambda: window.tabs[0].state == "waiting")
+    window.tabs[0].choose_permission("allow")
+    await settle(lambda: not window.running)
+    page = window.pages[0]
+    assert page.diff_pane is not None and page.diff_pane.isHidden() and page.panel.isVisible()
+    page.toggle_diff()  # opens the pane and reads the changes
+    await settle(lambda: page.diff_pane.files.count() == 1)  # type: ignore[union-attr]
+    assert page.diff_pane.isVisibleTo(page) and not page.panel.isVisible()
+    assert "- bir" in page.diff_pane.diff.toPlainText()  # type: ignore[union-attr]
+    assert page.diff_toggle.text() == copy.desktop_diff_toggle(True, 1)
+    window.reject_change("eski.txt")  # the buttons of the pane act on this tab's review
+    await settle(lambda: window.tabs[0].review.items == [])
+    assert (tmp_path / "eski.txt").read_bytes() == b"bir\nortak\n"
+    page.toggle_diff()
+    assert page.diff_pane.isHidden() and page.panel.isVisible()
+    window.resize(900, 700)  # narrow: no room for it
+    await settle(lambda: not page.diff_toggle.isVisible())
     await window.aclose()
     window.close()
     del app

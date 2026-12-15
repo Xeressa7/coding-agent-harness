@@ -15,16 +15,18 @@ from pathlib import Path
 
 import httpx
 import qasync
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QPoint, Qt, QTimer
 from PySide6.QtGui import QCloseEvent, QIcon, QResizeEvent
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
     QFrame,
     QHBoxLayout,
+    QLineEdit,
     QListWidget,
     QListWidgetItem,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QStackedWidget,
     QTabBar,
@@ -36,6 +38,10 @@ from openhood.cli import copy
 from openhood.cli import glyphs as g
 from openhood.cli.commands import ChatSession
 from openhood.cli.desktop import settings as settings_data
+from openhood.cli.desktop.custom_page import CustomPage
+from openhood.cli.desktop.customizations import load_customizations
+from openhood.cli.desktop.files import read_log
+from openhood.cli.desktop.files_page import FilesPage
 from openhood.cli.desktop.memory import load_memory
 from openhood.cli.desktop.memory_page import MemoryPage
 from openhood.cli.desktop.overview import GitInfo, project_overview, read_git
@@ -55,6 +61,14 @@ from openhood.cli.desktop.qss import stylesheet
 from openhood.cli.desktop.review import Review
 from openhood.cli.desktop.review_page import ReviewPage
 from openhood.cli.desktop.settings_page import SettingsPage
+from openhood.cli.desktop.sidebar import (
+    PINS_FILE,
+    Group,
+    SessionRow,
+    build_groups,
+    load_pins,
+    save_pins,
+)
 from openhood.cli.desktop.tab import Tab
 from openhood.cli.desktop.tasks import TaskRecord, scan_tasks
 from openhood.cli.desktop.tasks_page import TasksPage
@@ -68,7 +82,18 @@ from openhood.environments.local import shutdown_all
 from openhood.tools.base import short
 
 ICON_PATH = Path(__file__).parent.parent / "native_assets" / "icon.ico"
-HOME, PROJECTS, WORKSPACE, REVIEW, TASKS, TERMINAL, MEMORY, SETTINGS = range(8)
+(
+    HOME,
+    PROJECTS,
+    WORKSPACE,
+    REVIEW,
+    TASKS,
+    TERMINAL,
+    FILES,
+    MEMORY,
+    CUSTOM,
+    SETTINGS,
+) = range(10)
 # The desktop's own look is the purple design until the user picks another in the settings. The
 # terminal chat's saved theme is a different setting and is never read here.
 DESKTOP_THEME = settings_data.DEFAULT_THEME
@@ -76,6 +101,7 @@ TERMINAL_REFRESH_MS = 1000  # a running job's output is read again this often
 PANEL_MIN_WIDTH = 1020  # below this window width the context panel hides
 SIDEBAR_WIDE, SIDEBAR_NARROW = 220, 58
 RECENT = 8
+KEY_ROLE = Qt.ItemDataRole.UserRole + 2  # a sidebar row's session key (its log path)
 _STATE_GLYPH = {"running": g.RUNNING, "waiting": g.ASK}
 _TAB_GLYPH = {**_STATE_GLYPH, "idle": g.PENDING}
 TAB_ROLE = Qt.ItemDataRole.UserRole + 1
@@ -95,9 +121,16 @@ NAV_GROUPS = (
             (REVIEW, g.NAV_REVIEW, copy.DESKTOP_NAV_REVIEW),
             (TASKS, g.NAV_TASKS, copy.DESKTOP_NAV_TASKS),
             (TERMINAL, g.NAV_TERMINAL, copy.DESKTOP_NAV_TERMINAL),
+            (FILES, g.NAV_FILES, copy.DESKTOP_NAV_FILES),
         ),
     ),
-    (copy.DESKTOP_SECTION_KNOWLEDGE, ((MEMORY, g.NAV_MEMORY, copy.DESKTOP_NAV_MEMORY),)),
+    (
+        copy.DESKTOP_SECTION_KNOWLEDGE,
+        (
+            (MEMORY, g.NAV_MEMORY, copy.DESKTOP_NAV_MEMORY),
+            (CUSTOM, g.NAV_CUSTOM, copy.DESKTOP_NAV_CUSTOM),
+        ),
+    ),
     (copy.DESKTOP_SECTION_PREFS, ((SETTINGS, g.NAV_SETTINGS, copy.DESKTOP_NAV_SETTINGS),)),
 )
 
@@ -113,6 +146,7 @@ class MainWindow(QMainWindow):
         settings_path: Path | None = None,
         make_session_in: Callable[[Path], ChatSession] | None = None,
         projects_file: Path | None = None,
+        pins_file: Path | None = None,
     ) -> None:
         super().__init__()
         self._palette = palette
@@ -123,6 +157,8 @@ class MainWindow(QMainWindow):
         self._active = first.root  # the project new tasks start in
         self._make_session_in = make_session_in  # None: this window works in one project only
         self._projects_file = projects_file  # None: the list is kept in memory, not written
+        self._pins_file = pins_file  # None: pins are kept in memory, not written
+        self._pins: set[str] = load_pins(pins_file) if pins_file else set()
         self._first_dir = first.sessions_dir
         self._home_dir = first.sessions_dir.parent
         self._label = first.label
@@ -169,8 +205,12 @@ class MainWindow(QMainWindow):
         self.terminal_page = TerminalPage(self._stop_job, self._pick_terminal, self._run_command)
         self._terminal_tab: Tab | None = None  # the session whose terminal is shown
         self.stack.addWidget(self.terminal_page)
+        self.files_page = FilesPage()
+        self.stack.addWidget(self.files_page)
         self.memory_page = MemoryPage()
         self.stack.addWidget(self.memory_page)
+        self.custom_page = CustomPage()
+        self.stack.addWidget(self.custom_page)
         self.settings_page = SettingsPage(
             self._set_model, self._set_effort, self._set_layers, self._set_theme
         )
@@ -237,7 +277,9 @@ class MainWindow(QMainWindow):
             REVIEW: self.show_review,
             TASKS: self.show_tasks,
             TERMINAL: self.show_terminal,
+            FILES: self.show_files,
             MEMORY: self.show_memory,
+            CUSTOM: self.show_custom,
             SETTINGS: self.show_settings,
         }
         self._nav_meta: dict[int, tuple[str, str]] = {}
@@ -257,7 +299,12 @@ class MainWindow(QMainWindow):
         self._nav = group
         self._apply_nav_text()
         self._side_title = make_label(copy.DESKTOP_SIDE_OPEN, "section", wrap=False)
-        self.side_sessions = _SessionList(self.open_session, self._focus_tab)
+        self.side_search = QLineEdit()
+        self.side_search.setPlaceholderText(copy.DESKTOP_SIDE_SEARCH)
+        self.side_search.setClearButtonEnabled(True)
+        self.side_search.textChanged.connect(lambda _text: self._redraw_sessions())
+        column.addWidget(self.side_search)
+        self.side_sessions = _SessionList(self.open_session, self._focus_tab, self.toggle_pin)
         column.addWidget(self.side_sessions, stretch=1)
         self._side_spacer = QWidget()  # takes the room of the list while the sidebar is narrow
         self._side_spacer.setStyleSheet("background: transparent")
@@ -288,7 +335,13 @@ class MainWindow(QMainWindow):
         self._collapsed = not self._collapsed
         collapsed = self._collapsed
         self._sidebar_frame.setFixedWidth(SIDEBAR_NARROW if collapsed else SIDEBAR_WIDE)
-        for widget in (*self._sections, self._brand, self.side_sessions, self._new_button):
+        for widget in (
+            *self._sections,
+            self._brand,
+            self.side_search,
+            self.side_sessions,
+            self._new_button,
+        ):
             widget.setVisible(not collapsed)
         self._side_spacer.setVisible(collapsed)
         self._toggle.setText(g.SIDEBAR_EXPAND if collapsed else g.SIDEBAR_COLLAPSE)
@@ -434,6 +487,11 @@ class MainWindow(QMainWindow):
         busy = tab is not None and self._folder_busy(tab)
         self.review_page.show_review(review, busy=busy)
         count = len(review.items) if tab is not None and not busy else 0
+        if tab is not None and tab in self.tabs:  # the same list, beside this tab's chat
+            page = self.pages[self.tabs.index(tab)]
+            if isinstance(page.diff_pane, ReviewPage):
+                page.diff_pane.show_review(review, busy=busy)
+            page.set_changes(count)
         self._review_count = count
         self._apply_nav_text()
 
@@ -487,11 +545,41 @@ class MainWindow(QMainWindow):
 
     def _redraw_sessions(self) -> None:
         """The sidebar list and the start page's counts follow the open tabs."""
-        states = {tab.log_path: tab.state for tab in self.tabs}
-        self.side_sessions.show_sessions(self.tabs, self._found[:RECENT], states)
+        open_paths = {tab.log_path for tab in self.tabs}
+        projects = {tab.session.root.name for tab in self.tabs}
+        firsts = [
+            next((m.text for m in t.view.messages if m.kind == "user"), "") for t in self.tabs
+        ]
+        opened = [
+            SessionRow(
+                key=str(tab.log_path),
+                title=" ".join(firsts[index].split()) or tab.title,  # Qt elides it once
+                first=firsts[index],
+                state=tab.state,
+                project=tab.session.root.name if len(projects) > 1 else "",
+                changed=len(tab.review.items),
+                index=index,
+            )
+            for index, tab in enumerate(self.tabs)
+        ]
+        saved = [
+            SessionRow(str(s.path), s.first_task.replace("\n", " "), s.first_task, "", "")
+            for s in self._found
+            if s.path not in open_paths
+        ]
+        query = self.side_search.text()
+        groups = build_groups(opened, saved[:RECENT] if not query else saved, self._pins, query)
+        self.side_sessions.show_groups(groups, self._pins, searching=bool(query.strip()))
         running = sum(tab.running for tab in self.tabs)
         waiting = sum(tab.state == "waiting" for tab in self.tabs)
         self.home.show_live(len(self.tabs), running, waiting)
+
+    def toggle_pin(self, key: str) -> None:
+        """Pins a session to the top of the list, or lets it go. Remembered between runs."""
+        self._pins ^= {key}
+        if self._pins_file is not None:
+            save_pins(self._pins, self._pins_file)
+        self._redraw_sessions()
 
     def show_tasks(self) -> None:
         self.stack.setCurrentIndex(TASKS)
@@ -567,6 +655,33 @@ class MainWindow(QMainWindow):
     async def _stop(self, session: ChatSession, job_id: str) -> None:
         await stop_job(session, job_id)
         self._redraw_terminal()
+
+    # ------------------------------------------------------------------ files
+
+    def show_files(self) -> None:
+        self.stack.setCurrentIndex(FILES)
+        self._mark_nav(FILES)
+        self.files_page.show_root(self._active)
+        asyncio.ensure_future(self._load_log())
+
+    async def _load_log(self) -> None:
+        root = self._active
+        commits = await asyncio.to_thread(read_log, root)
+        if same_folder(root, self._active):
+            self.files_page.show_log(commits)
+
+    # ------------------------------------------------------------------ customization
+
+    def show_custom(self) -> None:
+        self.stack.setCurrentIndex(CUSTOM)
+        self._mark_nav(CUSTOM)
+        asyncio.ensure_future(self._load_custom())
+
+    async def _load_custom(self) -> None:
+        root = self._active
+        data = await asyncio.to_thread(load_customizations, root)
+        if same_folder(root, self._active):
+            self.custom_page.show_customizations(data)
 
     # ------------------------------------------------------------------ memory
 
@@ -689,6 +804,16 @@ class MainWindow(QMainWindow):
             self._palette,
             tab.session.root,
             lambda: tab.session.label,
+            diff_pane=ReviewPage(
+                self._palette,
+                self.accept_change,
+                self.accept_all_changes,
+                self.reject_change,
+                self.refresh_review,
+                self.ask_for_review,
+                compact=True,
+            ),
+            on_diff=self.refresh_review,
         )
         page.set_narrow(self.width() < PANEL_MIN_WIDTH)
         page.show_git(self._git)
@@ -826,41 +951,54 @@ class MainWindow(QMainWindow):
 
 
 class _SessionList(QListWidget):
-    """The sidebar's sessions: the open ones with their state, then the project's recent ones.
+    """The sidebar's sessions in groups: pinned, waiting for you, working, idle, then the
+    project's saved ones. A row of an open session goes to its tab. A saved one opens as a
+    session (never twice). Right click pins or unpins a row."""
 
-    A row of an open session goes to its tab. A saved one opens as a session (never twice)."""
-
-    def __init__(self, on_open: Callable[[Path], None], on_focus: Callable[[int], None]) -> None:
+    def __init__(
+        self,
+        on_open: Callable[[Path], None],
+        on_focus: Callable[[int], None],
+        on_pin: Callable[[str], None],
+    ) -> None:
         super().__init__()
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setTextElideMode(Qt.TextElideMode.ElideRight)
-        self._on_open, self._on_focus = on_open, on_focus
+        self._on_open, self._on_focus, self._on_pin = on_open, on_focus, on_pin
+        self._pins: set[str] = set()
         self.itemClicked.connect(self._clicked)
+        self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.customContextMenuRequested.connect(self._menu)
 
-    def show_sessions(
-        self, tabs: list[Tab], recent: list[SessionSummary], states: dict[Path, str]
-    ) -> None:
+    def show_groups(self, groups: list[Group], pins: set[str], *, searching: bool) -> None:
+        self._pins = pins
         self.clear()
-        groups: dict[str, list[int]] = {}  # project name -> the indexes of its open tabs
-        for index, tab in enumerate(tabs):
-            groups.setdefault(tab.session.root.name, []).append(index)
-        for project, indexes in groups.items():
-            self.addItem(header_item(project))
-            for index in indexes:
-                tab = tabs[index]
-                first = next((m.text for m in tab.view.messages if m.kind == "user"), "")
-                item = QListWidgetItem(f"{_TAB_GLYPH[tab.state]} {short(tab.title, 22)}")
-                item.setData(TAB_ROLE, index)
-                item.setToolTip(short(first.replace("\n", " "), 200) or copy.DESKTOP_NEW_SESSION)
+        if searching and not groups:
+            self.addItem(header_item(copy.DESKTOP_SIDE_NO_MATCH))
+        for group in groups:
+            self.addItem(header_item(copy.label_of(copy.DESKTOP_SIDE_GROUPS, group.key)))
+            for row in group.rows:
+                glyph = _TAB_GLYPH[row.state] if row.state else ""
+                text = copy.desktop_session_row(glyph, row.title, row.changed, row.project)
+                item = QListWidgetItem(text.strip())
+                item.setToolTip(short(row.first.replace("\n", " "), 200) or row.title)
+                item.setData(KEY_ROLE, row.key)
+                if row.index is not None:
+                    item.setData(TAB_ROLE, row.index)
+                else:
+                    item.setData(PATH_ROLE, row.key)
                 self.addItem(item)
-        saved = [s for s in recent if s.path not in states]
-        if saved:
-            self.addItem(header_item(copy.DESKTOP_RECENT))
-        for s in saved:
-            item = QListWidgetItem(short(s.first_task.replace("\n", " "), 26))
-            item.setData(PATH_ROLE, str(s.path))
-            item.setToolTip(short(s.first_task, 200))
-            self.addItem(item)
+
+    def _menu(self, where: QPoint) -> None:
+        item = self.itemAt(where)
+        key = item.data(KEY_ROLE) if item is not None else None
+        if key is None:
+            return
+        menu = QMenu(self)
+        pinned = str(key) in self._pins
+        act = menu.addAction(copy.DESKTOP_UNPIN if pinned else copy.DESKTOP_PIN)
+        if menu.exec(self.viewport().mapToGlobal(where)) is act:
+            self._on_pin(str(key))
 
     def _clicked(self, item: QListWidgetItem) -> None:
         index = item.data(TAB_ROLE)
@@ -899,6 +1037,7 @@ def run_desktop(
                 palette=palette,
                 make_session_in=(lambda root: build_in(http, root)) if build_in else None,
                 projects_file=PROJECTS_FILE if remember_projects else None,
+                pins_file=PINS_FILE if remember_projects else None,
             )
             window.show()
             if initial_task is not None:

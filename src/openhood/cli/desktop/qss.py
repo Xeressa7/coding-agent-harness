@@ -37,14 +37,14 @@ QToolTip {{ background: {p.card}; color: {p.foreground}; border: 1px solid {p.bo
 
 #sidebar {{ background: {p.surface}; }}
 #sidebar QLabel[kind="brand"] {{ font-size: 15px; font-weight: 500; padding: 4px 8px 12px 8px; }}
-#sidebar QLabel[kind="section"] {{ color: {p.muted}; font-size: 11px; padding: 14px 8px 4px 8px; }}
+#sidebar QLabel[kind="section"] {{ color: {p.muted}; font-size: 11px; padding: 8px 8px 2px 8px; }}
 #sidebar QPushButton {{
     background: transparent; color: {p.muted}; text-align: left; border: none;
-    padding: 8px 10px; border-radius: {RADIUS_CONTROL}px;
+    padding: 5px 10px; border-radius: {RADIUS_CONTROL}px;
 }}
 #sidebar QPushButton:hover {{ background: {p.card}; color: {p.foreground}; }}
 #sidebar QPushButton:checked {{ background: {p.card}; color: {p.primary}; }}
-#sidebar QPushButton[collapsed="true"] {{ text-align: center; padding: 8px 0; }}
+#sidebar QPushButton[collapsed="true"] {{ text-align: center; padding: 6px 0; }}
 #sidebar QPushButton[kind="toggle"] {{ padding: 4px 8px; text-align: center; }}
 #sidebar QPushButton:focus {{ border: 1px solid {p.button_fill}; }}
 

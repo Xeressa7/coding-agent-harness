@@ -2115,6 +2115,25 @@ def native_finished_status(reason: str, error: str | None) -> str:
 DESKTOP_NAV_HOME = "Ana sayfa"
 DESKTOP_NAV_WORKSPACE = "Çalışma alanı"
 DESKTOP_RECENT = "Son oturumlar"
+DESKTOP_SIDE_GROUPS = {
+    "pinned": "Sabitlenenler",
+    "waiting": "Senden bekliyor",
+    "running": "Çalışıyor",
+    "idle": "Boşta",
+    "recent": "Son oturumlar",
+}
+DESKTOP_SIDE_SEARCH = "Oturumlarda ara"
+DESKTOP_SIDE_NO_MATCH = "Eşleşen oturum yok."
+DESKTOP_PIN = "Sabitle"
+DESKTOP_UNPIN = "Sabitlemeyi kaldır"
+
+
+def desktop_session_row(glyph: str, title: str, changed: int, project: str) -> str:
+    changes = f"  +{changed}" if changed else ""
+    where = f"  ·  {project}" if project else ""
+    return f"{glyph} {title}{changes}{where}"
+
+
 DESKTOP_RECENT_NONE = "Bu projede henüz oturum yok."
 DESKTOP_HOME_TITLE = "Bugün ne üzerinde çalışıyoruz?"
 DESKTOP_HOME_HINT = "Görevi doğal dille yaz. Ajan plan yapar, dosyaları okur ve değişiklik önerir."
@@ -2126,6 +2145,30 @@ DESKTOP_NAV_TASKS = "Görevler"
 DESKTOP_NAV_SETTINGS = "Ayarlar"
 DESKTOP_NAV_TERMINAL = "Terminal"
 DESKTOP_NAV_MEMORY = "Hafıza"
+DESKTOP_NAV_CUSTOM = "Özelleştirme"
+DESKTOP_NAV_FILES = "Dosyalar"
+DESKTOP_CUSTOM_TITLE = "Özelleştirme"
+DESKTOP_CUSTOM_NOTE = (
+    "Ajanı bu projede şekillendiren dosyalar. Burada yalnız okunur, düzenleme dosyadan yapılır."
+)
+DESKTOP_CUSTOM_SKILLS = "Skill'ler"
+DESKTOP_CUSTOM_SKILLS_NONE = "Bu projede skill bulunamadı."
+DESKTOP_CUSTOM_SKILL_SOURCES = {"project": "proje", "user": "kullanıcı", "builtin": "yerleşik"}
+DESKTOP_CUSTOM_INSTRUCTIONS = "Talimatlar"
+DESKTOP_CUSTOM_INSTRUCTIONS_NONE = "AGENTS.md ya da CLAUDE.md yok."
+DESKTOP_CUSTOM_INSTRUCTION_KINDS = {"user": "Kullanıcı talimatı", "project": "Proje talimatı"}
+DESKTOP_CUSTOM_HOOKS = "Kancalar"
+DESKTOP_CUSTOM_HOOKS_NONE = "Tanımlı kanca yok."
+DESKTOP_CUSTOM_HOOK_EVENTS = {"pre": "Araçtan önce", "post": "Araçtan sonra"}
+DESKTOP_CUSTOM_ALL_TOOLS = "her araç"
+DESKTOP_TREE_TITLE = "Dosyalar"
+DESKTOP_TREE_NOTE = "Projenin klasörü ve git geçmişi. Burada yalnız okunur."
+DESKTOP_TREE_TAB_TREE = "Dosyalar"
+DESKTOP_TREE_TAB_LOG = "Git geçmişi"
+DESKTOP_TREE_PICK = "Soldan bir dosya seç."
+DESKTOP_TREE_BINARY = "Bu dosya metin değil, gösterilmiyor."
+DESKTOP_TREE_NO_GIT = "Bu klasör bir git deposu değil, geçmiş yok."
+DESKTOP_TREE_NO_COMMITS = "Henüz commit yok."
 DESKTOP_NAV_PROJECTS = "Projeler"
 DESKTOP_PROJECTS_TITLE = "Projeler"
 DESKTOP_PROJECTS_NOTE = "Çalıştığın klasörler. Her projenin oturumları ve izinleri ayrı tutulur."
@@ -2700,3 +2743,33 @@ def desktop_diff_cut(shown: int, hidden: int) -> str:
 
 def desktop_review_stat(files: int, added: int, removed: int) -> str:
     return f"{files} dosya · +{added} −{removed}"
+
+
+def desktop_custom_count(title: str, count: int) -> str:
+    return f"{title} ({count})"
+
+
+def desktop_custom_problems(count: int) -> str:
+    return f"{count} kayıt okunamadı"
+
+
+def desktop_instruction_size(name: str, chars: int) -> str:
+    return f"{name} · {chars:,} karakter".replace(",", ".")
+
+
+def desktop_hook_matcher(matcher: str) -> str:
+    return matcher if matcher not in ("", "*") else DESKTOP_CUSTOM_ALL_TOOLS
+
+
+def desktop_files_hidden(count: int) -> str:
+    return f"… {count} dosya daha"
+
+
+def desktop_commit(short: str, subject: str, author: str, when: str) -> str:
+    return f"{short}  {subject}\n{author} · {when}"
+
+
+def desktop_diff_toggle(open_now: bool, count: int) -> str:
+    if open_now:
+        return "Değişiklikleri gizle"
+    return f"Değişiklikler ({count})" if count else "Değişiklikler"

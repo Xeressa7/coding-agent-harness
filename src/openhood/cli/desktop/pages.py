@@ -45,6 +45,7 @@ RECENT_TASKS = 6  # tasks listed on the start page
 TASK_ROW_HEIGHT = 52  # a two-line row of that list
 MAX_FILES = 6  # changed files named in a card
 PANEL_WIDTH = 250
+DIFF_WIDTH = 560  # the changes beside the chat
 
 
 class HomePage(QWidget):
@@ -272,9 +273,14 @@ class WorkspacePage(QWidget):
         palette: Palette,
         root: Path,
         model_label: Callable[[], str] = lambda: "",
+        diff_pane: QWidget | None = None,
+        on_diff: Callable[[], None] = lambda: None,
     ) -> None:
         super().__init__()
         self.view = view
+        self._on_diff = on_diff
+        self._diff_open = False
+        self._changes = 0
         self._model_label = model_label
         self._git: GitInfo | None = None
         self._panel_open, self._narrow = True, False
@@ -296,7 +302,12 @@ class WorkspacePage(QWidget):
         self.status = make_label("", "muted", wrap=False)
         self.stop = make_button(copy.NATIVE_STOP, "danger", on_stop)
         self.panel_toggle = make_button(copy.DESKTOP_PANEL_HIDE, "", self.toggle_panel)
+        self.usage_chip = make_badge("")
+        self.usage_chip.hide()  # shown once the session has a token count
+        self.diff_toggle = make_button(copy.desktop_diff_toggle(False, 0), "", self.toggle_diff)
         header.addWidget(self.status, stretch=1)
+        header.addWidget(self.usage_chip)
+        header.addWidget(self.diff_toggle)
         header.addWidget(self.stop)
         header.addWidget(self.panel_toggle)
         center.addLayout(header)
@@ -354,6 +365,13 @@ class WorkspacePage(QWidget):
             side.addWidget(card)
         side.addStretch(1)
         self.panel.setWidget(inner)
+        self.diff_pane = diff_pane
+        if diff_pane is not None:
+            diff_pane.setFixedWidth(DIFF_WIDTH)
+            diff_pane.hide()
+            outer.insertWidget(1, diff_pane)  # between the chat and the side panel
+        else:
+            self.diff_toggle.hide()
         outer.addWidget(self.panel)
         self.refresh()
 
@@ -425,8 +443,25 @@ class WorkspacePage(QWidget):
         self._narrow = narrow
         self._apply_panel()
 
+    def toggle_diff(self) -> None:
+        """The changes of this session beside the chat. They replace the side panel while open,
+        because both together would leave the chat too narrow."""
+        self._diff_open = not self._diff_open
+        self._apply_panel()
+        if self._diff_open:
+            self._on_diff()  # read the changes now
+
+    def set_changes(self, count: int) -> None:
+        self._changes = count
+        self.diff_toggle.setText(copy.desktop_diff_toggle(self._diff_open, count))
+
     def _apply_panel(self) -> None:
-        self.panel.setVisible(self._panel_open and not self._narrow)
+        diff = self._diff_open and not self._narrow and self.diff_pane is not None
+        if self.diff_pane is not None:
+            self.diff_pane.setVisible(diff)
+        self.diff_toggle.setVisible(self.diff_pane is not None and not self._narrow)
+        self.diff_toggle.setText(copy.desktop_diff_toggle(self._diff_open, self._changes))
+        self.panel.setVisible(self._panel_open and not self._narrow and not diff)
         self.panel_toggle.setVisible(not self._narrow)
         self.panel_toggle.setText(
             copy.DESKTOP_PANEL_HIDE if self._panel_open else copy.DESKTOP_PANEL_SHOW
@@ -498,8 +533,13 @@ class WorkspacePage(QWidget):
             self.files_card.box.addWidget(make_label(copy.DESKTOP_FILES_NONE, "muted"))
 
         _reset(self.usage_card, copy.DESKTOP_USAGE_TITLE)
+        self.usage_chip.setVisible(summary.usage_seen)
         if summary.usage_seen:
             total = summary.input_tokens + summary.output_tokens
+            chip = copy.desktop_tokens(total)
+            self.usage_chip.setText(
+                f"{chip} · {cost_text(summary.cost)}" if summary.cost is not None else chip
+            )
             self.usage_card.box.addWidget(make_label(copy.desktop_tokens(total)))
             if summary.cost is not None:
                 self.usage_card.box.addWidget(make_label(cost_text(summary.cost), "muted"))
