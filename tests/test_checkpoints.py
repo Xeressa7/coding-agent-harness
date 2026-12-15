@@ -279,3 +279,25 @@ def test_reverting_an_added_symlink_removes_the_link_not_its_target(
     points.revert("bag.txt")
     assert not (root / "bag.txt").is_symlink()
     assert (root / "hedef.txt").read_text(encoding="utf-8") == "x"
+
+
+def test_undo_leaves_a_nested_repository_added_after_the_snapshot_alone(tmp_path: Path) -> None:
+    root = tmp_path / "proje"
+    root.mkdir()
+    (root / "a.txt").write_text("x", encoding="utf-8")
+    (root / "ic").write_text("dosya", encoding="utf-8")  # becomes a nested repository later
+    points = Checkpoints(root, tmp_path / "shadow")
+    points.save("görev")
+    (root / "a.txt").write_text("y", encoding="utf-8")
+    (root / "ic").unlink()
+    (root / "ic").mkdir()
+    inner = ["git", "-C", str(root / "ic"), "-c", "user.name=t", "-c", "user.email=t@t"]
+    subprocess.run([*inner, "init", "--quiet"], check=True)
+    (root / "ic" / "f.txt").write_text("i", encoding="utf-8")
+    subprocess.run([*inner, "add", "."], check=True)
+    subprocess.run([*inner, "commit", "--quiet", "-m", "i"], check=True)
+    assert {c.path: c.status for c in points.changes()} == {"a.txt": "M", "ic": "D"}
+    restored = points.undo()
+    assert restored is not None and restored.rewritten == ("a.txt",)
+    assert (root / "a.txt").read_text(encoding="utf-8") == "x"
+    assert (root / "ic" / "f.txt").read_text(encoding="utf-8") == "i"

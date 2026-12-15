@@ -189,23 +189,33 @@ class Checkpoints:
         if not self._points:
             return []
         now = self._snapshot_locked()
+        changes: list[tuple[str, str, str, str]] = []
+        for old_mode, new_mode, old_id, new_id, status, path in self._raw(
+            self._points[0].tree, now
+        ):
+            if old_mode == new_mode == _GITLINK_MODE:
+                continue  # a nested repository is not tracked by content
+            if new_mode == _GITLINK_MODE:  # a file became a nested repository: the file is gone
+                status, new_id = "D", ""
+            elif old_mode == _GITLINK_MODE:  # a nested repository became a file
+                status, old_id = "A", ""
+            changes.append((status, path, old_id, new_id))
+        return changes
+
+    def _raw(self, before: str, after: str) -> list[tuple[str, str, str, str, str, str]]:
+        """(old mode, new mode, old id, new id, status letter, path) between two trees."""
         out = self._git(
-            "diff-tree",
-            "-r",
-            "--raw",
-            "--no-abbrev",
-            "--no-renames",
-            "-z",
-            self._points[0].tree,
-            now,
+            "diff-tree", "-r", "--raw", "--no-abbrev", "--no-renames", "-z", before, after
         )
         fields = out.split("\0")
-        changes: list[tuple[str, str, str, str]] = []
+        entries: list[tuple[str, str, str, str, str, str]] = []
         for index in range(0, len(fields) - 1, 2):
             meta = fields[index].split()  # ":100644 100644 <old> <new> <status>"
-            if len(meta) == 5 and _GITLINK_MODE not in meta[:2]:
-                changes.append((meta[4][0], fields[index + 1], meta[2], meta[3]))
-        return changes
+            if len(meta) == 5:
+                entries.append(
+                    (meta[0][1:], meta[1], meta[2], meta[3], meta[4][0], fields[index + 1])
+                )
+        return entries
 
     def _text(self, blob: str) -> tuple[str | None, str]:
         """The text of a stored file, or (None, why it is not shown)."""
@@ -226,9 +236,11 @@ class Checkpoints:
         return self._git("write-tree").strip()
 
     def _diff(self, before: str, after: str) -> list[tuple[str, str]]:
-        out = self._git("diff-tree", "-r", "--name-status", "--no-renames", "-z", before, after)
-        fields = out.split("\0")
-        return [(fields[i][0], fields[i + 1]) for i in range(0, len(fields) - 1, 2) if fields[i]]
+        return [
+            (status, path)
+            for old_mode, new_mode, _, _, status, path in self._raw(before, after)
+            if _GITLINK_MODE not in (old_mode, new_mode)  # a nested repository is left alone
+        ]
 
     def _git(self, *args: str, stdin: bytes | None = None) -> str:
         env = {**os.environ, "GIT_DIR": str(self._git_dir), "GIT_WORK_TREE": str(self.root)}
