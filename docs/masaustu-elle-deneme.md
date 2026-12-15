@@ -1,0 +1,136 @@
+# Masaüstü uygulaması: elle deneme listesi
+
+Otomatik testler sahte modelle ve ekransız (offscreen) Qt ile koşar. Bu liste, onların
+**göremediği** şeyleri denemek için: gerçek model, gerçek fare ve klavye, gerçek pencere,
+paketli exe. Her maddede ne yapacağın ve ne görmen gerektiği yazıyor. Görmediğin bir şey
+bulgudur: maddenin yanına yaz.
+
+## Hazırlık
+
+1. Temiz bir deneme klasörü aç (gerçek projeni bozmamak için):
+   ```powershell
+   mkdir C:\deneme\masaustu; cd C:\deneme\masaustu; git init
+   "def selam(ad):`n    print('merhaba')`n    return ad`n" | Out-File -Encoding utf8 app.py
+   git add -A; git commit -m ilk
+   ```
+2. Gerçek bir modele bağlı ol (terminalde `openhood` açıp `/connect`, sonra çık).
+3. İki biçimde dene, ikisinde de aynı listeyi geç:
+   - **Kaynaktan:** deneme klasöründen `uv run --project C:\Users\bernasuljevic\Desktop\coding-agent-harness openhood desktop`
+   - **Paketli:** `dist\Openhood.exe` (önce yeniden üret: `uv run pyinstaller packaging/Openhood.spec --noconfirm`, çünkü son sayfalar eski exe'de yok).
+
+Sahte modelle hızlı duman testi: `Openhood.exe --demo`.
+
+## 1. Açılış ve görünüm
+
+- [ ] Pencere açılıyor, başlık "Openhood", renkler **mor** tema (kenar çubuğu koyu lacivert-mor, vurgu mor). Terminal sohbetinde başka tema kayıtlı olsa bile.
+- [ ] Kenar çubuğunda yedi sayfa: Ana sayfa, Çalışma alanı, İnceleme, Görevler, Terminal, Hafıza, Ayarlar. Tıklayınca vurgulu olan sayfa gerçekten açılan sayfa (yanlış sayfa vurgulanmamalı).
+- [ ] Pencereyi küçült/büyüt: sağ bağlam paneli dar pencerede gizleniyor, metin taşmıyor, yatay kaydırma çıkmıyor.
+- [ ] Yüksek ölçek (Windows ekran ölçeği %150, %200): yazılar bulanık ya da kesik değil.
+- [ ] Windows açık tema + koyu tema: uygulama kendi koyu temasında kalıyor.
+- [ ] Görev çubuğu simgesi ve pencere simgesi doğru.
+
+## 2. Ana sayfa ve ilk görev (gerçek model)
+
+- [ ] Ana sayfada kutuya `app.py dosyasındaki selam fonksiyonunu ad yazdıracak şekilde düzelt` yaz, **Enter** ile gönder. Yeni sekme açılıyor, görev çalışıyor.
+- [ ] **Shift+Enter** yeni satır ekliyor, göndermiyor.
+- [ ] Çalışma alanında: "Sen" mesajı, ajan cevabı canlı akıyor, aşamalar (Analiz, Dosya okuma, Yazma...) sırayla ilerliyor, ilerleyen aşamada ✓.
+- [ ] Ajanın **düşünce metni görünmüyor** (yalnızca cevap ve aşama adları). Bu bir güvenlik kuralı.
+- [ ] Sağ panelde: dokunulan dosyalar, kullanım (token/maliyet), plan.
+- [ ] Görev uzun sürerken **Durdur** çalışıyor; görev "Durduruldu" olarak bitiyor, pencere donmuyor.
+- [ ] Pencere uzun görevde cevap verir kalıyor (sürükle, yeniden boyutlandır).
+
+## 3. İzin kartı (en önemli güvenlik denetimi)
+
+- [ ] Ajan dosya yazmak isteyince **izin kartı** çıkıyor ve ajan duruyor. Dosya **henüz değişmemiş** (editörde ya da `git diff` ile bak).
+- [ ] Kartta **satır numaralı diff** var: silinen satır kırmızı ve `-`, eklenen yeşil ve `+`.
+- [ ] **Reddet**: dosya değişmedi, ajan devam edip durumu anlatıyor.
+- [ ] **İzin ver**: dosya yazıldı, ajan devam ediyor.
+- [ ] **Oturum boyu**: aynı araç için bir daha sormuyor (yalnızca o oturum).
+- [ ] İzin kartı beklerken pencereyi kapatmayı dene: görev temiz duruyor, kilitli süreç kalmıyor (Görev Yöneticisi'nde `Openhood` kalmamalı).
+- [ ] Hiçbir yerde "sormadan çalış" ya da otomatik kabul seçeneği yok.
+
+## 4. Çoklu oturum (sekmeler)
+
+- [ ] Ana sayfadan ikinci bir görev başlat: **ikinci sekme** açılıyor, birincisi arka planda sürüyor.
+- [ ] İzin bekleyen arka plan sekmesinin başlığında `?`, çalışanda `●` görünüyor.
+- [ ] İki sekmede aynı anda görev çalışırken "Aynı klasörde başka bir oturum da çalışıyor" uyarısı görünüyor.
+- [ ] Bir sekmede soru/izin cevaplamak **diğerini etkilemiyor**; mesajlar karışmıyor.
+- [ ] Çalışan sekmeyi `×` ile kapat: onay soruyor, onaylayınca yalnızca o sekme duruyor, diğeri sürüyor.
+- [ ] Sekmeye tıklayınca doğru sekmenin geçmişi geliyor.
+- [ ] Kenar çubuğundaki "Son oturumlar"dan eski bir oturum aç: yeni sekmede devam ediyor; aynı oturuma tekrar tıklayınca **ikinci sekme açılmıyor**, mevcut sekme öne geliyor.
+
+## 5. İnceleme sayfası
+
+- [ ] Bir görev dosya değiştirdikten sonra **İnceleme (N)** sayısı doğru.
+- [ ] Soldan dosya seç: yeni/değişti/silindi etiketi, `+N −N`, sağda diff.
+- [ ] **Kabul et**: dosya listeden kalkıyor, diskteki dosya değişmiyor. Dosyayı elle değiştirince tekrar çıkıyor.
+- [ ] **Reddet**: onay soruyor; onaylayınca yalnızca o dosya görevden önceki hâline dönüyor (`git diff` ve editörde doğrula). Yeni oluşturulmuş dosya siliniyor.
+- [ ] Görev sürerken sayfa "Görev sürerken inceleme yapılmaz" diyor ve düğmeler yok.
+- [ ] **Dikkat:** reddetme, ajan görevi başladıktan sonra senin elle yaptığın değişikliği de geri alır (bilinen sınır). Bunu bilerek dene ve beklediğin gibi mi karar ver.
+- [ ] İkili dosya (örn. bir png) ve çok büyük dosya: "içeriği gösterilmiyor" yazıyor, çökmüyor.
+
+## 6. Görevler sayfası
+
+- [ ] "Şimdi": açık sekmeler ve durumları (`Çalışıyor`, `Senden bekliyor`, `Boşta`). Tıklayınca o sekmeye geçiyor.
+- [ ] "Geçmiş": önceki görevler, sonuç simgesi, adım, süre, **maliyet** (gerçek modelde maliyet dolu olmalı; sahte modelde boş).
+- [ ] Bir görevi Durdur'la kes: geçmişte "Durduruldu" görünüyor.
+- [ ] Pencereyi görev ortasında zorla kapat (Görev Yöneticisi'nden sonlandır), sonra aç: o görev "Yarım kaldı" görünüyor.
+- [ ] Geçmişteki göreve tıklayınca o oturum açılıyor.
+
+## 7. Terminal sayfası
+
+- [ ] Ajana `python --version` çalıştırtınca komut listede, çıktısıyla görünüyor.
+- [ ] Sıfırdan farklı çıkış kodlu komut `✗`.
+- [ ] Ajana arka plan işi başlattır (örn. `python -m http.server 8765` arka planda): "Arka plan işleri"nde `● j1` görünüyor, çıktı canlı güncelleniyor (saniyede bir).
+- [ ] **İşi durdur**: onay soruyor, işi sonlandırıyor (`http://localhost:8765` artık yanıt vermiyor).
+- [ ] Sayfada **komut yazılacak bir yer yok** (bilerek).
+- [ ] Ajan işin çıktısını okuyabiliyor (sayfa çıktıyı çalmıyor): işi başlattıktan sonra ajana "sunucunun çıktısı ne" diye sor.
+
+## 8. Hafıza sayfası
+
+- [ ] Gerçek `.memory` olan projede aç: notlar klasörlere göre listeleniyor, başlıklar doğru.
+- [ ] Arama kutusu: başlıkta ve not metninde arıyor; sonuç yoksa "Eşleşen not yok".
+- [ ] Not Markdown olarak düzgün görünüyor (başlık, liste, kod). Not içindeki bağlantıya tıklayınca **hiçbir yere gitmiyor**.
+- [ ] `.memory` olmayan klasörde: "Bu projede hafıza klasörü yok" yazıyor.
+- [ ] Katmanı Ayarlar'dan aç: durum satırı değişiyor; `ctx` yoksa nedenini söylüyor.
+- [ ] Gerçek notların frontmatter alanları başlık/özet için doğru okunuyor mu? Yanlışsa hangi alan adı olduğunu not et.
+
+## 9. Ayarlar sayfası (gerçek model)
+
+- [ ] Model listesi doluyor (bağlı sağlayıcıların modelleri). Başka bir model seç, **Uygula**: bir sonraki görev o modelle çalışıyor (Ana sayfadaki/oturumdaki etiket değişiyor).
+- [ ] Düşünme düzeyi listesi modele göre doluyor; düzey desteklemeyen modelde liste kapalı ve nedeni yazıyor.
+- [ ] Bir katmanı kapat/aç, **Uygula**: "Katmanlar: ..." sonucu çıkıyor; `≠` işareti varsayılandan farklı olanları gösteriyor.
+- [ ] Görev sürerken sayfa kilitli.
+- [ ] Bağlantılar: bağlı olanlar `✓ bağlı`. **Anahtar değeri hiçbir yerde görünmüyor.**
+- [ ] Ayarları değiştirip uygulamayı kapat-aç: model seçimi kalıcı mı (terminal sohbetiyle aynı ayar dosyası). Terminal sohbetinde `/status` ile aynı modeli gösteriyor mu?
+
+## 10. Paketli exe
+
+- [ ] `Openhood.exe` çift tıklayınca açılıyor (Python/uv kurulu **olmayan** bir makinede de dene; en değerli deneme bu).
+- [ ] Açılış süresi kabul edilebilir (tek dosyalı exe ilk açılışta kendini açar).
+- [ ] Windows SmartScreen uyarısı çıkıyor mu (imzasız exe: beklenir).
+- [ ] Yukarıdaki 2–9 maddeleri exe'de en az bir kez geç (özellikle model listesi, izin kartı, terminal işi durdurma).
+- [ ] Bilerek bozmak için: `~/.openhood` klasörünü yeniden adlandırıp aç: çökerse iletişim kutusu çıkıyor ve `~/.openhood/desktop-crash.log` yazılıyor.
+
+## 11. Kapanış ve temizlik
+
+- [ ] Pencereyi kapat: Görev Yöneticisi'nde `Openhood` ya da kalan `python`/`node`/sunucu süreci yok (özellikle arka plan işi başlattıysan).
+- [ ] Görev sürerken kapat: süreç yarım kalmıyor; yeniden açınca o görev "Yarım kaldı".
+- [ ] `~/.openhood/sessions` altında oturum kayıtları oluşmuş ve terminal sohbetinde `/resume` ile açılabiliyor.
+- [ ] Proje klasöründe beklenmeyen dosya yok (`git status`): yalnızca ajanın izinle yazdıkları.
+
+## Bilinen sınırlar (bulgu sayma, ama bilerek karar ver)
+
+- Aynı klasörde iki sekme aynı dosyayı değiştirirse son yazan kazanır; yalnızca uyarı var, engel yok.
+- İnceleme/reddetme tüm klasörü görev öncesi anlık görüntüyle karşılaştırır; elle değişiklik de geri alınabilir.
+- Eski oturum açılınca Terminal sayfasında önceki komutlar yok (yalnızca yenileri).
+- Tema seçici yok; masaüstü her zaman mor.
+- Anahtar girme ve giriş yapma masaüstünde yok; terminalde `/connect`.
+- Komut girişi yok (Terminal salt okunur), Hafıza salt okunur.
+- Exe: kod imzası yok, yalnızca Windows 11 x64'te denendi.
+
+## Bulgu kaydı
+
+| Madde | Ne gördüm | Ne bekliyordum | Önem |
+|---|---|---|---|
+| | | | |
