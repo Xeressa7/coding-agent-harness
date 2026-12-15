@@ -82,7 +82,7 @@ PALETTES: dict[str, Palette] = {
             warning="#f0e442",
             error="#e8743b",
             harness="#f0a23b",
-            agent="#cfd6dd",
+            agent="#d08cf0",
         ),
         Palette(
             name="light",
@@ -118,8 +118,10 @@ PALETTES: dict[str, Palette] = {
         ),
         Palette(
             # Okabe-Ito: kırmızı-yeşil ayrımı yapamayanlar için seçilmiş renkler. harness =
-            # turuncu-kehribar (#f0a23b), uyarı = sarı (#f0e442); ajan başlığı nötr açık gri
-            # (model sesi nötr): renkli roller Okabe-Ito setinde kalır, hiçbiri çakışmaz.
+            # turuncu #e69f00, warning = sarı #f0e442, success = #009e73, primary = #56b4e9,
+            # agent = kırmızımsı mor #cc79a7 (hepsi sette). error setteki #d55e00'dan türetildi
+            # (#d9600a: koyu zeminde ≥ 4,5:1 için biraz açıldı). Turuncu/sarı/vermilyon kırmızı-
+            # yeşil körlüğünde birbirine yaklaşır; en küçük fark ≈ 11,5 (CIEDE2000), testte belgeli.
             name="colorblind",
             description="kırmızı/yeşil yerine mavi/turuncu ayrımı (Okabe-Ito)",
             dark=True,
@@ -131,9 +133,9 @@ PALETTES: dict[str, Palette] = {
             border="#2a2e34",
             success="#009e73",
             warning="#f0e442",
-            error="#e8743b",
-            harness="#f0a23b",
-            agent="#cfd6dd",
+            error="#d9600a",
+            harness="#e69f00",
+            agent="#cc79a7",
         ),
         # Önceden yalnız canlı panelde tanımlı üç tema; artık her ön yüzde aynı.
         Palette(
@@ -150,7 +152,7 @@ PALETTES: dict[str, Palette] = {
             warning="#e9e35a",
             error="#ff6b8a",
             harness="#f0a23b",
-            agent="#ffd479",
+            agent="#d08cf0",
         ),
         Palette(
             name="paper",
@@ -162,9 +164,9 @@ PALETTES: dict[str, Palette] = {
             surface="#fbf6e9",
             muted="#6b5c45",
             border="#d8cba8",
-            success="#44691f",
-            warning="#6b6410",
-            error="#b81f2a",
+            success="#2e7040",
+            warning="#5f6a00",
+            error="#b0123f",
             harness="#8a5c00",
             agent="#7a3f6e",
         ),
@@ -182,7 +184,7 @@ PALETTES: dict[str, Palette] = {
             warning="#e6ff3a",
             error="#ff5f56",
             harness="#ffb000",
-            agent="#d4ff7a",
+            agent="#ff8bd8",
         ),
         Palette(
             # Masaüstü uygulamasının mor teması (tasarım: koyu zemin, mor vurgu). `primary` metin
@@ -201,7 +203,7 @@ PALETTES: dict[str, Palette] = {
             warning="#f2dc5a",
             error="#f05b6e",
             harness="#f0a23b",
-            agent="#c4b5fd",
+            agent="#7dd3fc",
             fill="#774cee",
         ),
     )
