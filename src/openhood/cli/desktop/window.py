@@ -35,6 +35,8 @@ from openhood.cli import copy
 from openhood.cli import glyphs as g
 from openhood.cli.commands import ChatSession
 from openhood.cli.desktop import settings as settings_data
+from openhood.cli.desktop.memory import load_memory
+from openhood.cli.desktop.memory_page import MemoryPage
 from openhood.cli.desktop.pages import PATH_ROLE, HomePage, WorkspacePage
 from openhood.cli.desktop.qss import stylesheet
 from openhood.cli.desktop.review import Review
@@ -47,13 +49,15 @@ from openhood.cli.desktop.terminal import job_rows, stop_job
 from openhood.cli.desktop.terminal_page import TerminalPage
 from openhood.cli.desktop.widgets import make_button, make_label
 from openhood.cli.themes import PALETTES, Palette, palette_for
-from openhood.core.config import load_settings
 from openhood.core.session_log import SessionSummary, list_sessions
 from openhood.environments.local import shutdown_all
 from openhood.tools.base import short
 
 ICON_PATH = Path(__file__).parent.parent / "native_assets" / "icon.ico"
-HOME, WORKSPACE, REVIEW, TASKS, TERMINAL, SETTINGS = 0, 1, 2, 3, 4, 5
+HOME, WORKSPACE, REVIEW, TASKS, TERMINAL, MEMORY, SETTINGS = 0, 1, 2, 3, 4, 5, 6
+# The desktop has one look (the purple design). The saved theme belongs to the terminal chat; the
+# desktop has no theme picker, so it must not inherit that one.
+DESKTOP_THEME = "violet"
 TERMINAL_REFRESH_MS = 1000  # a running job's output is read again this often
 PANEL_MIN_WIDTH = 1020  # below this window width the context panel hides
 RECENT = 8
@@ -98,6 +102,8 @@ class MainWindow(QMainWindow):
         self._tasks: list[TaskRecord] = []
         self.terminal_page = TerminalPage(self._stop_job)
         self.stack.addWidget(self.terminal_page)
+        self.memory_page = MemoryPage()
+        self.stack.addWidget(self.memory_page)
         self.settings_page = SettingsPage(self._set_model, self._set_effort, self._set_layers)
         self.stack.addWidget(self.settings_page)
         self._terminal_timer = QTimer(self)
@@ -154,6 +160,7 @@ class MainWindow(QMainWindow):
             (REVIEW, copy.DESKTOP_NAV_REVIEW, self.show_review),
             (TASKS, copy.DESKTOP_NAV_TASKS, self.show_tasks),
             (TERMINAL, copy.DESKTOP_NAV_TERMINAL, self.show_terminal),
+            (MEMORY, copy.DESKTOP_NAV_MEMORY, self.show_memory),
             (SETTINGS, copy.DESKTOP_NAV_SETTINGS, self.show_settings),
         )
         for page, text, show in pages:
@@ -274,6 +281,18 @@ class MainWindow(QMainWindow):
     async def _stop(self, session: ChatSession, job_id: str) -> None:
         await stop_job(session, job_id)
         self._redraw_terminal()
+
+    # ------------------------------------------------------------------ memory
+
+    def show_memory(self) -> None:
+        self.stack.setCurrentIndex(MEMORY)
+        self._mark_nav(MEMORY)
+        asyncio.ensure_future(self._load_memory())
+
+    async def _load_memory(self) -> None:
+        session = self._settings_session()
+        state = await asyncio.to_thread(load_memory, session.root, layer_on=session.anatomy.memory)
+        self.memory_page.show_memory(state)
 
     # ------------------------------------------------------------------ settings
 
@@ -505,7 +524,7 @@ def run_desktop(
     app = QApplication.instance() or QApplication(sys.argv)
     assert isinstance(app, QApplication)
     app.setStyle("Fusion")
-    palette = palette_for(load_settings().theme or "violet")
+    palette = palette_for(DESKTOP_THEME)
     app.setStyleSheet(stylesheet(palette))
     app.setWindowIcon(QIcon(str(ICON_PATH)))
     loop = qasync.QEventLoop(app)

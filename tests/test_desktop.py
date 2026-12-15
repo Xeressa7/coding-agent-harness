@@ -743,3 +743,95 @@ async def test_terminal_page_shows_commands_and_jobs_read_only(tmp_path: Path) -
     await window.aclose()
     window.close()
     del app
+
+
+def test_the_desktop_keeps_its_own_look_whatever_theme_the_terminal_saved() -> None:
+    from openhood.cli.desktop.window import DESKTOP_THEME
+
+    assert DESKTOP_THEME == "violet" and DESKTOP_THEME in PALETTES
+
+
+def memory_project(root: Path) -> Path:
+    (root / "context.yaml").write_text("version: 1\nmemory_path: .memory\n", encoding="utf-8")
+    base = root / ".memory"
+    (base / "facts").mkdir(parents=True)
+    (base / "decisions").mkdir()
+    (base / "tasks").mkdir()
+    (base / ".git").mkdir()
+    (base / ".git" / "gizli.md").write_text("# git içi", encoding="utf-8")
+    (base / "facts" / "araclar.md").write_text(
+        "---\ntitle: Araçlar\ndescription: Araçların davranışı\n---\n# Araçlar\n\n"
+        "Dosya aracı **atomik** yazar. [bağ](http://example.com)\n",
+        encoding="utf-8",
+    )
+    (base / "decisions" / "dil.md").write_text(
+        "# Dil Python\n\nHarness Python ile yazılır.\n", encoding="utf-8"
+    )
+    (base / "tasks" / "OPEN.md").write_text("---\n: bozuk: [\n---\nAçık işler\n", encoding="utf-8")
+    return base
+
+
+def test_memory_reads_the_notes_as_files_and_searches_titles_and_text(tmp_path: Path) -> None:
+    from openhood.cli.desktop.memory import load_memory, read_note, search
+
+    memory_project(tmp_path)
+    state = load_memory(tmp_path, layer_on=True)
+    assert state.memory_dir is not None and state.configured
+    by_rel = {n.rel: n for n in state.notes}
+    assert set(by_rel) == {"facts/araclar.md", "decisions/dil.md", "tasks/OPEN.md"}  # no .git
+    assert by_rel["facts/araclar.md"].title == "Araçlar"
+    assert by_rel["facts/araclar.md"].summary == "Araçların davranışı"
+    assert by_rel["decisions/dil.md"].title == "Dil Python"  # no front matter: the heading
+    assert by_rel["tasks/OPEN.md"].title == "OPEN"  # broken front matter is not an error
+    assert "atomik" in read_note(by_rel["facts/araclar.md"])
+    assert "title:" not in read_note(by_rel["facts/araclar.md"])  # front matter is not shown
+
+    assert [n.rel for n in search(state.notes, "python")] == ["decisions/dil.md"]
+    assert [n.rel for n in search(state.notes, "atomik yazar")] == ["facts/araclar.md"]  # body
+    assert search(state.notes, "yokböyle") == []
+    assert len(search(state.notes, "  ")) == 3
+
+
+def test_memory_folder_has_to_be_inside_the_project(tmp_path: Path) -> None:
+    from openhood.cli.desktop.memory import load_memory
+
+    project = tmp_path / "proje"
+    project.mkdir()
+    (tmp_path / "dis").mkdir()
+    (tmp_path / "dis" / "not.md").write_text("# dışarıda", encoding="utf-8")
+    (project / "context.yaml").write_text("memory_path: ../dis\n", encoding="utf-8")
+    state = load_memory(project, layer_on=False)
+    assert state.memory_dir is None and state.notes == []
+    assert load_memory(tmp_path / "yok", layer_on=False).memory_dir is None
+
+
+@pytest.mark.anyio
+async def test_memory_page_lists_searches_and_shows_a_note(tmp_path: Path) -> None:
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    from openhood.cli.desktop.window import MEMORY, MainWindow
+
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow(chat_session(tmp_path, [AssistantMessage(text="x")]), lambda: None)  # type: ignore[arg-type,return-value]
+    window.show()
+    window.show_memory()
+    page = window.memory_page
+    await settle(lambda: page.empty.text() == copy.DESKTOP_MEMORY_NONE)  # no memory yet
+    assert window.stack.currentIndex() == MEMORY
+
+    memory_project(tmp_path)
+    window.show_memory()
+    await settle(lambda: page.items.count() > 0)
+    assert page.items.count() == 6  # three notes and three folder headers
+    assert page.current_rel() == "decisions/dil.md"  # the first note
+    page.search.setText("atomik")
+    assert page.current_rel() == "facts/araclar.md"
+    assert "Dosya aracı" in page.text.toPlainText()
+    assert page.text.openLinks() is False
+    page.search.setText("yokböyle")
+    assert page.count.text() == copy.DESKTOP_MEMORY_NO_MATCH
+    assert page.status.text().startswith(copy.DESKTOP_MEMORY_LAYER_OFF.split(".")[0])
+    await window.aclose()
+    window.close()
+    del app

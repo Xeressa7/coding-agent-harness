@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QListWidgetItem,
     QPlainTextEdit,
     QPushButton,
     QSizePolicy,
@@ -53,6 +54,16 @@ def make_button(
     if on_click is not None:
         button.clicked.connect(on_click)
     return button
+
+
+def header_item(text: str) -> QListWidgetItem:
+    """A group title inside a list: bold, and neither selectable nor clickable."""
+    item = QListWidgetItem(text)
+    item.setFlags(Qt.ItemFlag.NoItemFlags)
+    font = item.font()
+    font.setBold(True)
+    item.setFont(font)
+    return item
 
 
 class Card(QFrame):

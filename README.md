@@ -339,3 +339,11 @@ uv run pyinstaller packaging/Openhood.spec --noconfirm
 `openhood desktop`'ı başlatır. `.spec` dosyasına yeni bir Python-dışı veri
 dosyası (`prompts/`, `native_assets/` gibi) eklenirse `datas` listesine de
 eklenmesi gerekir, yoksa paketlenmiş exe açılışta `FileNotFoundError` verir.
+
+Boyut (~51 MB): masaüstü saf PySide6'dır (QtCore/QtGui/QtWidgets), WebEngine kullanmaz;
+`.spec` kullanılmayan Qt modüllerini (WebEngine, PDF, QML, 3D...) ve kancanın getirdiği
+yazılım OpenGL'ini, Quick/Qml/PDF kitaplıklarını dışarıda bırakır. Masaüstüne yeni bir Qt
+modülü eklersen `QT_UNUSED`/`QT_DROP` listelerinde olmadığından emin ol.
+
+`Openhood.exe --demo` sahte modelle açar (kurulum denemesi için). Açılışta çökerse konsol
+olmadığından hata `~/.openhood/desktop-crash.log`'a yazılır ve bir iletişim kutusu çıkar.

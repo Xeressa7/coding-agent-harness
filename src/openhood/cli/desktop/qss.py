@@ -95,6 +95,7 @@ QTextEdit {{
 }}
 QTextEdit[kind="code"] {{ font-family: "Cascadia Mono", Consolas, monospace; font-size: 12px; }}
 
+QListWidget::item:disabled {{ color: {p.muted}; padding-top: 10px; }}
 QListWidget {{ background: transparent; border: none; outline: none; }}
 QListWidget::item {{ padding: 7px 10px; border-radius: {RADIUS_CONTROL}px; color: {p.muted}; }}
 QListWidget::item:hover {{ background: {p.card}; color: {p.foreground}; }}

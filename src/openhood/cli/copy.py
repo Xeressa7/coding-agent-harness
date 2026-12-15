@@ -2125,6 +2125,26 @@ DESKTOP_NAV_REVIEW = "İnceleme"
 DESKTOP_NAV_TASKS = "Görevler"
 DESKTOP_NAV_SETTINGS = "Ayarlar"
 DESKTOP_NAV_TERMINAL = "Terminal"
+DESKTOP_NAV_MEMORY = "Hafıza"
+DESKTOP_MEMORY_TITLE = "Hafıza"
+DESKTOP_MEMORY_NOTE = "Projenin .memory klasöründeki notlar. Buradan yalnız okunur."
+DESKTOP_MEMORY_NONE = "Bu projede hafıza klasörü yok. ctx ile oluşturulur."
+DESKTOP_MEMORY_EMPTY = "Hafıza klasöründe not yok."
+DESKTOP_MEMORY_SEARCH = "Notlarda ara"
+DESKTOP_MEMORY_NO_MATCH = "Eşleşen not yok."
+DESKTOP_MEMORY_PICK = "Soldan bir not seç."
+DESKTOP_MEMORY_LAYER_ON = "Hafıza katmanı açık"
+DESKTOP_MEMORY_LAYER_OFF = "Hafıza katmanı kapalı. Ayarlar'dan açılır."
+DESKTOP_MEMORY_NO_CTX = "ctx kurulu değil, katman çalışmaz. Notlar yine okunur."
+DESKTOP_MEMORY_NO_CONFIG = "context.yaml yok, katman çalışmaz."
+DESKTOP_MEMORY_FOLDERS = {
+    "facts": "Bilgiler",
+    "decisions": "Kararlar",
+    "pitfalls": "Tuzaklar",
+    "tasks": "Görevler",
+    "sessions": "Oturumlar",
+}
+DESKTOP_MEMORY_TOP = "Genel"
 DESKTOP_TERMINAL_TITLE = "Terminal"
 DESKTOP_TERMINAL_NOTE = "Ajanın bu oturumda çalıştırdığı komutlar. Buraya komut yazılmaz."
 DESKTOP_TERMINAL_COMMANDS = "Komutlar"
@@ -2239,6 +2259,11 @@ def desktop_job_state(running: bool, exit_code: int | None) -> str:
     if running:
         return DESKTOP_TERMINAL_STATE["running"]
     return f"çıkış kodu {exit_code}" if exit_code else DESKTOP_TERMINAL_STATE["ok"]
+
+
+def desktop_memory_count(shown: int, total: int, truncated: bool) -> str:
+    text = f"{total} not" if shown == total else f"{shown} / {total} not"
+    return text + (" · ilk bin not gösteriliyor" if truncated else "")
 
 
 def desktop_review_nav(count: int) -> str:

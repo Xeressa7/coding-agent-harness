@@ -21,7 +21,7 @@ from openhood.cli import copy
 from openhood.cli import glyphs as g
 from openhood.cli.desktop.terminal import JobRow
 from openhood.cli.desktop.viewmodel import CommandRun
-from openhood.cli.desktop.widgets import make_button, make_label
+from openhood.cli.desktop.widgets import header_item, make_button, make_label
 from openhood.tools.base import short
 
 KEY_ROLE = Qt.ItemDataRole.UserRole
@@ -95,9 +95,7 @@ class TerminalPage(QWidget):
             self._select(chosen)
 
     def _header(self, text: str) -> None:
-        item = QListWidgetItem(text)
-        item.setFlags(Qt.ItemFlag.NoItemFlags)
-        self.items.addItem(item)
+        self.items.addItem(header_item(text))
 
     def _add(self, text: str, key: str) -> None:
         item = QListWidgetItem(text)
