@@ -67,8 +67,9 @@ PALETTES: dict[str, Palette] = {
     p.name: p
     for p in (
         Palette(
-            # Openhood varsayılanı (palet C, 2026-11-29): Okabe-Ito tabanlı, renk körlüğüne güvenli;
-            # her metin rengi zemin ve yüzey üstünde ≥ 4.5:1 (WCAG).
+            # Openhood varsayılanı (palet C, 2026-11-29): Okabe-Ito esinli. Renk körlüğü için
+            # `colorblind` paletini kullanın (burada harness/error ve primary/agent benzetimde
+            # yaklaşır); her metin rengi zemin ve yüzey üstünde ≥ 4.5:1 (WCAG).
             name="dark",
             description="varsayılan koyu tema (Openhood, Okabe-Ito tabanlı)",
             dark=True,
@@ -119,10 +120,10 @@ PALETTES: dict[str, Palette] = {
         Palette(
             # Okabe-Ito: kırmızı-yeşil ayrımı yapamayanlar için seçilmiş renkler. harness =
             # turuncu #e69f00, warning = sarı #f0e442, success = #009e73, primary = #56b4e9
-            # (hepsi sette). agent = lavanta #b39ddb: set tükendi (#0072b2 koyu zeminde okunmaz,
-            # #cc79a7 pembe). error setteki #d55e00'dan türetildi (#d9600a: koyu zeminde
-            # ≥ 4,5:1 için biraz açıldı). Turuncu/sarı/vermilyon kırmızı-yeşil körlüğünde
-            # yaklaşır; en küçük fark ≈ 11,5 (CIEDE2000), testte belgeli.
+            # (hepsi sette). agent = açık nane #a5e9c1 (set dışı: #0072b2 koyu zeminde okunmaz,
+            # #cc79a7 pembe; açık ton benzetimde primary ile ayrışır). error setteki #d55e00'dan
+            # türetildi (#d9600a: koyu zeminde ≥ 4,5:1 için biraz açıldı). Turuncu/sarı/vermilyon
+            # kırmızı-yeşil körlüğünde yaklaşır; en küçük fark ≈ 11,5 (CIEDE2000), testte belgeli.
             name="colorblind",
             description="kırmızı/yeşil yerine mavi/turuncu ayrımı (Okabe-Ito)",
             dark=True,
@@ -136,7 +137,7 @@ PALETTES: dict[str, Palette] = {
             warning="#f0e442",
             error="#d9600a",
             harness="#e69f00",
-            agent="#b39ddb",
+            agent="#a5e9c1",
         ),
         # Önceden yalnız canlı panelde tanımlı üç tema; artık her ön yüzde aynı.
         Palette(

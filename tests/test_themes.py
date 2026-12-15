@@ -264,7 +264,7 @@ def test_semantic_roles_are_pairwise_distinct_in_every_palette() -> None:
 
 def test_colorblind_palette_roles_stay_distinct_under_color_vision_deficiency() -> None:
     palette = themes.PALETTES["colorblind"]
-    roles = ("harness", "warning", "error", "success", "primary")
+    roles = ROLES
     for kind in _CVD:
         for a, b in itertools.combinations(roles, 2):
             distance = _delta_e_cvd(getattr(palette, a), getattr(palette, b), kind)
