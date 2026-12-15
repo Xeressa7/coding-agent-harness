@@ -899,3 +899,175 @@ async def test_picking_a_theme_restyles_the_window_at_once_and_remembers_it(
     await window.aclose()
     window.close()
     app.setStyleSheet("")
+
+
+def test_git_status_is_read_into_branch_and_changed_files() -> None:
+    from openhood.cli.desktop.overview import parse_status
+
+    info = parse_status("## main...origin/main [ahead 1]\0 M a.py\0?? b.py\0R  new.py\0old.py\0")
+    assert (info.branch, info.detached, info.clean) == ("main", False, False)
+    assert info.changed == ("a.py", "b.py", "new.py")  # a rename names the file once
+    assert parse_status("## No commits yet on dev\0").branch == "dev"
+    assert parse_status("## HEAD (no branch)\0").detached
+    assert parse_status("## main\0").clean
+
+
+def test_read_git_of_a_real_folder_and_of_one_that_is_no_repository(tmp_path: Path) -> None:
+    import subprocess
+
+    from openhood.cli.desktop.overview import project_overview, read_git
+
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    assert read_git(plain) is None  # no git information, not an invented one
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-b", "main"], cwd=repo, check=True, capture_output=True)
+    (repo / "a.txt").write_text("x", encoding="utf-8")
+    info = read_git(repo)
+    assert info is not None and info.branch == "main" and info.changed == ("a.txt",)
+    from datetime import datetime
+
+    now = datetime.now()
+    overview = project_overview(repo, [now, now.replace(year=2020)])
+    assert (overview.sessions, overview.last_work) == (2, now)
+    assert project_overview(plain, []).last_work is None
+
+
+@pytest.mark.anyio
+async def test_home_shows_real_counts_and_an_empty_state_with_a_way_to_start(
+    tmp_path: Path,
+) -> None:
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from datetime import datetime
+
+    from PySide6.QtWidgets import QApplication, QListWidget
+
+    from openhood.cli.desktop.tasks import TaskRecord
+    from openhood.cli.desktop.widgets import EmptyState
+    from openhood.cli.desktop.window import MainWindow
+
+    app = QApplication.instance() or QApplication([])
+    opened: list[Path] = []
+    window = MainWindow(chat_session(tmp_path, write_script("n.txt")), lambda: None)  # type: ignore[arg-type,return-value]
+    home = window.home
+    home._on_open = opened.append  # pyright: ignore[reportPrivateUsage]
+    window.show()
+    assert home.findChildren(EmptyState)  # no task yet: what to do, not a blank area
+    assert [home.stat_open.value.text(), home.stat_done.value.text()] == ["0", "0"]
+    assert home.badge.text() == copy.DESKTOP_READY
+
+    home.show_live(2, 2, 1)
+    assert home.stat_open.value.text() == "2"
+    assert home.badge.text() == copy.desktop_busy(2, 1) and home.badge.property("tone") == "warn"
+    home.show_live(1, 1, 0)
+    assert home.badge.property("tone") == "active"
+
+    done = TaskRecord(tmp_path / "a.jsonl", "bir iş", "done", 3, 2.0, None, datetime.now())
+    bad = TaskRecord(tmp_path / "b.jsonl", "bozuk iş", "error", 1, 1.0, None, datetime.now())
+    home.show_activity([done, bad])
+    assert (home.stat_done.value.text(), home.stat_problems.value.text()) == ("1", "1")
+    assert not home.findChildren(EmptyState)
+    rows = home.findChildren(QListWidget)[-1]
+    assert rows.count() == 2
+    rows.itemClicked.emit(rows.item(0))
+    assert opened == [tmp_path / "a.jsonl"]
+
+    label, prompt = copy.DESKTOP_SUGGESTIONS[1]
+    chip = next(b for b in home.findChildren(type(home.model)) if b.text() == label)
+    chip.click()
+    assert home.composer.toPlainText() == prompt  # filled for the user to read, not started
+    assert window.tabs == []
+    await window.aclose()
+    window.close()
+    del app
+
+
+@pytest.mark.anyio
+async def test_sidebar_groups_collapses_and_marks_the_state_of_open_sessions(
+    tmp_path: Path,
+) -> None:
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    from openhood.cli.desktop.window import (
+        HOME,
+        NAV_GROUPS,
+        REVIEW,
+        SIDEBAR_NARROW,
+        SIDEBAR_WIDE,
+        MainWindow,
+    )
+
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow(chat_session(tmp_path, write_script("n.txt")), lambda: None)  # type: ignore[arg-type,return-value]
+    window.show()
+    pages = [page for _, entries in NAV_GROUPS for page, _, _ in entries]
+    assert pages == sorted(pages) == list(range(len(pages)))  # the order the stack uses
+    buttons = window._nav.buttons()  # pyright: ignore[reportPrivateUsage]
+    assert buttons[HOME].text() == copy.DESKTOP_NAV_HOME
+
+    window.toggle_sidebar()
+    assert window._sidebar_frame.width() == SIDEBAR_NARROW  # pyright: ignore[reportPrivateUsage]
+    assert buttons[HOME].text() != copy.DESKTOP_NAV_HOME and buttons[REVIEW].toolTip()
+    assert not window.side_sessions.isVisible()
+    window.toggle_sidebar()
+    assert window._sidebar_frame.width() == SIDEBAR_WIDE  # pyright: ignore[reportPrivateUsage]
+    assert buttons[HOME].text() == copy.DESKTOP_NAV_HOME
+
+    window.start_task("not yaz")
+    await settle(lambda: window.tabs[0].state == "waiting")
+    rows = window.side_sessions
+
+    def texts() -> list[str]:
+        return [rows.item(i).text() for i in range(rows.count())]
+
+    # the tab's view reaches the window through Qt's own timer, so Qt's events are pumped
+    pump = app.processEvents
+    await settle(lambda: any(t.startswith("?") and "not yaz" in t for t in texts()), pump=pump)
+    assert copy.DESKTOP_SIDE_OPEN in texts()  # an open session asks for the user: "?"
+    await settle(lambda: window.home.badge.text() == copy.desktop_busy(1, 1), pump=pump)
+    window.tabs[0].choose_permission("deny")
+    await settle(lambda: not window.running)
+    await settle(lambda: window.home.badge.text() == copy.DESKTOP_READY, pump=pump)
+    await window.aclose()
+    window.close()
+    del app
+
+
+@pytest.mark.anyio
+async def test_workspace_panel_closes_and_shows_state_and_git(tmp_path: Path) -> None:
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    from openhood.cli.desktop.overview import GitInfo
+    from openhood.cli.desktop.window import MainWindow
+
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow(chat_session(tmp_path, [AssistantMessage(text="x")]), lambda: None)  # type: ignore[arg-type,return-value]
+    window.resize(1400, 800)
+    window.show()
+    window.start_task("selam")
+    await settle(lambda: not window.running)
+    page = window.pages[0]
+    assert page.panel.isVisible()
+    page.toggle_panel()
+    assert not page.panel.isVisible() and page.panel_toggle.text() == copy.DESKTOP_PANEL_SHOW
+    page.toggle_panel()
+    assert page.panel.isVisible()
+    window.resize(900, 700)  # narrow: hidden whatever the user chose, and no toggle
+    await settle(lambda: not page.panel.isVisible())
+    assert not page.panel_toggle.isVisible()
+
+    page.show_git(GitInfo("main", ("a.py", "b.py")))
+    texts = [lab.text() for lab in page.git_card.findChildren(type(page.status))]
+    assert any("main" in t and "2" in t for t in texts) and "a.py" in texts
+    page.show_git(None)
+    assert any(
+        lab.text() == copy.DESKTOP_NO_GIT for lab in page.git_card.findChildren(type(page.status))
+    )
+    state = [lab.text() for lab in page.state_card.findChildren(type(page.status))]
+    assert copy.label_of(copy.DESKTOP_TAB_STATE, "idle") in state and "selam" in state
+    await window.aclose()
+    window.close()
+    del app

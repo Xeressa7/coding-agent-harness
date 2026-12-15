@@ -10,6 +10,12 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
+from openhood.cli import copy
+from openhood.cli import glyphs as g
+from openhood.cli.summary import cost_text, elapsed
+from openhood.tools.base import short
+
+OUTCOME_GLYPHS = {"done": g.OK, "error": g.FAIL, "step_limit": g.WARN, "cancelled": g.OFF}
 MAX_LOGS = 40  # the most recently used session logs that are read
 MAX_TASKS = 300
 
@@ -116,3 +122,24 @@ def totals(tasks: list[TaskRecord]) -> TaskTotals:
         stopped=sum(t.reason == "cancelled" for t in tasks),
         cost=sum(costs) if costs else None,
     )
+
+
+def when_text(when: datetime) -> str:
+    """Today shows the hour only, an earlier day shows the date too."""
+    return f"{when:%H:%M}" if when.date() == datetime.now().date() else f"{when:%d.%m %H:%M}"
+
+
+def task_row(task: TaskRecord, width: int = 80) -> str:
+    """Two lines for a list: the outcome glyph and the task, then how it went."""
+    label = (
+        copy.UNFINISHED if task.reason is None else copy.label_of(copy.FINISH_LABELS, task.reason)
+    )
+    meta = copy.desktop_task_meta(
+        label,
+        when_text(task.when),
+        task.steps,
+        elapsed(task.seconds) if task.seconds is not None else "",
+        cost_text(task.cost) if task.cost is not None else "",
+    )
+    glyph = OUTCOME_GLYPHS.get(task.reason or "", g.WARN)
+    return f"{glyph} {short(task.text.replace(chr(10), ' '), width)}\n{meta}"

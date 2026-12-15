@@ -2126,6 +2126,51 @@ DESKTOP_NAV_TASKS = "Görevler"
 DESKTOP_NAV_SETTINGS = "Ayarlar"
 DESKTOP_NAV_TERMINAL = "Terminal"
 DESKTOP_NAV_MEMORY = "Hafıza"
+DESKTOP_SECTION_WORK = "Çalışma"
+DESKTOP_SECTION_DEV = "Geliştirme"
+DESKTOP_SECTION_KNOWLEDGE = "Bilgi"
+DESKTOP_SECTION_PREFS = "Tercihler"
+DESKTOP_SIDEBAR_COLLAPSE = "Kenar çubuğunu daralt"
+DESKTOP_SIDEBAR_EXPAND = "Kenar çubuğunu genişlet"
+DESKTOP_SIDE_OPEN = "Açık oturumlar"
+DESKTOP_PANEL_HIDE = "Paneli gizle"
+DESKTOP_PANEL_SHOW = "Paneli göster"
+DESKTOP_STATUS_TITLE = "Durum"
+DESKTOP_CURRENT_TASK = "Şu anki görev"
+DESKTOP_CURRENT_TASK_NONE = "Henüz görev yok."
+DESKTOP_GIT_TITLE = "Git değişiklikleri"
+DESKTOP_NO_GIT = "Git bilgisi yok. Klasör bir git deposu değil ya da git kurulu değil."
+DESKTOP_GIT_CLEAN = "Değişiklik yok"
+DESKTOP_GIT_DETACHED = "dal yok"
+DESKTOP_READY = "Hazır"
+DESKTOP_HOME_ASK = "Bugün ne geliştirmek istiyorsun?"
+DESKTOP_MODEL_TIP = "Modeli Ayarlar'dan değiştirebilirsin"
+DESKTOP_STAT_OPEN = "Açık oturum"
+DESKTOP_STAT_RUNNING = "Çalışan görev"
+DESKTOP_STAT_DONE = "Biten görev"
+DESKTOP_STAT_PROBLEMS = "Sorunlu görev"
+DESKTOP_PROJECT_TITLE = "Proje"
+DESKTOP_CHANGED_FILES = "Değişen dosyalar"
+DESKTOP_ACTIVITY_TITLE = "Son aktivite"
+DESKTOP_ACTIVITY_EMPTY_TITLE = "Henüz görev yok"
+DESKTOP_ACTIVITY_EMPTY_TEXT = "İlk görevini yukarıdaki kutuya yaz, ajan çalışmaya başlasın."
+DESKTOP_ACTIVITY_EMPTY_ACTION = "Görev yaz"
+DESKTOP_SUGGESTIONS = (
+    (
+        "Projeyi analiz et",
+        "Projeyi analiz et: yapısını, ana parçalarını ve dikkat çeken sorunları özetle.",
+    ),
+    (
+        "Hata bul ve düzelt",
+        "Kodda olası hataları bul, bulduklarını açıkla ve düzelt.",
+    ),
+    ("Test yaz", "Testi olmayan önemli kısımlar için test yaz ve çalıştır."),
+    (
+        "Kodu sadeleştir",
+        "Gereksiz karmaşık yerleri bul ve davranışı değiştirmeden sadeleştir.",
+    ),
+    ("Kodu açıkla", "Bu projenin nasıl çalıştığını baştan sona sade bir dille anlat."),
+)
 DESKTOP_MEMORY_TITLE = "Hafıza"
 DESKTOP_MEMORY_NOTE = "Projenin .memory klasöründeki notlar. Buradan yalnız okunur."
 DESKTOP_MEMORY_NONE = "Bu projede hafıza klasörü yok. ctx ile oluşturulur."
@@ -2545,3 +2590,39 @@ def advise_applied(roles: Mapping[str, str], main: str | None) -> str:
 def advise_summary(choice: str, leader: str, roles: Mapping[str, str]) -> str:
     """Log line of an advice: what was done, the leader and each role's model."""
     return f"öneri {choice} · lider {leader} · " + ", ".join(f"{r} {m}" for r, m in roles.items())
+
+
+def desktop_greeting(hour: int) -> str:
+    if 5 <= hour < 12:
+        return "Günaydın"
+    if 12 <= hour < 18:
+        return "Merhaba"
+    return "İyi akşamlar" if 18 <= hour < 23 else "İyi geceler"
+
+
+def desktop_home_sub(project: str) -> str:
+    return f"{project} projesinde çalışıyorsun."
+
+
+def desktop_busy(running: int, waiting: int) -> str:
+    """The workspace badge: what the open sessions are doing right now."""
+    if waiting:
+        return f"{waiting} oturum senden bekliyor"
+    return f"{running} görev çalışıyor"
+
+
+def desktop_model_chip(label: str) -> str:
+    return f"Model: {label}"
+
+
+def desktop_git_line(branch: str, changed: int) -> str:
+    shown = branch or DESKTOP_GIT_DETACHED
+    return f"{shown} · {f'{changed} dosya değişti' if changed else DESKTOP_GIT_CLEAN}"
+
+
+def desktop_more_files(count: int) -> str:
+    return f"ve {count} dosya daha"
+
+
+def desktop_project_sessions(count: int, last: str) -> str:
+    return f"{count} oturum · son çalışma {last}" if last else f"{count} oturum"

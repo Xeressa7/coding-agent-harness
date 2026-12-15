@@ -16,33 +16,42 @@ from PySide6.QtWidgets import (
 )
 
 from openhood.cli import copy
+from openhood.cli import glyphs as g
+from openhood.cli.desktop.overview import GitInfo, ProjectOverview
 from openhood.cli.desktop.runner import PermissionChoice
+from openhood.cli.desktop.tasks import TaskRecord, task_row, totals, when_text
 from openhood.cli.desktop.viewmodel import SessionView
 from openhood.cli.desktop.widgets import (
     Bubble,
     Card,
     Composer,
+    EmptyState,
     PermissionCard,
     StageList,
+    StatCard,
+    make_badge,
     make_button,
+    make_chip,
     make_label,
+    repolish,
 )
 from openhood.cli.diff_view import edit_diff
 from openhood.cli.summary import cost_text
 from openhood.cli.themes import Palette
-from openhood.core.session_log import SessionSummary
 from openhood.tools.base import short
 
 PATH_ROLE = Qt.ItemDataRole.UserRole
-
-
-def session_when(updated: datetime) -> str:
-    today = datetime.now().date()
-    return f"{updated:%H:%M}" if updated.date() == today else f"{updated:%d.%m %H:%M}"
+RECENT_TASKS = 6  # tasks listed on the start page
+TASK_ROW_HEIGHT = 52  # a two-line row of that list
+MAX_FILES = 6  # changed files named in a card
+PANEL_WIDTH = 250
 
 
 class HomePage(QWidget):
-    """Start page: one box to describe the task, and the project's recent sessions."""
+    """The start page: how the work stands, and one box to start the next task.
+
+    Every number is read from the open sessions, the session logs or git. A thing that has no data
+    yet shows what it is for and the button that starts it, never a made-up value."""
 
     def __init__(
         self,
@@ -50,58 +59,171 @@ class HomePage(QWidget):
         model_label: str,
         on_start: Callable[[str], None],
         on_open: Callable[[Path], None],
+        on_settings: Callable[[], None],
     ) -> None:
         super().__init__()
         self._on_start = on_start
         self._on_open = on_open
-        column = QVBoxLayout(self)
-        column.setContentsMargins(48, 40, 48, 24)
+        self._project = project
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.addWidget(scroll)
+        holder = QWidget()
+        column = QVBoxLayout(holder)
+        column.setContentsMargins(40, 28, 40, 24)
         column.setSpacing(14)
-        column.addWidget(make_label(copy.DESKTOP_HOME_TITLE, "hero"))
-        column.addWidget(make_label(copy.DESKTOP_HOME_HINT, "muted"))
-        info = QHBoxLayout()
-        info.addWidget(
-            make_label(f"{copy.DESKTOP_LABEL_PROJECT}: {project.name}", "muted", wrap=False)
-        )
-        info.addWidget(
-            make_label(f"{copy.DESKTOP_LABEL_MODEL}: {model_label}", "muted", wrap=False)
-        )
-        info.addStretch(1)
-        column.addLayout(info)
+        scroll.setWidget(holder)
 
+        head = QHBoxLayout()
+        words = QVBoxLayout()
+        words.setSpacing(2)
+        words.addWidget(make_label(copy.desktop_greeting(datetime.now().hour), "hero", wrap=False))
+        words.addWidget(make_label(copy.desktop_home_sub(project.name), "muted"))
+        head.addLayout(words, stretch=1)
+        self.badge = make_badge(copy.DESKTOP_READY, "ok")
+        head.addWidget(self.badge, alignment=Qt.AlignmentFlag.AlignTop)
+        column.addLayout(head)
+
+        ask = Card()
+        ask.box.addWidget(make_label(copy.DESKTOP_HOME_ASK, "title"))
         self.composer = Composer()
         self.composer.setPlaceholderText(copy.DESKTOP_HOME_PLACEHOLDER)
-        self.composer.setFixedHeight(96)
+        self.composer.setFixedHeight(84)
         self.composer.submitted.connect(self._start)
-        column.addWidget(self.composer)
-        start = make_button(copy.DESKTOP_START, "primary", self._start)
+        ask.box.addWidget(self.composer)
         row = QHBoxLayout()
+        self.model = make_button(copy.desktop_model_chip(model_label), "chip", on_settings)
+        self.model.setToolTip(copy.DESKTOP_MODEL_TIP)
+        row.addWidget(self.model)
         row.addStretch(1)
-        row.addWidget(start)
-        column.addLayout(row)
+        row.addWidget(make_button(copy.DESKTOP_START, "primary", self._start))
+        ask.box.addLayout(row)
+        column.addWidget(ask)
 
-        column.addWidget(make_label(copy.DESKTOP_RECENT, "title"))
-        self.recent = QListWidget()
-        self.recent.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.recent.setTextElideMode(Qt.TextElideMode.ElideRight)
-        self.recent.itemActivated.connect(self._open)
-        self.recent.itemClicked.connect(self._open)
-        column.addWidget(self.recent, stretch=1)
-        self.empty = make_label(copy.DESKTOP_RECENT_NONE, "muted")
-        column.addWidget(self.empty)
+        chips = QHBoxLayout()
+        chips.setSpacing(8)
+        for label, prompt in copy.DESKTOP_SUGGESTIONS:
+            chips.addWidget(make_chip(label, lambda _=False, prompt=prompt: self.suggest(prompt)))
+        chips.addStretch(1)
+        column.addLayout(chips)
+
+        stats = QHBoxLayout()
+        stats.setSpacing(12)
+        self.stat_open = StatCard("0", copy.DESKTOP_STAT_OPEN)
+        self.stat_running = StatCard("0", copy.DESKTOP_STAT_RUNNING)
+        self.stat_done = StatCard("0", copy.DESKTOP_STAT_DONE)
+        self.stat_problems = StatCard("0", copy.DESKTOP_STAT_PROBLEMS)
+        for card in (self.stat_open, self.stat_running, self.stat_done, self.stat_problems):
+            stats.addWidget(card, stretch=1)
+        column.addLayout(stats)
+
+        lower = QHBoxLayout()
+        lower.setSpacing(12)
+        self.project_card = Card()
+        self.project_card.setMinimumWidth(260)
+        lower.addWidget(self.project_card, stretch=2, alignment=Qt.AlignmentFlag.AlignTop)
+        self.activity = QVBoxLayout()
+        self.activity.setSpacing(8)
+        lower.addLayout(self.activity, stretch=3)
+        column.addLayout(lower)
         column.addStretch(1)
+        self._draw_project(None)
+        self.show_activity([])
 
-    def show_sessions(self, sessions: list[SessionSummary]) -> None:
-        self.recent.clear()
-        for s in sessions:
-            title = short(s.first_task.replace("\n", " "), 70)
-            item = QListWidgetItem(
-                f"{title}    {copy.desktop_session_meta(session_when(s.updated), s.turns)}"
+    # ------------------------------------------------------------------ drawing
+
+    def show_live(self, open_tabs: int, running: int, waiting: int) -> None:
+        """The open sessions: the badge says what they do right now."""
+        self.stat_open.set_value(str(open_tabs))
+        self.stat_running.set_value(str(running))
+        if waiting:
+            text, tone = copy.desktop_busy(running, waiting), "warn"
+        elif running:
+            text, tone = copy.desktop_busy(running, 0), "active"
+        else:
+            text, tone = copy.DESKTOP_READY, "ok"
+        self.badge.setText(text)
+        self.badge.setProperty("tone", tone)
+        repolish(self.badge)
+
+    def set_model(self, label: str) -> None:
+        self.model.setText(copy.desktop_model_chip(label))
+
+    def show_overview(self, overview: ProjectOverview) -> None:
+        self._draw_project(overview)
+
+    def _draw_project(self, overview: ProjectOverview | None) -> None:
+        _reset(self.project_card, copy.DESKTOP_PROJECT_TITLE)
+        box = self.project_card.box
+        box.addWidget(make_label(self._project.name, "title"))
+        path = make_label(str(self._project), "muted")
+        path.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        box.addWidget(path)
+        if overview is None:
+            return
+        git = overview.git
+        if git is None:
+            box.addWidget(make_label(copy.DESKTOP_NO_GIT, "muted"))
+        else:
+            box.addWidget(
+                make_label(f"{g.BRANCH} {copy.desktop_git_line(git.branch, len(git.changed))}")
             )
-            item.setData(PATH_ROLE, str(s.path))
-            self.recent.addItem(item)
-        self.recent.setVisible(bool(sessions))
-        self.empty.setVisible(not sessions)
+            if git.changed:
+                box.addWidget(make_label(copy.DESKTOP_CHANGED_FILES, "section"))
+                for name in git.changed[:MAX_FILES]:
+                    box.addWidget(make_label(short(name, 38), "muted", wrap=False))
+                if len(git.changed) > MAX_FILES:
+                    more = copy.desktop_more_files(len(git.changed) - MAX_FILES)
+                    box.addWidget(make_label(more, "muted"))
+        last = when_text(overview.last_work) if overview.last_work else ""
+        box.addWidget(make_label(copy.desktop_project_sessions(overview.sessions, last), "muted"))
+
+    def show_activity(self, tasks: list[TaskRecord]) -> None:
+        """The last tasks (a click opens its session), or what to do when there is none."""
+        while self.activity.count():
+            entry = self.activity.takeAt(0)
+            widget = entry.widget() if entry is not None else None
+            if widget is not None:
+                widget.setParent(None)  # gone from the page now, not at the next event loop turn
+                widget.deleteLater()
+        self.activity.addWidget(make_label(copy.DESKTOP_ACTIVITY_TITLE, "title"))
+        count = totals(tasks)
+        self.stat_done.set_value(str(count.done))
+        self.stat_problems.set_value(str(count.problems))
+        if not tasks:
+            self.activity.addWidget(
+                EmptyState(
+                    copy.DESKTOP_ACTIVITY_EMPTY_TITLE,
+                    copy.DESKTOP_ACTIVITY_EMPTY_TEXT,
+                    copy.DESKTOP_ACTIVITY_EMPTY_ACTION,
+                    self.composer.setFocus,
+                )
+            )
+            return
+        shown = tasks[:RECENT_TASKS]
+        box = QListWidget()
+        box.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        box.setTextElideMode(Qt.TextElideMode.ElideRight)
+        for task in shown:
+            row = QListWidgetItem(task_row(task, 60))
+            row.setData(PATH_ROLE, str(task.path))
+            box.addItem(row)
+        box.setFixedHeight(len(shown) * TASK_ROW_HEIGHT + 8)
+        box.itemClicked.connect(self._open)
+        box.itemActivated.connect(self._open)
+        self.activity.addWidget(box)
+        self.activity.addStretch(1)
+
+    # ------------------------------------------------------------------ input
+
+    def suggest(self, prompt: str) -> None:
+        """A quick suggestion fills the box. The user reads it, edits it and starts it."""
+        self.composer.setPlainText(prompt)
+        self.composer.setFocus()
 
     def _start(self) -> None:
         text = self.composer.toPlainText().strip()
@@ -125,9 +247,13 @@ class WorkspacePage(QWidget):
         on_change: Callable[[], None],
         palette: Palette,
         root: Path,
+        model_label: Callable[[], str] = lambda: "",
     ) -> None:
         super().__init__()
         self.view = view
+        self._model_label = model_label
+        self._git: GitInfo | None = None
+        self._panel_open, self._narrow = True, False
         self._on_change = on_change
         self._root = root
         self._on_send = on_send
@@ -145,8 +271,10 @@ class WorkspacePage(QWidget):
         header = QHBoxLayout()
         self.status = make_label("", "muted", wrap=False)
         self.stop = make_button(copy.NATIVE_STOP, "danger", on_stop)
+        self.panel_toggle = make_button(copy.DESKTOP_PANEL_HIDE, "", self.toggle_panel)
         header.addWidget(self.status, stretch=1)
         header.addWidget(self.stop)
+        header.addWidget(self.panel_toggle)
         center.addLayout(header)
         self.warning = make_label("", "warn")
         self.warning.hide()
@@ -178,17 +306,30 @@ class WorkspacePage(QWidget):
         bottom.addWidget(send, alignment=Qt.AlignmentFlag.AlignBottom)
         center.addLayout(bottom)
 
-        self.panel = QWidget()
-        self.panel.setFixedWidth(230)
-        side = QVBoxLayout(self.panel)
-        side.setContentsMargins(0, 0, 0, 0)
+        self.panel = QScrollArea()
+        self.panel.setFixedWidth(PANEL_WIDTH)
+        self.panel.setWidgetResizable(True)
+        self.panel.setFrameShape(QScrollArea.Shape.NoFrame)
+        self.panel.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        inner = QWidget()
+        side = QVBoxLayout(inner)
+        side.setContentsMargins(0, 0, 6, 0)
         side.setSpacing(10)
+        self.state_card = Card()
         self.plan_card = Card()
         self.files_card = Card()
+        self.git_card = Card()
         self.usage_card = Card()
-        for card in (self.plan_card, self.files_card, self.usage_card):
+        for card in (
+            self.state_card,
+            self.plan_card,
+            self.files_card,
+            self.git_card,
+            self.usage_card,
+        ):
             side.addWidget(card)
         side.addStretch(1)
+        self.panel.setWidget(inner)
         outer.addWidget(self.panel)
         self.refresh()
 
@@ -248,12 +389,74 @@ class WorkspacePage(QWidget):
             self.permission.hide()
         self._fill_panel()
 
+    # ------------------------------------------------------------------ context panel
+
+    def toggle_panel(self) -> None:
+        self._panel_open = not self._panel_open
+        self._apply_panel()
+
+    def set_narrow(self, narrow: bool) -> None:
+        """A narrow window hides the panel, whatever the user chose."""
+        self._narrow = narrow
+        self._apply_panel()
+
+    def _apply_panel(self) -> None:
+        self.panel.setVisible(self._panel_open and not self._narrow)
+        self.panel_toggle.setVisible(not self._narrow)
+        self.panel_toggle.setText(
+            copy.DESKTOP_PANEL_HIDE if self._panel_open else copy.DESKTOP_PANEL_SHOW
+        )
+
+    def show_git(self, git: GitInfo | None) -> None:
+        self._git = git
+        self._fill_git()
+
     def set_warning(self, text: str) -> None:
         self.warning.setText(text)
         self.warning.setVisible(bool(text))
 
+    def _state(self) -> str:
+        view = self.view
+        if view.permission is not None or view.question is not None:
+            return "waiting"
+        return "running" if view.running else "idle"
+
+    def _fill_git(self) -> None:
+        _reset(self.git_card, copy.DESKTOP_GIT_TITLE)
+        git = self._git
+        if git is None:
+            self.git_card.box.addWidget(make_label(copy.DESKTOP_NO_GIT, "muted"))
+            return
+        line = f"{g.BRANCH} {copy.desktop_git_line(git.branch, len(git.changed))}"
+        self.git_card.box.addWidget(make_label(line))
+        for name in git.changed[:MAX_FILES]:
+            self.git_card.box.addWidget(make_label(short(name, 34), "muted", wrap=False))
+        if len(git.changed) > MAX_FILES:
+            more = copy.desktop_more_files(len(git.changed) - MAX_FILES)
+            self.git_card.box.addWidget(make_label(more, "muted"))
+
     def _fill_panel(self) -> None:
         summary = self.view.summary
+        _reset(self.state_card, copy.DESKTOP_STATUS_TITLE)
+        state = self._state()
+        tone = {"running": "active", "waiting": "warn"}.get(state, "ok")
+        self.state_card.box.addWidget(
+            make_badge(copy.label_of(copy.DESKTOP_TAB_STATE, state), tone),
+            alignment=Qt.AlignmentFlag.AlignLeft,
+        )
+        self.state_card.box.addWidget(
+            make_label(copy.desktop_model_chip(self._model_label()), "muted")
+        )
+        asked = next((m.text for m in reversed(self.view.messages) if m.kind == "user"), "")
+        self.state_card.box.addWidget(make_label(copy.DESKTOP_CURRENT_TASK, "section"))
+        self.state_card.box.addWidget(
+            make_label(
+                short(asked.replace("\n", " "), 90) if asked else copy.DESKTOP_CURRENT_TASK_NONE,
+                "" if asked else "muted",
+            )
+        )
+
+        self._fill_git()
         _reset(self.plan_card, copy.DESKTOP_PLAN_TITLE)
         if summary.plan:
             for line in summary.plan:

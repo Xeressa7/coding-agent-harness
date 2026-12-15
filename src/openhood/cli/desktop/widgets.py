@@ -56,6 +56,19 @@ def make_button(
     return button
 
 
+def make_badge(text: str, tone: str = "") -> QLabel:
+    """A small pill that says a state in words (`tone`: ok, warn or active: the color follows)."""
+    label = make_label(text, "badge", wrap=False)
+    if tone:
+        label.setProperty("tone", tone)
+    return label
+
+
+def make_chip(text: str, on_click: Callable[[], None]) -> QPushButton:
+    """A pill button for a quick choice."""
+    return make_button(text, "chip", on_click)
+
+
 def header_item(text: str) -> QListWidgetItem:
     """A group title inside a list: bold, and neither selectable nor clickable."""
     item = QListWidgetItem(text)
@@ -75,6 +88,37 @@ class Card(QFrame):
         self.box = QVBoxLayout(self)
         self.box.setContentsMargins(14, 12, 14, 12)
         self.box.setSpacing(6)
+
+
+class StatCard(Card):
+    """One number and what it counts. The number is real or the card is not shown."""
+
+    def __init__(self, value: str, label: str) -> None:
+        super().__init__()
+        self.box.setSpacing(2)
+        self.value = make_label(value, "stat", wrap=False)
+        self.box.addWidget(self.value)
+        self.box.addWidget(make_label(label, "muted", wrap=False))
+
+    def set_value(self, value: str) -> None:
+        self.value.setText(value)
+
+
+class EmptyState(Card):
+    """A place with nothing in it yet: what it is for, and the button that starts it."""
+
+    def __init__(
+        self, title: str, text: str, action: str = "", on_click: Callable[[], None] | None = None
+    ) -> None:
+        super().__init__()
+        self.box.setSpacing(6)
+        self.box.addWidget(make_label(title, "title"))
+        self.box.addWidget(make_label(text, "muted"))
+        if action and on_click is not None:
+            row = QHBoxLayout()
+            row.addWidget(make_button(action, "primary", on_click))
+            row.addStretch(1)
+            self.box.addLayout(row)
 
 
 class Bubble(Card):

@@ -9,16 +9,15 @@ from PySide6.QtWidgets import QListWidget, QListWidgetItem, QVBoxLayout, QWidget
 
 from openhood.cli import copy
 from openhood.cli import glyphs as g
-from openhood.cli.desktop.pages import PATH_ROLE, session_when
+from openhood.cli.desktop.pages import PATH_ROLE
 from openhood.cli.desktop.tab import Tab
-from openhood.cli.desktop.tasks import TaskRecord, totals
+from openhood.cli.desktop.tasks import TaskRecord, task_row, totals
 from openhood.cli.desktop.widgets import make_label
-from openhood.cli.summary import cost_text, elapsed
+from openhood.cli.summary import cost_text
 from openhood.tools.base import short
 
 LIVE_ROWS, LIVE_ROW_HEIGHT = 5, 38  # open sessions shown without scrolling; one row's height
 TAB_ROLE = Qt.ItemDataRole.UserRole + 1
-OUTCOME_GLYPHS = {"done": g.OK, "error": g.FAIL, "step_limit": g.WARN, "cancelled": g.OFF}
 STATE_GLYPHS = {"idle": g.PENDING, "running": g.RUNNING, "waiting": g.ASK}
 
 
@@ -73,20 +72,7 @@ class TasksPage(QWidget):
     def show_history(self, tasks: list[TaskRecord]) -> None:
         self.history.clear()
         for task in tasks:
-            glyph = OUTCOME_GLYPHS.get(task.reason or "", g.WARN)
-            label = (
-                copy.UNFINISHED
-                if task.reason is None
-                else copy.label_of(copy.FINISH_LABELS, task.reason)
-            )
-            meta = copy.desktop_task_meta(
-                label,
-                session_when(task.when),
-                task.steps,
-                elapsed(task.seconds) if task.seconds is not None else "",
-                cost_text(task.cost) if task.cost is not None else "",
-            )
-            item = QListWidgetItem(f"{glyph} {short(task.text.replace(chr(10), ' '), 80)}\n{meta}")
+            item = QListWidgetItem(task_row(task))
             item.setData(PATH_ROLE, str(task.path))
             self.history.addItem(item)
         self.history.setVisible(bool(tasks))

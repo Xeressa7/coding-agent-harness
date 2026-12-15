@@ -36,6 +36,16 @@ OFF = "○"  # layer or choice that is off
 UPGRADE = "↑"  # a role model that lists above the main model
 CHANGED = "≠"  # differs from the product default
 FOCUS = "❯"  # focused option in an inline prompt
+NAV_HOME = "⌂"  # desktop sidebar: one icon per page, so a narrow sidebar still reads
+NAV_WORKSPACE = "▤"
+NAV_REVIEW = "±"
+NAV_TASKS = "☑"
+NAV_TERMINAL = "›_"
+NAV_MEMORY = "❖"
+NAV_SETTINGS = "⚙"
+SIDEBAR_COLLAPSE = "«"
+SIDEBAR_EXPAND = "»"
+NEW = "+"  # a new session
 SPINNER = ("⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏")  # busy animation frames, ~10 fps
 
 ALL = {

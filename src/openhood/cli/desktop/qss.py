@@ -44,15 +44,26 @@ QToolTip {{ background: {p.card}; color: {p.foreground}; border: 1px solid {p.bo
 }}
 #sidebar QPushButton:hover {{ background: {p.card}; color: {p.foreground}; }}
 #sidebar QPushButton:checked {{ background: {p.card}; color: {p.primary}; }}
+#sidebar QPushButton[collapsed="true"] {{ text-align: center; padding: 8px 0; }}
+#sidebar QPushButton[kind="toggle"] {{ padding: 4px 8px; text-align: center; }}
 #sidebar QPushButton:focus {{ border: 1px solid {p.button_fill}; }}
 
 #card {{ background: {p.card}; border-radius: {RADIUS_CARD}px; }}
 #card QWidget {{ background: transparent; }}
 #card QPlainTextEdit {{ background: {p.surface}; }}
 #card[kind="ask"] {{ background: {p.surface}; border: 1px solid {p.button_fill}; }}
+#card QLabel[kind="section"] {{ color: {p.muted}; font-size: 11px; padding-top: 6px; }}
 #card QLabel[kind="title"] {{ font-weight: 500; font-size: 14px; }}
 QLabel[kind="muted"] {{ color: {p.muted}; font-size: 11px; }}
 QLabel[kind="hero"] {{ font-size: 24px; font-weight: 500; }}
+QLabel[kind="stat"] {{ font-size: 24px; font-weight: 500; }}
+QLabel[kind="badge"] {{
+    background: {p.card}; color: {p.muted}; border: 1px solid {p.border}; border-radius: 11px;
+    padding: 3px 12px; font-size: 11px;
+}}
+QLabel[kind="badge"][tone="ok"] {{ color: {p.success}; }}
+QLabel[kind="badge"][tone="warn"] {{ color: {p.warning}; }}
+QLabel[kind="badge"][tone="active"] {{ color: {p.primary}; }}
 QLabel[kind="role"] {{ color: {p.muted}; font-size: 11px; }}
 QLabel[kind="agent"] {{ color: {p.agent}; font-size: 11px; }}
 QLabel[kind="error"] {{ color: {p.error}; }}
@@ -75,6 +86,14 @@ QPushButton:focus {{ border: 1px solid {p.button_fill}; }}
 QPushButton:disabled {{ color: {p.muted}; }}
 QPushButton[kind="primary"] {{
     background: {p.button_fill}; border: 1px solid {p.button_fill}; color: {p.foreground};
+}}
+QPushButton[kind="chip"] {{
+    background: {p.card}; color: {p.foreground}; border: 1px solid {p.border};
+    border-radius: 14px; padding: 5px 14px; font-size: 12px;
+}}
+QPushButton[kind="chip"]:hover {{ border: 1px solid {p.button_fill}; color: {p.primary}; }}
+QPushButton[kind="link"] {{
+    background: transparent; border: none; color: {p.primary}; padding: 0; text-align: left;
 }}
 QPushButton[kind="danger"] {{ color: {p.error}; }}
 QPushButton[kind="ghost"] {{

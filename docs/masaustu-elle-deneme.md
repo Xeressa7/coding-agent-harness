@@ -29,6 +29,19 @@ Sahte modelle hızlı duman testi: `Openhood.exe --demo`.
 - [ ] Windows açık tema + koyu tema: uygulama kendi koyu temasında kalıyor.
 - [ ] Görev çubuğu simgesi ve pencere simgesi doğru.
 
+## 1b. Ana sayfa ve kenar çubuğu (Aşama A)
+
+- [ ] Kenar çubuğu dört grupta: Çalışma, Geliştirme, Bilgi, Tercihler. `«` ile daralıyor (yalnız simgeler, üzerine gelince ad), `»` ile geri açılıyor.
+- [ ] Ana sayfa: karşılama saate göre değişiyor, rozet gerçek durumu söylüyor (Hazır, N görev çalışıyor, N oturum senden bekliyor).
+- [ ] Dört sayı gerçek: Açık oturum, Çalışan görev, Biten görev, Sorunlu görev. Bir görev bitirince Biten görev artıyor.
+- [ ] Proje kartı: doğru dal adı ve değişen dosya sayısı. Git olmayan klasörde "Git bilgisi yok" yazıyor, sayı uydurmuyor.
+- [ ] Öneri düğmeleri (Projeyi analiz et ...) kutuyu dolduruyor, kendiliğinden başlatmıyor.
+- [ ] Model düğmesi Ayarlar'a götürüyor. Orada model değişince düğmedeki ad da değişiyor.
+- [ ] Hiç görev yokken "Henüz görev yok" kartı ve "Görev yaz" düğmesi çıkıyor, kutuya odaklanıyor.
+- [ ] Çalışma alanında sağ panel "Paneli gizle / göster" ile kapanıp açılıyor. Dar pencerede panel ve düğmesi gizli.
+- [ ] Sağ panelde Durum (durum rozeti, model, şu anki görev) ve Git değişiklikleri kartları var.
+- [ ] Kenar çubuğunda açık oturumlar durum simgesiyle (`●` çalışıyor, `?` senden bekliyor, `·` boşta) görünüyor. Uzun ad kesiliyor, üzerine gelince tamamı çıkıyor.
+
 ## 2. Ana sayfa ve ilk görev (gerçek model)
 
 - [ ] Ana sayfada kutuya `app.py dosyasındaki selam fonksiyonunu ad yazdıracak şekilde düzelt` yaz, **Enter** ile gönder. Yeni sekme açılıyor, görev çalışıyor.
