@@ -10,9 +10,10 @@ really did is what shows; nothing is guessed (a "testing" stage would be a guess
 text, so it is not shown).
 """
 
+import json
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import Literal, cast
 
 from openhood.cli import copy
 from openhood.cli.summary import WorkSummary
@@ -65,6 +66,32 @@ class Stage:
         return copy.label_of(copy.DESKTOP_STAGE_LABELS, self.key)
 
 
+MAX_COMMAND_OUTPUT = 20_000  # characters of one command's output kept for the terminal page
+MAX_COMMANDS = 200
+
+
+@dataclass
+class CommandRun:
+    """One shell command the agent ran (or is running) in this session."""
+
+    call_id: str
+    command: str
+    running: bool = True
+    failed: bool = False
+    output: str = ""
+    outcome: str = ""  # "çıkış kodu 1", "40 satır"... as the tool reported it
+    seconds: float | None = None
+
+
+def _command_of(call: ToolCall) -> str:
+    try:
+        args: object = json.loads(call.arguments)
+    except json.JSONDecodeError:
+        return ""
+    command = cast(dict[str, object], args).get("command") if isinstance(args, dict) else None
+    return command if isinstance(command, str) else ""
+
+
 @dataclass
 class PermissionAsk:
     call: ToolCall
@@ -84,6 +111,7 @@ class SessionView:
     messages: list[Message] = field(default_factory=lambda: [])
     stages: list[Stage] = field(default_factory=lambda: [])
     summary: WorkSummary = field(default_factory=WorkSummary)
+    commands: list[CommandRun] = field(default_factory=lambda: [])
     status: str = ""
     running: bool = False
     permission: PermissionAsk | None = None
@@ -112,6 +140,7 @@ class SessionView:
         self.messages.clear()
         self.stages.clear()
         self.summary.reset()
+        self.commands.clear()
         self.permission = None
         self.question = None
         self.running = False
@@ -152,9 +181,33 @@ class SessionView:
             case ToolStarted(call=call, category=category):
                 self.permission = None
                 self._tool_started(call, category)
-            case ToolFinished(result=result):
+                if call.name == "bash":
+                    self.commands.append(CommandRun(call.id, _command_of(call)))
+                    del self.commands[:-MAX_COMMANDS]
+            case (
+                ToolFinished(
+                    call=call,
+                    result=result,
+                    outcome=outcome,
+                    duration_seconds=seconds,
+                    details=details,
+                ) as done
+            ):
                 if result.is_error and self.stages:
                     self.stages[-1].status = "failed"
+                run = next((c for c in reversed(self.commands) if c.call_id == call.id), None)
+                if run is not None:
+                    text = done.full_content or result.content
+                    code = details.get(
+                        "exit_code"
+                    )  # a command that exits non-zero is no tool error
+                    run.running = False
+                    run.failed = result.is_error or (isinstance(code, int) and code != 0)
+                    run.output, run.outcome, run.seconds = (
+                        text[-MAX_COMMAND_OUTPUT:],
+                        outcome,
+                        seconds,
+                    )
             case HarnessIntervened(layer=layer, summary=text):
                 self.messages.append(Message("note", copy.native_intervention(layer, text)))
             case TaskFinished(reason=reason, error=error):

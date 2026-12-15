@@ -2123,6 +2123,41 @@ DESKTOP_START = "Başlat"
 DESKTOP_NEW_SESSION = "Yeni oturum"
 DESKTOP_NAV_REVIEW = "İnceleme"
 DESKTOP_NAV_TASKS = "Görevler"
+DESKTOP_NAV_SETTINGS = "Ayarlar"
+DESKTOP_NAV_TERMINAL = "Terminal"
+DESKTOP_TERMINAL_TITLE = "Terminal"
+DESKTOP_TERMINAL_NOTE = "Ajanın bu oturumda çalıştırdığı komutlar. Buraya komut yazılmaz."
+DESKTOP_TERMINAL_COMMANDS = "Komutlar"
+DESKTOP_TERMINAL_JOBS = "Arka plan işleri"
+DESKTOP_TERMINAL_NONE = "Bu oturumda henüz komut çalışmadı."
+DESKTOP_TERMINAL_PICK = "Soldan bir komut seç."
+DESKTOP_TERMINAL_NO_OUTPUT = "Çıktı yok."
+DESKTOP_TERMINAL_STOP = "İşi durdur"
+DESKTOP_TERMINAL_STOP_TITLE = "İşi durdur"
+DESKTOP_TERMINAL_STOP_YES = "Durdur"
+DESKTOP_TERMINAL_STOPPED = "İş durduruldu."
+DESKTOP_TERMINAL_STATE = {"running": "çalışıyor", "ok": "bitti", "failed": "hata"}
+DESKTOP_SETTINGS_TITLE = "Ayarlar"
+DESKTOP_SETTINGS_SCOPE = "Seçimler öndeki oturum için geçerli. Yeni oturumlar da bunları kullanır."
+DESKTOP_SETTINGS_BUSY = "Görev sürerken ayar değişmez. Görev bitince burada."
+DESKTOP_SETTINGS_LOADING = "Yükleniyor…"
+DESKTOP_SETTINGS_MODEL = "Model"
+DESKTOP_SETTINGS_EFFORT = "Düşünme düzeyi"
+DESKTOP_SETTINGS_APPLY = "Uygula"
+DESKTOP_SETTINGS_NO_CHANGE = "Değişen bir şey yok."
+DESKTOP_SETTINGS_PERMISSION = "İzinler"
+DESKTOP_SETTINGS_PERMISSION_TEXT = (
+    "Her yazmayı sor. Dosya değişikliği önce sana gösterilir, sen izin verince yapılır. "
+    "Masaüstünde bu kapatılamaz."
+)
+DESKTOP_SETTINGS_LAYERS = "Katmanlar"
+DESKTOP_SETTINGS_LAYERS_NOTE = "Ajanın çevresindeki katmanlar. Açıp kapatabilirsin."
+DESKTOP_SETTINGS_CONNECTIONS = "Bağlantılar"
+DESKTOP_SETTINGS_CONNECTIONS_NOTE = (
+    "Anahtarlar burada gösterilmez. Bağlamak için terminalde openhood aç, /connect yaz."
+)
+DESKTOP_CONNECTED = "bağlı"
+DESKTOP_NOT_CONNECTED = "bağlı değil"
 DESKTOP_TASKS_TITLE = "Görevler"
 DESKTOP_TASKS_LIVE = "Şimdi"
 DESKTOP_TASKS_LIVE_NONE = "Açık oturum yok."
@@ -2194,6 +2229,16 @@ def desktop_task_meta(label: str, when: str, steps: int | None, seconds: str, co
         parts.append(f"{steps} adım")
     parts += [part for part in (seconds, cost) if part]
     return " · ".join(parts)
+
+
+def desktop_terminal_stop_text(command: str) -> str:
+    return f"`{command}` durdurulur. Ajan işin çıktısını okumaya devam edebilir."
+
+
+def desktop_job_state(running: bool, exit_code: int | None) -> str:
+    if running:
+        return DESKTOP_TERMINAL_STATE["running"]
+    return f"çıkış kodu {exit_code}" if exit_code else DESKTOP_TERMINAL_STATE["ok"]
 
 
 def desktop_review_nav(count: int) -> str:

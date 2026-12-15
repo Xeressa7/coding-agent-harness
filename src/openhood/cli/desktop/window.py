@@ -9,12 +9,12 @@ and qasync import (Qt + qasync).
 
 import asyncio
 import sys
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 import httpx
 import qasync
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QCloseEvent, QIcon, QResizeEvent
 from PySide6.QtWidgets import (
     QApplication,
@@ -34,13 +34,17 @@ from PySide6.QtWidgets import (
 from openhood.cli import copy
 from openhood.cli import glyphs as g
 from openhood.cli.commands import ChatSession
+from openhood.cli.desktop import settings as settings_data
 from openhood.cli.desktop.pages import PATH_ROLE, HomePage, WorkspacePage
 from openhood.cli.desktop.qss import stylesheet
 from openhood.cli.desktop.review import Review
 from openhood.cli.desktop.review_page import ReviewPage
+from openhood.cli.desktop.settings_page import SettingsPage
 from openhood.cli.desktop.tab import Tab
 from openhood.cli.desktop.tasks import TaskRecord, scan_tasks
 from openhood.cli.desktop.tasks_page import TasksPage
+from openhood.cli.desktop.terminal import job_rows, stop_job
+from openhood.cli.desktop.terminal_page import TerminalPage
 from openhood.cli.desktop.widgets import make_button, make_label
 from openhood.cli.themes import PALETTES, Palette, palette_for
 from openhood.core.config import load_settings
@@ -49,7 +53,8 @@ from openhood.environments.local import shutdown_all
 from openhood.tools.base import short
 
 ICON_PATH = Path(__file__).parent.parent / "native_assets" / "icon.ico"
-HOME, WORKSPACE, REVIEW, TASKS = 0, 1, 2, 3
+HOME, WORKSPACE, REVIEW, TASKS, TERMINAL, SETTINGS = 0, 1, 2, 3, 4, 5
+TERMINAL_REFRESH_MS = 1000  # a running job's output is read again this often
 PANEL_MIN_WIDTH = 1020  # below this window width the context panel hides
 RECENT = 8
 _STATE_GLYPH = {"running": g.RUNNING, "waiting": g.ASK}
@@ -91,6 +96,13 @@ class MainWindow(QMainWindow):
         self.tasks_page = TasksPage(self._focus_tab, self.open_session)
         self.stack.addWidget(self.tasks_page)
         self._tasks: list[TaskRecord] = []
+        self.terminal_page = TerminalPage(self._stop_job)
+        self.stack.addWidget(self.terminal_page)
+        self.settings_page = SettingsPage(self._set_model, self._set_effort, self._set_layers)
+        self.stack.addWidget(self.settings_page)
+        self._terminal_timer = QTimer(self)
+        self._terminal_timer.setInterval(TERMINAL_REFRESH_MS)
+        self._terminal_timer.timeout.connect(self._redraw_terminal)
         self.bar = QTabBar()
         self.bar.setExpanding(False)
         self.bar.setDrawBase(False)
@@ -141,6 +153,8 @@ class MainWindow(QMainWindow):
             (WORKSPACE, copy.DESKTOP_NAV_WORKSPACE, self.show_workspace),
             (REVIEW, copy.DESKTOP_NAV_REVIEW, self.show_review),
             (TASKS, copy.DESKTOP_NAV_TASKS, self.show_tasks),
+            (TERMINAL, copy.DESKTOP_NAV_TERMINAL, self.show_terminal),
+            (SETTINGS, copy.DESKTOP_NAV_SETTINGS, self.show_settings),
         )
         for page, text, show in pages:
             button = make_button(text)
@@ -235,6 +249,88 @@ class MainWindow(QMainWindow):
         self.tasks_page.show_live(self.tabs)
         self.tasks_page.show_history(history)
 
+    # ------------------------------------------------------------------ terminal
+
+    def show_terminal(self) -> None:
+        self.stack.setCurrentIndex(TERMINAL)
+        self._mark_nav(TERMINAL)
+        self._redraw_terminal()
+        self._terminal_timer.start()
+
+    def _redraw_terminal(self) -> None:
+        tab = self.current
+        if self.stack.currentIndex() != TERMINAL:
+            self._terminal_timer.stop()
+            return
+        commands = tab.view.commands if tab is not None else []
+        jobs = job_rows(tab.session) if tab is not None else []
+        self.terminal_page.show_terminal(commands, jobs)
+
+    def _stop_job(self, job_id: str) -> None:
+        tab = self.current
+        if tab is not None:
+            asyncio.ensure_future(self._stop(tab.session, job_id))
+
+    async def _stop(self, session: ChatSession, job_id: str) -> None:
+        await stop_job(session, job_id)
+        self._redraw_terminal()
+
+    # ------------------------------------------------------------------ settings
+
+    def _settings_session(self) -> ChatSession:
+        """The session the settings apply to: the tab in front, else the one kept for the next."""
+        if self.current is not None:
+            return self.current.session
+        if self._spare is None:
+            self._spare = self._make_session()
+        return self._spare
+
+    def tabs_or_spare_layers(self) -> list[str]:
+        """The open layers of the session the settings apply to."""
+        return self._settings_session().anatomy_layers()
+
+    def show_settings(self) -> None:
+        self.stack.setCurrentIndex(SETTINGS)
+        self._mark_nav(SETTINGS)
+        asyncio.ensure_future(self._load_settings())
+
+    async def _load_settings(self) -> None:
+        self.settings_page.show_loading()
+        session = self._settings_session()
+        data = await settings_data.load(session)
+        busy = self.current is not None and self.current.running
+        self.settings_page.show_data(data, busy=busy)
+
+    def _set_model(self, value: str) -> None:
+        asyncio.ensure_future(self._change(settings_data.set_model, value, "model"))
+
+    def _set_effort(self, value: str) -> None:
+        asyncio.ensure_future(self._change(settings_data.set_effort, value, "effort"))
+
+    def _set_layers(self, on: frozenset[str]) -> None:
+        asyncio.ensure_future(self._apply_layers(on))
+
+    async def _apply_layers(self, on: frozenset[str]) -> None:
+        if self.current is not None and self.current.running:
+            return
+        text = settings_data.set_layers(self._settings_session(), on)
+        await self._load_settings()
+        self.settings_page.set_layers_status(text)
+
+    async def _change(
+        self, change: Callable[[ChatSession, str], Awaitable[str]], value: str, which: str
+    ) -> None:
+        if self.current is not None and self.current.running:
+            return
+        text = await change(self._settings_session(), value)
+        await self._load_settings()
+        show = (
+            self.settings_page.set_model_status
+            if which == "model"
+            else (self.settings_page.set_effort_status)
+        )
+        show(text)
+
     def _focus_tab(self, index: int) -> None:
         if 0 <= index < len(self.tabs):
             self.bar.setCurrentIndex(index)
@@ -276,6 +372,8 @@ class MainWindow(QMainWindow):
             self.workspaces.setCurrentWidget(self.pages[index])
         if self.stack.currentIndex() == REVIEW:  # the review follows the tab in front
             self.show_review()
+        if self.stack.currentIndex() == TERMINAL:
+            self._redraw_terminal()
 
     def _tab_changed(self, tab: Tab) -> None:
         """A tab's view changed: its label shows what it is doing, even when it is not in front."""
@@ -287,6 +385,8 @@ class MainWindow(QMainWindow):
         self._update_warning()
         if self.stack.currentIndex() == TASKS:
             self._redraw_tasks()
+        if self.stack.currentIndex() == TERMINAL:
+            self._redraw_terminal()
 
     def _update_warning(self) -> None:
         """Two tasks in one folder can edit the same file: say so on the busy tabs."""

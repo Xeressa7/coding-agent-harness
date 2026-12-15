@@ -115,14 +115,25 @@ class BackgroundJob:
         self.wait(wait_seconds)
         return self.take()
 
-    def stop(self) -> JobOutput:
+    def peek(self) -> JobOutput:
+        """The buffered output so far, without moving the read position: whoever only looks (the
+        desktop terminal page) must not take output the model has not read yet."""
+        with self._lock:
+            return JobOutput(self.job_id, self.command, self._text, 0, self.exit_code)
+
+    def stop(self, *, keep_unread: bool = False) -> JobOutput:
+        """`keep_unread`: the output the model has not read stays unread (a stop by the user)."""
         self._tree.kill()
         with contextlib.suppress(subprocess.TimeoutExpired):
             self._process.wait(timeout=5)
         deadline = time.monotonic() + 2  # killed children stay visible until they are reaped
         while self._tree.alive() and time.monotonic() < deadline:
             time.sleep(0.02)
-        output = self.read()
+        if keep_unread:
+            self._reader.join(timeout=2)
+            output = self.peek()
+        else:
+            output = self.read()
         self._tree.close()
         return output
 

@@ -576,3 +576,170 @@ async def test_tasks_page_lists_open_sessions_and_the_history(tmp_path: Path) ->
     await window.aclose()
     window.close()
     del app
+
+
+@pytest.mark.anyio
+async def test_settings_data_comes_from_the_session_and_shows_no_key(tmp_path: Path) -> None:
+    from openhood.cli.desktop import settings as settings_data
+
+    session = chat_session(tmp_path, [AssistantMessage(text="x")])
+    data = await settings_data.load(session)
+    assert "luna" in data.model
+    assert "`" not in data.model
+    assert data.layers is not None and any(row.name == "loop_guard" for row in data.layers.rows)
+    names = {c.name for c in data.connections}
+    assert {"chatgpt", "anthropic"} <= names
+    secrets = " ".join(f"{c.name} {c.label}" for c in data.connections)
+    assert "sk-" not in secrets
+
+    # a layer change goes through the session's own rules and is reported in words
+    before = session.anatomy_layers()
+    flipped = (
+        frozenset(before) - {"loop_guard"}
+        if "loop_guard" in before
+        else (frozenset(before) | {"loop_guard"})
+    )
+    text = settings_data.set_layers(session, flipped)
+    assert text and ("loop_guard" in session.anatomy_layers()) != ("loop_guard" in before)
+    assert settings_data.set_layers(session, flipped) == copy.DESKTOP_SETTINGS_NO_CHANGE
+
+
+@pytest.mark.anyio
+async def test_settings_page_applies_layers_and_is_locked_while_a_task_runs(
+    tmp_path: Path,
+) -> None:
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    from openhood.cli.desktop.window import SETTINGS, MainWindow
+
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow(chat_session(tmp_path, write_script("n.txt")), lambda: None)  # type: ignore[arg-type,return-value]
+    window.show()
+    window.show_settings()
+    page = window.settings_page
+    await settle(lambda: "loop_guard" in page._boxes)  # pyright: ignore[reportPrivateUsage]
+    assert window.stack.currentIndex() == SETTINGS
+    box = page._boxes["loop_guard"]  # pyright: ignore[reportPrivateUsage]
+    was = box.isChecked()
+    box.setChecked(not was)
+    page.layers_apply.click()
+    await settle(lambda: page.layers_status.text() != "")
+    assert ("loop_guard" in window.tabs_or_spare_layers()) != was
+
+    window.start_task("not yaz")
+    await settle(lambda: window.tabs[0].state == "waiting")
+    window.show_settings()
+    await settle(lambda: page.message.text() == copy.DESKTOP_SETTINGS_BUSY)
+    assert not page.layers_apply.isEnabled()
+    window.tabs[0].choose_permission("deny")
+    await settle(lambda: not window.running)
+    await window.aclose()
+    window.close()
+    del app
+
+
+def bash_script(command: str) -> list[AssistantMessage]:
+    return [
+        AssistantMessage(tool_calls=(call("bash", command=command),)),
+        AssistantMessage(text="bitti"),
+    ]
+
+
+@pytest.mark.anyio
+async def test_the_view_records_the_commands_the_agent_ran(tmp_path: Path) -> None:
+    session = chat_session(tmp_path, bash_script("echo merhaba"), "bash")
+    view, prompts = SessionView(), Prompts("allow")
+    await run_task(session, view, "çalıştır", prompts)
+    assert [c.command for c in view.commands] == ["echo merhaba"]
+    run = view.commands[0]
+    assert not run.running and not run.failed and "merhaba" in run.output
+    view.reset()
+    assert view.commands == []
+
+    session = chat_session(tmp_path, bash_script("exit 3"), "bash")
+    await run_task(session, view, "hata ver", prompts)
+    assert view.commands[0].failed and "3" in view.commands[0].outcome
+
+
+@pytest.mark.anyio
+async def test_reading_a_job_for_display_leaves_its_output_to_the_model(tmp_path: Path) -> None:
+    import sys
+
+    from openhood.cli.desktop.terminal import job_rows, stop_job
+
+    session = chat_session(tmp_path, [AssistantMessage(text="x")], "bash")
+    table = session.tools.jobs
+    assert table is not None
+    code = "import time;print('ilk',flush=True);time.sleep(30)"
+    job = table.start("uzun", [sys.executable, "-c", code], tmp_path, dict(os.environ))
+    try:
+        await settle(lambda: "ilk" in job_rows(session)[0].output)
+        assert job_rows(session)[0].running
+        assert "ilk" in job.take().text  # the model still gets what the page already showed
+        assert await stop_job(session, job.job_id)
+        await settle(lambda: not job_rows(session)[0].running)
+        assert not await stop_job(session, job.job_id)  # already ended
+        assert not await stop_job(session, "j99")  # no such job
+    finally:
+        table.stop_all()
+
+
+@pytest.mark.anyio
+async def test_stopping_a_job_keeps_the_output_the_model_has_not_read(tmp_path: Path) -> None:
+    import sys
+
+    from openhood.cli.desktop.terminal import stop_job
+
+    session = chat_session(tmp_path, [AssistantMessage(text="x")], "bash")
+    table = session.tools.jobs
+    assert table is not None
+    code = "import time;print('okunmamis',flush=True);time.sleep(30)"
+    job = table.start("uzun", [sys.executable, "-c", code], tmp_path, dict(os.environ))
+    try:
+        await settle(lambda: "okunmamis" in job.peek().text)
+        assert await stop_job(session, job.job_id)
+        assert "okunmamis" in job.take().text
+    finally:
+        table.stop_all()
+
+
+@pytest.mark.anyio
+async def test_terminal_page_shows_commands_and_jobs_read_only(tmp_path: Path) -> None:
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    import sys
+
+    from PySide6.QtWidgets import QApplication
+
+    from openhood.cli.desktop.window import TERMINAL, MainWindow
+
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow(chat_session(tmp_path, bash_script("echo selam"), "bash"), lambda: None)  # type: ignore[arg-type,return-value]
+    window.show()
+    window.show_terminal()
+    page = window.terminal_page
+    assert window.stack.currentIndex() == TERMINAL and page.empty.isVisible()
+
+    window.start_task("çalıştır")
+    await settle(lambda: window.tabs[0].state == "waiting")
+    window.tabs[0].choose_permission("allow")
+    await settle(lambda: not window.running)
+    window.show_terminal()
+    assert page.items.count() == 2  # one header, one command
+    assert "echo selam" in page.title.text() and "selam" in page.output.toPlainText()
+
+    table = window.tabs[0].session.tools.jobs
+    assert table is not None
+    code = "import time;print('sunucu',flush=True);time.sleep(30)"
+    table.start("dev", [sys.executable, "-c", code], tmp_path, dict(os.environ))
+    try:
+        await settle(lambda: "sunucu" in window.tabs[0].session.tools.jobs.all()[0].peek().text)  # type: ignore[union-attr]
+        window.show_terminal()
+        page.items.setCurrentRow(page.items.count() - 1)  # the job row
+        assert page.current_key() == "job:j1" and "sunucu" in page.output.toPlainText()
+        assert page.stop.isVisibleTo(page)  # a running job can be stopped
+    finally:
+        table.stop_all()
+    await window.aclose()
+    window.close()
+    del app

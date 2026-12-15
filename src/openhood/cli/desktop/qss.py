@@ -16,6 +16,20 @@ def stylesheet(p: Palette) -> str:
 QWidget {{ background: {p.background}; color: {p.foreground}; }}
 QLabel {{ background: transparent; }}
 QScrollArea, QScrollArea > QWidget > QWidget {{ background: transparent; border: none; }}
+QComboBox {{
+    background: {p.surface}; color: {p.foreground}; border: 1px solid {p.border};
+    border-radius: {RADIUS_CONTROL}px; padding: 6px 10px;
+}}
+QComboBox QAbstractItemView {{
+    background: {p.surface}; color: {p.foreground}; border: 1px solid {p.border};
+    selection-background-color: {p.card}; selection-color: {p.primary};
+}}
+QCheckBox {{ color: {p.foreground}; spacing: 8px; padding: 4px 0 0 0; }}
+QCheckBox::indicator {{
+    width: 16px; height: 16px; border: 1px solid {p.muted}; border-radius: 4px;
+    background: {p.surface};
+}}
+QCheckBox::indicator:checked {{ background: {p.button_fill}; border-color: {p.button_fill}; }}
 QScrollBar:vertical {{ background: transparent; width: 10px; margin: 0; }}
 QScrollBar::handle:vertical {{ background: {p.border}; border-radius: 5px; min-height: 24px; }}
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}

@@ -26,6 +26,7 @@ from typing import Any, ClassVar, Literal, cast
 
 from pydantic import AliasChoices, BaseModel, ConfigDict, ValidationError
 
+from openhood.environments.jobs import JobTable
 from openhood.messages import ToolCall, ToolResult, ToolSpec
 
 # Aracın ne tür iş yaptığı; izin kuralı ve zaman çizelgesindeki şeridi bundan çıkar.
@@ -160,9 +161,15 @@ class Tool[P: BaseModel](ABC):
 class ToolRegistry:
     """Araçları adlarıyla tutar; modelin isteğini doğru araca yönlendirir."""
 
-    def __init__(self, tools: list[Tool[Any]], shutdown: Callable[[], None] | None = None) -> None:
+    def __init__(
+        self,
+        tools: list[Tool[Any]],
+        shutdown: Callable[[], None] | None = None,
+        jobs: JobTable | None = None,
+    ) -> None:
         self._tools = {tool.name: tool for tool in tools}
         self._shutdown = shutdown
+        self.jobs = jobs  # the environment's background jobs, for a front end that lists them
 
     def shutdown(self) -> None:
         """Stops what these tools started (running commands, background jobs) and nothing else:
