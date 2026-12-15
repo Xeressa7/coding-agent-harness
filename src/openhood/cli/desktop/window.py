@@ -431,10 +431,19 @@ class MainWindow(QMainWindow):
         tab = self.current
         review = tab.review if tab is not None else Review()
         self.review_page.show_repo(self._git)
-        self.review_page.show_review(review, busy=tab is not None and tab.running)
-        count = len(review.items) if tab is not None and not tab.running else 0
+        busy = tab is not None and self._folder_busy(tab)
+        self.review_page.show_review(review, busy=busy)
+        count = len(review.items) if tab is not None and not busy else 0
         self._review_count = count
         self._apply_nav_text()
+
+    def _folder_busy(self, tab: Tab) -> bool:
+        """A task runs in this tab or in any tab on the same folder: they share one checkpoint
+        repository, so the list is a moving target and a reject could undo the other task."""
+        return any(
+            other.running and same_folder(other.session.root, tab.session.root)
+            for other in self.tabs
+        )
 
     def accept_change(self, path: str) -> None:
         if self.current is not None:
@@ -453,7 +462,7 @@ class MainWindow(QMainWindow):
         tab = self.current
         if tab is None:
             return
-        error = await tab.reject(path)
+        error = copy.DESKTOP_REVIEW_RUNNING if self._folder_busy(tab) else await tab.reject(path)
         if error is not None:
             QMessageBox.warning(self, copy.DESKTOP_REJECT_TITLE, error)
         self._redraw_review()

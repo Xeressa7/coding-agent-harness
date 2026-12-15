@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
 from openhood.cli import copy
 from openhood.cli import glyphs as g
 from openhood.cli.desktop.overview import GitInfo
-from openhood.cli.desktop.review import Review, diff_of, stat_of
+from openhood.cli.desktop.review import MAX_ROWS, Review, analyse, stat_of
 from openhood.cli.desktop.tasks import when_text
 from openhood.cli.desktop.widgets import DiffView, EmptyState, make_button, make_label
 from openhood.cli.themes import Palette
@@ -180,11 +180,15 @@ class ReviewPage(QWidget):
             self.diff.clear()
             return
         self.title.setText(change.path)
-        self.note.setText(
-            copy.label_of(copy.DESKTOP_CHANGE_NOTES, change.note) if change.note else ""
-        )
-        self.note.setVisible(bool(change.note))
-        self.diff.show_rows(diff_of(change))
+        analysis = analyse(change)
+        note = copy.label_of(copy.DESKTOP_CHANGE_NOTES, change.note) if change.note else ""
+        if analysis.too_long:
+            note = copy.label_of(copy.DESKTOP_CHANGE_NOTES, "long")
+        elif analysis.cut:
+            note = copy.desktop_diff_cut(MAX_ROWS, analysis.cut)
+        self.note.setText(note)
+        self.note.setVisible(bool(note))
+        self.diff.show_rows(analysis.rows)
 
     # ------------------------------------------------------------------ buttons
 

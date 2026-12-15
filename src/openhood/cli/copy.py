@@ -2290,6 +2290,7 @@ DESKTOP_CHANGE_STATUS = {"A": "yeni", "M": "değişti", "D": "silindi"}
 DESKTOP_CHANGE_NOTES = {
     "binary": "İkili dosya, içeriği gösterilmiyor.",
     "large": "Dosya çok büyük, içeriği gösterilmiyor.",
+    "long": "Fark çok uzun, tamamı gösterilmiyor.",
 }
 DESKTOP_LABEL_PROJECT = "Proje"
 DESKTOP_LABEL_MODEL = "Model"
@@ -2679,6 +2680,10 @@ def desktop_filter_label(kind: str, count: int) -> str:
 
 def desktop_decision(path: str, verdict: str, when: str) -> str:
     return f"{path}  ·  {label_of(DESKTOP_REVIEW_DECISIONS, verdict)} · {when}"
+
+
+def desktop_diff_cut(shown: int, hidden: int) -> str:
+    return f"Fark çok uzun: ilk {shown} satır gösteriliyor (+{hidden} satır)."
 
 
 def desktop_review_stat(files: int, added: int, removed: int) -> str:

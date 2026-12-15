@@ -62,6 +62,26 @@ def finished(name: str, *, error: bool = False, **arguments: object) -> ToolFini
 # ------------------------------------------------------------------ view model
 
 
+def test_a_long_diff_is_cut_to_the_row_limit() -> None:
+    from openhood.cli.desktop.review import MAX_ROWS, analyse
+    from openhood.core.checkpoints import FileChange
+
+    old = "".join(f"a{i}\n" for i in range(MAX_ROWS * 2))
+    new = "".join(f"b{i}\n" for i in range(MAX_ROWS * 2))
+    found = analyse(FileChange("x.txt", "M", old, new, "id"))
+    assert len(found.rows) == MAX_ROWS and found.cut > 0
+    assert found.stat == (MAX_ROWS * 2, MAX_ROWS * 2)  # the numbers count the whole diff
+
+
+def test_a_huge_file_gets_counts_without_a_line_diff() -> None:
+    from openhood.cli.desktop.review import MAX_DIFF_LINES, analyse
+    from openhood.core.checkpoints import FileChange
+
+    old = "".join(f"a{i}\n" for i in range(MAX_DIFF_LINES))
+    found = analyse(FileChange("x.txt", "M", old, old + "yeni\n", "id"))
+    assert found.too_long and found.rows == [] and found.stat == (1, 0)
+
+
 def test_stages_follow_what_the_agent_really_does() -> None:
     view = SessionView()
     view.apply(TaskStarted(task="t", timestamp=NOW))
@@ -1383,4 +1403,42 @@ def test_a_rebuilt_card_leaves_none_of_its_old_widgets_behind() -> None:
     card.box.addWidget(make_label("yeni görev metni"))
     texts = [label.text() for label in card.findChildren(QLabel)]
     assert texts == ["Durum", "yeni görev metni"]  # no old label until the next event loop turn
+    del app
+
+
+@pytest.mark.skipif(not HAS_QT, reason="PySide6 ve qasync kurulu değil (--extra desktop)")
+@pytest.mark.anyio
+async def test_review_is_busy_while_another_tab_of_the_folder_runs(tmp_path: Path) -> None:
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    from openhood.cli.desktop.window import MainWindow
+
+    app = QApplication.instance() or QApplication([])
+    scripts = iter([write_script("a.txt"), write_script("b.txt")])
+
+    def new_session() -> ChatSession:
+        return chat_session(tmp_path, next(scripts))
+
+    window = MainWindow(new_session(), new_session)
+    window.show()
+    window.start_task("bir")
+    await settle(lambda: window.tabs[0].state == "waiting")
+    window.tabs[0].choose_permission("allow")
+    await settle(lambda: not window.running)
+    window.show_home()
+    window.start_task("iki")  # a second tab on the same folder, left waiting (running)
+    await settle(lambda: window.tabs[1].state == "waiting")
+    window._focus_tab(0)  # pyright: ignore[reportPrivateUsage]
+    window.show_review()
+    await settle(lambda: window.review_page.message.text() == copy.DESKTOP_REVIEW_RUNNING)
+    assert window.review_page.files.count() == 0
+    assert window._folder_busy(window.tabs[0])  # pyright: ignore[reportPrivateUsage]
+
+    window.tabs[1].choose_permission("allow")
+    await settle(lambda: not window.running)
+    window.show_review()
+    await settle(lambda: window.review_page.files.count() >= 1)
+    await window.aclose()
+    window.close()
     del app
