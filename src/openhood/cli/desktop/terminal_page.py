@@ -1,14 +1,17 @@
 # pyright: basic
-"""The terminal page (Qt): the commands the agent ran and its background jobs, read-only.
+"""The terminal page (Qt): the commands the agent ran, its background jobs, and the commands the
+user types here.
 
-There is no input line: what runs in a session is decided by the agent under the permission rules,
-not typed here. The only action is stopping a background job."""
+The agent's commands are read-only (what the agent runs is decided under the permission rules).
+The user's own commands go through the input line and run apart from the agent
+(`usershell.py`). The only other action is stopping a background job."""
 
 from collections.abc import Callable
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QHBoxLayout,
+    QLineEdit,
     QListWidget,
     QListWidgetItem,
     QMessageBox,
@@ -20,6 +23,7 @@ from PySide6.QtWidgets import (
 from openhood.cli import copy
 from openhood.cli import glyphs as g
 from openhood.cli.desktop.terminal import JobRow
+from openhood.cli.desktop.usershell import UserCommand
 from openhood.cli.desktop.viewmodel import CommandRun
 from openhood.cli.desktop.widgets import header_item, make_button, make_label
 from openhood.tools.base import short
@@ -28,9 +32,15 @@ KEY_ROLE = Qt.ItemDataRole.UserRole
 
 
 class TerminalPage(QWidget):
-    def __init__(self, on_stop: Callable[[str], None], on_pick: Callable[[int], None]) -> None:
+    def __init__(
+        self,
+        on_stop: Callable[[str], None],
+        on_pick: Callable[[int], None],
+        on_run: Callable[[str], None],
+    ) -> None:
         super().__init__()
-        self._on_stop, self._on_pick = on_stop, on_pick
+        self._on_stop, self._on_pick, self._on_run = on_stop, on_pick, on_run
+        self._yours: dict[str, UserCommand] = {}
         self._sessions: list[str] = []
         self._chosen = -1
         self._commands: dict[str, CommandRun] = {}
@@ -74,6 +84,18 @@ class TerminalPage(QWidget):
         row.addLayout(right, stretch=1)
         column.addWidget(self.body, stretch=1)
 
+        typing = QHBoxLayout()
+        self.line = QLineEdit()
+        self.line.setPlaceholderText(copy.DESKTOP_TERMINAL_INPUT)
+        self.line.setProperty("kind", "code")
+        self.line.returnPressed.connect(self._submit)
+        self.run = make_button(copy.DESKTOP_TERMINAL_RUN, "primary", self._submit)
+        typing.addWidget(self.line, stretch=1)
+        typing.addWidget(self.run)
+        column.addLayout(typing)
+        self.hint = make_label("", "muted", wrap=False)
+        column.addWidget(self.hint)
+
     # ------------------------------------------------------------------ drawing
 
     def show_sessions(self, titles: list[str], chosen: int) -> None:
@@ -97,12 +119,31 @@ class TerminalPage(QWidget):
                 self.session_row.addWidget(chip)
             self.session_row.addStretch(1)
 
-    def show_terminal(self, commands: list[CommandRun], jobs: list[JobRow]) -> None:
+    def show_terminal(
+        self,
+        commands: list[CommandRun],
+        jobs: list[JobRow],
+        yours: list[UserCommand],
+        *,
+        reason: str = "",
+    ) -> None:
+        """`reason`: why nothing can be typed right now (a task runs); empty when typing is open."""
         chosen = self.current_key()
+        self._yours = {c.command_id: c for c in yours}
+        typing = not reason
+        self.line.setEnabled(typing)
+        self.run.setEnabled(typing)
+        self.hint.setText(reason)
+        self.hint.setVisible(bool(reason))
         self._commands = {c.call_id: c for c in commands}
         self._jobs = {j.job_id: j for j in jobs}
         self.items.blockSignals(True)
         self.items.clear()
+        if yours:
+            self._header(copy.DESKTOP_TERMINAL_YOURS)
+        for mine in reversed(yours):
+            glyph = g.RUNNING if mine.running else g.FAIL if mine.failed else g.OK
+            self._add(f"{glyph} {short(mine.command, 40)}", f"usr:{mine.command_id}")
         if commands:
             self._header(copy.DESKTOP_TERMINAL_COMMANDS)
         for run in reversed(commands):  # the newest on top
@@ -114,7 +155,7 @@ class TerminalPage(QWidget):
             glyph = g.RUNNING if job.running else g.OK if not job.exit_code else g.FAIL
             self._add(f"{glyph} {job.job_id} · {short(job.command, 34)}", f"job:{job.job_id}")
         self.items.blockSignals(False)
-        shown = bool(commands or jobs)
+        shown = bool(commands or jobs or yours)
         self.body.setVisible(shown)
         self.empty.setVisible(not shown)
         if shown:
@@ -151,7 +192,16 @@ class TerminalPage(QWidget):
         key = self.current_key() or ""
         kind, _, ident = key.partition(":")
         self.stop.setVisible(False)
-        if kind == "cmd" and ident in self._commands:
+        if kind == "usr" and ident in self._yours:
+            mine = self._yours[ident]
+            if mine.running:
+                state = copy.DESKTOP_TERMINAL_STATE["running"]
+            elif mine.timed_out:
+                state = copy.DESKTOP_TERMINAL_TIMEOUT
+            else:
+                state = copy.desktop_job_state(False, mine.exit_code)
+            self._text(mine.command, state, mine.output)
+        elif kind == "cmd" and ident in self._commands:
             run = self._commands[ident]
             state = copy.DESKTOP_TERMINAL_STATE["running"] if run.running else run.outcome
             self._text(run.command, state, run.output)
@@ -174,6 +224,15 @@ class TerminalPage(QWidget):
                 bar.setValue(bar.maximum())
 
     # ------------------------------------------------------------------ buttons
+
+    def _submit(self) -> None:
+        text = self.line.text().strip()
+        if text and self.line.isEnabled():
+            self.line.clear()
+            self._on_run(text)
+
+    def select_yours(self, command_id: str) -> None:
+        self._select(f"usr:{command_id}")
 
     def _stop(self) -> None:
         key = self.current_key() or ""

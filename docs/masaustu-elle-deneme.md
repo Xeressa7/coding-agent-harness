@@ -66,6 +66,17 @@ Sahte modelle hızlı duman testi: `Openhood.exe --demo`.
 - [ ] **Hafıza**: Birden çok klasör varsa (Bilgiler, Kararlar, ...) Tümü ve klasör düğmeleri var, biri listeyi o klasöre daraltıyor. Arama onunla birlikte çalışıyor.
 - [ ] **Ayarlar**: Model / Görünüm / İzinler / Katmanlar / Bağlantılar düğmeleri, her biri yalnız kendi kartını gösteriyor. Model ve katman değişikliği eskisi gibi çalışıyor, görev sürerken kilitli.
 
+## 1e. Terminal'e komut yazma
+
+- [ ] Terminal sayfasının altında komut satırı var. `echo merhaba` yazıp Enter'a basınca "Senin komutların" altında çıkıyor, çıktısı sağda.
+- [ ] Çıkış kodu sıfır değilse (`exit 3`) komut ✗ ile işaretleniyor ve "çıkış kodu 3" yazıyor.
+- [ ] Komut proje klasöründe çalışıyor (`pwd`, `ls`). Bir komuttaki `cd` sonrakini etkilemiyor.
+- [ ] Ajan görev çalıştırırken satır kapalı ve nedeni yazıyor. Önceki komut sürerken de kapalı.
+- [ ] Anahtar sızmıyor: `echo $OPENAI_API_KEY` gibi bir komut boş dönüyor.
+- [ ] Yazdığın komutlar ajanın sohbetinde ve görev geçmişinde görünmüyor, ajan çıktıyı bilmiyor.
+- [ ] Bir dosyayı değiştiren komuttan sonra İnceleme'de o dosya görünüyor (ajanın değişikliğiyle birlikte, ayırt edilmiyor).
+- [ ] İki oturumda komut, seçili oturumun klasöründe çalışıyor. 120 saniyeyi aşan komut "zaman aşımı" ile kesiliyor.
+
 ## 2. Ana sayfa ve ilk görev (gerçek model)
 
 - [ ] Ana sayfada kutuya `app.py dosyasındaki selam fonksiyonunu ad yazdıracak şekilde düzelt` yaz, **Enter** ile gönder. Yeni sekme açılıyor, görev çalışıyor.

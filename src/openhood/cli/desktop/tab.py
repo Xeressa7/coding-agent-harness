@@ -16,7 +16,9 @@ from openhood.cli.commands import ChatSession
 from openhood.cli.desktop.projects import same_folder
 from openhood.cli.desktop.review import Review
 from openhood.cli.desktop.runner import PermissionChoice, run_task
+from openhood.cli.desktop.usershell import UserCommand, UserShell
 from openhood.cli.desktop.viewmodel import PermissionAsk, QuestionAsk, SessionView
+from openhood.environments.local import LocalEnvironment
 from openhood.tools.ask_user import pick_answer
 from openhood.tools.base import short
 
@@ -36,6 +38,7 @@ class Tab:
         self._permission: asyncio.Future[PermissionChoice] | None = None
         self._answer: asyncio.Future[str | None] | None = None
         self._options: tuple[str, ...] = ()
+        self._shell: UserShell | None = None  # made with the first command the user types
 
     # ------------------------------------------------------------------ state
 
@@ -99,6 +102,27 @@ class Tab:
         self.view.add_note(copy.DESKTOP_RESUMED)
         return True
 
+    # ------------------------------------------------------------------ the user's commands
+
+    @property
+    def user_commands(self) -> list[UserCommand]:
+        return self._shell.commands if self._shell is not None else []
+
+    @property
+    def can_run_command(self) -> bool:
+        """Not while a task runs (the agent and the user would change the same files at once),
+        nor while the user's previous command is still running."""
+        return not self.running and not (self._shell is not None and self._shell.busy)
+
+    async def run_command(self, text: str) -> UserCommand | None:
+        """A command typed by the user, in this session's project folder. It is not part of the
+        task log and the model never sees it."""
+        if not self.can_run_command:
+            return None
+        if self._shell is None:
+            self._shell = UserShell(LocalEnvironment(self.session.root))
+        return await self._shell.run(text)
+
     async def refresh_review(self) -> None:
         """Reads what this session changed; not while a task runs (the files are still moving)."""
         if not self.running:
@@ -120,6 +144,8 @@ class Tab:
         if self._task is not None:
             self._task.cancel()
             await asyncio.gather(self._task, return_exceptions=True)
+        if self._shell is not None:
+            self._shell.shutdown()
         await self.session.aclose(own_only=True)
 
     # ------------------------------------------------------------------ the task

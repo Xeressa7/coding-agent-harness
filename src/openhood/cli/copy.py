@@ -2207,7 +2207,17 @@ DESKTOP_MEMORY_FOLDERS = {
 DESKTOP_MEMORY_TOP = "Genel"
 DESKTOP_MEMORY_ALL = "Tümü"
 DESKTOP_TERMINAL_TITLE = "Terminal"
-DESKTOP_TERMINAL_NOTE = "Ajanın bu oturumda çalıştırdığı komutlar. Buraya komut yazılmaz."
+DESKTOP_TERMINAL_NOTE = (
+    "Ajanın bu oturumda çalıştırdığı komutlar ve senin yazdıkların. "
+    "Senin komutların izin sorulmadan proje klasöründe çalışır, ajan çıktılarını görmez. "
+    "Dosya değiştirirsen İnceleme'de ajanın değişikliğiyle birlikte görünür."
+)
+DESKTOP_TERMINAL_YOURS = "Senin komutların"
+DESKTOP_TERMINAL_INPUT = "Komut yaz, Enter ile çalıştır"
+DESKTOP_TERMINAL_RUN = "Çalıştır"
+DESKTOP_TERMINAL_BUSY_TASK = "Görev sürerken komut yazılmaz."
+DESKTOP_TERMINAL_BUSY_COMMAND = "Önceki komut bitince yazabilirsin."
+DESKTOP_TERMINAL_TIMEOUT = "zaman aşımı"
 DESKTOP_TERMINAL_COMMANDS = "Komutlar"
 DESKTOP_TERMINAL_JOBS = "Arka plan işleri"
 DESKTOP_TERMINAL_NONE = "Bu oturumda henüz komut çalışmadı."

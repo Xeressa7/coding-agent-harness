@@ -1465,3 +1465,62 @@ async def test_no_task_starts_in_a_folder_while_a_file_is_being_put_back(tmp_pat
         Tab._reverting.remove(tmp_path)  # pyright: ignore[reportPrivateUsage]
     tab.send("başla")
     await settle(lambda: tab.state == "idle")
+
+
+@pytest.mark.anyio
+async def test_user_shell_runs_commands_apart_from_the_agent_and_hides_keys(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from openhood.cli.desktop.usershell import UserShell
+    from openhood.environments.local import LocalEnvironment
+
+    monkeypatch.setenv("DENEME_API_KEY", "gizli-deger")
+    shell = UserShell(LocalEnvironment(tmp_path))
+    try:
+        assert await shell.run("   ") is None  # an empty line runs nothing
+        first = await shell.run("echo merhaba && pwd && echo anahtar=$DENEME_API_KEY")
+        assert first is not None and not first.running and first.exit_code == 0
+        assert "merhaba" in first.output and "gizli-deger" not in first.output
+        assert tmp_path.name in first.output  # the project folder
+        second = await shell.run("exit 3")
+        assert second is not None and second.failed and second.exit_code == 3
+        assert [c.command_id for c in shell.commands] == ["u1", "u2"]
+    finally:
+        shell.shutdown()
+
+
+@pytest.mark.anyio
+async def test_terminal_page_runs_what_the_user_types_and_locks_while_a_task_runs(
+    tmp_path: Path,
+) -> None:
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    from openhood.cli.desktop.window import MainWindow
+
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow(chat_session(tmp_path, write_script("n.txt")), lambda: None)  # type: ignore[arg-type,return-value]
+    window.show()
+    window.start_task("not yaz")
+    await settle(lambda: window.tabs[0].state == "waiting")
+    window.show_terminal()
+    page = window.terminal_page
+    assert not page.line.isEnabled() and page.hint.text() == copy.DESKTOP_TERMINAL_BUSY_TASK
+
+    window.tabs[0].choose_permission("allow")
+    await settle(lambda: not window.running)
+    window.show_terminal()
+    assert page.line.isEnabled() and not page.hint.isVisibleTo(page)
+    history = len(window.tabs[0].session.agent.history)
+    log_size = window.tabs[0].log_path.stat().st_size
+
+    page.line.setText("echo selam-kullanici")
+    page.line.returnPressed.emit()
+    await settle(lambda: any(c.exit_code == 0 for c in window.tabs[0].user_commands))
+    await settle(lambda: "selam-kullanici" in page.output.toPlainText(), pump=app.processEvents)
+    assert page.line.text() == "" and page.current_key() == "usr:u1"
+    assert len(window.tabs[0].session.agent.history) == history  # the model never saw it
+    assert window.tabs[0].log_path.stat().st_size == log_size  # nor did the session log
+    await window.aclose()
+    window.close()
+    del app

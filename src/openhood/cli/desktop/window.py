@@ -166,7 +166,7 @@ class MainWindow(QMainWindow):
         self.tasks_page = TasksPage(self._focus_tab, self.open_session)
         self.stack.addWidget(self.tasks_page)
         self._tasks: list[TaskRecord] = []
-        self.terminal_page = TerminalPage(self._stop_job, self._pick_terminal)
+        self.terminal_page = TerminalPage(self._stop_job, self._pick_terminal, self._run_command)
         self._terminal_tab: Tab | None = None  # the session whose terminal is shown
         self.stack.addWidget(self.terminal_page)
         self.memory_page = MemoryPage()
@@ -537,7 +537,27 @@ class MainWindow(QMainWindow):
         )
         commands = tab.view.commands if tab is not None else []
         jobs = job_rows(tab.session) if tab is not None else []
-        self.terminal_page.show_terminal(commands, jobs)
+        yours = tab.user_commands if tab is not None else []
+        reason = ""
+        if tab is None or tab.running:
+            reason = copy.DESKTOP_TERMINAL_BUSY_TASK
+        elif not tab.can_run_command:
+            reason = copy.DESKTOP_TERMINAL_BUSY_COMMAND
+        self.terminal_page.show_terminal(commands, jobs, yours, reason=reason)
+
+    def _run_command(self, text: str) -> None:
+        tab = self._terminal_target()
+        if tab is not None and tab.can_run_command:
+            asyncio.ensure_future(self._run_user_command(tab, text))
+
+    async def _run_user_command(self, tab: Tab, text: str) -> None:
+        pending = asyncio.ensure_future(tab.run_command(text))
+        await asyncio.sleep(0)  # the command is listed as running at once
+        self._redraw_terminal()
+        entry = await pending
+        if entry is not None and self._terminal_target() is tab:
+            self.terminal_page.select_yours(entry.command_id)
+        self._redraw_terminal()
 
     def _stop_job(self, job_id: str) -> None:
         tab = self._terminal_target()
