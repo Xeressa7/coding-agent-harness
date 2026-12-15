@@ -42,7 +42,7 @@ class Palette:
     success: str
     warning: str
     error: str
-    harness: str  # harness'ın kendi müdahaleleri (kod bloğu yazımı, takılma uyarısı)
+    harness: str  # harness'ın kendi müdahaleleri (kehribar: ◆ işaretleri, katman olayları)
     agent: str  # modelin cevap başlığı
     # Düğme ve seçili satır dolgusu (masaüstü). Boşsa `primary`; metin rengi olması gerekmediği
     # için metin kontrastı aranmaz, yalnız üstündeki yazı okunur olmalı.
@@ -67,8 +67,9 @@ PALETTES: dict[str, Palette] = {
     p.name: p
     for p in (
         Palette(
-            # Openhood varsayılanı (palet C, 2026-11-29): Okabe-Ito tabanlı, renk körlüğüne güvenli;
-            # her metin rengi zemin ve yüzey üstünde ≥ 4.5:1 (WCAG).
+            # Openhood varsayılanı (palet C, 2026-11-29): Okabe-Ito esinli. Renk körlüğü için
+            # `colorblind` paletini kullanın (burada harness/error ve primary/agent benzetimde
+            # yaklaşır); her metin rengi zemin ve yüzey üstünde ≥ 4.5:1 (WCAG).
             name="dark",
             description="varsayılan koyu tema (Openhood, Okabe-Ito tabanlı)",
             dark=True,
@@ -79,10 +80,10 @@ PALETTES: dict[str, Palette] = {
             muted="#8b95a1",
             border="#27303a",
             success="#009e73",
-            warning="#e69f00",
+            warning="#f0e442",
             error="#e8743b",
-            harness="#cc79a7",
-            agent="#f0e442",
+            harness="#f0a23b",
+            agent="#b794f6",
         ),
         Palette(
             name="light",
@@ -95,16 +96,16 @@ PALETTES: dict[str, Palette] = {
             muted="#5c6670",
             border="#d8d8d0",
             success="#00785a",
-            warning="#8a5a00",
+            warning="#6b6600",
             error="#b34700",
-            harness="#9c4a7f",
+            harness="#8f5f00",
             agent="#4b3fa6",
         ),
         Palette(
             name="high-contrast",
             description="siyah zemin, en yüksek okunurluk",
             dark=True,
-            primary="#ffd400",
+            primary="#40c4ff",
             foreground="#ffffff",
             background="#000000",
             surface="#000000",
@@ -113,11 +114,16 @@ PALETTES: dict[str, Palette] = {
             success="#00e676",
             warning="#ffd400",
             error="#ff5252",
-            harness="#40c4ff",
-            agent="#ff80ff",
+            harness="#ff9f1a",
+            agent="#b794ff",
         ),
         Palette(
-            # Okabe-Ito: kırmızı-yeşil ayrımı yapamayanlar için seçilmiş renkler.
+            # Okabe-Ito: kırmızı-yeşil ayrımı yapamayanlar için seçilmiş renkler. harness =
+            # turuncu #e69f00, warning = sarı #f0e442, success = #009e73, primary = #56b4e9
+            # (hepsi sette). agent = açık nane #a5e9c1 (set dışı: #0072b2 koyu zeminde okunmaz,
+            # #cc79a7 pembe; açık ton benzetimde primary ile ayrışır). error setteki #d55e00'dan
+            # türetildi (#d9600a: koyu zeminde ≥ 4,5:1 için biraz açıldı). Turuncu/sarı/vermilyon
+            # kırmızı-yeşil körlüğünde yaklaşır; en küçük fark ≈ 11,5 (CIEDE2000), testte belgeli.
             name="colorblind",
             description="kırmızı/yeşil yerine mavi/turuncu ayrımı (Okabe-Ito)",
             dark=True,
@@ -128,10 +134,10 @@ PALETTES: dict[str, Palette] = {
             muted="#9199a5",
             border="#2a2e34",
             success="#009e73",
-            warning="#e69f00",
-            error="#e8743b",
-            harness="#cc79a7",
-            agent="#f0e442",
+            warning="#f0e442",
+            error="#d9600a",
+            harness="#e69f00",
+            agent="#a5e9c1",
         ),
         # Önceden yalnız canlı panelde tanımlı üç tema; artık her ön yüzde aynı.
         Palette(
@@ -145,26 +151,26 @@ PALETTES: dict[str, Palette] = {
             muted="#8693b8",
             border="#25314f",
             success="#4fd1a1",
-            warning="#ffb454",
-            error="#ff6b8a",
-            harness="#b18cff",
-            agent="#ffd479",
+            warning="#e9e35a",
+            error="#ff6b6b",
+            harness="#f0a23b",
+            agent="#c39bf5",
         ),
         Palette(
             name="paper",
             description="sıcak, basılı sayfa gibi",
             dark=False,
-            primary="#9a4520",
+            primary="#6e3516",
             foreground="#3a2e1f",
             background="#f3ead6",
             surface="#fbf6e9",
             muted="#6b5c45",
             border="#d8cba8",
-            success="#44691f",
-            warning="#8a5a10",
-            error="#a33030",
-            harness="#6e4592",
-            agent="#7a3f6e",
+            success="#2e7040",
+            warning="#5f6a00",
+            error="#c0141c",
+            harness="#8a5c00",
+            agent="#5b3f9a",
         ),
         Palette(
             name="phosphor",
@@ -176,11 +182,11 @@ PALETTES: dict[str, Palette] = {
             surface="#0a140a",
             muted="#5fa65a",
             border="#1d3a1d",
-            success="#39ff14",
+            success="#00d68f",
             warning="#e6ff3a",
             error="#ff5f56",
-            harness="#00e5ff",
-            agent="#d4ff7a",
+            harness="#ffb000",
+            agent="#9d8cff",
         ),
         Palette(
             # Masaüstü uygulamasının mor teması (tasarım: koyu zemin, mor vurgu). `primary` metin
@@ -196,10 +202,10 @@ PALETTES: dict[str, Palette] = {
             muted="#aaa8bc",
             border="#34344a",
             success="#35c779",
-            warning="#e8a23a",
+            warning="#f2dc5a",
             error="#f05b6e",
-            harness="#f0abfc",
-            agent="#c4b5fd",
+            harness="#f0a23b",
+            agent="#7dd3fc",
             fill="#774cee",
         ),
     )
