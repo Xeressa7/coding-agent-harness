@@ -12,6 +12,7 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 from typing import Any
 
 _CREATE_SUSPENDED = 0x00000004
@@ -30,11 +31,13 @@ class ProcessTree:
     def __init__(self, pid: int) -> None:
         self.pid = pid
         self._job = _WindowsJob(pid) if sys.platform == "win32" else None
+        self._lock = threading.Lock()  # the UI thread may stop a job while the agent polls it
 
     def alive(self) -> int:
         """Ağaçta yaşayan süreç sayısı (POSIX'te grup yaşıyorsa 1); kapatılmış ağaç 0."""
         if sys.platform == "win32":
-            return self._job.active_processes() if self._job is not None else 0
+            with self._lock:
+                return self._job.active_processes() if self._job is not None else 0
         try:
             os.killpg(self.pid, 0)
         except (ProcessLookupError, PermissionError):
@@ -43,17 +46,19 @@ class ProcessTree:
 
     def kill(self) -> None:
         if sys.platform == "win32":
-            if self._job is not None:
-                self._job.terminate()
+            with self._lock:
+                if self._job is not None:
+                    self._job.terminate()
         else:
             with contextlib.suppress(ProcessLookupError, PermissionError):
                 os.killpg(self.pid, signal.SIGKILL)
 
     def close(self) -> None:
         """Windows'ta tutamacı bırakır; işte hâlâ süreç varsa onlar da ölür."""
-        if self._job is not None:
-            self._job.close()
-            self._job = None
+        with self._lock:
+            job, self._job = self._job, None
+        if job is not None:
+            job.close()
 
 
 class _WindowsJob:

@@ -2,6 +2,7 @@
 
 import json
 import subprocess
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -231,3 +232,130 @@ async def test_single_shot_sessions_take_no_snapshots(tmp_path: Path) -> None:
 
     assert not [e for e in events if isinstance(e, HarnessIntervened)]
     assert (await session.run("/undo")).text == copy.UNDO_CHAT_ONLY
+
+
+def test_revert_treats_the_path_literally_not_as_a_glob(tmp_path: Path) -> None:
+    root = tmp_path / "proje"
+    root.mkdir()
+    (root / "a[1].txt").write_text("x", encoding="utf-8")
+    (root / "a1.txt").write_text("x", encoding="utf-8")
+    points = Checkpoints(root, tmp_path / "shadow")
+    points.save("görev")
+    (root / "a[1].txt").write_text("y", encoding="utf-8")
+    (root / "a1.txt").write_text("elle", encoding="utf-8")
+    points.revert("a[1].txt")
+    assert (root / "a[1].txt").read_text(encoding="utf-8") == "x"
+    assert (root / "a1.txt").read_text(encoding="utf-8") == "elle"
+
+
+def test_a_nested_repository_does_not_break_the_change_list(tmp_path: Path) -> None:
+    root = tmp_path / "proje"
+    (root / "ic").mkdir(parents=True)
+    (root / "a.txt").write_text("x", encoding="utf-8")
+    inner = ["git", "-C", str(root / "ic"), "-c", "user.name=t", "-c", "user.email=t@t"]
+    subprocess.run([*inner, "init", "--quiet"], check=True)
+    (root / "ic" / "f.txt").write_text("i", encoding="utf-8")
+    subprocess.run([*inner, "add", "."], check=True)
+    subprocess.run([*inner, "commit", "--quiet", "-m", "i"], check=True)
+    points = Checkpoints(root, tmp_path / "shadow")
+    points.save("görev")
+    (root / "a.txt").write_text("y", encoding="utf-8")
+    (root / "ic" / "g.txt").write_text("z", encoding="utf-8")
+    subprocess.run([*inner, "add", "."], check=True)
+    subprocess.run([*inner, "commit", "--quiet", "-m", "j"], check=True)
+    assert [c.path for c in points.changes()] == ["a.txt"]
+
+
+def test_reverting_an_added_symlink_removes_the_link_not_its_target(
+    tmp_path: Path, symlink: Callable[[str | Path, Path], None]
+) -> None:
+    root = tmp_path / "proje"
+    root.mkdir()
+    (root / "hedef.txt").write_text("x", encoding="utf-8")
+    points = Checkpoints(root, tmp_path / "shadow")
+    points.save("görev")
+    symlink("hedef.txt", root / "bag.txt")
+    assert "bag.txt" in [c.path for c in points.changes()]
+    points.revert("bag.txt")
+    assert not (root / "bag.txt").is_symlink()
+    assert (root / "hedef.txt").read_text(encoding="utf-8") == "x"
+
+
+def test_undo_leaves_a_nested_repository_added_after_the_snapshot_alone(tmp_path: Path) -> None:
+    root = tmp_path / "proje"
+    root.mkdir()
+    (root / "a.txt").write_text("x", encoding="utf-8")
+    (root / "ic").write_text("dosya", encoding="utf-8")  # becomes a nested repository later
+    points = Checkpoints(root, tmp_path / "shadow")
+    points.save("görev")
+    (root / "a.txt").write_text("y", encoding="utf-8")
+    (root / "ic").unlink()
+    (root / "ic").mkdir()
+    inner = ["git", "-C", str(root / "ic"), "-c", "user.name=t", "-c", "user.email=t@t"]
+    subprocess.run([*inner, "init", "--quiet"], check=True)
+    (root / "ic" / "f.txt").write_text("i", encoding="utf-8")
+    subprocess.run([*inner, "add", "."], check=True)
+    subprocess.run([*inner, "commit", "--quiet", "-m", "i"], check=True)
+    assert {c.path: c.status for c in points.changes()} == {"a.txt": "M", "ic": "D"}
+    restored = points.undo()
+    assert restored is not None and restored.rewritten == ("a.txt",)
+    assert (root / "a.txt").read_text(encoding="utf-8") == "x"
+    assert (root / "ic" / "f.txt").read_text(encoding="utf-8") == "i"
+
+
+def _nested_repo(path: Path) -> None:
+    inner = ["git", "-C", str(path), "-c", "user.name=t", "-c", "user.email=t@t"]
+    path.mkdir(exist_ok=True)
+    subprocess.run([*inner, "init", "--quiet"], check=True)
+    (path / "f.txt").write_text("i", encoding="utf-8")
+    subprocess.run([*inner, "add", "."], check=True)
+    subprocess.run([*inner, "commit", "--quiet", "-m", "i"], check=True)
+
+
+def test_a_nested_repository_added_after_the_snapshot_is_not_listed(tmp_path: Path) -> None:
+    root = tmp_path / "proje"
+    root.mkdir()
+    (root / "a.txt").write_text("x", encoding="utf-8")
+    points = Checkpoints(root, tmp_path / "shadow")
+    points.save("görev")
+    (root / "a.txt").write_text("y", encoding="utf-8")
+    _nested_repo(root / "ic")
+    assert [c.path for c in points.changes()] == ["a.txt"]
+
+
+def test_a_nested_repository_removed_after_the_snapshot_is_not_listed(tmp_path: Path) -> None:
+    import shutil
+    import stat
+
+    root = tmp_path / "proje"
+    root.mkdir()
+    (root / "a.txt").write_text("x", encoding="utf-8")
+    _nested_repo(root / "ic")
+    points = Checkpoints(root, tmp_path / "shadow")
+    points.save("görev")
+    (root / "a.txt").write_text("y", encoding="utf-8")
+
+    def writable(func: Callable[[str], object], name: str, _exc: object) -> None:
+        Path(name).chmod(stat.S_IWRITE)
+        func(name)
+
+    shutil.rmtree(root / "ic", onerror=writable)
+    assert [c.path for c in points.changes()] == ["a.txt"]
+
+
+def test_a_file_that_became_a_nested_repository_cannot_be_reverted(tmp_path: Path) -> None:
+    root = tmp_path / "proje"
+    root.mkdir()
+    (root / "ic").write_text("dosya", encoding="utf-8")
+    points = Checkpoints(root, tmp_path / "shadow")
+    points.save("görev")
+    (root / "ic").unlink()
+    _nested_repo(root / "ic")
+    (root / "ic" / "izlenmeyen.txt").write_text("u", encoding="utf-8")
+    listed = {c.path: c for c in points.changes()}
+    assert listed["ic"].status == "D" and not listed["ic"].revertable
+    with pytest.raises(CheckpointUnavailable):
+        points.revert("ic")
+    assert (root / "ic" / ".git").is_dir()
+    assert (root / "ic" / "f.txt").read_text(encoding="utf-8") == "i"
+    assert (root / "ic" / "izlenmeyen.txt").read_text(encoding="utf-8") == "u"

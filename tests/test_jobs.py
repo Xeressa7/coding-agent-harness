@@ -106,3 +106,13 @@ async def test_redirected_ampersand_job_keeps_running(tmp_path: Path) -> None:
             break
         await anyio.sleep(0.1)
     assert (tmp_path / "iz.txt").read_text(encoding="utf-8").strip() == "sonra"
+
+
+def test_closing_a_process_tree_twice_is_harmless() -> None:
+    from openhood.environments.processes import ProcessTree
+
+    tree = ProcessTree(2**22)  # no such process: nothing to watch
+    tree.close()
+    tree.close()
+    tree.kill()
+    assert tree.alive() == 0

@@ -31,7 +31,11 @@ _GIT_CONFIG = (
     "core.quotepath=false",
     "-c",
     "core.longpaths=true",
+    "--literal-pathspecs",  # a file name like `a[1].txt` is a name, never a glob
 )
+_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)  # no console flash from a windowed app
+_GITLINK_MODE = "160000"  # a nested git repository: no file content to show or revert
+_ABSENT_MODE = "000000"
 
 
 # Chats of one process that work in the same folder share one shadow repo (one index file): a
@@ -71,6 +75,7 @@ class FileChange:
     new: str | None  # text now; None when deleted or not shown
     new_id: str = ""  # content id of the new version: the same id means the same content
     note: str = ""  # "binary" or "large": the text is not shown
+    revertable: bool = True  # False: a file that turned into a nested repository
 
 
 @dataclass(frozen=True)
@@ -146,7 +151,7 @@ class Checkpoints:
         with _SHADOW_LOCK:
             raw = self._raw_changes()
             found: list[FileChange] = []
-            for status, path, old_id, new_id in raw:
+            for status, path, old_id, new_id, revertable in raw:
                 old, old_note = self._text(old_id) if status != "A" else (None, "")
                 new, new_note = self._text(new_id) if status != "D" else (None, "")
                 found.append(
@@ -157,6 +162,7 @@ class Checkpoints:
                         new,
                         "" if status == "D" else new_id,
                         old_note or new_note,
+                        revertable,
                     )
                 )
             return sorted(found, key=lambda c: c.path)
@@ -165,12 +171,22 @@ class Checkpoints:
         """Puts one file back as it was before the first task (a created file is deleted).
 
         Only a path that `changes()` lists, and only inside the project folder; every other file
-        stays as it is. Raises ValueError for any other path."""
+        stays as it is. Raises ValueError for any other path, CheckpointUnavailable for a folder
+        or a nested repository (git would replace it wholesale)."""
         with _SHADOW_LOCK:
-            wanted = next((c for c in self._raw_changes() if c[1] == path), None)
-            target = (self.root / path).resolve()
-            if wanted is None or self.root not in target.parents:
+            target = self.root / path
+            # the folder is resolved for containment; the entry itself is not (a symlink is removed,
+            # never its target)
+            folder = target.parent.resolve()
+            if not path or (folder != self.root and self.root not in folder.parents):
                 raise ValueError(path)
+            if (not target.is_symlink() and target.is_dir()) or (target / ".git").exists():
+                raise CheckpointUnavailable(f"{path}: klasör ya da iç depo, geri alınamaz.")
+            wanted = next((c for c in self._raw_changes() if c[1] == path), None)
+            if wanted is None:
+                raise ValueError(path)
+            if not wanted[4]:
+                raise CheckpointUnavailable(f"{path}: iç depoya dönüşmüş, geri alınamaz.")
             if wanted[0] == "A":
                 target.unlink(missing_ok=True)
                 _prune_empty_dirs(self.root, target.parent)
@@ -178,28 +194,40 @@ class Checkpoints:
                 self._git("checkout", self._points[0].tree, "--", path)
             self._snapshot_locked()  # the shadow index learns the reverted state
 
-    def _raw_changes(self) -> list[tuple[str, str, str, str]]:
-        """(status, path, old content id, new content id) against the first snapshot."""
+    def _raw_changes(self) -> list[tuple[str, str, str, str, bool]]:
+        """(status, path, old id, new id, revertable) against the first snapshot."""
         if not self._points:
             return []
         now = self._snapshot_locked()
+        changes: list[tuple[str, str, str, str, bool]] = []
+        for old_mode, new_mode, old_id, new_id, status, path in self._raw(
+            self._points[0].tree, now
+        ):
+            empty = {_GITLINK_MODE, _ABSENT_MODE}  # no file content on that side
+            if old_mode in empty and new_mode in empty:
+                continue  # a nested repository appeared, vanished or changed: not tracked
+            revertable = True
+            if new_mode == _GITLINK_MODE:  # a file became a nested repository: the file is gone
+                status, new_id, revertable = "D", "", False
+            elif old_mode == _GITLINK_MODE:  # a nested repository became a file
+                status, old_id = "A", ""
+            changes.append((status, path, old_id, new_id, revertable))
+        return changes
+
+    def _raw(self, before: str, after: str) -> list[tuple[str, str, str, str, str, str]]:
+        """(old mode, new mode, old id, new id, status letter, path) between two trees."""
         out = self._git(
-            "diff-tree",
-            "-r",
-            "--raw",
-            "--no-abbrev",
-            "--no-renames",
-            "-z",
-            self._points[0].tree,
-            now,
+            "diff-tree", "-r", "--raw", "--no-abbrev", "--no-renames", "-z", before, after
         )
         fields = out.split("\0")
-        changes: list[tuple[str, str, str, str]] = []
+        entries: list[tuple[str, str, str, str, str, str]] = []
         for index in range(0, len(fields) - 1, 2):
             meta = fields[index].split()  # ":100644 100644 <old> <new> <status>"
             if len(meta) == 5:
-                changes.append((meta[4][0], fields[index + 1], meta[2], meta[3]))
-        return changes
+                entries.append(
+                    (meta[0][1:], meta[1], meta[2], meta[3], meta[4][0], fields[index + 1])
+                )
+        return entries
 
     def _text(self, blob: str) -> tuple[str | None, str]:
         """The text of a stored file, or (None, why it is not shown)."""
@@ -220,9 +248,11 @@ class Checkpoints:
         return self._git("write-tree").strip()
 
     def _diff(self, before: str, after: str) -> list[tuple[str, str]]:
-        out = self._git("diff-tree", "-r", "--name-status", "--no-renames", "-z", before, after)
-        fields = out.split("\0")
-        return [(fields[i][0], fields[i + 1]) for i in range(0, len(fields) - 1, 2) if fields[i]]
+        return [
+            (status, path)
+            for old_mode, new_mode, _, _, status, path in self._raw(before, after)
+            if _GITLINK_MODE not in (old_mode, new_mode)  # a nested repository is left alone
+        ]
 
     def _git(self, *args: str, stdin: bytes | None = None) -> str:
         env = {**os.environ, "GIT_DIR": str(self._git_dir), "GIT_WORK_TREE": str(self.root)}
@@ -235,6 +265,7 @@ class Checkpoints:
                 capture_output=True,
                 timeout=GIT_TIMEOUT_SECONDS,
                 check=False,
+                creationflags=_NO_WINDOW,
             )
         except FileNotFoundError as e:
             raise CheckpointUnavailable("git bulunamadı; geri alma için git kurulu olmalı.") from e

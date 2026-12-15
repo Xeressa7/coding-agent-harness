@@ -8,8 +8,10 @@ again if the file changes afterwards.
 """
 
 import asyncio
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime
+from functools import lru_cache
 
 from openhood.cli import copy
 from openhood.cli.commands import ChatSession
@@ -18,17 +20,56 @@ from openhood.core.checkpoints import Checkpoints, CheckpointUnavailable, FileCh
 
 MAX_HISTORY = 50  # decisions kept for the list of recent reviews
 MAX_ROWS = 2000  # a longer diff is cut; the file itself is untouched
+MAX_DIFF_LINES = 20_000  # above this (old + new) no line diff is computed
+# SequenceMatcher without autojunk is superquadratic on repeated lines; the budget bounds
+# len(old) * len(new) of the part that differs (an equal head and tail cost nothing).
+MAX_DIFF_CELLS = 100_000
+
+
+@dataclass(frozen=True)
+class Analysis:
+    rows: list[DiffLine]  # at most MAX_ROWS; empty when the text is not shown
+    stat: tuple[int, int]  # lines added and removed
+    cut: int  # rows left out of `rows`
+    too_long: bool  # no diff computed (the stat is then a count of differing lines)
+
+
+@lru_cache(maxsize=32)
+def analyse(change: FileChange) -> Analysis:
+    """The diff and its numbers, computed once per file content."""
+    if change.note:
+        return Analysis([], (0, 0), 0, False)
+    old, new = (change.old or "").splitlines(), (change.new or "").splitlines()
+    if len(old) + len(new) > MAX_DIFF_LINES or _differing_cells(old, new) > MAX_DIFF_CELLS:
+        added = sum((Counter(new) - Counter(old)).values())
+        removed = sum((Counter(old) - Counter(new)).values())
+        return Analysis([], (added, removed), 0, True)
+    rows = diff_lines(change.old or "", change.new or "")
+    return Analysis(rows[:MAX_ROWS], diff_stat(rows), max(0, len(rows) - MAX_ROWS), False)
+
+
+def _differing_cells(old: list[str], new: list[str]) -> int:
+    """len(old) * len(new) once the equal first and last lines are set aside."""
+    head = 0
+    for a, b in zip(old, new, strict=False):
+        if a != b:
+            break
+        head += 1
+    tail = 0
+    for a, b in zip(reversed(old[head:]), reversed(new[head:]), strict=False):
+        if a != b:
+            break
+        tail += 1
+    return (len(old) - head - tail) * (len(new) - head - tail)
 
 
 def diff_of(change: FileChange) -> list[DiffLine]:
     """The lines to show for a change; empty when its text is not shown (binary, too large)."""
-    if change.note:
-        return []
-    return diff_lines(change.old or "", change.new or "")
+    return analyse(change).rows
 
 
 def stat_of(change: FileChange) -> tuple[int, int]:
-    return diff_stat(diff_of(change))
+    return analyse(change).stat
 
 
 @dataclass(frozen=True)
@@ -68,7 +109,9 @@ class Review:
             self.items, self.message = [], copy.desktop_review_broken(str(exc))
             return
         self.message = ""
-        self.items = [c for c in found if self._accepted.get(c.path) != self._key(c)]
+        shown = [c for c in found if self._accepted.get(c.path) != self._key(c)]
+        await asyncio.to_thread(lambda: [analyse(c) for c in shown])  # warm before assigning
+        self.items = shown
 
     def accept(self, path: str) -> None:
         change = self.get(path)
