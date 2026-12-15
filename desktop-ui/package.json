@@ -10,7 +10,8 @@
     "build": "tsc --noEmit && vite build",
     "start": "npm run build && electron . --dev-sidecar",
     "typecheck": "tsc --noEmit",
-    "pack": "npm run build && electron-builder --dir"
+    "pack": "npm run build && electron-builder --dir",
+    "dist": "npm run build && electron-builder --win nsis"
   },
   "dependencies": {
     "react": "^19.0.0",
@@ -44,9 +45,18 @@
       }
     ],
     "win": {
-      "target": "dir",
+      "target": "nsis",
       "icon": "../src/openhood/cli/native_assets/icon.ico"
     },
-    "asar": true
+    "asar": true,
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Openhood",
+      "deleteAppDataOnUninstall": false
+    },
+    "artifactName": "Openhood-Kurulum-${version}.exe"
   }
 }

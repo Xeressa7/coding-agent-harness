@@ -6,7 +6,7 @@ izin akışı, inceleme, terminal, dosya sınırı, ayarlarda anahtar çıkmamas
 
 import asyncio
 import json
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path
 
 import httpx
@@ -18,8 +18,8 @@ from openhood.cli.commands import ChatSession
 from openhood.cli.desktop.api import create_desktop_app
 from openhood.cli.desktop.service import JSON, DesktopService
 from openhood.core.anatomy import get_preset
-from openhood.llm.base import ModelInfo
-from openhood.llm.providers import get_provider
+from openhood.llm.base import LLMError, ModelInfo
+from openhood.llm.providers import Provider, get_provider
 from openhood.llm.scripted import ScriptedLLM
 from openhood.messages import AssistantMessage, ToolCall
 
@@ -37,7 +37,13 @@ def write_script(path: str) -> list[AssistantMessage]:
     ]
 
 
-def make_session(root: Path, script: list[AssistantMessage]) -> ChatSession:
+def make_session(
+    root: Path,
+    script: list[AssistantMessage],
+    *,
+    login: Callable[[Callable[[str], None]], Awaitable[str | None]] | None = None,
+    load_models: Callable[[Provider], Awaitable[list[ModelInfo]]] | None = None,
+) -> ChatSession:
     async def no_models(provider: object) -> list[ModelInfo]:
         return []
 
@@ -48,9 +54,10 @@ def make_session(root: Path, script: list[AssistantMessage]) -> ChatSession:
         model="luna",
         effort=None,
         make_llm=lambda provider, model, effort: ScriptedLLM(script),
-        load_models=no_models,
+        load_models=load_models or no_models,
         load_prompt=lambda anatomy: "talimat",
         sessions_dir=root.with_name(root.name + "-logs"),
+        login=login,
     )
 
 
@@ -349,3 +356,152 @@ async def test_home_tasks_memory_and_customizations_read_the_real_project(api: A
     assert memory["notes"] == [] and memory["note"]
     custom = await api.get("/api/customizations")
     assert set(custom) >= {"skills", "instructions", "hooks"}
+
+
+# ------------------------------------------------------------------ connections (provider sign-in)
+
+SECRET = "sk-deneme-0123456789abcdef"  # a made-up key: never a real one
+
+
+@pytest.fixture
+def credentials(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Keys and the ChatGPT login go to a folder of the test, never to the user's own files."""
+    from openhood.llm import providers
+    from openhood.llm.providers import PROVIDERS
+
+    auth = tmp_path / "auth.json"
+    monkeypatch.setattr("openhood.llm.credentials.AUTH_PATH", auth)
+    monkeypatch.setattr(providers, "CHATGPT_CREDENTIALS", tmp_path / "chatgpt.json")
+    monkeypatch.setattr("openhood.cli.commands.CHATGPT_CREDENTIALS", tmp_path / "chatgpt.json")
+    for provider in PROVIDERS.values():
+        if provider.api_key_env:
+            monkeypatch.delenv(provider.api_key_env, raising=False)
+    return auth
+
+
+def link_of(data: JSON, name: str) -> JSON:
+    return next(item for item in data["items"] if item["name"] == name)
+
+
+@pytest.mark.anyio
+async def test_a_key_is_saved_and_the_window_only_ever_sees_that_it_is_connected(
+    api: Api, credentials: Path
+) -> None:
+    assert link_of(await api.get("/api/connections"), "deepseek")["source"] == ""
+    reply = await api.post("/api/connections/deepseek/key", key=f"  {SECRET}  ")
+    assert reply["ok"] is True
+    after = await api.get("/api/connections")
+    assert link_of(after, "deepseek") == {
+        "name": "deepseek",
+        "label": link_of(after, "deepseek")["label"],
+        "kind": "key",
+        "ready": True,
+        "source": "file",
+    }
+    assert SECRET in credentials.read_text(encoding="utf-8")  # kept on this computer
+    for text in (json.dumps(reply), json.dumps(after), json.dumps(await api.get("/api/settings"))):
+        assert SECRET not in text  # and never sent to the window
+
+
+@pytest.mark.anyio
+async def test_a_wrong_key_is_not_kept_and_bad_input_changes_nothing(
+    tmp_path: Path, credentials: Path
+) -> None:
+    async def rejecting(provider: Provider) -> list[ModelInfo]:
+        raise LLMError("401 Unauthorized", status=401)
+
+    project = tmp_path / "proje"
+    project.mkdir()
+    session = make_session(project, [], load_models=rejecting)
+    service = DesktopService(session, lambda: session)
+    transport = httpx.ASGITransport(app=create_desktop_app(service, TOKEN))
+    async with httpx.AsyncClient(transport=transport, base_url="http://masaustu") as client:
+        api = Api(service, client)
+        refused = await api.post("/api/connections/deepseek/key", key=SECRET)
+        assert refused["ok"] is False and SECRET not in json.dumps(refused)
+        assert not credentials.exists() or SECRET not in credentials.read_text(encoding="utf-8")
+        assert link_of(await api.get("/api/connections"), "deepseek")["ready"] is False
+        for bad in ("", "   ", "iki parca anahtar"):
+            assert (await api.post("/api/connections/deepseek/key", key=bad))["ok"] is False
+        assert (await api.post("/api/connections/yok-boyle/key", key=SECRET))["ok"] is False
+        assert (await api.post("/api/connections/ollama/key", key=SECRET))[
+            "ok"
+        ] is False  # no key kind
+        assert (await api.post("/api/connections/chatgpt/key", key=SECRET))["ok"] is False
+    await service.aclose()
+
+
+@pytest.mark.anyio
+async def test_disconnecting_removes_the_key_and_tells_the_window(
+    api: Api, credentials: Path
+) -> None:
+    await api.post("/api/connections/deepseek/key", key=SECRET)
+    queue = api.service.subscribe()
+    assert (await api.post("/api/connections/deepseek/disconnect"))["ok"] is True
+    assert link_of(await api.get("/api/connections"), "deepseek")["ready"] is False
+    assert SECRET not in credentials.read_text(encoding="utf-8")
+    assert {"type": "connections"} in [queue.get_nowait() for _ in range(queue.qsize())]
+    assert (await api.post("/api/connections/yok-boyle/disconnect"))["ok"] is False
+
+
+@pytest.mark.anyio
+async def test_the_chatgpt_login_waits_in_the_background_and_reports_when_it_is_done(
+    tmp_path: Path, credentials: Path
+) -> None:
+    release = asyncio.Event()
+
+    async def browser_login(on_url: Callable[[str], None]) -> str | None:
+        await release.wait()
+        (tmp_path / "chatgpt.json").write_text("{}", encoding="utf-8")
+        return "ben@ornek.com"
+
+    project = tmp_path / "proje"
+    project.mkdir()
+    session = make_session(project, [], login=browser_login)
+    service = DesktopService(session, lambda: session)
+    transport = httpx.ASGITransport(app=create_desktop_app(service, TOKEN))
+    async with httpx.AsyncClient(transport=transport, base_url="http://masaustu") as client:
+        api = Api(service, client)
+        queue = service.subscribe()
+        assert (await api.post("/api/connections/chatgpt/login"))["ok"] is True  # returns at once
+        waiting = await api.get("/api/connections")
+        assert waiting["login"]["state"] == "waiting" and waiting["login"]["message"]
+        assert (await api.post("/api/connections/chatgpt/login"))["ok"] is False  # one at a time
+        release.set()
+        await until(lambda: service.connections()["login"]["state"] == "idle")
+        done = await api.get("/api/connections")
+        assert "ben@ornek.com" in done["login"]["message"]
+        assert link_of(done, "chatgpt")["ready"] is True
+        assert {"type": "connections"} in [queue.get_nowait() for _ in range(queue.qsize())]
+    await service.aclose()
+
+
+@pytest.mark.anyio
+async def test_a_failed_login_leaves_a_plain_message_and_the_window_unblocked(
+    tmp_path: Path, credentials: Path
+) -> None:
+    async def broken(on_url: Callable[[str], None]) -> str | None:
+        raise TimeoutError("bekleme bitti")
+
+    project = tmp_path / "proje"
+    project.mkdir()
+    session = make_session(project, [], login=broken)
+    service = DesktopService(session, lambda: session)
+    service.start_login()
+    await until(lambda: service.connections()["login"]["state"] == "idle")
+    assert service.connections()["login"]["message"]
+    assert link_of(service.connections(), "chatgpt")["ready"] is False
+    assert service.start_login()["ok"] is True  # and it can be tried again
+    await service.aclose()
+
+
+@pytest.mark.anyio
+async def test_connections_need_the_token(api: Api) -> None:
+    for method, url in (
+        ("GET", "/api/connections"),
+        ("POST", "/api/connections/deepseek/key"),
+        ("POST", "/api/connections/deepseek/disconnect"),
+        ("POST", "/api/connections/chatgpt/login"),
+    ):
+        reply = await api.client.request(method, url, json={"key": SECRET})
+        assert reply.status_code == 403

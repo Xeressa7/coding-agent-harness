@@ -12,7 +12,7 @@ gerçek fare ve klavye, paketli program. Görmediğin bir şey bulgudur: en altt
    "def selam(ad):`n    print('merhaba')`n    return ad`n" | Out-File -Encoding utf8 app.py
    git add -A; git commit -m ilk
    ```
-2. Gerçek bir modele bağlı ol (terminalde `openhood` açıp `/connect`, sonra çık). Pencerede giriş yok.
+2. Gerçek bir modele bağlan: pencereyi aç, **Ayarlar > Bağlantılar** üzerinden ChatGPT girişini yap ya da bir API anahtarı gir (terminal gerekmez).
 3. Başlat:
    ```powershell
    cd C:\Users\bernasuljevic\Desktop\coding-agent-harness\desktop-ui
@@ -21,8 +21,9 @@ gerçek fare ve klavye, paketli program. Görmediğin bir şey bulgudur: en altt
    npx electron . --dev-sidecar --project C:\deneme\masaustu
    ```
    Sahte modelle hızlı deneme için `--demo` ekle (anahtar gerekmez).
-   Paketli: `uv run pyinstaller packaging/Sidecar.spec --noconfirm`, sonra `npm run pack`,
-   sonra `desktop-ui\release\win-unpacked\Openhood.exe`.
+   Kurulumlu: `uv run pyinstaller packaging/Sidecar.spec --noconfirm`, sonra `npm run dist`,
+   sonra `desktop-ui\release\Openhood-Kurulum-0.1.0.exe`'yi çift tıkla. Başlat menüsüne ve masaüstüne
+   Openhood kısayolu gelir, terminal gerekmez.
 
 ## 1. Açılış ve görünüm
 
@@ -63,7 +64,9 @@ gerçek fare ve klavye, paketli program. Görmediğin bir şey bulgudur: en altt
 
 - [ ] Model ve düşünme düzeyi listeleri doluyor, seçince bir sonraki görev o modelle çalışıyor. Görev sürerken kilitli.
 - [ ] Katmanlar açılıp kapanıyor. İzinler bölümü doğru modu gösteriyor.
-- [ ] Bağlantılar: bağlı olanlar işaretli, **anahtar değeri hiçbir yerde görünmüyor**.
+- [ ] Bağlantılar: bağlı olanlar işaretli, **anahtar değeri hiçbir yerde görünmüyor** (alan maskeli, kaydedince boşalıyor).
+- [ ] Bağlantılar: API anahtarı gir, kaydet, **Bağlantıyı kes** ile sil. Yanlış bir anahtar girince kaydedilmiyor ve düz bir mesaj çıkıyor.
+- [ ] Bağlantılar: **ChatGPT > Giriş yap** varsayılan tarayıcıda giriş sayfasını açıyor, giriş bitince satır kendiliğinden "bağlı" oluyor. Giriş yaparken **Bağlantıyı kes** kilitli.
 - [ ] Ayarı değiştirip kapat-aç: terminal sohbetindeki `/status` ile aynı modeli gösteriyor.
 
 ## 7. Paketli program
@@ -87,7 +90,7 @@ gerçek fare ve klavye, paketli program. Görmediğin bir şey bulgudur: en altt
 - Eski oturum açılınca Terminal sekmesinde önceki komutlar yok, yalnız yenileri.
 - MCP ve eklenti listesi yok, projede MCP desteği yok.
 - Proje listesi yalnız açtığın klasörleri hatırlar, klasörleri taramaz.
-- Anahtar girme ve sağlayıcı girişi pencerede yok, terminalde `/connect`.
+- Sağlayıcı girişi pencerede var, ama gerçek ChatGPT OAuth akışı yalnız elle denendi (otomatik testte sahte giriş kullanıldı).
 - Görsel yapıştırma yok. Hafıza ve Dosyalar salt okunur.
 - Paket: kod imzası yok, yalnız Windows 11 x64'te denendi.
 

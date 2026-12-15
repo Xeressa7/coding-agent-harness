@@ -118,8 +118,9 @@ taşındı (`smoke.mjs`, `permission.mjs` ret + izin, `orphan.mjs`), hem kaynakt
 programla geçiyor.
 
 **Dürüst notlar.**
-- Sağlayıcı girişi (OAuth) pencerede yok. Ayarlar > Bağlantılar yalnız durumu gösterir. Giriş için
-  terminalde `openhood` açıp `/connect` kullan (risk 4 açık).
+- Sağlayıcı girişi pencerede var (Ayarlar > Bağlantılar): ChatGPT tarayıcı girişi, API anahtarı
+  girme ve silme, yerel sunucu kontrolü. Anahtar pencereye hiç geri dönmez. Gerçek ChatGPT OAuth
+  akışı otomatik testte sahte girişle denendi, gerçeği elle denenmeli (risk 4).
 - Görsel yapıştırma henüz yok.
 - Bulunan hata: sidecar'ın stdin izleyicisi Windows'ta aynı borunun tutamacını çocuk `git`
   süreçleriyle paylaşınca ilk görev sonsuza dek askıda kalıyordu. İzleyici artık kendi kopyasını

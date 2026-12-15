@@ -336,13 +336,16 @@ npm run build
 npx electron . --dev-sidecar --demo      # sahte modelle; gerçek model için --demo'suz
 ```
 
-Tek kurulu klasör (`desktop-ui/release/win-unpacked/Openhood.exe`) için önce Python tarafını paketle:
+Terminalsiz, çift tıklanan bir uygulama için (Başlat menüsü ve masaüstü kısayoluyla kurulur) önce Python tarafını paketle:
 
 ```sh
 uv sync --extra exe
 uv run pyinstaller packaging/Sidecar.spec --noconfirm
-cd desktop-ui && npm run pack
+cd desktop-ui && npm run dist
 ```
+
+Çıktı: `desktop-ui/release/Openhood-Kurulum-0.1.0.exe` (yaklaşık 128 MB, yönetici izni istemez, kullanıcıya kurulur).
+Kurulum gerektirmeyen klasör için `npm run pack` (`release/win-unpacked/Openhood.exe`).
 
 `packaging/Sidecar.spec` içine yeni bir Python-dışı veri dosyası (`prompts/`, `native_assets/` gibi)
 eklenirse `datas` listesine de eklenmelidir, yoksa paketli program açılışta `FileNotFoundError` verir.

@@ -200,6 +200,28 @@ def create_desktop_app(service: DesktopService, token: str | None = None) -> Fas
     async def set_theme(value: Text) -> JSON:
         return {"ok": service.set_theme(value)}
 
+    # ---------------------------------------------------------------- connections
+
+    @app.get("/api/connections")
+    async def connections() -> JSON:
+        return service.connections()
+
+    @app.post("/api/connections/{name}/key")
+    async def connect_key(name: str, key: Text) -> JSON:
+        return await service.connect_key(name, key)
+
+    @app.post("/api/connections/{name}/disconnect")
+    async def disconnect(name: str) -> JSON:
+        return await service.disconnect(name)
+
+    @app.post("/api/connections/{name}/check")
+    async def check_local(name: str) -> JSON:
+        return await service.check_local(name)
+
+    @app.post("/api/connections/chatgpt/login")
+    async def login() -> JSON:
+        return service.start_login()
+
     # ---------------------------------------------------------------- push
 
     @app.websocket("/api/events")

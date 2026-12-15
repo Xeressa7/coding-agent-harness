@@ -2296,8 +2296,43 @@ DESKTOP_SETTINGS_LAYERS = "Katmanlar"
 DESKTOP_SETTINGS_LAYERS_NOTE = "Ajanın çevresindeki katmanlar. Açıp kapatabilirsin."
 DESKTOP_SETTINGS_CONNECTIONS = "Bağlantılar"
 DESKTOP_SETTINGS_CONNECTIONS_NOTE = (
-    "Anahtarlar burada gösterilmez. Bağlamak için terminalde openhood aç, /connect yaz."
+    "Anahtarlar yalnız bu bilgisayarda saklanır ve burada hiç gösterilmez."
 )
+DESKTOP_CONN_KIND = {
+    "login": "Tarayıcıyla giriş",
+    "key": "API anahtarı",
+    "local": "Yerel sunucu",
+}
+DESKTOP_CONN_SOURCE = {
+    "login": "Giriş yapıldı",
+    "file": "Anahtar kayıtlı",
+    "env": "Ortam değişkeninden geliyor",
+    "local": "Kendiliğinden bulunur",
+    "": "Bağlı değil",
+}
+DESKTOP_CONN_LOGIN = "Giriş yap"
+DESKTOP_CONN_LOGIN_WAITING = (
+    "Tarayıcıda giriş yapıyorsun. Bitince burası kendiliğinden güncellenir."
+)
+DESKTOP_CONN_LOGIN_URL = "Tarayıcı açılmadıysa bu adresi kendin aç"
+DESKTOP_CONN_ADD_KEY = "Anahtar gir"
+DESKTOP_CONN_CHANGE_KEY = "Anahtarı değiştir"
+DESKTOP_CONN_KEY_LABEL = "API anahtarı"
+DESKTOP_CONN_KEY_PLACEHOLDER = "Anahtarı yapıştır"
+DESKTOP_CONN_KEY_SAVE = "Kaydet"
+DESKTOP_CONN_KEY_CANCEL = "Vazgeç"
+DESKTOP_CONN_KEY_EMPTY = "Anahtar boş. Yapıştırıp tekrar dene."
+DESKTOP_CONN_KEY_SPACE = "Anahtarda boşluk var, kaydedilmedi. Yalnız anahtarı yapıştır."
+DESKTOP_CONN_DISCONNECT = "Bağlantıyı kes"
+DESKTOP_CONN_DIALOG_TITLE = "Sağlayıcı girişi"
+DESKTOP_CONN_DIALOG_TEXT = (
+    "Ajanın çalışması için bir model sağlayıcısına bağlan. Sonra Ayarlar'dan değiştirebilirsin."
+)
+DESKTOP_CONN_DIALOG_OPEN = "Sağlayıcı bağla"
+DESKTOP_CONN_DIALOG_CLOSE = "Kapat"
+DESKTOP_CONN_CHECK = "Kontrol et"
+DESKTOP_CONN_BUSY = "İşlem sürüyor, bitince tekrar dene."
+DESKTOP_CONN_UNKNOWN = "Bu sağlayıcıyı tanımıyorum."
 DESKTOP_CONNECTED = "bağlı"
 DESKTOP_NOT_CONNECTED = "bağlı değil"
 DESKTOP_TASKS_TITLE = "Görevler"

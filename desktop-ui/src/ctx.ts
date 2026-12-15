@@ -15,7 +15,7 @@ export interface App {
   sessions: Record<string, Session>;
   /** The session last looked at: settings apply to it. */
   front: string | undefined;
-  ticks: { sidebar: number; home: number; project: number };
+  ticks: { sidebar: number; home: number; project: number; connections: number };
   start: (text: string) => Promise<void>;
   openSaved: (key: string) => Promise<void>;
   close: (id: string) => Promise<void>;
@@ -23,6 +23,8 @@ export interface App {
   seed: { text: string; n: number } | undefined;
   suggest: (text: string) => void;
   bump: () => void;
+  /** Opens the provider sign-in window. */
+  connect: () => void;
 }
 
 export const AppContext = createContext<App | null>(null);

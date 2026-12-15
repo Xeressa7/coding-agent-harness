@@ -125,3 +125,21 @@ export interface Settings {
   connections: { name: string; label: string; ready: boolean }[];
   themes: { value: string; label: string; current: boolean }[];
 }
+
+export interface ConnectionItem {
+  name: string;
+  label: string;
+  kind: "login" | "key" | "local";
+  ready: boolean;
+  source: string;
+}
+
+export interface Connections {
+  items: ConnectionItem[];
+  login: { state: "idle" | "waiting"; message: string; url: string };
+}
+
+export interface Outcome {
+  ok: boolean;
+  text: string;
+}

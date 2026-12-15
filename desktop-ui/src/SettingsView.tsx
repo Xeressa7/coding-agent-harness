@@ -6,7 +6,8 @@ import { post } from "./api";
 import { useApp } from "./ctx";
 import { T, table } from "./texts";
 import type { Settings } from "./types";
-import { Badge, Button, Card, Chips, Page, useResource } from "./ui";
+import { ConnectionsView } from "./ConnectionsView";
+import { Button, Card, Chips, Page, useResource } from "./ui";
 
 export function SettingsView() {
   const app = useApp();
@@ -84,19 +85,7 @@ export function SettingsView() {
           <p>{T("DESKTOP_SETTINGS_PERMISSION_TEXT")}</p>
         </Card>
       )}
-      {category === "connections" && (
-        <Card title={T("DESKTOP_SETTINGS_CONNECTIONS")}>
-          <p className="muted small">{T("DESKTOP_SETTINGS_CONNECTIONS_NOTE")}</p>
-          <ul className="plain">
-            {data.connections.map((c) => (
-              <li key={c.name} className="row between item">
-                <span>{c.label}</span>
-                <Badge tone={c.ready ? "ok" : ""}>{c.ready ? T("DESKTOP_CONNECTED") : T("DESKTOP_NOT_CONNECTED")}</Badge>
-              </li>
-            ))}
-          </ul>
-        </Card>
-      )}
+      {category === "connections" && <ConnectionsView onChange={reload} />}
     </Page>
   );
 }

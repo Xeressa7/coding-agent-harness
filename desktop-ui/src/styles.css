@@ -259,3 +259,9 @@ code, pre, .mono { font-family: "Cascadia Mono", Consolas, ui-monospace, monospa
   .stats { grid-template-columns: repeat(3, 1fr); }
   .two { grid-template-columns: 1fr; }
 }
+.key-form { margin-top: 8px; }
+.key-input { flex: 1; min-width: 0; padding: 7px 11px; border: 1px solid var(--border); border-radius: 9px; background: var(--bg); outline: none; font-family: "Cascadia Mono", Consolas, monospace; }
+.key-input:focus { border-color: var(--accent); }
+.mono { font-family: "Cascadia Mono", Consolas, monospace; }
+.dialog.wide { width: min(640px, 94vw); max-height: 86vh; }
+.dialog-body { overflow-y: auto; min-height: 0; padding: 4px 2px; }

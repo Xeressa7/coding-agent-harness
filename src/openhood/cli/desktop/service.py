@@ -21,6 +21,8 @@ from typing import Any
 from openhood.cli import copy
 from openhood.cli.commands import ChatSession
 from openhood.cli.desktop import settings as settings_data
+from openhood.cli.desktop.connections import kind_of as connection_kind
+from openhood.cli.desktop.connections import links
 from openhood.cli.desktop.customizations import load_customizations
 from openhood.cli.desktop.files import MAX_ENTRIES, list_dir, read_log
 from openhood.cli.desktop.memory import load_memory, read_note, search
@@ -52,6 +54,8 @@ from openhood.cli.themes import desktop_css, palette_for
 from openhood.core.config import project_sessions_dir
 from openhood.core.session_log import SessionSummary, list_sessions
 from openhood.environments.local import shutdown_all
+from openhood.llm.credentials import key_source
+from openhood.llm.providers import PROVIDERS
 from openhood.tools.base import short
 
 JSON = dict[str, Any]
@@ -107,6 +111,7 @@ class DesktopService:
         self._pending: set[str] = set()
         self._signature: dict[str, tuple[object, ...]] = {}
         self._background: set[asyncio.Future[Any]] = set()
+        self._login: JSON = {"state": "idle", "message": "", "url": ""}  # the browser login
 
     # ------------------------------------------------------------------ pushing
 
@@ -955,6 +960,85 @@ class DesktopService:
         settings_data.save_theme(name, self._settings_path)
         self.publish({"type": "theme"})
         return True
+
+    # ------------------------------------------------------------------ connections
+
+    def connections(self) -> JSON:
+        """Which providers are connected and how. Never a key, only where the connection is from."""
+        return {
+            "items": [
+                {
+                    "name": c.name,
+                    "label": c.label,
+                    "kind": c.kind,
+                    "ready": c.ready,
+                    "source": c.source,
+                }
+                for c in links()
+            ],
+            "login": dict(self._login),
+        }
+
+    def _connections_changed(self) -> None:
+        self.publish({"type": "connections"})
+        self.publish({"type": "home"})  # the model label may change
+
+    async def connect_key(self, name: str, key: str) -> JSON:
+        """Saves an API key. The provider checks it by listing its models: a key it rejects is
+        not kept. The key is used here and dropped, it is never returned or logged."""
+        provider = PROVIDERS.get(name)
+        if provider is None or connection_kind(provider) != "key" or provider.api_key_env is None:
+            return {"ok": False, "text": copy.DESKTOP_CONN_UNKNOWN}
+        key = key.strip()
+        if not key:
+            return {"ok": False, "text": copy.DESKTOP_CONN_KEY_EMPTY}
+        if any(ch.isspace() for ch in key):
+            return {"ok": False, "text": copy.DESKTOP_CONN_KEY_SPACE}
+        reply = await self._settings_session(None).save_key(name, key)
+        ok = key_source(provider.api_key_env) is not None
+        self._connections_changed()
+        return {"ok": ok, "text": settings_data.plain(reply.text)}
+
+    async def disconnect(self, name: str) -> JSON:
+        provider = PROVIDERS.get(name)
+        if provider is None:
+            return {"ok": False, "text": copy.DESKTOP_CONN_UNKNOWN}
+        reply = await self._settings_session(None).run(f"/disconnect {name}")
+        self._connections_changed()
+        return {"ok": True, "text": settings_data.plain(reply.text)}
+
+    async def check_local(self, name: str) -> JSON:
+        provider = PROVIDERS.get(name)
+        if provider is None or not provider.local:
+            return {"ok": False, "text": copy.DESKTOP_CONN_UNKNOWN}
+        reply = await self._settings_session(None).run(f"/connect {name}")
+        self._connections_changed()
+        return {"ok": reply.picker is not None, "text": settings_data.plain(reply.text)}
+
+    def start_login(self) -> JSON:
+        """Starts the ChatGPT browser login and returns at once: it waits for the person in the
+        browser. The outcome arrives as a `connections` message."""
+        if self._login["state"] == "waiting":
+            return {"ok": False, "text": copy.DESKTOP_CONN_BUSY}
+        self._login = {"state": "waiting", "message": copy.DESKTOP_CONN_LOGIN_WAITING, "url": ""}
+        session = self._settings_session(None)
+
+        def show_url(url: str) -> None:  # only when the browser could not be opened
+            self._login = {**self._login, "url": url}
+            self.publish({"type": "connections"})
+
+        async def run() -> None:
+            try:
+                reply = await session.login(show_url)
+                message = settings_data.plain(reply.text)
+            except Exception as exc:  # the window must never be left waiting
+                message = copy.login_failed(copy.error_text(exc))
+            self._login = {"state": "idle", "message": message, "url": ""}
+            self._connections_changed()
+
+        self._later(run())
+        self.publish({"type": "connections"})
+        return {"ok": True, "text": copy.DESKTOP_CONN_LOGIN_WAITING}
 
     # ------------------------------------------------------------------ shutdown
 

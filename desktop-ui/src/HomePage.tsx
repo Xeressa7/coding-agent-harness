@@ -29,6 +29,9 @@ export function HomePage() {
           <button type="button" className="chip" onClick={() => app.go({ page: "settings" })} title={T("DESKTOP_MODEL_TIP")}>
             {home.model}
           </button>
+          <button type="button" className="chip" onClick={app.connect}>
+            {T("DESKTOP_CONN_DIALOG_OPEN")}
+          </button>
         </div>
       </Card>
 

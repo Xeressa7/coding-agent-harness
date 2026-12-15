@@ -1,13 +1,16 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { AppContext, type App as AppState, type Route } from "./ctx";
 import { connect, get, listen, post, del, themeUrl, type Push } from "./api";
+import { ConnectDialog } from "./ConnectDialog";
 import { HomePage } from "./HomePage";
 import { CustomPage, MemoryPage, ProjectsPage, TasksPage } from "./Pages";
 import { Rail } from "./Rail";
 import { SessionView } from "./SessionView";
 import { SettingsView } from "./SettingsView";
 import { loadTexts, T } from "./texts";
-import type { Home, Session } from "./types";
+import type { Connections, Home, Session } from "./types";
+
+const SEEN = "openhood.connect.seen";
 
 export default function App() {
   const [ready, setReady] = useState(false);
@@ -15,14 +18,15 @@ export default function App() {
   const [route, setRoute] = useState<Route>({ page: "home" });
   const [front, setFront] = useState<string>();
   const [sessions, setSessions] = useState<Record<string, Session>>({});
-  const [ticks, setTicks] = useState({ sidebar: 0, home: 0, project: 0 });
+  const [connecting, setConnecting] = useState(false);
+  const [ticks, setTicks] = useState({ sidebar: 0, home: 0, project: 0, connections: 0 });
   const [theme, setTheme] = useState(0);
   const [seed, setSeed] = useState<{ text: string; n: number }>();
   const [collapsed, setCollapsed] = useState(false);
   const [error, setError] = useState(false);
   const [header, setHeader] = useState({ project: "", branch: "" });
 
-  const bump = useCallback((what: "sidebar" | "home" | "project" = "project") => setTicks((t) => ({ ...t, [what]: t[what] + 1 })), []);
+  const bump = useCallback((what: "sidebar" | "home" | "project" | "connections" = "project") => setTicks((t) => ({ ...t, [what]: t[what] + 1 })), []);
 
   useEffect(() => {
     let stop = () => {};
@@ -53,6 +57,14 @@ export default function App() {
     })();
     return () => stop();
   }, [bump]);
+
+  // First look: with no cloud provider connected the sign-in window opens once (until closed).
+  useEffect(() => {
+    if (!ready || localStorage.getItem(SEEN) === "1") return;
+    void get<Connections>("/api/connections").then((c) => {
+      if (!c.items.some((i) => i.kind !== "local" && i.ready)) setConnecting(true);
+    });
+  }, [ready]);
 
   // The project name and branch in the rail follow the start page's numbers.
   useEffect(() => {
@@ -104,6 +116,7 @@ export default function App() {
         setRoute({ page: "home" });
       },
       bump: () => bump("project"),
+      connect: () => setConnecting(true),
     }),
     [route, go, sessions, front, ticks, seed, bump],
   );
@@ -127,6 +140,15 @@ export default function App() {
           {route.page === "custom" && <CustomPage />}
           {route.page === "settings" && <SettingsView />}
         </main>
+        {connecting && (
+          <ConnectDialog
+            onClose={() => {
+              localStorage.setItem(SEEN, "1");
+              setConnecting(false);
+              bump("home");
+            }}
+          />
+        )}
       </div>
     </AppContext.Provider>
   );
