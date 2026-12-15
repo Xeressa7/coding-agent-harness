@@ -66,11 +66,10 @@ def test_a_long_diff_is_cut_to_the_row_limit() -> None:
     from openhood.cli.desktop.review import MAX_ROWS, analyse
     from openhood.core.checkpoints import FileChange
 
-    old = "".join(f"a{i}\n" for i in range(MAX_ROWS * 2))
     new = "".join(f"b{i}\n" for i in range(MAX_ROWS * 2))
-    found = analyse(FileChange("x.txt", "M", old, new, "id"))
-    assert len(found.rows) == MAX_ROWS and found.cut > 0
-    assert found.stat == (MAX_ROWS * 2, MAX_ROWS * 2)  # the numbers count the whole diff
+    found = analyse(FileChange("x.txt", "A", "", new, "id"))
+    assert len(found.rows) == MAX_ROWS and found.cut > 0 and not found.too_long
+    assert found.stat == (MAX_ROWS * 2, 0)  # the numbers count the whole diff
 
 
 def test_a_huge_file_gets_counts_without_a_line_diff() -> None:
@@ -1442,3 +1441,27 @@ async def test_review_is_busy_while_another_tab_of_the_folder_runs(tmp_path: Pat
     await window.aclose()
     window.close()
     del app
+
+
+def test_repeated_lines_take_the_counts_only_path() -> None:
+    from openhood.cli.desktop.review import analyse
+    from openhood.core.checkpoints import FileChange
+
+    def lines(prefix: str) -> str:
+        return "".join(f"}}\n{prefix}{i}\n" for i in range(1000))
+
+    found = analyse(FileChange("x.c", "M", lines("a"), lines("b"), "id"))
+    assert found.too_long and found.rows == [] and found.stat == (1000, 1000)
+
+
+@pytest.mark.anyio
+async def test_no_task_starts_in_a_folder_while_a_file_is_being_put_back(tmp_path: Path) -> None:
+    tab = Tab(chat_session(tmp_path, [AssistantMessage(text="x")]))
+    Tab._reverting.append(tmp_path)  # pyright: ignore[reportPrivateUsage]
+    try:
+        tab.send("başla")
+        assert not tab.running
+    finally:
+        Tab._reverting.remove(tmp_path)  # pyright: ignore[reportPrivateUsage]
+    tab.send("başla")
+    await settle(lambda: tab.state == "idle")

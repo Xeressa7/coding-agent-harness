@@ -9,10 +9,11 @@ question prompts, so a background tab can wait for an answer while another one w
 import asyncio
 from collections.abc import Callable
 from pathlib import Path
-from typing import Literal
+from typing import ClassVar, Literal
 
 from openhood.cli import copy
 from openhood.cli.commands import ChatSession
+from openhood.cli.desktop.projects import same_folder
 from openhood.cli.desktop.review import Review
 from openhood.cli.desktop.runner import PermissionChoice, run_task
 from openhood.cli.desktop.viewmodel import PermissionAsk, QuestionAsk, SessionView
@@ -24,6 +25,8 @@ TITLE_WIDTH = 24
 
 
 class Tab:
+    _reverting: ClassVar[list[Path]] = []  # folders where a file is being put back right now
+
     def __init__(self, session: ChatSession, finished: Callable[[], None] = lambda: None) -> None:
         self.session = session
         self.view = SessionView()
@@ -71,6 +74,9 @@ class Tab:
             future.set_result(answer)
             return
         if self._task is None:
+            if any(same_folder(self.session.root, folder) for folder in Tab._reverting):
+                self.view.add_note(copy.DESKTOP_REVIEW_REVERTING, error=True)
+                return
             self._task = asyncio.ensure_future(self._run(text))
 
     def stop(self) -> None:
@@ -102,7 +108,12 @@ class Tab:
         """Puts one file back as it was before the session; the error text, or None."""
         if self.running:
             return copy.DESKTOP_REVIEW_RUNNING
-        return await self.review.reject(self.session, path)
+        folder = self.session.root
+        Tab._reverting.append(folder)  # no task may start in this folder until the file is back
+        try:
+            return await self.review.reject(self.session, path)
+        finally:
+            Tab._reverting.remove(folder)
 
     async def aclose(self) -> None:
         """Stops the task and releases what this tab started; other tabs are not touched."""
