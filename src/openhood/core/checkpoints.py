@@ -13,6 +13,7 @@ bittikten sonra kullanıcının elle yaptığı değişiklikler de buna dahildir
 import hashlib
 import os
 import subprocess
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -33,6 +34,11 @@ _GIT_CONFIG = (
 )
 
 
+# Chats of one process that work in the same folder share one shadow repo (one index file): a
+# snapshot is `add` then `write-tree`, and two of them at once would fight over the index lock.
+_SHADOW_LOCK = threading.RLock()
+
+
 class CheckpointUnavailable(Exception):
     """git yok, zaman aşımı ya da git hatası: kontrol noktası bu oturumda kullanılamaz."""
 
@@ -50,6 +56,21 @@ class Restored:
         if self.removed:
             parts.append(f"{len(self.removed)} yeni dosya silindi")
         return ", ".join(parts)
+
+
+MAX_REVIEW_BYTES = 1_000_000  # a larger file is listed as changed, but its text is not read
+
+
+@dataclass(frozen=True)
+class FileChange:
+    """One file the chat's tasks changed, against the folder as it was before the first task."""
+
+    path: str  # relative to the project folder, "/" separated
+    status: str  # "A" added, "M" modified, "D" deleted
+    old: str | None  # text before; None when there was none or it is not shown (see `note`)
+    new: str | None  # text now; None when deleted or not shown
+    new_id: str = ""  # content id of the new version: the same id means the same content
+    note: str = ""  # "binary" or "large": the text is not shown
 
 
 @dataclass(frozen=True)
@@ -88,6 +109,10 @@ class Checkpoints:
 
         Dosyaya dokunmayan turlar atlanır: `/undo` her zaman bir değişikliği geri alır.
         """
+        with _SHADOW_LOCK:  # snapshot, checkout and snapshot again are one operation
+            return self._undo_locked()
+
+    def _undo_locked(self) -> Restored | None:
         now = self._snapshot()
         while self._points:
             point = self._points.pop()
@@ -111,7 +136,83 @@ class Checkpoints:
             return Restored(point.label, tuple(rewritten), tuple(removed))
         return None
 
+    # ---------------------------------------------------------------- review
+
+    def changes(self) -> list[FileChange]:
+        """Every file changed since this chat's first task started (none before a task ran).
+
+        The comparison is between two snapshots, so changes made by bash count too, and so do
+        edits the user made by hand in between (the same limit as `undo`)."""
+        with _SHADOW_LOCK:
+            raw = self._raw_changes()
+            found: list[FileChange] = []
+            for status, path, old_id, new_id in raw:
+                old, old_note = self._text(old_id) if status != "A" else (None, "")
+                new, new_note = self._text(new_id) if status != "D" else (None, "")
+                found.append(
+                    FileChange(
+                        path,
+                        status,
+                        old,
+                        new,
+                        "" if status == "D" else new_id,
+                        old_note or new_note,
+                    )
+                )
+            return sorted(found, key=lambda c: c.path)
+
+    def revert(self, path: str) -> None:
+        """Puts one file back as it was before the first task (a created file is deleted).
+
+        Only a path that `changes()` lists, and only inside the project folder; every other file
+        stays as it is. Raises ValueError for any other path."""
+        with _SHADOW_LOCK:
+            wanted = next((c for c in self._raw_changes() if c[1] == path), None)
+            target = (self.root / path).resolve()
+            if wanted is None or self.root not in target.parents:
+                raise ValueError(path)
+            if wanted[0] == "A":
+                target.unlink(missing_ok=True)
+                _prune_empty_dirs(self.root, target.parent)
+            else:
+                self._git("checkout", self._points[0].tree, "--", path)
+            self._snapshot_locked()  # the shadow index learns the reverted state
+
+    def _raw_changes(self) -> list[tuple[str, str, str, str]]:
+        """(status, path, old content id, new content id) against the first snapshot."""
+        if not self._points:
+            return []
+        now = self._snapshot_locked()
+        out = self._git(
+            "diff-tree",
+            "-r",
+            "--raw",
+            "--no-abbrev",
+            "--no-renames",
+            "-z",
+            self._points[0].tree,
+            now,
+        )
+        fields = out.split("\0")
+        changes: list[tuple[str, str, str, str]] = []
+        for index in range(0, len(fields) - 1, 2):
+            meta = fields[index].split()  # ":100644 100644 <old> <new> <status>"
+            if len(meta) == 5:
+                changes.append((meta[4][0], fields[index + 1], meta[2], meta[3]))
+        return changes
+
+    def _text(self, blob: str) -> tuple[str | None, str]:
+        """The text of a stored file, or (None, why it is not shown)."""
+        if int(self._git("cat-file", "-s", blob)) > MAX_REVIEW_BYTES:
+            return None, "large"
+        text = self._git("cat-file", "blob", blob)
+        return (None, "binary") if "\0" in text else (text, "")
+
     def _snapshot(self) -> str:
+        with _SHADOW_LOCK:
+            return self._snapshot_locked()
+
+    def _snapshot_locked(self) -> str:
         if not (self._git_dir / "HEAD").is_file():
             self._git_dir.mkdir(parents=True, exist_ok=True)
             self._git("init", "--quiet")

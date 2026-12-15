@@ -44,6 +44,23 @@ class Palette:
     error: str
     harness: str  # harness'ın kendi müdahaleleri (kod bloğu yazımı, takılma uyarısı)
     agent: str  # modelin cevap başlığı
+    # Düğme ve seçili satır dolgusu (masaüstü). Boşsa `primary`; metin rengi olması gerekmediği
+    # için metin kontrastı aranmaz, yalnız üstündeki yazı okunur olmalı.
+    fill: str = ""
+
+    @property
+    def button_fill(self) -> str:
+        return self.fill or self.primary
+
+    def tinted(self, role: str, amount: float = 0.2) -> str:
+        """A palette color (`success`, `error`...) laid faintly over the background: the wash
+        behind added and removed lines."""
+        return _mix(self.background, getattr(self, role), amount)
+
+    @property
+    def card(self) -> str:
+        """Yüzeyin üstündeki kart: yüzey rengi metne doğru biraz açılır (koyu temada açılır)."""
+        return _mix(self.surface, self.foreground, 0.06)
 
 
 PALETTES: dict[str, Palette] = {
@@ -164,6 +181,26 @@ PALETTES: dict[str, Palette] = {
             error="#ff5f56",
             harness="#00e5ff",
             agent="#d4ff7a",
+        ),
+        Palette(
+            # Masaüstü uygulamasının mor teması (tasarım: koyu zemin, mor vurgu). `primary` metin
+            # rengidir (açık mor, ≥ 4,5:1); düğme dolgusu `fill` ile ayrı verilir (üstündeki
+            # yazı da ≥ 4,5:1).
+            name="violet",
+            description="koyu zemin, mor vurgu (masaüstü uygulaması)",
+            dark=True,
+            primary="#a78bfa",
+            foreground="#f3f1fa",
+            background="#171722",
+            surface="#20202d",
+            muted="#aaa8bc",
+            border="#34344a",
+            success="#35c779",
+            warning="#e8a23a",
+            error="#f05b6e",
+            harness="#f0abfc",
+            agent="#c4b5fd",
+            fill="#774cee",
         ),
     )
 }

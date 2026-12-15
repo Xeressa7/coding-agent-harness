@@ -1,0 +1,507 @@
+"""Masaüstü uygulaması: görünüm modeli (olaylardan ekran durumu), görev döngüsü ve pencere.
+
+Görünüm modeli ve döngü Qt'siz sınanır; pencere testi PySide6 kuruluysa ekransız (offscreen) koşar.
+"""
+
+import asyncio
+import importlib.util
+import json
+import os
+from collections.abc import Callable
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+
+from openhood.cli import copy
+from openhood.cli import glyphs as g
+from openhood.cli.commands import ChatSession
+from openhood.cli.desktop.qss import stylesheet
+from openhood.cli.desktop.runner import PermissionChoice, run_task
+from openhood.cli.desktop.tab import Tab
+from openhood.cli.desktop.viewmodel import PermissionAsk, QuestionAsk, SessionView
+from openhood.cli.themes import PALETTES
+from openhood.core.anatomy import get_preset
+from openhood.core.events import (
+    ModelReasoningDelta,
+    ModelStarted,
+    ModelTextDelta,
+    PermissionRequested,
+    QuestionAsked,
+    TaskFinished,
+    TaskStarted,
+    ToolFinished,
+    ToolStarted,
+)
+from openhood.llm.base import ModelInfo
+from openhood.llm.providers import get_provider
+from openhood.llm.scripted import ScriptedLLM
+from openhood.messages import AssistantMessage, ToolCall, ToolResult
+
+NOW = datetime.now(UTC)
+HAS_QT = importlib.util.find_spec("PySide6") is not None and importlib.util.find_spec("qasync")
+
+
+def call(name: str, **arguments: object) -> ToolCall:
+    return ToolCall(id=f"{name}-1", name=name, arguments=json.dumps(arguments))
+
+
+def started(name: str, category: str, **arguments: object) -> ToolStarted:
+    return ToolStarted(call=call(name, **arguments), category=category, timestamp=NOW)
+
+
+def finished(name: str, *, error: bool = False, **arguments: object) -> ToolFinished:
+    c = call(name, **arguments)
+    return ToolFinished(
+        call=c,
+        result=ToolResult(tool_call_id=c.id, content="x", is_error=error),
+        timestamp=NOW,
+    )
+
+
+# ------------------------------------------------------------------ view model
+
+
+def test_stages_follow_what_the_agent_really_does() -> None:
+    view = SessionView()
+    view.apply(TaskStarted(task="t", timestamp=NOW))
+    view.apply(started("read_file", "read", path="a.py"))
+    view.apply(started("search", "search", pattern="x"))  # search is reading: same stage
+    view.apply(started("edit_file", "write", path="a.py"))
+    assert [(s.key, s.count) for s in view.stages] == [("analyze", 0), ("read", 2), ("write", 1)]
+    assert [s.status for s in view.stages] == ["done", "done", "running"]
+    assert view.stages[1].label == "Dosya okuma"
+
+    view.apply(TaskFinished(reason="done", steps=2, timestamp=NOW))
+    assert view.stages[-1].key == "done" and view.stages[-1].status == "done"
+    assert not view.running
+    assert view.status == copy.DONE
+
+
+def test_a_failed_tool_marks_its_stage_and_an_error_ends_the_task_failed() -> None:
+    view = SessionView()
+    view.apply(TaskStarted(task="t", timestamp=NOW))
+    view.apply(started("bash", "exec", command="pytest"))
+    view.apply(finished("bash", error=True, command="pytest"))
+    assert view.stages[-1].status == "failed"
+    view.apply(TaskFinished(reason="error", steps=1, error="boom", timestamp=NOW))
+    assert view.stages[-1].status == "failed"
+    assert view.messages[-1].kind == "error"
+
+
+def test_streamed_text_grows_one_message_and_reasoning_is_never_shown() -> None:
+    view = SessionView()
+    view.apply(ModelStarted(step=1, timestamp=NOW))
+    view.apply(ModelReasoningDelta(step=1, text="gizli düşünce", timestamp=NOW))
+    view.apply(ModelTextDelta(step=1, text="mer", timestamp=NOW))
+    view.apply(ModelTextDelta(step=1, text="haba", timestamp=NOW))
+    assert [(m.kind, m.text) for m in view.messages] == [("agent", "merhaba")]
+    assert "gizli" not in " ".join(m.text for m in view.messages)
+
+
+def test_touched_files_plan_and_the_permission_request_come_from_events() -> None:
+    view = SessionView()
+    view.apply(started("read_file", "read", path="a.py"))
+    view.apply(finished("read_file", path="a.py"))
+    view.apply(finished("write_file", path="b.py"))
+    assert view.summary.files == {"a.py": "r", "b.py": "w"}
+    asked = call("write_file", path="b.py", content="x")
+    view.apply(PermissionRequested(call=asked, summary="b.py", timestamp=NOW))
+    assert view.permission is not None and view.permission.summary == "b.py"
+    view.apply(started("write_file", "write", path="b.py"))
+    assert view.permission is None
+
+
+def test_question_message_lists_its_options() -> None:
+    view = SessionView()
+    view.apply(
+        QuestionAsked(step=1, call_id="q", question="Hangisi?", options=("a", "b"), timestamp=NOW)
+    )
+    assert view.messages[-1].text == "Hangisi?\n1. a\n2. b"
+    assert view.question is not None
+
+
+def test_changes_are_announced_to_the_window() -> None:
+    seen: list[int] = []
+    view = SessionView(changed=lambda: seen.append(1))
+    view.add_user("merhaba")
+    view.apply(ModelStarted(step=1, timestamp=NOW))
+    assert len(seen) == 2
+
+
+# ------------------------------------------------------------------ run loop
+
+
+class Prompts:
+    def __init__(self, choice: PermissionChoice = "allow", answer: str | None = "1") -> None:
+        self.choice: PermissionChoice = choice
+        self.answer = answer
+        self.permissions: list[str] = []
+
+    async def ask_permission(self, ask: PermissionAsk) -> PermissionChoice:
+        self.permissions.append(ask.call.name)
+        return self.choice
+
+    async def ask_question(self, ask: QuestionAsk) -> str | None:
+        return self.answer
+
+
+def chat_session(
+    tmp_path: Path, script: list[AssistantMessage], anatomy: str = "files"
+) -> ChatSession:
+    async def no_models(provider: object) -> list[ModelInfo]:
+        return []
+
+    return ChatSession(
+        root=tmp_path,
+        anatomy=get_preset(anatomy),
+        provider=get_provider("chatgpt"),
+        model="luna",
+        effort=None,
+        make_llm=lambda provider, model, effort: ScriptedLLM(script),
+        load_models=no_models,
+        load_prompt=lambda anatomy: "talimat",
+        sessions_dir=tmp_path.with_name(tmp_path.name + "-logs"),  # outside the project folder
+    )
+
+
+def write_script(path: str) -> list[AssistantMessage]:
+    return [
+        AssistantMessage(
+            tool_calls=(call("write_file", path=path, content="içerik"),),
+        ),
+        AssistantMessage(text="bitti"),
+    ]
+
+
+@pytest.mark.anyio
+async def test_allowed_write_runs_and_the_view_shows_the_whole_task(tmp_path: Path) -> None:
+    session = chat_session(tmp_path, write_script("notes.txt"))
+    view, prompts = SessionView(), Prompts("allow")
+    await run_task(session, view, "not yaz", prompts)
+    assert (tmp_path / "notes.txt").read_text(encoding="utf-8") == "içerik"
+    assert prompts.permissions == ["write_file"]
+    assert [m.kind for m in view.messages if m.kind != "note"] == ["user", "agent"]
+    assert [s.key for s in view.stages] == ["analyze", "write", "done"]
+    assert view.summary.files == {"notes.txt": "w"}
+    assert not view.running and view.permission is None
+
+
+@pytest.mark.anyio
+async def test_denied_write_leaves_the_file_alone(tmp_path: Path) -> None:
+    session = chat_session(tmp_path, write_script("notes.txt"))
+    view = SessionView()
+    await run_task(session, view, "not yaz", Prompts("deny"))
+    assert not (tmp_path / "notes.txt").exists()
+
+
+@pytest.mark.anyio
+async def test_always_grants_the_tool_for_the_session(tmp_path: Path) -> None:
+    script = [*write_script("a.txt")[:1], *write_script("b.txt")]
+    session = chat_session(tmp_path, script)
+    prompts = Prompts("always")
+    await run_task(session, SessionView(), "iki dosya", prompts)
+    assert prompts.permissions == ["write_file"]  # asked once, the second write ran on the grant
+    assert (tmp_path / "b.txt").exists()
+
+
+@pytest.mark.anyio
+async def test_stopping_a_task_ends_it_in_the_log_and_the_view(tmp_path: Path) -> None:
+    session = chat_session(tmp_path, write_script("notes.txt"))
+    view = SessionView()
+
+    class Slow(Prompts):
+        async def ask_permission(self, ask: PermissionAsk) -> PermissionChoice:
+            await asyncio.sleep(60)
+            return "allow"
+
+    task = asyncio.ensure_future(run_task(session, view, "not yaz", Slow()))
+    for _ in range(100):
+        await asyncio.sleep(0.01)
+        if view.permission is not None:
+            break
+    task.cancel()
+    await task  # the loop absorbs the cancellation and finishes cleanly
+    assert not view.running and view.status == copy.STOPPED
+    log = session.log.path.read_text(encoding="utf-8")
+    assert '"task_started"' in log and '"cancelled"' in log
+
+
+# ------------------------------------------------------------------ theme
+
+
+def test_stylesheet_uses_only_palette_colors_and_the_violet_theme_is_registered() -> None:
+    palette = PALETTES["violet"]
+    css = stylesheet(palette)
+    for color in (palette.background, palette.surface, palette.card, palette.button_fill):
+        assert color in css
+    assert palette.card != palette.surface
+
+
+# ------------------------------------------------------------------ tabs (isolation)
+
+
+async def settle(
+    check: Callable[[], bool], seconds: float = 5.0, pump: Callable[[], object] | None = None
+) -> None:
+    """Waits for a condition the event loop produces; never a fixed sleep. `pump` runs Qt's own
+    events (its timers), which a plain asyncio loop does not."""
+    for _ in range(int(seconds / 0.01)):
+        if pump is not None:
+            pump()
+        if check():
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError("condition not reached")
+
+
+@pytest.mark.anyio
+async def test_a_tab_waiting_for_permission_does_not_hold_another_tab_back(tmp_path: Path) -> None:
+    a = Tab(chat_session(tmp_path, write_script("a.txt")))
+    b = Tab(chat_session(tmp_path, [AssistantMessage(text="selam b")]))
+    a.send("a yaz")
+    await settle(lambda: a.state == "waiting")
+    b.send("b selam")
+    await settle(lambda: not b.running)
+    assert a.state == "waiting" and not (tmp_path / "a.txt").exists()
+    assert [m.text for m in b.view.messages if m.kind == "agent"] == ["selam b"]
+
+    a.choose_permission("allow")
+    await settle(lambda: not a.running)
+    assert (tmp_path / "a.txt").read_text(encoding="utf-8") == "içerik"
+
+
+@pytest.mark.anyio
+async def test_tabs_keep_their_own_history_log_and_files_touched(tmp_path: Path) -> None:
+    a = Tab(chat_session(tmp_path, [AssistantMessage(text="cevap a")]))
+    b = Tab(chat_session(tmp_path, [AssistantMessage(text="cevap b")]))
+    a.send("soru a")
+    b.send("soru b")
+    await settle(lambda: not a.running and not b.running)
+    assert a.log_path != b.log_path
+    for tab, mine, other in ((a, "a", "b"), (b, "b", "a")):
+        texts = " ".join(m.text for m in tab.view.messages)
+        assert f"soru {mine}" in texts and f"soru {other}" not in texts
+        assert f"soru {other}" not in " ".join(str(m) for m in tab.session.agent.history)
+        assert f"soru {other}" not in tab.log_path.read_text(encoding="utf-8")
+    assert a.title == "soru a" and Tab(chat_session(tmp_path, [])).title == copy.DESKTOP_NEW_SESSION
+
+
+@pytest.mark.anyio
+async def test_a_question_is_answered_in_its_own_tab_only(tmp_path: Path) -> None:
+    ask = AssistantMessage(
+        tool_calls=(call("ask_user", question="Hangisi?", options=["x", "y"]),),
+    )
+    a = Tab(chat_session(tmp_path, [ask, AssistantMessage(text="tamam")], "files+ask_user"))
+    b = Tab(chat_session(tmp_path, [AssistantMessage(text="b")]))
+    a.send("sor")
+    await settle(lambda: a.state == "waiting")
+    b.send("normal")  # a plain task in b is not taken as the answer
+    await settle(lambda: not b.running)
+    assert a.state == "waiting"
+    a.send("2")  # the answer
+    await settle(lambda: not a.running)
+    assert a.view.messages[-1].text == "tamam"
+
+
+@pytest.mark.anyio
+async def test_closing_a_tab_stops_its_task_and_leaves_the_others_running(tmp_path: Path) -> None:
+    a = Tab(chat_session(tmp_path, write_script("a.txt")))
+    b = Tab(chat_session(tmp_path, write_script("b.txt")))
+    a.send("a")
+    b.send("b")
+    await settle(lambda: a.state == "waiting" and b.state == "waiting")
+    await a.aclose()
+    assert not a.running and not (tmp_path / "a.txt").exists()
+    assert b.state == "waiting"  # untouched
+    b.choose_permission("allow")
+    await settle(lambda: not b.running)
+    assert (tmp_path / "b.txt").exists()
+    await b.aclose()
+
+
+@pytest.mark.anyio
+async def test_a_saved_session_resumes_in_a_tab(tmp_path: Path) -> None:
+    first = Tab(chat_session(tmp_path, [AssistantMessage(text="eski cevap")]))
+    first.send("eski soru")
+    await settle(lambda: not first.running)
+    other = Tab(chat_session(tmp_path, []))
+    assert other.resume(first.log_path)
+    assert [m.text for m in other.view.messages][:2] == ["eski soru", "eski cevap"]
+
+
+@pytest.mark.anyio
+async def test_closing_one_chat_does_not_shut_down_every_chat(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from openhood.cli import commands
+
+    everywhere: list[int] = []
+    monkeypatch.setattr(commands, "shutdown_all", lambda: everywhere.append(1))
+    one, two = chat_session(tmp_path, []), chat_session(tmp_path, [])
+    stopped: list[str] = []
+    one.tools._shutdown = lambda: stopped.append("one")  # type: ignore[reportPrivateUsage]
+    two.tools._shutdown = lambda: stopped.append("two")  # type: ignore[reportPrivateUsage]
+    await one.aclose(own_only=True)
+    assert stopped == ["one"] and everywhere == []
+    await two.aclose()  # the default is the old behaviour: everything in the process
+    assert everywhere == [1]
+
+
+# ------------------------------------------------------------------ window (needs PySide6)
+
+
+@pytest.mark.skipif(not HAS_QT, reason="PySide6 ve qasync kurulu değil (--extra desktop)")
+@pytest.mark.anyio
+async def test_window_runs_two_sessions_in_two_tabs(tmp_path: Path) -> None:
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    from openhood.cli.desktop.window import HOME, WORKSPACE, MainWindow
+
+    app = QApplication.instance() or QApplication([])
+    scripts = iter([[AssistantMessage(text="merhaba dünya")], write_script("n.txt")])
+
+    def new_session() -> ChatSession:
+        return chat_session(tmp_path, next(scripts))
+
+    window = MainWindow(new_session(), new_session)
+    window.show()
+    assert window.stack.currentIndex() == HOME and not window.tabs
+
+    window.start_task("selam")  # the first session becomes the first tab
+    assert window.stack.currentIndex() == WORKSPACE and len(window.tabs) == 1
+    await settle(lambda: not window.running)
+    window.pages[0].refresh()
+    assert {"selam", "merhaba dünya"} <= set(window.pages[0].message_texts())
+
+    window.show_home()
+    window.start_task("not yaz")  # the first tab is used, so this one opens a second tab
+    assert len(window.tabs) == 2 and window.bar.currentIndex() == 1
+    await settle(lambda: window.tabs[1].state == "waiting")
+    waiting = lambda: window.bar.tabText(1).startswith(g.ASK)  # noqa: E731
+    await settle(waiting, pump=app.processEvents)  # a waiting tab says so
+    window.tabs[1].choose_permission("allow")
+    await settle(lambda: not window.running)
+
+    window.open_session(window.tabs[0].log_path)  # already open: its tab comes forward
+    assert len(window.tabs) == 2 and window.bar.currentIndex() == 0
+    window.close_tab(1)
+    assert len(window.tabs) == 1 and (tmp_path / "n.txt").exists()
+    window.close_tab(0)
+    assert not window.tabs and window.stack.currentIndex() == HOME
+    await window.aclose()
+    window.close()
+    del app
+
+
+def overwrite_script(path: str, content: str) -> list[AssistantMessage]:
+    """An existing file has to be read before it may be overwritten."""
+    return [
+        AssistantMessage(tool_calls=(call("read_file", path=path),)),
+        AssistantMessage(tool_calls=(call("write_file", path=path, content=content),)),
+        AssistantMessage(text="bitti"),
+    ]
+
+
+@pytest.mark.anyio
+async def test_review_lists_what_the_task_changed_and_accept_hides_it(tmp_path: Path) -> None:
+    (tmp_path / "eski.txt").write_bytes(b"bir\n")
+    tab = Tab(chat_session(tmp_path, overwrite_script("eski.txt", "iki\n")))
+    await tab.refresh_review()
+    assert tab.review.items == []  # nothing before the first task
+
+    tab.send("değiştir")
+    await settle(lambda: tab.state == "waiting")
+    await tab.refresh_review()
+    assert tab.review.items == []  # a running task is not reviewed
+    tab.choose_permission("allow")
+    await settle(lambda: not tab.running)
+
+    await tab.refresh_review()
+    assert [(c.path, c.status) for c in tab.review.items] == [("eski.txt", "M")]
+    assert tab.review.items[0].old == "bir\n"
+
+    tab.review.accept("eski.txt")
+    assert tab.review.items == []
+    await tab.refresh_review()
+    assert tab.review.items == []  # still decided after reading again
+    (tmp_path / "eski.txt").write_bytes(b"uc\n")  # changed again: it needs a new look
+    await tab.refresh_review()
+    assert [c.path for c in tab.review.items] == ["eski.txt"]
+
+
+@pytest.mark.anyio
+async def test_reject_puts_one_file_back_and_never_while_a_task_runs(tmp_path: Path) -> None:
+    (tmp_path / "eski.txt").write_bytes(b"bir\n")
+    script = [
+        *overwrite_script("eski.txt", "iki\n")[:-1],
+        AssistantMessage(tool_calls=(call("write_file", path="yeni.txt", content="y\n"),)),
+        AssistantMessage(text="bitti"),
+    ]
+    tab = Tab(chat_session(tmp_path, script))
+    tab.send("iki dosya")
+    await settle(lambda: tab.state == "waiting")
+    assert await tab.reject("eski.txt") == copy.DESKTOP_REVIEW_RUNNING
+    tab.choose_permission("always")
+    await settle(lambda: not tab.running)
+    await tab.refresh_review()
+    assert {c.path for c in tab.review.items} == {"eski.txt", "yeni.txt"}
+
+    assert await tab.reject("eski.txt") is None
+    assert (tmp_path / "eski.txt").read_bytes() == b"bir\n"
+    assert (tmp_path / "yeni.txt").exists()  # the other change is untouched
+    assert [c.path for c in tab.review.items] == ["yeni.txt"]
+    assert await tab.reject("../baska.txt") is not None  # not a listed change: refused
+
+
+@pytest.mark.anyio
+async def test_each_tab_reviews_only_its_own_session(tmp_path: Path) -> None:
+    a = Tab(chat_session(tmp_path, overwrite_script("a.txt", "a\n")))
+    (tmp_path / "b").mkdir()
+    b = Tab(chat_session(tmp_path / "b", overwrite_script("b.txt", "b\n")))
+    for tab in (a, b):
+        tab.send("yaz")
+        await settle(lambda tab=tab: tab.state == "waiting")
+        tab.choose_permission("allow")
+        await settle(lambda tab=tab: not tab.running)
+        await tab.refresh_review()
+    assert [c.path for c in a.review.items] == ["a.txt"]
+    assert [c.path for c in b.review.items] == ["b.txt"]
+
+
+@pytest.mark.anyio
+async def test_review_page_shows_the_diff_and_the_window_counts_changes(tmp_path: Path) -> None:
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    from openhood.cli.desktop.window import REVIEW, MainWindow
+
+    app = QApplication.instance() or QApplication([])
+    (tmp_path / "eski.txt").write_bytes(b"bir\nortak\n")
+    window = MainWindow(
+        chat_session(tmp_path, overwrite_script("eski.txt", "iki\nortak\n")),
+        lambda: None,  # type: ignore[arg-type,return-value]
+    )
+    window.show()
+    window.show_review()
+    await settle(lambda: window.review_page.message.text() == copy.DESKTOP_REVIEW_NONE)
+
+    window.start_task("değiştir")
+    await settle(lambda: window.tabs[0].state == "waiting")
+    window.tabs[0].choose_permission("allow")
+    await settle(lambda: not window.running)
+    window.show_review()
+    await settle(lambda: window.review_page.files.count() == 1)
+    assert window.stack.currentIndex() == REVIEW
+    assert window.review_page.current_path() == "eski.txt"
+    text = window.review_page.diff.toPlainText()
+    assert "- bir" in text and "+ iki" in text and "ortak" in text
+    assert "(1)" in window._nav.buttons()[REVIEW].text()  # pyright: ignore[reportPrivateUsage]
+
+    window.accept_change("eski.txt")
+    assert window.review_page.files.count() == 0
+    assert window.review_page.message.text() == copy.DESKTOP_REVIEW_NONE
+    await window.aclose()
+    window.close()
+    del app

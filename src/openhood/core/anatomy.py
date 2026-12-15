@@ -185,7 +185,7 @@ class Anatomy(BaseModel):
                 on_started=subagent_started,
                 on_finished=subagent_done,
             )
-        return ToolRegistry(tools)
+        return ToolRegistry(tools, shutdown=environment.shutdown)
 
 
 PRESETS: dict[str, Anatomy] = {

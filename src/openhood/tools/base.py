@@ -17,6 +17,7 @@ import os
 import shutil
 import uuid
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from functools import cache
@@ -159,8 +160,15 @@ class Tool[P: BaseModel](ABC):
 class ToolRegistry:
     """Araçları adlarıyla tutar; modelin isteğini doğru araca yönlendirir."""
 
-    def __init__(self, tools: list[Tool[Any]]) -> None:
+    def __init__(self, tools: list[Tool[Any]], shutdown: Callable[[], None] | None = None) -> None:
         self._tools = {tool.name: tool for tool in tools}
+        self._shutdown = shutdown
+
+    def shutdown(self) -> None:
+        """Stops what these tools started (running commands, background jobs) and nothing else:
+        other registries in the same process keep theirs."""
+        if self._shutdown is not None:
+            self._shutdown()
 
     def specs(self) -> list[ToolSpec]:
         return [tool.spec() for tool in self._tools.values()]

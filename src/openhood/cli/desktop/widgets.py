@@ -1,0 +1,229 @@
+# pyright: basic
+"""Small reusable widgets of the desktop app (Qt). Looks come from `qss.py`; no colors here."""
+
+from collections.abc import Callable
+
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QColor, QKeyEvent, QTextBlockFormat, QTextCharFormat
+from PySide6.QtWidgets import (
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QPlainTextEdit,
+    QPushButton,
+    QSizePolicy,
+    QTextEdit,
+    QVBoxLayout,
+    QWidget,
+)
+
+from openhood.cli import copy
+from openhood.cli import glyphs as g
+from openhood.cli.desktop.runner import PermissionChoice
+from openhood.cli.desktop.viewmodel import Message, PermissionAsk, Stage
+from openhood.cli.diff_view import DiffLine
+from openhood.cli.themes import Palette
+from openhood.cli.tui import permission_text
+
+
+def repolish(widget: QWidget) -> None:
+    """Re-reads the stylesheet after a dynamic property changed."""
+    style = widget.style()
+    style.unpolish(widget)
+    style.polish(widget)
+
+
+def make_label(text: str = "", kind: str = "", *, wrap: bool = True) -> QLabel:
+    label = QLabel(text)
+    label.setTextFormat(Qt.TextFormat.PlainText)  # model and file text is never read as markup
+    label.setWordWrap(wrap)
+    label.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
+    if kind:
+        label.setProperty("kind", kind)
+    return label
+
+
+def make_button(
+    text: str, kind: str = "", on_click: Callable[[], None] | None = None
+) -> QPushButton:
+    button = QPushButton(text)
+    button.setCursor(Qt.CursorShape.PointingHandCursor)
+    if kind:
+        button.setProperty("kind", kind)
+    if on_click is not None:
+        button.clicked.connect(on_click)
+    return button
+
+
+class Card(QFrame):
+    def __init__(self, kind: str = "") -> None:
+        super().__init__()
+        self.setObjectName("card")
+        if kind:
+            self.setProperty("kind", kind)
+        self.box = QVBoxLayout(self)
+        self.box.setContentsMargins(14, 12, 14, 12)
+        self.box.setSpacing(6)
+
+
+class Bubble(Card):
+    """One message: a small role line and the text (selectable, wrapped)."""
+
+    def __init__(self, message: Message) -> None:
+        super().__init__()
+        roles = {
+            "user": (copy.ROLE_USER, "role"),
+            "agent": (copy.ROLE_AGENT, "agent"),
+            "question": (copy.ROLE_AGENT_ASKING, "agent"),
+        }
+        role, kind = roles.get(message.kind, ("", ""))
+        if role:
+            self.box.addWidget(make_label(role, kind))
+        body_kind = (
+            "error" if message.kind == "error" else "muted" if message.kind == "note" else ""
+        )
+        self.body = make_label(message.text, body_kind)
+        self.body.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.box.addWidget(self.body)
+
+    def set_text(self, text: str) -> None:
+        if self.body.text() != text:
+            self.body.setText(text)
+
+
+_STAGE_GLYPH = {"running": (g.RUNNING, "active"), "done": (g.OK, "ok"), "failed": (g.FAIL, "error")}
+
+
+class StageList(Card):
+    """The stage timeline: what the agent is doing, with a glyph and a word for each state."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.box.addWidget(make_label(copy.DESKTOP_STAGES_TITLE, "title"))
+        self.rows = QVBoxLayout()
+        self.rows.setSpacing(4)
+        self.box.addLayout(self.rows)
+
+    def show_stages(self, stages: list[Stage]) -> None:
+        while self.rows.count():
+            item = self.rows.takeAt(0)
+            widget = item.widget() if item is not None else None
+            if widget is not None:
+                widget.deleteLater()
+        if not stages:
+            self.rows.addWidget(make_label(copy.DESKTOP_STAGES_NONE, "muted"))
+        for stage in stages:
+            glyph, kind = _STAGE_GLYPH[stage.status]
+            row = QWidget()
+            line = QHBoxLayout(row)
+            line.setContentsMargins(0, 0, 0, 0)
+            mark = make_label(glyph, kind, wrap=False)
+            mark.setFixedWidth(16)
+            line.addWidget(mark)
+            line.addWidget(
+                make_label(stage.label, "active" if stage.status == "running" else "", wrap=False)
+            )
+            detail = stage.target or (copy.desktop_tool_count(stage.count) if stage.count else "")
+            line.addWidget(make_label(detail, "muted", wrap=False), stretch=1)
+            self.rows.addWidget(row)
+
+
+MAX_DIFF_ROWS = 2000
+
+
+class DiffView(QTextEdit):
+    """A diff with line numbers: added lines on a green wash, removed ones on a red wash.
+
+    The sign and the colour say the same thing (`+` / `-`), so it reads without the colours."""
+
+    def __init__(self, palette: Palette) -> None:
+        super().__init__()
+        self.setReadOnly(True)
+        self.setLineWrapMode(QTextEdit.LineWrapMode.NoWrap)
+        self.setProperty("kind", "code")
+        self._wash = {
+            "add": QColor(palette.tinted("success")),
+            "del": QColor(palette.tinted("error")),
+        }
+        self._muted = QColor(palette.muted)
+
+    def show_rows(self, rows: list[DiffLine]) -> None:
+        self.clear()
+        shown = rows[:MAX_DIFF_ROWS]
+        width = max((len(str(r.number)) for r in shown), default=1)
+        cursor = self.textCursor()
+        for index, row in enumerate(shown):
+            block, text = QTextBlockFormat(), QTextCharFormat()
+            if row.kind in self._wash:
+                block.setBackground(self._wash[row.kind])
+            if row.kind == "gap":
+                text.setForeground(self._muted)
+            if index:
+                cursor.insertBlock(block, text)
+            else:
+                cursor.setBlockFormat(block)
+            cursor.insertText(_diff_text(row, width), text)
+        if len(rows) > len(shown):
+            cursor.insertBlock()
+            cursor.insertText(copy.more_lines(len(rows) - len(shown)))
+        self.moveCursor(cursor.MoveOperation.Start)
+
+    def show_text(self, text: str) -> None:
+        self.setPlainText(text)
+
+
+def _diff_text(row: DiffLine, width: int) -> str:
+    if row.kind == "gap":
+        return f"{' ' * width}  {g.GAP}"
+    sign = {"add": "+", "del": "-"}.get(row.kind, " ")
+    return f"{row.number:>{width}} {sign} {row.text}"
+
+
+class PermissionCard(Card):
+    """The permission request in the flow: what will run, and the three answers."""
+
+    def __init__(self, on_choice: Callable[[PermissionChoice], None], palette: Palette) -> None:
+        super().__init__("ask")
+        self._on_choice = on_choice
+        self.title = make_label("", "title")
+        self.args = QPlainTextEdit()
+        self.args.setReadOnly(True)
+        self.args.setMaximumHeight(120)
+        self.diff = DiffView(palette)
+        self.diff.setMaximumHeight(220)
+        buttons = QHBoxLayout()
+        self.allow = make_button(copy.PERM_ALLOW, "primary", lambda: on_choice("allow"))
+        self.always = make_button(copy.PERM_ALWAYS, "", lambda: on_choice("always"))
+        self.deny = make_button(copy.PERM_DENY, "danger", lambda: on_choice("deny"))
+        for button in (self.allow, self.always, self.deny):
+            buttons.addWidget(button)
+        buttons.addStretch(1)
+        self.box.addWidget(self.title)
+        self.box.addWidget(self.args)
+        self.box.addWidget(self.diff)
+        self.box.addLayout(buttons)
+        self.hide()
+
+    def show_ask(self, ask: PermissionAsk, rows: list[DiffLine] | None = None) -> None:
+        """`rows`: the change a file edit would make, shown instead of the raw arguments."""
+        self.title.setText(copy.permission_title(ask.call.name, ask.summary))
+        self.args.setPlainText(permission_text(ask.call.arguments))
+        self.args.setVisible(rows is None)
+        self.diff.setVisible(rows is not None)
+        if rows is not None:
+            self.diff.show_rows(rows)
+        self.show()
+        self.allow.setFocus()
+
+
+class Composer(QPlainTextEdit):
+    """Message box: Enter sends, Shift+Enter adds a line."""
+
+    submitted = Signal()
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802 (Qt naming)
+        enter = event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
+        if enter and not event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
+            self.submitted.emit()
+            return
+        super().keyPressEvent(event)

@@ -1,0 +1,84 @@
+"""What the agent changed in one session, and what the user decided about it (pure; no Qt).
+
+The list comes from the session's checkpoints (`core/checkpoints.py`): the folder as it was before
+the session's first task against the folder now, so a change made by a shell command shows up as
+well as one made by an edit tool. Accepting a change only hides it (the file is already on disk);
+rejecting puts that one file back as it was, and no other file is touched. A hidden change shows
+again if the file changes afterwards.
+"""
+
+import asyncio
+from dataclasses import dataclass, field
+
+from openhood.cli import copy
+from openhood.cli.commands import ChatSession
+from openhood.cli.diff_view import DiffLine, diff_lines, diff_stat
+from openhood.core.checkpoints import Checkpoints, CheckpointUnavailable, FileChange
+
+MAX_ROWS = 2000  # a longer diff is cut; the file itself is untouched
+
+
+def diff_of(change: FileChange) -> list[DiffLine]:
+    """The lines to show for a change; empty when its text is not shown (binary, too large)."""
+    if change.note:
+        return []
+    return diff_lines(change.old or "", change.new or "")
+
+
+def stat_of(change: FileChange) -> tuple[int, int]:
+    return diff_stat(diff_of(change))
+
+
+@dataclass
+class Review:
+    items: list[FileChange] = field(default_factory=lambda: [])
+    message: str = ""  # why there is no list (checkpoints off, a git error); "" when there is one
+    _accepted: dict[str, str] = field(default_factory=lambda: {}, repr=False)
+    _source: Checkpoints | None = field(default=None, repr=False)
+
+    @staticmethod
+    def _key(change: FileChange) -> str:
+        return change.new_id or "deleted"
+
+    async def refresh(self, session: ChatSession) -> None:
+        """Reads the changes again (in a thread: a snapshot of a big folder takes a while)."""
+        points = session.checkpoints
+        if points is not self._source:  # a new or resumed session: earlier decisions are void
+            self._accepted.clear()
+            self._source = points
+        if points is None:
+            self.items, self.message = [], copy.DESKTOP_REVIEW_OFF
+            return
+        try:
+            found = await asyncio.to_thread(points.changes)
+        except CheckpointUnavailable as exc:
+            self.items, self.message = [], copy.desktop_review_broken(str(exc))
+            return
+        self.message = ""
+        self.items = [c for c in found if self._accepted.get(c.path) != self._key(c)]
+
+    def accept(self, path: str) -> None:
+        change = self.get(path)
+        if change is not None:
+            self._accepted[path] = self._key(change)
+            self.items.remove(change)
+
+    def accept_all(self) -> None:
+        for change in list(self.items):
+            self.accept(change.path)
+
+    async def reject(self, session: ChatSession, path: str) -> str | None:
+        """Puts the file back as it was before the session; the error text, or None on success."""
+        points = session.checkpoints
+        if points is None or self.get(path) is None:
+            return copy.desktop_reject_failed(path)
+        try:
+            await asyncio.to_thread(points.revert, path)
+        except (CheckpointUnavailable, ValueError, OSError) as exc:
+            return copy.desktop_reject_failed(str(exc))
+        self.items = [c for c in self.items if c.path != path]
+        self._accepted.pop(path, None)
+        return None
+
+    def get(self, path: str) -> FileChange | None:
+        return next((c for c in self.items if c.path == path), None)

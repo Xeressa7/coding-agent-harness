@@ -27,6 +27,7 @@ EXPANDED = "▾"  # expanded group marker
 IMAGE = "▣"  # attached image
 BULLET = "•"  # list entry in a question to the user
 ALERT = "⚠"  # standalone caution (plain flow, dependency notes)
+CLOSE = "×"  # close a tab
 GAP = "⋮"  # skipped lines in a diff
 EDITED = "✎"  # file the agent changed (side panel)
 DOT = "●"  # transcript row bullet; its color says running / done / warning / error

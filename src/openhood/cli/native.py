@@ -1,11 +1,10 @@
-"""The part of the desktop window that is independent of PySide6 and stays in strict mode.
+"""The part of the desktop entry that is independent of PySide6 and stays in strict mode.
 
 Only pure functions live here (`Block`, `block_html`, `render_blocks`, `available()`); none
-touches Qt, so pyright checks them with full type information in strict mode. The real window
-code that touches Qt/qasync and `run_native()` live in a separate module (`cli/native_window.py`,
-checked more loosely by `# pyright: basic` because PySide6 may be missing and its types are then
-unknown). `run_native()` here is only a lazy forward to it, so `cli/app.py` can always call
-`native.run_native(...)`.
+touches Qt, so pyright checks them with full type information in strict mode. The app itself is
+`cli/desktop/` (its Qt modules are checked more loosely by `# pyright: basic` because PySide6 may
+be missing and its types are then unknown). `run_native()` here is only a lazy forward to it, so
+`cli/app.py` can always call `native.run_native(...)`.
 
 PySide6 and qasync are optional (`[project.optional-dependencies] desktop`); this module can be
 imported without either.
@@ -93,9 +92,9 @@ def run_native(
 
     `make_session` has the same signature as in `run_tui()` of `cli/tui/`, so the same
     `ChatSession` factories (e.g. `cli/app.py:chat_session`) can be passed directly. The real
-    setup is in `cli/native_window.py` (PySide6/qasync are imported only there, after
-    `available()` has already checked).
+    app is `cli/desktop/` (PySide6/qasync are imported only there, after `available()` has
+    already checked).
     """
-    from openhood.cli.native_window import run_native as _run_native
+    from openhood.cli.desktop.window import run_desktop
 
-    return _run_native(make_session, title=title, initial_task=initial_task)
+    return run_desktop(make_session, title=title, initial_task=initial_task)

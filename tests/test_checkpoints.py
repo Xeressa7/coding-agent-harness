@@ -2,6 +2,7 @@
 
 import json
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -23,6 +24,79 @@ pytestmark = pytest.mark.anyio
 def write(call_id: str, path: str, content: str) -> ToolCall:
     arguments = json.dumps({"path": path, "content": content})
     return ToolCall(id=call_id, name="write_file", arguments=arguments)
+
+
+def test_chats_in_one_folder_can_snapshot_at_the_same_time(tmp_path: Path) -> None:
+    """Desktop tabs share the folder and so the shadow repo: no snapshot may fail on the lock."""
+    root = tmp_path / "proje"
+    root.mkdir()
+    for n in range(40):
+        (root / f"f{n}.txt").write_text(str(n), encoding="utf-8")
+    home = tmp_path / "shadow"
+    chats = [Checkpoints(root, home) for _ in range(6)]
+
+    def snapshot(chat: Checkpoints) -> str:
+        return chat.save("aynı anda")
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        trees = list(pool.map(snapshot, chats * 3))
+    assert all(c.broken is None for c in chats)
+    assert len(set(trees)) == 1  # same files, same snapshot
+
+
+def test_changes_list_every_file_and_revert_touches_only_the_one_asked(tmp_path: Path) -> None:
+    root = tmp_path / "proje"
+    root.mkdir()
+    (root / "a.txt").write_bytes(b"bir\n")
+    (root / "sil.txt").write_bytes(b"silinecek\n")
+    (root / "dokunma.txt").write_bytes("aynı\n".encode())
+    points = Checkpoints(root, tmp_path / "shadow")
+    assert points.changes() == []  # nothing before a task
+    points.save("görev")
+
+    (root / "a.txt").write_bytes(b"iki\n")
+    (root / "sil.txt").unlink()
+    (root / "yeni" / "alt").mkdir(parents=True)
+    (root / "yeni" / "alt" / "c.py").write_bytes(b"print(1)\n")
+    (root / "ikili.bin").write_bytes(b"\x00\x01\x02")
+    found = {c.path: c for c in points.changes()}
+    assert set(found) == {"a.txt", "sil.txt", "yeni/alt/c.py", "ikili.bin"}
+    assert (found["a.txt"].status, found["a.txt"].old, found["a.txt"].new) == (
+        "M",
+        "bir\n",
+        "iki\n",
+    )
+    assert (found["sil.txt"].status, found["sil.txt"].old, found["sil.txt"].new) == (
+        "D",
+        "silinecek\n",
+        None,
+    )
+    assert found["yeni/alt/c.py"].status == "A" and found["yeni/alt/c.py"].new == "print(1)\n"
+    assert found["ikili.bin"].note == "binary" and found["ikili.bin"].new is None
+
+    points.revert("a.txt")
+    points.revert("sil.txt")
+    points.revert("yeni/alt/c.py")
+    assert (root / "a.txt").read_bytes() == b"bir\n"
+    assert (root / "sil.txt").read_bytes() == b"silinecek\n"
+    assert not (root / "yeni").exists()  # the created file and its empty folders are gone
+    assert (root / "ikili.bin").exists()  # not asked for: left alone
+    assert [c.path for c in points.changes()] == ["ikili.bin"]
+
+
+def test_revert_refuses_a_path_that_is_not_a_listed_change(tmp_path: Path) -> None:
+    root = tmp_path / "proje"
+    root.mkdir()
+    (root / "a.txt").write_text("x", encoding="utf-8")
+    (tmp_path / "disarida.txt").write_text("dış", encoding="utf-8")
+    points = Checkpoints(root, tmp_path / "shadow")
+    points.save("görev")
+    (root / "a.txt").write_text("y", encoding="utf-8")
+    for bad in ("../disarida.txt", "yok.txt", str(tmp_path / "disarida.txt"), ""):
+        with pytest.raises(ValueError):
+            points.revert(bad)
+    assert (tmp_path / "disarida.txt").read_text(encoding="utf-8") == "dış"
+    assert (root / "a.txt").read_text(encoding="utf-8") == "y"
 
 
 def test_undo_restores_changed_deleted_and_created_files(tmp_path: Path) -> None:

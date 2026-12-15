@@ -1709,15 +1709,21 @@ class ChatSession:
             parts.append(f"```diff\n{shown.rstrip()}\n```")
         return "\n\n".join(parts)
 
-    def close(self) -> None:
-        """On front-end exit: the live panel server stops, running commands and jobs are killed."""
+    def close(self, *, own_only: bool = False) -> None:
+        """On front-end exit: the live panel server stops, running commands and jobs are killed.
+
+        `own_only`: only this chat's commands and jobs (a front end with several chats in one
+        process closes one of them); the default kills those of every chat in the process."""
         if self._watch is not None:
             self._watch.close()
-        shutdown_all()
+        if own_only:
+            self.tools.shutdown()
+        else:
+            shutdown_all()
 
-    async def aclose(self) -> None:
+    async def aclose(self, *, own_only: bool = False) -> None:
         """`close` plus the model client: the active one and any replaced one still closing."""
-        self.close()
+        self.close(own_only=own_only)
         if self._closing:
             await asyncio.gather(*self._closing, return_exceptions=True)
         await close_client(self.agent.llm)

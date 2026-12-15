@@ -98,6 +98,7 @@ THEME_LABELS = {
     "night": "Gece",
     "paper": "Kâğıt",
     "phosphor": "Fosfor",
+    "violet": "Menekşe",
     "custom": "Kişisel",
 }
 EXPLORE_LABELS = {"read": "dosya okundu", "search": "arama", "list": "klasör listelendi"}
@@ -2108,6 +2109,101 @@ def native_finished_status(reason: str, error: str | None) -> str:
     if reason == "error":
         return error_text(error) if error else FAILED
     return label_of(FINISH_LABELS, reason)
+
+
+# --- Desktop app (cli/desktop): sidebar, home, workspace --------------------------------------
+DESKTOP_NAV_HOME = "Ana sayfa"
+DESKTOP_NAV_WORKSPACE = "Çalışma alanı"
+DESKTOP_RECENT = "Son oturumlar"
+DESKTOP_RECENT_NONE = "Bu projede henüz oturum yok."
+DESKTOP_HOME_TITLE = "Bugün ne üzerinde çalışıyoruz?"
+DESKTOP_HOME_HINT = "Görevi doğal dille yaz. Ajan plan yapar, dosyaları okur ve değişiklik önerir."
+DESKTOP_HOME_PLACEHOLDER = "Örnek: login testlerindeki hatayı bul ve düzelt"
+DESKTOP_START = "Başlat"
+DESKTOP_NEW_SESSION = "Yeni oturum"
+DESKTOP_NAV_REVIEW = "İnceleme"
+DESKTOP_REVIEW_TITLE = "Değişiklikler"
+DESKTOP_REVIEW_NONE = "İncelenecek değişiklik yok."
+DESKTOP_REVIEW_OFF = "Bu oturumda değişiklikler izlenmiyor (kontrol noktası kapalı)."
+DESKTOP_REVIEW_RUNNING = "Görev sürerken inceleme yapılmaz. Görev bitince değişiklikler burada."
+DESKTOP_REVIEW_PICK = "Soldan bir dosya seç."
+DESKTOP_ACCEPT = "Kabul et"
+DESKTOP_ACCEPT_ALL = "Hepsini kabul et"
+DESKTOP_REJECT = "Reddet"
+DESKTOP_REJECT_TITLE = "Değişikliği reddet"
+DESKTOP_REJECT_YES = "Dosyayı geri al"
+DESKTOP_CHANGE_STATUS = {"A": "yeni", "M": "değişti", "D": "silindi"}
+DESKTOP_CHANGE_NOTES = {
+    "binary": "İkili dosya, içeriği gösterilmiyor.",
+    "large": "Dosya çok büyük, içeriği gösterilmiyor.",
+}
+DESKTOP_LABEL_PROJECT = "Proje"
+DESKTOP_LABEL_MODEL = "Model"
+DESKTOP_STAGES_TITLE = "Aşamalar"
+DESKTOP_STAGES_NONE = "Görev başlayınca aşamalar burada görünür."
+DESKTOP_PLAN_TITLE = "Plan"
+DESKTOP_PLAN_NONE = "Ajan henüz plan yazmadı."
+DESKTOP_FILES_TITLE = "Dokunulan dosyalar"
+DESKTOP_FILES_NONE = "Henüz bir dosyaya dokunulmadı."
+DESKTOP_USAGE_TITLE = "Kullanım"
+DESKTOP_USAGE_NONE = "Henüz model cevabı yok."
+DESKTOP_STAGE_LABELS = {
+    "analyze": "Analiz",
+    "plan": "Planlama",
+    "read": "Dosya okuma",
+    "write": "Kod yazma",
+    "exec": "Komut çalıştırma",
+    "network": "Ağ erişimi",
+    "done": "Bitti",
+}
+DESKTOP_FILE_MARKS = {"r": "okundu", "e": "düzenlendi", "w": "yazıldı", "d": "silindi"}
+DESKTOP_RESUMED = "Oturum açıldı. Yeni mesajla devam edebilirsin."
+DESKTOP_SHARED_FOLDER = "Aynı klasörde başka bir oturum da çalışıyor. Dosyalar çakışabilir."
+DESKTOP_CLOSE_TITLE = "Oturumu kapat"
+DESKTOP_CLOSE_RUNNING = "Bu oturumda bir görev sürüyor. Kapatırsan görev durur."
+DESKTOP_CLOSE_YES = "Kapat ve durdur"
+DESKTOP_CLOSE_NO = "Vazgeç"
+DESKTOP_TAB_NEW = "Yeni oturum aç"
+
+
+def desktop_review_nav(count: int) -> str:
+    return f"{DESKTOP_NAV_REVIEW} ({count})" if count else DESKTOP_NAV_REVIEW
+
+
+def desktop_review_broken(reason: str) -> str:
+    return f"Değişiklikler okunamadı: {reason}"
+
+
+def desktop_reject_text(path: str) -> str:
+    return f"`{path}` görevden önceki hâline döner. Bu işlem geri alınamaz."
+
+
+def desktop_reject_failed(reason: str) -> str:
+    return f"Geri alınamadı: {reason}"
+
+
+def desktop_files_count(count: int) -> str:
+    return f"{count} dosya"
+
+
+def desktop_tool_count(count: int) -> str:
+    return f"{count} çağrı"
+
+
+def desktop_file_marks(codes: str) -> str:
+    return ", ".join(DESKTOP_FILE_MARKS[c] for c in codes if c in DESKTOP_FILE_MARKS)
+
+
+def desktop_plan_progress(done: int, total: int) -> str:
+    return f"{done}/{total} adım tamam"
+
+
+def desktop_tokens(count: int) -> str:
+    return f"{count:,} token".replace(",", ".")
+
+
+def desktop_session_meta(when: str, turns: int) -> str:
+    return f"{when} · {turns} görev"
 
 
 # --- Editor chips and attachments ----------------------------------------------------------------
