@@ -152,3 +152,31 @@ def test_every_text_color_is_readable_on_background_and_surface() -> None:
         if (ratio := _contrast(getattr(palette, role), ground)) < 4.5
     ]
     assert not failures, failures
+
+
+def _lab(hex_color: str) -> tuple[float, float, float]:
+    """sRGB hex to CIE Lab (D65)."""
+    rgb = [int(hex_color[i : i + 2], 16) / 255 for i in (1, 3, 5)]
+    lin = [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in rgb]
+    x = 0.4124 * lin[0] + 0.3576 * lin[1] + 0.1805 * lin[2]
+    y = 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
+    z = 0.0193 * lin[0] + 0.1192 * lin[1] + 0.9505 * lin[2]
+
+    def f(t: float) -> float:
+        return t ** (1 / 3) if t > 216 / 24389 else (24389 / 27 * t + 16) / 116
+
+    fx, fy, fz = f(x / 0.95047), f(y), f(z / 1.08883)
+    return 116 * fy - 16, 500 * (fx - fy), 200 * (fy - fz)
+
+
+def _delta_e(a: str, b: str) -> float:
+    """CIE76 color difference."""
+    return sum((p - q) ** 2 for p, q in zip(_lab(a), _lab(b), strict=True)) ** 0.5
+
+
+def test_harness_amber_stays_distinct_from_other_voices() -> None:
+    # Harness = amber; it must not blur into warning, error, primary or the agent's color.
+    for name, palette in themes.PALETTES.items():
+        for role in ("warning", "error", "primary", "agent"):
+            distance = _delta_e(palette.harness, getattr(palette, role))
+            assert distance >= 20, f"{name}: harness ~ {role} (ΔE {distance:.1f})"

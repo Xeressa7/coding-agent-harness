@@ -42,7 +42,7 @@ class Palette:
     success: str
     warning: str
     error: str
-    harness: str  # harness'ın kendi müdahaleleri (kod bloğu yazımı, takılma uyarısı)
+    harness: str  # harness'ın kendi müdahaleleri (kehribar: ◆ işaretleri, katman olayları)
     agent: str  # modelin cevap başlığı
     # Düğme ve seçili satır dolgusu (masaüstü). Boşsa `primary`; metin rengi olması gerekmediği
     # için metin kontrastı aranmaz, yalnız üstündeki yazı okunur olmalı.
@@ -79,9 +79,9 @@ PALETTES: dict[str, Palette] = {
             muted="#8b95a1",
             border="#27303a",
             success="#009e73",
-            warning="#e69f00",
+            warning="#f0e442",
             error="#e8743b",
-            harness="#cc79a7",
+            harness="#f0a23b",
             agent="#f0e442",
         ),
         Palette(
@@ -95,9 +95,9 @@ PALETTES: dict[str, Palette] = {
             muted="#5c6670",
             border="#d8d8d0",
             success="#00785a",
-            warning="#8a5a00",
+            warning="#6b6600",
             error="#b34700",
-            harness="#9c4a7f",
+            harness="#8f5f00",
             agent="#4b3fa6",
         ),
         Palette(
@@ -113,11 +113,12 @@ PALETTES: dict[str, Palette] = {
             success="#00e676",
             warning="#ffd400",
             error="#ff5252",
-            harness="#40c4ff",
+            harness="#ff9f1a",
             agent="#ff80ff",
         ),
         Palette(
-            # Okabe-Ito: kırmızı-yeşil ayrımı yapamayanlar için seçilmiş renkler.
+            # Okabe-Ito: kırmızı-yeşil ayrımı yapamayanlar için seçilmiş renkler. harness =
+            # turuncu-kehribar (#f0a23b), uyarı = sarı (#f0e442) ki ikisi karışmasın.
             name="colorblind",
             description="kırmızı/yeşil yerine mavi/turuncu ayrımı (Okabe-Ito)",
             dark=True,
@@ -128,9 +129,9 @@ PALETTES: dict[str, Palette] = {
             muted="#9199a5",
             border="#2a2e34",
             success="#009e73",
-            warning="#e69f00",
+            warning="#f0e442",
             error="#e8743b",
-            harness="#cc79a7",
+            harness="#f0a23b",
             agent="#f0e442",
         ),
         # Önceden yalnız canlı panelde tanımlı üç tema; artık her ön yüzde aynı.
@@ -145,9 +146,9 @@ PALETTES: dict[str, Palette] = {
             muted="#8693b8",
             border="#25314f",
             success="#4fd1a1",
-            warning="#ffb454",
+            warning="#e9e35a",
             error="#ff6b8a",
-            harness="#b18cff",
+            harness="#f0a23b",
             agent="#ffd479",
         ),
         Palette(
@@ -161,9 +162,9 @@ PALETTES: dict[str, Palette] = {
             muted="#6b5c45",
             border="#d8cba8",
             success="#44691f",
-            warning="#8a5a10",
+            warning="#6b6410",
             error="#a33030",
-            harness="#6e4592",
+            harness="#8a5c00",
             agent="#7a3f6e",
         ),
         Palette(
@@ -179,7 +180,7 @@ PALETTES: dict[str, Palette] = {
             success="#39ff14",
             warning="#e6ff3a",
             error="#ff5f56",
-            harness="#00e5ff",
+            harness="#ffb000",
             agent="#d4ff7a",
         ),
         Palette(
@@ -196,9 +197,9 @@ PALETTES: dict[str, Palette] = {
             muted="#aaa8bc",
             border="#34344a",
             success="#35c779",
-            warning="#e8a23a",
+            warning="#f2dc5a",
             error="#f05b6e",
-            harness="#f0abfc",
+            harness="#f0a23b",
             agent="#c4b5fd",
             fill="#774cee",
         ),
