@@ -4,7 +4,7 @@
 from collections.abc import Callable
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QColor, QKeyEvent, QTextBlockFormat, QTextCharFormat
+from PySide6.QtGui import QColor, QKeyEvent, QResizeEvent, QTextBlockFormat, QTextCharFormat
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -34,8 +34,23 @@ def repolish(widget: QWidget) -> None:
     style.polish(widget)
 
 
+class WrapLabel(QLabel):
+    """A wrapping label that is never shorter than its text needs at its real width.
+
+    Inside a scroll area the layout can size a wrapped label for another width (the scroll bar
+    appearing or a font that is wider on this screen), and the text is then clipped at both ends.
+    Keeping the minimum height equal to `heightForWidth` at the width it has makes the card around
+    it grow to fit."""
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        need = self.heightForWidth(self.width())
+        if need > 0 and need != self.minimumHeight():
+            self.setMinimumHeight(need)
+
+
 def make_label(text: str = "", kind: str = "", *, wrap: bool = True) -> QLabel:
-    label = QLabel(text)
+    label = WrapLabel(text) if wrap else QLabel(text)
     label.setTextFormat(Qt.TextFormat.PlainText)  # model and file text is never read as markup
     label.setWordWrap(wrap)
     label.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)

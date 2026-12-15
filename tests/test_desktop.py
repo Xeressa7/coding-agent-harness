@@ -1750,3 +1750,20 @@ async def test_changes_open_beside_the_chat_and_replace_the_side_panel(tmp_path:
     await window.aclose()
     window.close()
     del app
+
+
+def test_a_wrapping_label_is_always_tall_enough_for_its_text_at_its_width() -> None:
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    from openhood.cli.desktop.widgets import make_label
+
+    app = QApplication.instance() or QApplication([])
+    label = make_label("uzun bir görev metni " * 12)
+    label.show()
+    for width in (400, 230, 150, 320):  # narrower and wider again: it follows both ways
+        label.resize(width, 20)
+        app.processEvents()
+        assert label.height() >= label.heightForWidth(label.width()) > 0
+    label.close()
+    del app
