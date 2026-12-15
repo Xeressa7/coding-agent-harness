@@ -1,9 +1,14 @@
 // One session: its header (title, project, model, usage, state), the views it has (work, changes,
 // terminal, files) and the one in front.
 import { ChangesView } from "./ChangesView";
+import { CompareView } from "./CompareView";
+import { useState } from "react";
 import { useApp, type View } from "./ctx";
 import { useConfirm } from "./Dialog";
 import { FilesView } from "./FilesView";
+import { InsideView } from "./InsideView";
+import { Meter } from "./Meter";
+import { TimelineView } from "./TimelineView";
 import { TerminalView } from "./TerminalView";
 import { T, L } from "./texts";
 import type { Session } from "./types";
@@ -15,10 +20,33 @@ const VIEWS: { view: View; icon: IconName; text: string }[] = [
   { view: "changes", icon: "changes", text: "DESKTOP_REVIEW_TITLE" },
   { view: "terminal", icon: "terminal", text: "DESKTOP_NAV_TERMINAL" },
   { view: "files", icon: "file", text: "DESKTOP_NAV_FILES" },
+  { view: "timeline", icon: "history", text: "DESKTOP_VIEW_TIMELINE" },
+  { view: "inside", icon: "spark", text: "DESKTOP_VIEW_INSIDE" },
+  { view: "compare", icon: "panel", text: "DESKTOP_COMPARE_TITLE" },
 ];
+
+const SIDE_KEY = "openhood.side";
 
 export function SessionView({ session, view }: { session: Session; view: View }) {
   const app = useApp();
+  // A second view beside the one in front (chat next to files, the timeline next to the diff).
+  const [side, setSide] = useState<View | "">(() => (localStorage.getItem(SIDE_KEY) as View | null) ?? "");
+  const choose = (next: View | "") => {
+    localStorage.setItem(SIDE_KEY, next);
+    setSide(next);
+  };
+  const second = side && side !== view ? side : "";
+  const pane = (which: View) => (
+    <>
+      {which === "work" && <WorkView session={session} />}
+      {which === "changes" && <ChangesView session={session} />}
+      {which === "terminal" && <TerminalView session={session} />}
+      {which === "files" && <FilesView />}
+      {which === "inside" && <InsideView session={session} />}
+      {which === "timeline" && <TimelineView session={session} />}
+      {which === "compare" && <CompareView session={session} />}
+    </>
+  );
   const [dialog, confirm] = useConfirm();
   const tone = session.state === "waiting" ? "warn" : session.state === "running" ? "active" : "";
 
@@ -47,12 +75,7 @@ export function SessionView({ session, view }: { session: Session; view: View })
           <button type="button" className="chip" onClick={() => app.go({ page: "settings" })} title={T("DESKTOP_MODEL_TIP")}>
             {session.label}
           </button>
-          {session.tokens && (
-            <span className="chip static" title={T("DESKTOP_USAGE_TITLE")}>
-              {session.tokens}
-              {session.cost && ` · ${session.cost}`}
-            </span>
-          )}
+          <Meter session={session} />
           <Badge tone={tone}>{L("DESKTOP_TAB_STATE", session.state)}</Badge>
           <IconButton icon="close" title={T("DESKTOP_CLOSE_TITLE")} onClick={() => void close()} />
         </div>
@@ -65,12 +88,21 @@ export function SessionView({ session, view }: { session: Session; view: View })
             {v.view === "changes" && session.changes > 0 && <span className="count">{session.changes}</span>}
           </button>
         ))}
+        <span className="grow" />
+        <div className="row split-pick">
+          {side && (
+            <select className="select slim" value={side} onChange={(e) => choose(e.target.value as View)} aria-label={T("DESKTOP_SPLIT_PICK")}>
+              {VIEWS.filter((v) => v.view !== view).map((v) => (
+                <option key={v.view} value={v.view}>{T(v.text)}</option>
+              ))}
+            </select>
+          )}
+          <IconButton icon="panel" title={side ? T("DESKTOP_SPLIT_CLOSE") : T("DESKTOP_SPLIT_OPEN")} active={Boolean(side)} onClick={() => choose(side ? "" : view === "work" ? "files" : "work")} />
+        </div>
       </div>
-      <div className="session-body">
-        {view === "work" && <WorkView session={session} />}
-        {view === "changes" && <ChangesView session={session} />}
-        {view === "terminal" && <TerminalView session={session} />}
-        {view === "files" && <FilesView />}
+      <div className={`session-body ${second ? "two" : ""}`}>
+        <div className="pane">{pane(view)}</div>
+        {second && <div className="pane side-pane">{pane(second)}</div>}
       </div>
     </div>
   );

@@ -648,6 +648,11 @@ class ChatSession:
                 if granted in names:
                     permissions.grant(granted)
 
+    def isolate(self) -> None:
+        """A throw-away session (a comparison arm): its model, effort and layer choices are never
+        written to the user's saved settings."""
+        self._save_choice = None
+
     def _save(self) -> None:
         if self._save_choice is not None:
             self._save_choice(self)

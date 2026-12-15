@@ -134,6 +134,18 @@ function Context({ session }: { session: Session }) {
         )}
       </section>
       <section>
+        <h4>{T("DESKTOP_MEMORY_TITLE")}</h4>
+        {session.memory.length === 0 ? (
+          <p className="muted small">{T("DESKTOP_MEMORY_NONE")}</p>
+        ) : (
+          <ul className="plain small">
+            {session.memory.map((line, index) => (
+              <li key={index} className="break">{line}</li>
+            ))}
+          </ul>
+        )}
+      </section>
+      <section>
         <h4>{T("DESKTOP_FILES_TITLE")}</h4>
         {session.touched.length === 0 ? (
           <p className="muted small">{T("DESKTOP_FILES_NONE")}</p>

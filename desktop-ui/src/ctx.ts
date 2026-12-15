@@ -3,7 +3,7 @@
 import { createContext, useContext } from "react";
 import type { Session } from "./types";
 
-export type View = "work" | "changes" | "terminal" | "files";
+export type View = "work" | "changes" | "terminal" | "files" | "inside" | "timeline" | "compare";
 export type Route =
   | { page: "home" }
   | { page: "session"; id: string; view: View }
@@ -25,6 +25,8 @@ export interface App {
   bump: () => void;
   /** Opens the provider sign-in window. */
   connect: () => void;
+  /** Opens the command palette. */
+  palette: () => void;
 }
 
 export const AppContext = createContext<App | null>(null);

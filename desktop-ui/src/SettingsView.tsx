@@ -7,6 +7,7 @@ import { useApp } from "./ctx";
 import { T, table } from "./texts";
 import type { Settings } from "./types";
 import { ConnectionsView } from "./ConnectionsView";
+import { canNotify, notifyOn, setNotify } from "./notify";
 import { Button, Card, Chips, Page, useResource } from "./ui";
 
 export function SettingsView() {
@@ -14,6 +15,7 @@ export function SettingsView() {
   const session = app.front && app.sessions[app.front] ? app.front : undefined; // the session in front
   const { data, reload } = useResource<Settings>("/api/settings", { session });
   const [category, setCategory] = useState("model");
+  const [notices, setNotices] = useState(notifyOn());
   const [status, setStatus] = useState("");
   const [on, setOn] = useState<string[] | null>(null);
   if (!data) return <Page title={T("DESKTOP_SETTINGS_TITLE")}><p className="muted">{T("DESKTOP_SETTINGS_LOADING")}</p></Page>;
@@ -54,6 +56,15 @@ export function SettingsView() {
             )}
           </Card>
         </div>
+      )}
+      {category === "look" && canNotify() && (
+        <Card title={T("DESKTOP_NOTIFY_TITLE")}>
+          <p className="muted small">{T("DESKTOP_NOTIFY_NOTE")}</p>
+          <label className="row">
+            <input type="checkbox" checked={notices} onChange={(e) => { setNotify(e.target.checked); setNotices(e.target.checked); }} />
+            {T("DESKTOP_NOTIFY_ON")}
+          </label>
+        </Card>
       )}
       {category === "look" && (
         <Card title={T("DESKTOP_SETTINGS_THEME")}>

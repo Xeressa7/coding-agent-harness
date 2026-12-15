@@ -2387,6 +2387,9 @@ DESKTOP_STAGES_TITLE = "Aşamalar"
 DESKTOP_STAGES_NONE = "Görev başlayınca aşamalar burada görünür."
 DESKTOP_PLAN_TITLE = "Plan"
 DESKTOP_PLAN_NONE = "Ajan henüz plan yazmadı."
+DESKTOP_MEMORY_TITLE = "Hafıza"
+DESKTOP_MEMORY_NONE = "Bu oturumda hafıza notu kullanılmadı."
+DESKTOP_MEMORY_ACTIONS = {"inject": "Not haritası", "recall": "Not anıldı", "skip": "Kapalı"}
 DESKTOP_FILES_TITLE = "Dokunulan dosyalar"
 DESKTOP_FILES_NONE = "Henüz bir dosyaya dokunulmadı."
 DESKTOP_USAGE_TITLE = "Kullanım"
@@ -2409,6 +2412,118 @@ DESKTOP_CLOSE_YES = "Kapat ve durdur"
 DESKTOP_CLOSE_NO = "Vazgeç"
 DESKTOP_TAB_NEW = "Yeni oturum aç"
 DESKTOP_VIEW_WORK = "Çalışma"
+DESKTOP_VIEW_INSIDE = "Kaput"
+DESKTOP_COMPARE_TITLE = "Katman denemesi"
+DESKTOP_COMPARE_NOTE = (
+    "Aynı görevi iki katman ayarıyla, projenin iki ayrı kopyasında çalıştırır. "
+    "Projenin kendisine dokunulmaz. Tek koşu bir şey kanıtlamaz, "
+    "sayılar yalnız bu sefer ne olduğunu gösterir."
+)
+DESKTOP_COMPARE_TASK = "Görev"
+DESKTOP_COMPARE_LAYERS_B = "B kolunda açık olacak katmanlar"
+DESKTOP_COMPARE_CHECK = "Kontrol komutu (isteğe bağlı)"
+DESKTOP_COMPARE_CHECK_HINT = (
+    "Örnek: pytest -q. Her kopyada çalışır, çıkış kodu 0 ise geçti sayılır."
+)
+DESKTOP_COMPARE_START = "Karşılaştır"
+DESKTOP_COMPARE_STOP = "Durdur"
+DESKTOP_COMPARE_CLOSE = "Kapat ve kopyaları sil"
+DESKTOP_COMPARE_SAME = "İki kolun katmanları aynı. En az bir katmanı değiştir."
+DESKTOP_COMPARE_CONFIRM_TITLE = "Karşılaştırma başlasın mı?"
+DESKTOP_COMPARE_CONFIRM_TEXT = (
+    "Model görevi iki kez çalıştırır, yani kota ve maliyet iki katı harcanır. "
+    "İki kol izin sormadan çalışır. Komutlar kopya klasörde başlar ama bilgisayarının "
+    "başka yerlerine de erişebilir. Yalnız güvendiğin görevlerde kullan."
+)
+DESKTOP_COMPARE_CONFIRM_YES = "Başlat"
+DESKTOP_COMPARE_ARM_A = "A · şimdiki ayar"
+DESKTOP_COMPARE_ARM_B = "B · değiştirilen ayar"
+DESKTOP_COMPARE_ONLY_A = "Yalnız A'da açık"
+DESKTOP_COMPARE_ONLY_B = "Yalnız B'de açık"
+DESKTOP_COMPARE_STATES = {
+    "waiting": "Hazırlanıyor",
+    "running": "Çalışıyor",
+    "done": "Bitti",
+    "stopped": "Durduruldu",
+    "error": "Başlamadı",
+}
+DESKTOP_COMPARE_ROWS = {
+    "steps": "Model çağrısı",
+    "tools": "Araç çağrısı",
+    "tokens": "Token",
+    "cost": "Maliyet",
+    "seconds": "Süre (sn)",
+    "files": "Değişen dosya",
+    "check": "Kontrol",
+}
+DESKTOP_COMPARE_CHECK_PASSED = "Geçti"
+DESKTOP_COMPARE_CHECK_FAILED = "Kaldı"
+DESKTOP_COMPARE_CHECK_TIMEOUT = "Kontrol zamanında bitmedi"
+DESKTOP_COMPARE_ANSWER = "Son cevap"
+DESKTOP_COMPARE_FILES = "Değişen dosyalar"
+DESKTOP_COMPARE_TOO_LARGE = (
+    "Proje kopyalanamayacak kadar büyük (100 MB üstü, derleme klasörleri sayılmaz)"
+)
+DESKTOP_COMPARE_BUSY = "Başka bir karşılaştırma sürüyor"
+DESKTOP_COMPARE_TASK_RUNNING = "Oturumda görev sürerken karşılaştırma başlamaz"
+DESKTOP_COMPARE_UNAVAILABLE = "Bu pencerede karşılaştırma kullanılamıyor"
+DESKTOP_COMPARE_NO_TASK = "Görev boş"
+DESKTOP_COMPARE_UNKNOWN_LAYER = "Bilinmeyen katman"
+DESKTOP_PALETTE_PLACEHOLDER = "Oturum, sayfa ya da işlem ara"
+DESKTOP_PALETTE_TITLE = "Komut paleti"
+DESKTOP_PALETTE_TIP = "Komut paleti (Ctrl+K)"
+DESKTOP_PALETTE_EMPTY = "Sonuç yok"
+DESKTOP_PALETTE_ACTIONS = "İşlemler"
+DESKTOP_PALETTE_PAGES = "Sayfalar"
+DESKTOP_PALETTE_VIEWS = "Bu oturumda"
+DESKTOP_PALETTE_SESSIONS = "Oturumlar"
+DESKTOP_NOTIFY_TITLE = "Bildirimler"
+DESKTOP_NOTIFY_NOTE = (
+    "Pencere arkadayken görev bitince ya da izin beklerken masaüstü bildirimi gelir."
+)
+DESKTOP_NOTIFY_ON = "Bildirim gönder"
+DESKTOP_NOTIFY_DONE = "Bitti"
+DESKTOP_NOTIFY_WAITING = "İzin bekliyor"
+DESKTOP_SPLIT_OPEN = "Yan yana göster"
+DESKTOP_SPLIT_CLOSE = "Yan paneli kapat"
+DESKTOP_SPLIT_PICK = "Yan panel"
+DESKTOP_VIEW_TIMELINE = "Çizelge"
+DESKTOP_TIMELINE_TITLE = "Oturumun görevleri"
+DESKTOP_TIMELINE_NOTE = (
+    "Her görevden önce klasörün anlık görüntüsü alınır. Bir göreve dönersen klasör o görev "
+    "başlamadan önceki hâline gelir, o görev ve sonrakiler çizelgeden kalkar."
+)
+DESKTOP_TIMELINE_EMPTY = "Çizelge boş"
+DESKTOP_TIMELINE_EMPTY_TEXT = "Bir görev başlatınca burada görünür."
+DESKTOP_TIMELINE_OFF = "Bu oturumda geri alma kapalı"
+DESKTOP_TIMELINE_NO_FILES = "Dosyaya dokunmadı"
+DESKTOP_TIMELINE_LATEST = "Son görev"
+DESKTOP_TIMELINE_RESTORE = "Bu görevden önceki hâle dön"
+DESKTOP_TIMELINE_RESTORE_YES = "Geri dön"
+DESKTOP_TIMELINE_RESTORE_TITLE = "Klasör geri dönsün mü?"
+DESKTOP_TIMELINE_NOTHING = "Bu görev dosyaya dokunmamıştı, yalnız çizelgeden kalktı."
+DESKTOP_TOKEN_UNIT = "token"
+DESKTOP_METER_CONTEXT = "Bağlam"
+DESKTOP_METER_TIP = (
+    "Bağlam doluluğu, token, maliyet ve plan limiti. Ayrıntı için Kaput sekmesini aç."
+)
+DESKTOP_INSIDE_TITLE = "Modele giden her şey"
+DESKTOP_INSIDE_NOTE = (
+    "Model her adımda bu talimat bölümlerini ve araç listesini görür. "
+    "Token sayıları tahmindir (karakter sayısı bölü 4), sağlayıcının sayımı değildir."
+)
+DESKTOP_INSIDE_FIXED = "Sabit yük"
+DESKTOP_INSIDE_FIXED_NOTE = "Talimat ve araç şemaları her adımda yeniden gider."
+DESKTOP_INSIDE_CONTEXT = "Bağlam penceresi"
+DESKTOP_INSIDE_CONTEXT_UNKNOWN = "Pencere boyutu bilinmiyor"
+DESKTOP_INSIDE_ESTIMATED = "Sağlayıcı henüz saymadı, değer tahmindir."
+DESKTOP_INSIDE_SECTIONS = "Talimat bölümleri"
+DESKTOP_INSIDE_LAYERS = "Katmanlar"
+DESKTOP_INSIDE_LAYERS_NOTE = (
+    "Bir katmanı kapatınca onun talimatı ve araçları çıkar, sabit yük hemen değişir."
+)
+DESKTOP_INSIDE_TOOLS = "Araçlar"
+DESKTOP_INSIDE_BUSY = "Görev sürerken katmanlar kilitli."
 DESKTOP_LINK_CONNECTING = "Bağlanıyor…"
 DESKTOP_LINK_LOST = "Bağlantı koptu. Uygulamayı yeniden aç."
 DESKTOP_COMPOSER_HINT = "Enter gönderir, Shift+Enter yeni satır açar."
@@ -2488,6 +2603,36 @@ def desktop_file_marks(codes: str) -> str:
 
 def desktop_plan_progress(done: int, total: int) -> str:
     return f"{done}/{total} adım tamam"
+
+
+def desktop_resets(when: str) -> str:
+    return f"{when}'de sıfırlanır"
+
+
+def desktop_memory_line(action: str, summary: str) -> str:
+    return f"{label_of(DESKTOP_MEMORY_ACTIONS, action)} · {summary}"
+
+
+def desktop_restore_text(label: str, later: int) -> str:
+    after = f" Sonrasındaki {later} görev de çizelgeden kalkar." if later else ""
+    return (
+        f"Klasör “{label}” görevi başlamadan önceki hâline döner.{after} "
+        "Elle yaptığın değişiklikler de geri alınır."
+    )
+
+
+def desktop_restore_done(label: str, files: int) -> str:
+    return f"Klasör “{label}” görevinden önceki hâline döndü ({files} dosya)."
+
+
+def restore_note(label: str, shown: str) -> str:
+    """Note for the model on its next turn (appended to the next task); English, keep stable."""
+    return (
+        "[harness] The user rolled the project folder back to its state before the request "
+        f'"{label}". '
+        f"Every later change is gone. These files changed back: {shown}. "
+        "Do not assume you remember their contents; read them again if needed."
+    )
 
 
 def desktop_tokens(count: int) -> str:

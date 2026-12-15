@@ -43,6 +43,7 @@ def make_session(
     *,
     login: Callable[[Callable[[str], None]], Awaitable[str | None]] | None = None,
     load_models: Callable[[Provider], Awaitable[list[ModelInfo]]] | None = None,
+    save_choice: Callable[[ChatSession], None] | None = None,
 ) -> ChatSession:
     async def no_models(provider: object) -> list[ModelInfo]:
         return []
@@ -58,6 +59,7 @@ def make_session(
         load_prompt=lambda anatomy: "talimat",
         sessions_dir=root.with_name(root.name + "-logs"),
         login=login,
+        save_choice=save_choice,
     )
 
 
@@ -505,3 +507,263 @@ async def test_connections_need_the_token(api: Api) -> None:
     ):
         reply = await api.client.request(method, url, json={"key": SECRET})
         assert reply.status_code == 403
+
+
+# ------------------------------------------------------------------ inside and meter
+
+
+async def started(api: Api) -> str:
+    return (await api.post("/api/sessions", text="merhaba"))["id"]
+
+
+@pytest.mark.anyio
+async def test_inside_lists_what_the_model_gets_with_a_token_estimate_for_each_part(
+    api: Api,
+) -> None:
+    session_id = await started(api)
+    await api.settled(session_id)
+    inside = await api.get(f"/api/sessions/{session_id}/inside")
+    assert inside["sections"], "the instruction sections are listed"
+    assert all(s["tokens"] >= 0 and s["label"] and s["name"] for s in inside["sections"])
+    assert inside["tools"] and all("name" in t and t["tokens"] > 0 for t in inside["tools"])
+    parts = sum(s["tokens"] for s in inside["sections"]) + sum(t["tokens"] for t in inside["tools"])
+    assert inside["fixed"] == parts
+    assert inside["layers"] and {"name", "title", "on"} <= set(inside["layers"][0])
+    assert inside["context"] is not None  # at least the estimate: the fixed load is never zero
+    assert inside["estimated"] is True  # the scripted model reports no token count
+
+
+@pytest.mark.anyio
+async def test_closing_a_layer_makes_the_fixed_load_smaller(api: Api) -> None:
+    session_id = await started(api)
+    await api.settled(session_id)
+    before = await api.get(f"/api/sessions/{session_id}/inside")
+    on = [layer["name"] for layer in before["layers"] if layer["on"]]
+    assert on, "the files preset has an open layer"
+    changed = await api.client.post(
+        "/api/settings/layers", params={"token": TOKEN, "session": session_id}, json={"on": on[1:]}
+    )
+    assert changed.status_code == 200
+    after = await api.get(f"/api/sessions/{session_id}/inside")
+    assert {layer["name"]: layer["on"] for layer in after["layers"]}[on[0]] is False
+    assert after["fixed"] <= before["fixed"]
+
+
+@pytest.mark.anyio
+async def test_the_meter_gives_tokens_cost_and_never_blocks_on_missing_limits(api: Api) -> None:
+    session_id = await started(api)
+    await api.settled(session_id)
+    meter = await api.get(f"/api/sessions/{session_id}/meter")
+    assert set(meter) == {"context", "tokens", "cost", "limits"}
+    assert isinstance(meter["limits"], list)  # empty is fine: the plan is unknown
+
+
+@pytest.mark.anyio
+async def test_the_meter_and_inside_need_a_known_session_and_the_token(api: Api) -> None:
+    for part in ("inside", "meter"):
+        reply = await api.client.get(f"/api/sessions/yok/{part}", params={"token": TOKEN})
+        assert reply.status_code == 404
+        reply = await api.client.get(f"/api/sessions/yok/{part}")
+        assert reply.status_code == 403
+
+
+# ------------------------------------------------------------------ timeline
+
+
+async def written(api: Api) -> str:
+    session_id = (await api.post("/api/sessions", text="not yaz"))["id"]
+    await until(lambda: api.service.session(session_id)["state"] == "waiting")  # type: ignore[index]
+    await api.post(f"/api/sessions/{session_id}/permission", choice="allow")
+    await api.settled(session_id)
+    return session_id
+
+
+@pytest.mark.anyio
+async def test_the_timeline_shows_the_task_its_file_and_its_diff(writing: Api) -> None:
+    session_id = await written(writing)
+    timeline = await writing.get(f"/api/sessions/{session_id}/timeline")
+    assert timeline["available"] is True and timeline["busy"] is False
+    step = timeline["steps"][0]
+    assert (step["index"], step["label"], step["latest"]) == (0, "not yaz", True)
+    assert step["files"] == [
+        {"path": "notlar.txt", "code": "A", "status": step["files"][0]["status"]}
+    ]
+    assert step["restoreText"] and step["time"]
+    detail = await writing.get(
+        f"/api/sessions/{session_id}/timeline/file", index="0", path="notlar.txt"
+    )
+    assert detail["path"] == "notlar.txt" and detail["rows"]
+
+
+@pytest.mark.anyio
+async def test_going_back_to_a_task_removes_its_files_and_tells_the_model(writing: Api) -> None:
+    session_id = await written(writing)
+    folder = writing.service.active
+    assert (folder / "notlar.txt").exists()
+    reply = await writing.post(f"/api/sessions/{session_id}/timeline/restore", index=0)
+    assert reply["ok"] is True and reply["text"]
+    assert not (folder / "notlar.txt").exists()
+    assert (await writing.get(f"/api/sessions/{session_id}/timeline"))["steps"] == []
+    notes = writing.service._entry(session_id).tab.session.agent.notes  # type: ignore[union-attr]  # pyright: ignore[reportPrivateUsage]
+    assert any("rolled the project folder back" in note for note in notes)
+    assert (await writing.get(f"/api/sessions/{session_id}/review"))["items"] == []
+
+
+@pytest.mark.anyio
+async def test_going_back_to_an_unknown_task_changes_nothing(writing: Api) -> None:
+    session_id = await written(writing)
+    reply = await writing.post(f"/api/sessions/{session_id}/timeline/restore", index=9)
+    assert reply["ok"] is False
+    assert (writing.service.active / "notlar.txt").exists()
+    other = await writing.post("/api/sessions/yok/timeline/restore", index=0)
+    assert other["ok"] is False
+    for url in ("timeline", "timeline/file"):
+        got = await writing.client.get(
+            f"/api/sessions/yok/{url}", params={"token": TOKEN, "index": 0, "path": "x"}
+        )
+        assert got.status_code == 404
+
+
+# ------------------------------------------------------------------ layer experiment
+
+
+@pytest.fixture
+async def comparing(tmp_path: Path) -> AsyncIterator[Api]:
+    """A service that can build a session in any folder, as the real one does."""
+    project = tmp_path / "proje"
+    project.mkdir()
+    (project / "a.txt").write_text("asıl", encoding="utf-8")
+    service = DesktopService(
+        make_session(project, [AssistantMessage(text="selam")]),
+        lambda: make_session(project, [AssistantMessage(text="selam")]),
+        make_session_in=lambda root: make_session(root, write_script("x.txt")),
+    )
+    transport = httpx.ASGITransport(app=create_desktop_app(service, TOKEN))
+    async with httpx.AsyncClient(transport=transport, base_url="http://masaustu") as client:
+        yield Api(service, client)
+    await service.aclose()
+
+
+async def open_inside(api: Api) -> tuple[str, list[str]]:
+    session_id = await started(api)
+    await api.settled(session_id)
+    inside = await api.get(f"/api/sessions/{session_id}/inside")
+    return session_id, [layer["name"] for layer in inside["layers"] if layer["on"]]
+
+
+@pytest.mark.anyio
+async def test_a_comparison_runs_both_arms_in_copies_and_leaves_the_project_alone(
+    comparing: Api,
+) -> None:
+    session_id, on = await open_inside(comparing)
+    project = comparing.service.active
+    started_ = await comparing.post(
+        f"/api/sessions/{session_id}/compare", task="x yaz", layers=on[1:], check="exit 0"
+    )
+    assert started_["ok"] is True
+    cid = started_["id"]
+    await until(lambda: not comparing.service.compare(cid)["running"], seconds=20)  # type: ignore[index]
+    done = await comparing.get(f"/api/compare/{cid}")
+    a, b = done["arms"]
+    assert (a["key"], b["key"]) == ("a", "b") and a["state"] == b["state"] == "done"
+    assert a["steps"] >= 1 and b["steps"] >= 1
+    assert [f["path"] for f in a["files"]] == ["x.txt"] == [f["path"] for f in b["files"]]
+    assert a["check"] == {"ok": True, "output": ""} == b["check"]
+    assert done["layerDiff"] == {"onlyA": [on[0]], "onlyB": []}
+    assert not (project / "x.txt").exists()  # the project itself was never touched
+    assert (project / "a.txt").read_text(encoding="utf-8") == "asıl"
+    detail = await comparing.get(f"/api/compare/{cid}/file", arm="b", path="x.txt")
+    assert detail["rows"]
+    assert (
+        await comparing.client.get(
+            f"/api/compare/{cid}/file", params={"token": TOKEN, "arm": "b", "path": "yok"}
+        )
+    ).status_code == 404
+
+
+@pytest.mark.anyio
+async def test_closing_a_comparison_deletes_its_copies(comparing: Api) -> None:
+    session_id, on = await open_inside(comparing)
+    cid = (
+        await comparing.post(
+            f"/api/sessions/{session_id}/compare", task="x yaz", layers=on[1:], check=""
+        )
+    )["id"]
+    await until(lambda: not comparing.service.compare(cid)["running"], seconds=20)  # type: ignore[index]
+    roots = [arm.root for arm in comparing.service._comparisons[cid].arms]  # pyright: ignore[reportPrivateUsage]
+    assert all(root.exists() for root in roots)
+    reply = await comparing.client.delete(f"/api/compare/{cid}", params={"token": TOKEN})
+    assert reply.json() == {"ok": True}
+    assert not any(root.exists() for root in roots)
+    assert (
+        await comparing.client.delete(f"/api/compare/{cid}", params={"token": TOKEN})
+    ).json() == {"ok": False}
+
+
+@pytest.mark.anyio
+async def test_a_comparison_refuses_what_it_cannot_run(comparing: Api) -> None:
+    session_id, on = await open_inside(comparing)
+    url = f"/api/sessions/{session_id}/compare"
+    for body in (
+        {"task": "x yaz", "layers": on},  # same layers on both arms
+        {"task": "x yaz", "layers": ["yok-boyle-katman"]},
+        {"task": "   ", "layers": on[1:]},
+    ):
+        assert (await comparing.post(url, **body))["ok"] is False
+    assert (await comparing.post("/api/sessions/yok/compare", task="x", layers=on[1:]))[
+        "ok"
+    ] is False
+    assert comparing.service.compare("yok") is None
+    assert comparing.service.stop_compare("yok") is False
+
+
+@pytest.mark.anyio
+async def test_a_project_too_large_to_copy_leaves_a_plain_reason(
+    comparing: Api, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("openhood.cli.desktop.compare.MAX_COPY_BYTES", 3)
+    session_id, on = await open_inside(comparing)
+    cid = (
+        await comparing.post(
+            f"/api/sessions/{session_id}/compare", task="x yaz", layers=on[1:], check=""
+        )
+    )["id"]
+    await until(lambda: not comparing.service.compare(cid)["running"], seconds=10)  # type: ignore[index]
+    arms = (await comparing.get(f"/api/compare/{cid}"))["arms"]
+    assert [arm["state"] for arm in arms] == ["error", "error"]
+    assert arms[0]["problem"] == copy.DESKTOP_COMPARE_TOO_LARGE
+
+
+@pytest.mark.anyio
+async def test_comparison_endpoints_need_the_token(comparing: Api) -> None:
+    for method, url in (
+        ("POST", "/api/sessions/x/compare"),
+        ("GET", "/api/compare/x"),
+        ("GET", "/api/compare/x/file"),
+        ("POST", "/api/compare/x/stop"),
+        ("DELETE", "/api/compare/x"),
+    ):
+        reply = await comparing.client.request(method, url, json={"task": "x", "layers": []})
+        assert reply.status_code == 403
+
+
+@pytest.mark.anyio
+async def test_an_isolated_session_never_writes_the_users_saved_choices(tmp_path: Path) -> None:
+    saved: list[ChatSession] = []
+    project = tmp_path / "proje"
+    project.mkdir()
+    session = make_session(project, [], save_choice=saved.append)
+    await session.run("/effort default")
+    assert len(saved) == 1  # a normal session saves its choice
+    session.isolate()
+    await session.run("/effort default")
+    assert len(saved) == 1
+
+
+@pytest.mark.anyio
+async def test_a_service_that_cannot_build_sessions_elsewhere_refuses_a_comparison(
+    api: Api,
+) -> None:
+    session_id = await started(api)
+    reply = await api.post(f"/api/sessions/{session_id}/compare", task="x", layers=[])
+    assert reply["ok"] is False and reply["text"] == copy.DESKTOP_COMPARE_UNAVAILABLE

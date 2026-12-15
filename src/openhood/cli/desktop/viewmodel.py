@@ -112,6 +112,7 @@ class SessionView:
     stages: list[Stage] = field(default_factory=lambda: [])
     summary: WorkSummary = field(default_factory=WorkSummary)
     commands: list[CommandRun] = field(default_factory=lambda: [])
+    memory: list[str] = field(default_factory=lambda: [])  # what the memory layer did
     status: str = ""
     running: bool = False
     permission: PermissionAsk | None = None
@@ -141,6 +142,7 @@ class SessionView:
         self.stages.clear()
         self.summary.reset()
         self.commands.clear()
+        self.memory.clear()
         self.permission = None
         self.question = None
         self.running = False
@@ -208,8 +210,10 @@ class SessionView:
                         outcome,
                         seconds,
                     )
-            case HarnessIntervened(layer=layer, summary=text):
+            case HarnessIntervened(layer=layer, summary=text, action=action):
                 self.messages.append(Message("note", copy.native_intervention(layer, text)))
+                if layer == "memory":
+                    self.memory.append(copy.desktop_memory_line(action, text))
             case TaskFinished(reason=reason, error=error):
                 self._finish(reason, error)
             case _:

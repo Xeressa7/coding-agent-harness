@@ -60,6 +60,17 @@ gerçek fare ve klavye, paketli program. Görmediğin bir şey bulgudur: en altt
 - [ ] Özelleştirme: skill'ler, talimat dosyaları ve kancalar gerçek dosyalardan geliyor.
 - [ ] Projeler: **Proje ekle** klasör seçtiriyor, başka projeye geçince oturumlar karışmıyor, açık oturumu olan proje listeden kaldırılamıyor.
 
+## 5b. Kaput, Çizelge, üst çubuk, palet, yan yana, Katman denemesi
+
+- [ ] **Kaput** sekmesi: modelin her adımda aldığı parçalar (talimat bölümleri, araç listesi) token sayılarıyla listeleniyor. Bir katmanı kapatınca "sabit yük" hemen düşüyor. Görev sürerken katman anahtarları kilitli.
+- [ ] **Üst çubuk**: bağlam yüzdesi, token ve maliyet görünüyor. Kota satırları yalnız sağlayıcı verirse çıkıyor, veri yoksa çubuk boş kalmıyor, hiç görünmüyor.
+- [ ] **Çizelge** sekmesi: her görev bir satır, dosyalara tıklayınca diff açılıyor. "Klasör bu noktaya dönsün" sorudan sonra dosyaları görev öncesine getiriyor ve o görev ile sonrakileri çizelgeden siliyor.
+- [ ] **Ctrl+K** komut paleti: eylemler, oturumun sekmeleri, sayfalar ve oturum arama. Ok tuşları, Enter, Esc.
+- [ ] **Yan yana göster** (geniş pencerede): sohbet bir yanda, dosyalar ya da çizelge öbür yanda. Dar pencerede düğme gizli.
+- [ ] **Bildirim**: Ayarlar > Görünüm'den açılır. Pencere odakta değilken görev "Bitti" ya da "İzin bekliyor" olunca sistem bildirimi gelir.
+- [ ] **Hafıza satırı**: Bağlam panelindeki "Hafıza" bölümü, görevde hafıza katmanının ne yaptığını (not haritası, anılan notlar) listeler. Hafıza katmanı kapalıysa "kullanılmadı" yazar.
+- [ ] **Katman denemesi** sekmesi: görev yaz, B kolunda kapatılacak katmanları seç, **Karşılaştır**. Uyarı penceresi iki kat kota harcadığını ve izin sormadan çalıştığını söylüyor. İki kol projenin ayrı kopyasında koşuyor, asıl proje değişmiyor. "Kapat ve kopyaları sil" geçici klasörleri siliyor.
+
 ## 6. Ayarlar (gerçek model)
 
 - [ ] Model ve düşünme düzeyi listeleri doluyor, seçince bir sonraki görev o modelle çalışıyor. Görev sürerken kilitli.
@@ -92,6 +103,9 @@ gerçek fare ve klavye, paketli program. Görmediğin bir şey bulgudur: en altt
 - Proje listesi yalnız açtığın klasörleri hatırlar, klasörleri taramaz.
 - Sağlayıcı girişi pencerede var, ama gerçek ChatGPT OAuth akışı yalnız elle denendi (otomatik testte sahte giriş kullanıldı).
 - Görsel yapıştırma yok. Hafıza ve Dosyalar salt okunur.
+- Çizelge görev görev ilerler, adım adım değil: anlık görüntü her görevden önce alınır.
+- Katman denemesi tek koşudur, istatistik vermez. Çok tekrarlı ölçüm için `harness eval` var. Kontrol komutu kopyada çalışır ve bilgisayarın başka yerlerine de erişebilir.
+- Üst çubuktaki bağlam penceresi ve kota, gerçek sağlayıcı verisiyle denenmedi (sahte modelde sayı yok).
 - Paket: kod imzası yok, yalnız Windows 11 x64'te denendi.
 
 ## Bulgu kaydı

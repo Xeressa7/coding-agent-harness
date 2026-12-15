@@ -20,7 +20,9 @@ from typing import Any
 
 from openhood.cli import copy
 from openhood.cli.commands import ChatSession
+from openhood.cli.desktop import inside as inside_data
 from openhood.cli.desktop import settings as settings_data
+from openhood.cli.desktop.compare import Comparison
 from openhood.cli.desktop.connections import kind_of as connection_kind
 from openhood.cli.desktop.connections import links
 from openhood.cli.desktop.customizations import load_customizations
@@ -49,8 +51,11 @@ from openhood.cli.desktop.tasks import (
 )
 from openhood.cli.desktop.terminal import job_rows, stop_job
 from openhood.cli.diff_view import DiffLine, edit_diff
+from openhood.cli.layer_menu import build_menu
 from openhood.cli.summary import cost_text, elapsed
 from openhood.cli.themes import desktop_css, palette_for
+from openhood.core.checkpoints import CheckpointUnavailable
+from openhood.core.compaction import estimate_context
 from openhood.core.config import project_sessions_dir
 from openhood.core.session_log import SessionSummary, list_sessions
 from openhood.environments.local import shutdown_all
@@ -112,6 +117,7 @@ class DesktopService:
         self._signature: dict[str, tuple[object, ...]] = {}
         self._background: set[asyncio.Future[Any]] = set()
         self._login: JSON = {"state": "idle", "message": "", "url": ""}  # the browser login
+        self._comparisons: dict[str, Comparison] = {}
 
     # ------------------------------------------------------------------ pushing
 
@@ -264,6 +270,7 @@ class DesktopService:
                 for s in view.stages
             ],
             "plan": list(summary.plan),
+            "memory": list(view.memory),
             "touched": [
                 {"path": p, "marks": copy.desktop_file_marks(codes)}
                 for p, codes in summary.files.items()
@@ -686,6 +693,91 @@ class DesktopService:
         self.publish({"type": "sidebar"})
         return error
 
+    # ------------------------------------------------------------------ timeline
+
+    async def timeline(self, session_id: str) -> JSON | None:
+        """The session's tasks in order with the files each changed, and the way back to each."""
+        entry = self._entry(session_id)
+        if entry is None:
+            return None
+        points = entry.tab.session.checkpoints
+        if points is None or points.broken is not None:
+            return {"available": False, "busy": False, "steps": []}
+        if self._folder_busy(entry.tab):
+            return {"available": True, "busy": True, "steps": []}
+        try:
+            steps = await asyncio.to_thread(points.timeline)
+        except CheckpointUnavailable:
+            return {"available": False, "busy": False, "steps": []}
+        last = len(steps) - 1
+        return {
+            "available": True,
+            "busy": False,
+            "steps": [
+                {
+                    "index": step.index,
+                    "label": step.label,
+                    "time": datetime.fromtimestamp(step.at).strftime("%H:%M") if step.at else "",
+                    "latest": step.index == last,
+                    "files": [
+                        {
+                            "path": path,
+                            "code": status,
+                            "status": copy.label_of(copy.DESKTOP_CHANGE_STATUS, status),
+                        }
+                        for status, path in step.files
+                    ],
+                    "restoreText": copy.desktop_restore_text(step.label, last - step.index),
+                }
+                for step in steps
+            ],
+        }
+
+    async def timeline_file(self, session_id: str, index: int, path: str) -> JSON | None:
+        entry = self._entry(session_id)
+        points = entry.tab.session.checkpoints if entry is not None else None
+        if points is None or self._folder_busy(entry.tab):  # type: ignore[union-attr]
+            return None
+        try:
+            change = await asyncio.to_thread(points.step_change, index, path)
+        except CheckpointUnavailable:
+            return None
+        if change is None:
+            return None
+        analysis = analyse(change)
+        return {
+            "path": change.path,
+            "rows": _rows(analysis.rows),
+            "cut": copy.desktop_diff_cut(len(analysis.rows), analysis.cut) if analysis.cut else "",
+            "tooLong": analysis.too_long,
+        }
+
+    async def restore(self, session_id: str, index: int) -> JSON:
+        """Puts the folder back as it was before task `index`; that task and the later ones go."""
+        entry = self._entry(session_id)
+        points = entry.tab.session.checkpoints if entry is not None else None
+        if entry is None or points is None or points.broken is not None:
+            return {"ok": False, "text": copy.DESKTOP_TIMELINE_OFF}
+        if self._folder_busy(entry.tab):
+            return {"ok": False, "text": copy.DESKTOP_REVIEW_RUNNING}
+        try:
+            restored = await entry.tab.restore_to(index)
+        except (ValueError, CheckpointUnavailable) as exc:
+            return {"ok": False, "text": copy.undo_failed(copy.error_text(exc))}
+        if restored is None:
+            text = copy.DESKTOP_TIMELINE_NOTHING
+        else:
+            files = [*restored.rewritten, *restored.removed]
+            shown = ", ".join(f"`{p}`" for p in files[:20]) + (
+                f" … (+{len(files) - 20})" if len(files) > 20 else ""
+            )
+            entry.tab.session.agent.notes.append(copy.restore_note(restored.label, shown))
+            text = copy.desktop_restore_done(restored.label, len(files))
+        await entry.tab.refresh_review()
+        self._touch(entry)
+        self.publish({"type": "sidebar"})
+        return {"ok": True, "text": text}
+
     # ------------------------------------------------------------------ terminal
 
     def terminal(self, session_id: str) -> JSON | None:
@@ -961,6 +1053,137 @@ class DesktopService:
         self.publish({"type": "theme"})
         return True
 
+    # ------------------------------------------------------------------ inside and meter
+
+    async def inside(self, session_id: str) -> JSON | None:
+        """What the model gets on every step: instruction sections, layers, tools, window use."""
+        entry = self._entry(session_id)
+        if entry is None:
+            return None
+        session = entry.tab.session
+        agent = session.agent
+        specs = session.tools.specs()
+        sections = inside_data.section_rows(
+            [(s.kind, s.name, s.source, len(s.text)) for s in agent.instructions.sections]
+        )
+        tools = inside_data.tool_rows(specs)
+        counted = entry.tab.view.summary.context_used
+        used = counted or estimate_context(agent.history, specs)
+        info = await session.model_info()
+        window = info.context_window if info is not None else None
+        return {
+            "sections": [
+                {
+                    "kind": r.kind,
+                    "label": r.label,
+                    "name": r.name,
+                    "source": r.source,
+                    "tokens": r.tokens,
+                }
+                for r in sections
+            ],
+            "tools": [
+                {"name": r.name, "description": r.description, "tokens": r.tokens} for r in tools
+            ],
+            "layers": inside_data.layer_rows(session.anatomy),
+            "fixed": sum(r.tokens for r in sections) + sum(r.tokens for r in tools),
+            "context": inside_data.context_view(used, window),
+            "estimated": not counted,
+            "busy": entry.tab.running,
+            "model": session.label,
+        }
+
+    async def meter(self, session_id: str) -> JSON | None:
+        """The title bar gauge: context fullness, tokens, cost and the plan limits."""
+        entry = self._entry(session_id)
+        if entry is None:
+            return None
+        session = entry.tab.session
+        summary = entry.tab.view.summary
+        info = await session.model_info()
+        try:
+            windows = await asyncio.wait_for(session.limits(), timeout=4)
+        except Exception:  # a slow or missing limits answer never blocks the bar
+            windows = []
+        limits = inside_data.limit_rows(windows, datetime.now().astimezone())
+        return {
+            "context": inside_data.context_view(
+                summary.context_used, info.context_window if info is not None else None
+            ),
+            "tokens": summary.input_tokens + summary.output_tokens if summary.usage_seen else None,
+            "cost": cost_text(summary.cost) if summary.cost is not None else "",
+            "limits": [
+                {
+                    "label": r.label,
+                    "percent": r.percent,
+                    "detail": r.detail,
+                    "resets": r.resets,
+                    "tone": r.tone,
+                }
+                for r in limits
+            ],
+        }
+
+    # ------------------------------------------------------------------ layer experiment
+
+    def start_compare(self, session_id: str, task: str, layers: list[str], check: str) -> JSON:
+        """Runs one task twice (current layers against `layers`) in two throw-away copies."""
+        entry = self._entry(session_id)
+        if entry is None or self._make_session_in is None:
+            return {"ok": False, "text": copy.DESKTOP_COMPARE_UNAVAILABLE}
+        if self._folder_busy(entry.tab):
+            return {"ok": False, "text": copy.DESKTOP_COMPARE_TASK_RUNNING}
+        if any(c.running for c in self._comparisons.values()):
+            return {"ok": False, "text": copy.DESKTOP_COMPARE_BUSY}
+        if not task.strip():
+            return {"ok": False, "text": copy.DESKTOP_COMPARE_NO_TASK}
+        known = {row.name for row in build_menu(entry.tab.session.anatomy).rows}
+        if not set(layers) <= known:
+            return {"ok": False, "text": copy.DESKTOP_COMPARE_UNKNOWN_LAYER}
+        if frozenset(layers) == build_menu(entry.tab.session.anatomy).on:
+            return {"ok": False, "text": copy.DESKTOP_COMPARE_SAME}
+        comparison = Comparison(
+            entry.tab.session,
+            self._make_session_in,
+            task.strip(),
+            frozenset(layers),
+            check.strip()[:500],
+        )
+        comparison.start()
+        self._comparisons[comparison.id] = comparison
+        return {"ok": True, "id": comparison.id}
+
+    def compare(self, comparison_id: str) -> JSON | None:
+        found = self._comparisons.get(comparison_id)
+        return found.view() if found is not None else None
+
+    def compare_file(self, comparison_id: str, arm: str, path: str) -> JSON | None:
+        found = self._comparisons.get(comparison_id)
+        change = found.change_of(arm, path) if found is not None else None
+        if change is None:
+            return None
+        analysis = analyse(change)
+        return {
+            "path": change.path,
+            "rows": _rows(analysis.rows),
+            "cut": copy.desktop_diff_cut(len(analysis.rows), analysis.cut) if analysis.cut else "",
+            "tooLong": analysis.too_long,
+        }
+
+    def stop_compare(self, comparison_id: str) -> bool:
+        found = self._comparisons.get(comparison_id)
+        if found is None:
+            return False
+        found.stop()
+        return True
+
+    async def close_compare(self, comparison_id: str) -> bool:
+        found = self._comparisons.pop(comparison_id, None)
+        if found is None:
+            return False
+        await found.close()
+        return True
+
     # ------------------------------------------------------------------ connections
 
     def connections(self) -> JSON:
@@ -1044,6 +1267,8 @@ class DesktopService:
 
     async def aclose(self) -> None:
         """Every task stops and every session is released, then nothing of ours runs on."""
+        await asyncio.gather(*(c.close() for c in self._comparisons.values()))
+        self._comparisons.clear()
         await asyncio.gather(*(e.tab.aclose() for e in self.opened))
         if self._spare is not None:
             await self._spare.aclose(own_only=True)

@@ -96,6 +96,26 @@ def create_desktop_app(service: DesktopService, token: str | None = None) -> Fas
 
     # ---------------------------------------------------------------- review
 
+    @app.get("/api/sessions/{session_id}/timeline")
+    async def timeline(session_id: str) -> Any:
+        return found(await service.timeline(session_id))
+
+    @app.get("/api/sessions/{session_id}/timeline/file")
+    async def timeline_file(session_id: str, index: int, path: str) -> Any:
+        return found(await service.timeline_file(session_id, index, path))
+
+    @app.post("/api/sessions/{session_id}/timeline/restore")
+    async def restore(session_id: str, index: Annotated[int, Body(embed=True)]) -> JSON:
+        return await service.restore(session_id, index)
+
+    @app.get("/api/sessions/{session_id}/inside")
+    async def inside(session_id: str) -> Any:
+        return found(await service.inside(session_id))
+
+    @app.get("/api/sessions/{session_id}/meter")
+    async def meter(session_id: str) -> Any:
+        return found(await service.meter(session_id))
+
     @app.get("/api/sessions/{session_id}/review")
     async def review(session_id: str) -> JSON:
         return found(await service.review(session_id))
@@ -199,6 +219,33 @@ def create_desktop_app(service: DesktopService, token: str | None = None) -> Fas
     @app.post("/api/settings/theme")
     async def set_theme(value: Text) -> JSON:
         return {"ok": service.set_theme(value)}
+
+    # ---------------------------------------------------------------- layer experiment
+
+    @app.post("/api/sessions/{session_id}/compare")
+    async def start_compare(
+        session_id: str,
+        task: Text,
+        layers: Annotated[list[str], Body(embed=True)],
+        check: Annotated[str, Body(embed=True)] = "",
+    ) -> JSON:
+        return service.start_compare(session_id, task, layers, check)
+
+    @app.get("/api/compare/{comparison_id}")
+    async def compare(comparison_id: str) -> Any:
+        return found(service.compare(comparison_id))
+
+    @app.get("/api/compare/{comparison_id}/file")
+    async def compare_file(comparison_id: str, arm: str, path: str) -> Any:
+        return found(service.compare_file(comparison_id, arm, path))
+
+    @app.post("/api/compare/{comparison_id}/stop")
+    async def stop_compare(comparison_id: str) -> JSON:
+        return {"ok": service.stop_compare(comparison_id)}
+
+    @app.delete("/api/compare/{comparison_id}")
+    async def close_compare(comparison_id: str) -> JSON:
+        return {"ok": await service.close_compare(comparison_id)}
 
     # ---------------------------------------------------------------- connections
 

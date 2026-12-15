@@ -34,6 +34,7 @@ export function Rail({ project, branch, collapsed, onToggle }: { project: string
     return (
       <nav className="rail narrow" aria-label="Openhood">
         <IconButton icon="right" title={T("DESKTOP_SIDEBAR_EXPAND")} onClick={onToggle} />
+        <IconButton icon="search" title={T("DESKTOP_PALETTE_TIP")} onClick={app.palette} />
         <IconButton icon="plus" title={T("DESKTOP_NEW_SESSION")} onClick={() => app.go({ page: "home" })} active={app.route.page === "home"} />
         <IconButton icon="folder" title={T("DESKTOP_NAV_PROJECTS")} onClick={() => app.go({ page: "projects" })} active={app.route.page === "projects"} />
         <div className="grow" />
@@ -52,6 +53,7 @@ export function Rail({ project, branch, collapsed, onToggle }: { project: string
         </span>
         <strong>Openhood</strong>
         <span className="grow" />
+        <IconButton icon="search" title={T("DESKTOP_PALETTE_TIP")} onClick={app.palette} />
         <IconButton icon="left" title={T("DESKTOP_SIDEBAR_COLLAPSE")} onClick={onToggle} />
       </div>
 

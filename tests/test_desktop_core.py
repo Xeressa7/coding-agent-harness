@@ -19,6 +19,7 @@ from openhood.cli.desktop.tab import Tab
 from openhood.cli.desktop.viewmodel import PermissionAsk, QuestionAsk, SessionView
 from openhood.core.anatomy import get_preset
 from openhood.core.events import (
+    HarnessIntervened,
     ModelReasoningDelta,
     ModelStarted,
     ModelTextDelta,
@@ -864,3 +865,34 @@ def test_git_log_of_a_real_repository_and_of_a_plain_folder(tmp_path: Path) -> N
     commits = read_log(repo)
     assert commits is not None and len(commits) == 1
     assert commits[0].subject == "ilk commit" and commits[0].author == "Deneme"
+
+
+def test_what_the_memory_layer_did_is_listed_apart_from_other_layer_notes() -> None:
+    view = SessionView()
+    now = datetime.now(UTC)
+    view.apply(
+        HarnessIntervened(
+            step=0,
+            layer="memory",
+            action="inject",
+            summary="not haritası · 120 karakter",
+            timestamp=now,
+        )
+    )
+    view.apply(
+        HarnessIntervened(
+            step=1, layer="memory", action="recall", summary="app.py → 2 not", timestamp=now
+        )
+    )
+    view.apply(
+        HarnessIntervened(
+            step=0, layer="checkpoint", action="save", summary="görüntü", timestamp=now
+        )
+    )
+    assert view.memory == [
+        copy.desktop_memory_line("inject", "not haritası · 120 karakter"),
+        copy.desktop_memory_line("recall", "app.py → 2 not"),
+    ]
+    assert len(view.messages) == 3  # every layer still shows as a note in the chat
+    view.reset()
+    assert view.memory == []

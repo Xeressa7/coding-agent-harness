@@ -25,6 +25,7 @@ export interface Session {
   messages: { kind: "user" | "agent" | "note" | "error" | "question"; text: string }[];
   stages: { key: string; label: string; status: "running" | "done" | "failed"; count: number; target: string }[];
   plan: string[];
+  memory: string[];
   touched: { path: string; marks: string }[];
   tokens: string;
   cost: string;
@@ -142,4 +143,69 @@ export interface Connections {
 export interface Outcome {
   ok: boolean;
   text: string;
+}
+
+export interface ContextGauge {
+  used: number;
+  window: number | null;
+  percent: number | null;
+  tone: "" | "ok" | "warn" | "err";
+}
+
+export interface Meter {
+  context: ContextGauge | null;
+  tokens: number | null;
+  cost: string;
+  limits: { label: string; percent: number | null; detail: string; resets: string; tone: "" | "ok" | "warn" | "err" }[];
+}
+
+export interface Inside {
+  sections: { kind: string; label: string; name: string; source: string; tokens: number }[];
+  tools: { name: string; description: string; tokens: number }[];
+  layers: { name: string; title: string; detail: string; on: boolean; group: string }[];
+  fixed: number;
+  context: ContextGauge | null;
+  estimated: boolean;
+  busy: boolean;
+  model: string;
+}
+
+export interface CompareArm {
+  key: string;
+  label: string;
+  state: string;
+  problem: string;
+  steps: number;
+  toolCalls: number;
+  toolErrors: number;
+  tokens: number | null;
+  cost: number | null;
+  seconds: number;
+  answer: string;
+  files: { path: string; code: string; status: string }[];
+  check: { ok: boolean; output: string } | null;
+}
+
+export interface Compare {
+  id: string;
+  task: string;
+  check: string;
+  running: boolean;
+  layerDiff: { onlyA: string[]; onlyB: string[] };
+  arms: [CompareArm, CompareArm];
+}
+
+export interface TimelineStep {
+  index: number;
+  label: string;
+  time: string;
+  latest: boolean;
+  files: { path: string; code: string; status: string }[];
+  restoreText: string;
+}
+
+export interface Timeline {
+  available: boolean;
+  busy: boolean;
+  steps: TimelineStep[];
 }

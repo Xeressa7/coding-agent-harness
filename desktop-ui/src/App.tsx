@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AppContext, type App as AppState, type Route } from "./ctx";
 import { connect, get, listen, post, del, themeUrl, type Push } from "./api";
 import { ConnectDialog } from "./ConnectDialog";
+import { notifyChange } from "./notify";
+import { Palette } from "./Palette";
 import { HomePage } from "./HomePage";
 import { CustomPage, MemoryPage, ProjectsPage, TasksPage } from "./Pages";
 import { Rail } from "./Rail";
@@ -19,6 +21,9 @@ export default function App() {
   const [front, setFront] = useState<string>();
   const [sessions, setSessions] = useState<Record<string, Session>>({});
   const [connecting, setConnecting] = useState(false);
+  const [palette, setPalette] = useState(false);
+  const seen = useRef<Record<string, Session>>({});
+  const open = useRef<(id: string) => void>(() => {});
   const [ticks, setTicks] = useState({ sidebar: 0, home: 0, project: 0, connections: 0 });
   const [theme, setTheme] = useState(0);
   const [seed, setSeed] = useState<{ text: string; n: number }>();
@@ -37,7 +42,12 @@ export default function App() {
         setReady(true);
         stop = listen(
           (push: Push) => {
-            if (push.type === "session") setSessions((all) => ({ ...all, [push.id]: push.data as Session }));
+            if (push.type === "session") {
+              const next = push.data as Session;
+              notifyChange(seen.current[push.id], next, (id) => open.current(id));
+              seen.current[push.id] = next;
+              setSessions((all) => ({ ...all, [push.id]: next }));
+            }
             else if (push.type === "closed")
               setSessions((all) => {
                 const { [push.id]: _gone, ...rest } = all;
@@ -75,6 +85,21 @@ export default function App() {
   const go = useCallback((next: Route) => {
     setRoute(next);
     if (next.page === "session") setFront(next.id);
+  }, []);
+  open.current = (id) => go({ page: "session", id, view: "work" });
+
+  // Ctrl+K (Cmd+K on a Mac) opens the command palette from anywhere.
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        setPalette((on) => !on);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+    };
   }, []);
 
   // A session in front that this window has not read yet (opened from another place).
@@ -117,6 +142,7 @@ export default function App() {
       },
       bump: () => bump("project"),
       connect: () => setConnecting(true),
+      palette: () => setPalette(true),
     }),
     [route, go, sessions, front, ticks, seed, bump],
   );
@@ -140,6 +166,7 @@ export default function App() {
           {route.page === "custom" && <CustomPage />}
           {route.page === "settings" && <SettingsView />}
         </main>
+        {palette && <Palette onClose={() => setPalette(false)} />}
         {connecting && (
           <ConnectDialog
             onClose={() => {

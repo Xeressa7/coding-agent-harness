@@ -1,0 +1,267 @@
+"""The layer experiment: the same task run twice, with two layer settings, in two throw-away copies.
+
+Nothing here touches the project itself: each arm works in its own copy of the folder (build
+folders and dependencies left out), and the copies are deleted when the comparison is closed.
+The two arms run with every tool allowed, because nobody can answer two permission prompts at
+once. That is the same trade `openhood eval` makes, and the window says so before anything starts.
+
+One run per arm proves nothing about a layer: the numbers show what happened this time. The window
+says that too, and keeps the choice of what to conclude with the person.
+"""
+
+import asyncio
+import os
+import shutil
+import subprocess
+import tempfile
+import time
+import uuid
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from openhood.cli import copy
+from openhood.cli.commands import ChatSession
+from openhood.cli.desktop.tab import Tab
+from openhood.cli.layer_menu import build_menu
+from openhood.core.checkpoints import CheckpointUnavailable, FileChange
+from openhood.tools.base import short
+
+# Folders that are rebuilt or downloaded: not copied, so a node_modules does not decide the size.
+SKIP_DIRS = frozenset(
+    {
+        ".git",
+        "node_modules",
+        ".venv",
+        "venv",
+        "__pycache__",
+        "dist",
+        "build",
+        "release",
+        "target",
+        ".next",
+        ".mypy_cache",
+        ".pytest_cache",
+        ".ruff_cache",
+    }
+)
+MAX_COPY_BYTES = 100 * 1024 * 1024  # a larger project is refused instead of copied twice
+CHECK_SECONDS = 180
+ANSWER_CHARS = 700
+OUTPUT_CHARS = 600
+_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
+class CompareRefused(Exception):
+    """The comparison cannot start; the text is plain words for the window."""
+
+
+def project_files(root: Path) -> list[tuple[Path, int]]:
+    """Every file that would be copied with its size; stops counting past the limit."""
+    found: list[tuple[Path, int]] = []
+    total = 0
+    for folder, names, files in os.walk(root):
+        names[:] = [n for n in names if n not in SKIP_DIRS]
+        for name in files:
+            path = Path(folder) / name
+            try:
+                size = path.stat().st_size
+            except OSError:
+                continue
+            total += size
+            if total > MAX_COPY_BYTES:
+                raise CompareRefused(copy.DESKTOP_COMPARE_TOO_LARGE)
+            found.append((path, size))
+    return found
+
+
+def copy_project(root: Path, target: Path) -> None:
+    for path, _ in project_files(root):
+        destination = target / path.relative_to(root)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(path, destination)
+
+
+@dataclass
+class Arm:
+    key: str  # "a" or "b"
+    label: str
+    layers: frozenset[str]
+    root: Path
+    session: ChatSession | None = None
+    tab: Tab | None = None
+    state: str = "waiting"  # waiting | running | done | stopped | error
+    seconds: float = 0.0
+    changes: list[FileChange] = field(default_factory=lambda: [])
+    check_ok: bool | None = None
+    check_output: str = ""
+    problem: str = ""
+    by_user: bool = False  # the person stopped it
+
+
+class Comparison:
+    """One experiment: its arms, their progress and what they produced."""
+
+    def __init__(
+        self,
+        base: ChatSession,
+        make_session: Callable[[Path], ChatSession],
+        task: str,
+        layers_b: frozenset[str],
+        check: str,
+    ) -> None:
+        self.id = uuid.uuid4().hex[:12]
+        self.task = task
+        self.check = check
+        self._make_session = make_session
+        self._work = Path(tempfile.mkdtemp(prefix="openhood-compare-"))
+        self._source = base.root
+        layers_a = build_menu(base.anatomy).on
+        self.arms = [
+            Arm("a", copy.DESKTOP_COMPARE_ARM_A, layers_a, self._work / "a"),
+            Arm("b", copy.DESKTOP_COMPARE_ARM_B, layers_b, self._work / "b"),
+        ]
+        self._runner: asyncio.Task[None] | None = None
+        self.closed = False
+
+    @property
+    def running(self) -> bool:
+        return any(a.state in ("waiting", "running") for a in self.arms)
+
+    def start(self) -> None:
+        self._runner = asyncio.ensure_future(self._run())
+
+    # ------------------------------------------------------------------ running
+
+    async def _run(self) -> None:
+        try:
+            await asyncio.to_thread(self._prepare)
+            await asyncio.gather(*(self._run_arm(arm) for arm in self.arms))
+        except CompareRefused as exc:
+            for arm in self.arms:
+                arm.state, arm.problem = "error", str(exc)
+        except Exception as exc:  # the window must never be left waiting on a failed setup
+            for arm in self.arms:
+                arm.state, arm.problem = "error", copy.error_text(exc)
+
+    def _prepare(self) -> None:
+        for arm in self.arms:
+            arm.root.mkdir(parents=True)
+            copy_project(self._source, arm.root)
+
+    async def _run_arm(self, arm: Arm) -> None:
+        session = self._make_session(arm.root)
+        session.isolate()  # a throw-away session never writes the user's saved choices
+        session.apply_layers(arm.layers)
+        session.allow(["all"])
+        arm.session = session
+        arm.tab = Tab(session)
+        arm.state = "running"
+        started = time.monotonic()
+        arm.tab.send(self.task)
+        while arm.tab.running:
+            await asyncio.sleep(0.1)
+        arm.seconds = time.monotonic() - started
+        await self._collect(arm)  # the arm counts as finished only once its result is read
+        arm.state = "stopped" if arm.by_user else "done"
+
+    async def _collect(self, arm: Arm) -> None:
+        points = arm.session.checkpoints if arm.session is not None else None
+        if points is not None and points.broken is None:
+            try:
+                arm.changes = await asyncio.to_thread(points.changes)
+            except CheckpointUnavailable:
+                arm.changes = []
+        if self.check and not arm.by_user:
+            arm.check_ok, arm.check_output = await asyncio.to_thread(self._check, arm.root)
+
+    def _check(self, root: Path) -> tuple[bool, str]:
+        try:
+            done = subprocess.run(
+                self.check,
+                shell=True,
+                cwd=root,
+                capture_output=True,
+                text=True,
+                timeout=CHECK_SECONDS,
+                creationflags=_NO_WINDOW,
+            )
+        except subprocess.TimeoutExpired:
+            return False, copy.DESKTOP_COMPARE_CHECK_TIMEOUT
+        except OSError as exc:
+            return False, copy.error_text(exc)
+        return done.returncode == 0, (done.stdout + done.stderr).strip()[-OUTPUT_CHARS:]
+
+    def stop(self) -> None:
+        for arm in self.arms:
+            if arm.tab is not None and arm.tab.running:
+                arm.by_user = True
+                arm.tab.stop()
+
+    async def close(self) -> None:
+        """Stops what runs, releases the sessions and deletes the copies."""
+        self.closed = True
+        self.stop()
+        if self._runner is not None:
+            await asyncio.gather(self._runner, return_exceptions=True)
+        for arm in self.arms:
+            if arm.tab is not None:
+                await arm.tab.aclose()
+            if arm.session is not None and arm.session.checkpoints is not None:
+                arm.session.checkpoints.discard()
+        shutil.rmtree(self._work, ignore_errors=True)
+
+    # ------------------------------------------------------------------ what the window reads
+
+    def change_of(self, key: str, path: str) -> FileChange | None:
+        arm = next((a for a in self.arms if a.key == key), None)
+        return next((c for c in arm.changes if c.path == path), None) if arm else None
+
+    def view(self) -> dict[str, object]:
+        a, b = self.arms
+        return {
+            "id": self.id,
+            "task": self.task,
+            "check": self.check,
+            "running": self.running,
+            "layerDiff": {
+                "onlyA": sorted(a.layers - b.layers),
+                "onlyB": sorted(b.layers - a.layers),
+            },
+            "arms": [self._arm_view(arm) for arm in self.arms],
+        }
+
+    @staticmethod
+    def _arm_view(arm: Arm) -> dict[str, object]:
+        summary = arm.tab.view.summary if arm.tab is not None else None
+        answer = ""
+        if arm.tab is not None:
+            answer = next(
+                (m.text for m in reversed(arm.tab.view.messages) if m.kind == "agent"), ""
+            )
+        return {
+            "key": arm.key,
+            "label": arm.label,
+            "state": arm.state,
+            "problem": arm.problem,
+            "steps": summary.model_calls if summary else 0,
+            "toolCalls": summary.tool_calls if summary else 0,
+            "toolErrors": summary.tool_errors if summary else 0,
+            "tokens": (summary.input_tokens + summary.output_tokens)
+            if summary and summary.usage_seen
+            else None,
+            "cost": summary.cost if summary else None,
+            "seconds": round(arm.seconds, 1),
+            "answer": short(answer, ANSWER_CHARS),
+            "files": [
+                {
+                    "path": c.path,
+                    "code": c.status,
+                    "status": copy.label_of(copy.DESKTOP_CHANGE_STATUS, c.status),
+                }
+                for c in arm.changes
+            ],
+            "check": None
+            if arm.check_ok is None
+            else {"ok": arm.check_ok, "output": arm.check_output},
+        }

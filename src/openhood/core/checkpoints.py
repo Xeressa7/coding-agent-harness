@@ -12,8 +12,10 @@ bittikten sonra kullanıcının elle yaptığı değişiklikler de buna dahildir
 
 import hashlib
 import os
+import shutil
 import subprocess
 import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -79,9 +81,20 @@ class FileChange:
 
 
 @dataclass(frozen=True)
+class Step:
+    """One task on the timeline: what was asked, when, and which files that task changed."""
+
+    index: int  # position in the stack: `restore_to(index)` puts the folder back as it was before
+    label: str
+    at: float  # when the task started (epoch seconds)
+    files: tuple[tuple[str, str], ...]  # (status, path) changed during this task
+
+
+@dataclass(frozen=True)
 class _Point:
     tree: str
     label: str
+    at: float = 0.0
 
 
 class Checkpoints:
@@ -106,7 +119,7 @@ class Checkpoints:
         except CheckpointUnavailable as exc:
             self.broken = str(exc)
             raise
-        self._points.append(_Point(tree, _short(label)))
+        self._points.append(_Point(tree, _short(label), time.time()))
         return tree
 
     def undo(self) -> Restored | None:
@@ -124,22 +137,85 @@ class Checkpoints:
             changes = self._diff(point.tree, now)
             if not changes:
                 continue
-            removed = [path for status, path in changes if status == "A"]
-            rewritten = [path for status, path in changes if status != "A"]
-            for path in removed:
-                (self.root / path).unlink(missing_ok=True)
-                _prune_empty_dirs(self.root, (self.root / path).parent)
-            if rewritten:
-                self._git(
-                    "checkout",
-                    point.tree,
-                    "--pathspec-from-file=-",
-                    "--pathspec-file-nul",
-                    stdin="\0".join(rewritten).encode(),
-                )
-            self._snapshot()  # gölge indeks geri alınmış hâli bilsin
-            return Restored(point.label, tuple(rewritten), tuple(removed))
+            return self._put_back(point, changes)
         return None
+
+    def _put_back(self, point: _Point, changes: list[tuple[str, str]]) -> Restored:
+        """Writes the folder back to `point`: created files go, changed and deleted ones return."""
+        removed = [path for status, path in changes if status == "A"]
+        rewritten = [path for status, path in changes if status != "A"]
+        for path in removed:
+            (self.root / path).unlink(missing_ok=True)
+            _prune_empty_dirs(self.root, (self.root / path).parent)
+        if rewritten:
+            self._git(
+                "checkout",
+                point.tree,
+                "--pathspec-from-file=-",
+                "--pathspec-file-nul",
+                stdin="\0".join(rewritten).encode(),
+            )
+        self._snapshot()  # gölge indeks geri alınmış hâli bilsin
+        return Restored(point.label, tuple(rewritten), tuple(removed))
+
+    def discard(self) -> None:
+        """Deletes this folder's shadow repository (a throw-away copy no longer needs it)."""
+        with _SHADOW_LOCK:
+            shutil.rmtree(self._git_dir, ignore_errors=True)
+            self._points.clear()
+
+    # ---------------------------------------------------------------- timeline
+
+    def timeline(self) -> list[Step]:
+        """The tasks of this chat in order, each with the files it changed (task by task: a
+        snapshot is taken before every task, not after every step)."""
+        with _SHADOW_LOCK:
+            if not self._points:
+                return []
+            trees = [point.tree for point in self._points] + [self._snapshot_locked()]
+            return [
+                Step(
+                    index,
+                    point.label,
+                    point.at,
+                    tuple(self._diff(trees[index], trees[index + 1])),
+                )
+                for index, point in enumerate(self._points)
+            ]
+
+    def step_change(self, index: int, path: str) -> FileChange | None:
+        """One file as that task changed it (before and after), for the diff on the timeline."""
+        with _SHADOW_LOCK:
+            if not 0 <= index < len(self._points):
+                return None
+            after = (
+                self._points[index + 1].tree
+                if index + 1 < len(self._points)
+                else self._snapshot_locked()
+            )
+            for old_mode, new_mode, old_id, new_id, status, found in self._raw(
+                self._points[index].tree, after
+            ):
+                if found != path or _GITLINK_MODE in (old_mode, new_mode):
+                    continue
+                old, old_note = self._text(old_id) if status != "A" else (None, "")
+                new, new_note = self._text(new_id) if status != "D" else (None, "")
+                return FileChange(
+                    path, status, old, new, "" if status == "D" else new_id, old_note or new_note
+                )
+            return None
+
+    def restore_to(self, index: int) -> Restored | None:
+        """Puts the folder back as it was before task `index` started and forgets that task and
+        every later one. None when nothing differs (the later tasks are still forgotten)."""
+        with _SHADOW_LOCK:
+            if not 0 <= index < len(self._points):
+                raise ValueError(index)
+            now = self._snapshot_locked()
+            point = self._points[index]
+            changes = self._diff(point.tree, now)
+            del self._points[index:]
+            return self._put_back(point, changes) if changes else None
 
     # ---------------------------------------------------------------- review
 

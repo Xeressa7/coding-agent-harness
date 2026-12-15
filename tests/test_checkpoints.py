@@ -359,3 +359,64 @@ def test_a_file_that_became_a_nested_repository_cannot_be_reverted(tmp_path: Pat
     assert (root / "ic" / ".git").is_dir()
     assert (root / "ic" / "f.txt").read_text(encoding="utf-8") == "i"
     assert (root / "ic" / "izlenmeyen.txt").read_text(encoding="utf-8") == "u"
+
+
+def test_the_timeline_lists_each_task_with_the_files_it_changed(tmp_path: Path) -> None:
+    root = tmp_path / "proje"
+    root.mkdir()
+    (root / "a.txt").write_text("bir", encoding="utf-8")
+    points = Checkpoints(root, tmp_path / "shadow")
+    points.save("ilk görev")
+    (root / "a.txt").write_text("iki", encoding="utf-8")
+    (root / "b.txt").write_text("yeni", encoding="utf-8")
+    points.save("ikinci görev")
+    (root / "a.txt").unlink()
+
+    first, second = points.timeline()
+
+    assert (first.index, first.label) == (0, "ilk görev")
+    assert set(first.files) == {("M", "a.txt"), ("A", "b.txt")}
+    assert (second.index, second.label) == (1, "ikinci görev")
+    assert second.files == (("D", "a.txt"),)
+    assert 0 < first.at <= second.at
+    change = points.step_change(0, "a.txt")
+    assert change is not None and (change.old, change.new) == ("bir", "iki")
+    assert points.step_change(1, "b.txt") is None  # that task did not touch it
+    assert points.step_change(7, "a.txt") is None
+
+
+def test_restore_to_puts_the_folder_back_and_forgets_that_task_and_the_later_ones(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "proje"
+    root.mkdir()
+    (root / "a.txt").write_text("bir", encoding="utf-8")
+    points = Checkpoints(root, tmp_path / "shadow")
+    points.save("ilk")
+    (root / "a.txt").write_text("iki", encoding="utf-8")
+    points.save("ikinci")
+    (root / "a.txt").write_text("üç", encoding="utf-8")
+    (root / "yeni.txt").write_text("x", encoding="utf-8")
+
+    restored = points.restore_to(1)  # before the second task
+
+    assert restored is not None and restored.label == "ikinci"
+    assert (root / "a.txt").read_text(encoding="utf-8") == "iki"
+    assert not (root / "yeni.txt").exists()
+    assert len(points) == 1  # the first task is still on the timeline
+
+    restored = points.restore_to(0)
+    assert restored is not None and (root / "a.txt").read_text(encoding="utf-8") == "bir"
+    assert len(points) == 0 and points.timeline() == []
+    with pytest.raises(ValueError):
+        points.restore_to(0)
+
+
+def test_restore_to_with_nothing_changed_still_forgets_the_tasks(tmp_path: Path) -> None:
+    root = tmp_path / "proje"
+    root.mkdir()
+    (root / "a.txt").write_text("bir", encoding="utf-8")
+    points = Checkpoints(root, tmp_path / "shadow")
+    points.save("sadece okudu")
+    assert points.restore_to(0) is None
+    assert len(points) == 0

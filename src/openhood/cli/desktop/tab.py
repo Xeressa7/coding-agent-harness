@@ -18,6 +18,7 @@ from openhood.cli.desktop.review import Review
 from openhood.cli.desktop.runner import PermissionChoice, run_task
 from openhood.cli.desktop.usershell import UserCommand, UserShell
 from openhood.cli.desktop.viewmodel import PermissionAsk, QuestionAsk, SessionView
+from openhood.core.checkpoints import CheckpointUnavailable, Restored
 from openhood.environments.local import LocalEnvironment
 from openhood.tools.ask_user import pick_answer
 from openhood.tools.base import short
@@ -152,6 +153,18 @@ class Tab:
         Tab._reverting.append(folder)  # no task may start in this folder until the file is back
         try:
             return await self.review.reject(self.session, path)
+        finally:
+            Tab._reverting.remove(folder)
+
+    async def restore_to(self, index: int) -> Restored | None:
+        """Puts the folder back as it was before task `index` (that task and later ones go)."""
+        points = self.session.checkpoints
+        if points is None:
+            raise CheckpointUnavailable(copy.DESKTOP_TIMELINE_OFF)
+        folder = self.session.root
+        Tab._reverting.append(folder)  # no task may start in this folder until it is back
+        try:
+            return await asyncio.to_thread(points.restore_to, index)
         finally:
             Tab._reverting.remove(folder)
 
