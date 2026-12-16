@@ -62,6 +62,9 @@ from openhood.core.events import (
 )
 from openhood.messages import ImageAttachment
 
+# Layers whose lines stay in the flow panel: the step limit has its own closing note, retries and
+# output limits fire often and say little. A checkpoint is not an intervention at all.
+FLOW_ONLY_LAYERS = frozenset({"step_limit", "retry", "output_limit", "output_spill"})
 NOTE_CHARS = 200  # a harness note stays one dim line
 
 
@@ -206,9 +209,7 @@ class TurnMixin(CommandsMixin):
             case HarnessIntervened():
                 note = f"{copy.APP_NAME} · {intervention_summary(event)}"
                 await self.add_flow(f"{g.INTERVENTION} {note}")
-                # A checkpoint records state (the model sees nothing); the step limit has its
-                # own closing note.
-                if event.is_intervention and event.layer != "step_limit":
+                if event.is_intervention and event.layer not in FLOW_ONLY_LAYERS:
                     await self.show_harness_note(shorten(note, NOTE_CHARS))
             case ContextCompacted():
                 note = f"{copy.APP_NAME} · {compaction_summary(event)}"

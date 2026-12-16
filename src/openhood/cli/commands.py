@@ -136,7 +136,7 @@ COMMANDS: tuple[Command, ...] = (
     _command("/context", "info"),
     _command("/usage", "info"),
     _command("/diff", "info"),
-    _command("/deps", "info", "[ad]"),
+    _command("/deps", "info", "[all|offline|refresh]"),
     _command("/watch", "watch"),
     _command("/inspect", "watch"),
     _command("/theme", "view"),

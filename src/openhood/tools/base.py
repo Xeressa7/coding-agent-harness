@@ -245,6 +245,8 @@ class ToolRegistry:
             return tool.precheck(params)
         except ToolError as e:
             return str(e)
+        except Exception:  # an odd argument (NUL byte): `execute` reports it, as before
+            return None
 
     async def call(self, call: ToolCall) -> ToolResult:
         """İsteği çalıştırır. Ne olursa olsun bir ToolResult döner, istisna fırlatmaz."""

@@ -96,3 +96,36 @@ async def test_a_valid_edit_after_reading_still_asks(tmp_path: Path) -> None:
     except StopAsyncIteration:
         pass
     assert len(asked) == 1 and (tmp_path / "a.txt").read_text() == "b\n"
+
+
+async def test_repeated_refused_edits_still_trigger_the_loop_guard(tmp_path: Path) -> None:
+    from openhood.core.anatomy import Anatomy
+    from openhood.core.events import HarnessIntervened
+
+    (tmp_path / "a.txt").write_text("a\n")
+    replies = [
+        call_of("edit_file", f'{{"path": "a.txt", "old_text": "a", "new_text": "b{i}"}}')
+        for i in range(6)
+    ]
+    tools = ToolRegistry([ReadFile(root=tmp_path), EditFile(root=tmp_path)])
+    agent = Agent(
+        ScriptedLLM([*replies, AssistantMessage(text="bitti")]),
+        tools,
+        system_prompt="talimat",
+        permissions=PermissionManager(tmp_path, tools),
+        anatomy=Anatomy(name="x", loop_guard=True),
+    )
+    events = await run(agent)
+    assert any(isinstance(e, HarnessIntervened) and e.layer == "loop_guard" for e in events)
+
+
+async def test_a_nul_byte_path_does_not_crash_the_turn(tmp_path: Path) -> None:
+    from openhood.core.permissions import PermissionMode
+
+    nul = call_of("edit_file", '{"path": "a\\u0000b", "old_text": "a", "new_text": "b"}')
+    for mode in (PermissionMode.DEFAULT, PermissionMode.BYPASS):
+        agent = make_agent(tmp_path, [nul])
+        agent.permissions.mode = mode
+        events = await run(agent)
+        finished = next(e for e in events if isinstance(e, ToolFinished))
+        assert finished.result.is_error

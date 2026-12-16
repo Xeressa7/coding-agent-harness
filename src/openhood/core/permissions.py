@@ -116,7 +116,10 @@ class PermissionManager:
         raw = getattr(params, "path", None)
         if not isinstance(raw, str):
             return None
-        joined = self._root / raw
-        if tool.name in _LINK_NOT_FOLLOWED and joined.name not in ("", ".", ".."):
-            return joined.parent.resolve() / joined.name
-        return joined.resolve()
+        try:
+            joined = self._root / raw
+            if tool.name in _LINK_NOT_FOLLOWED and joined.name not in ("", ".", ".."):
+                return joined.parent.resolve() / joined.name
+            return joined.resolve()
+        except (ValueError, OSError):  # NUL byte or unreadable path: the tool reports it
+            return None

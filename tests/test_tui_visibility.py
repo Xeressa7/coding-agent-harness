@@ -35,6 +35,8 @@ async def test_a_layer_intervention_shows_as_one_dim_line_in_the_chat(tmp_path: 
     async with app.run_test(size=(100, 30)) as pilot:
         await app.handle_event(intervened("loop_guard", "read_file art arda 3. kez"), [])
         await app.handle_event(intervened("checkpoint", "alındı"), [])  # state only: no line
+        for quiet in ("retry", "output_limit", "output_spill", "step_limit"):
+            await app.handle_event(intervened(quiet), [])  # flow panel only
         await until(pilot, lambda: len(notes(app)) == 1, "the intervention line")
         (line,) = notes(app)
         assert line.startswith(f"{g.INTERVENTION} {copy.APP_NAME} · ")
@@ -73,7 +75,7 @@ async def test_context_lists_sections_tools_and_messages_with_shares(tmp_path: P
 async def test_help_shows_one_line_per_command_and_fits_many_on_a_small_screen(
     tmp_path: Path,
 ) -> None:
-    assert "|" not in HELP and all(c.name in HELP for c in COMMANDS)
+    assert "| Komut" not in HELP and all(c.name in HELP for c in COMMANDS)
     app = make_app(ScriptedLLM([]), tmp_path)
     async with app.run_test(size=(80, 24)) as pilot:
         await app.submit("/help")

@@ -1239,11 +1239,15 @@ class Agent:
                                 call_id=call.id,
                                 timestamp=datetime.now(UTC),
                             )
-                    if ticket.result is None:
+                    if ticket.result is None and ticket.outcome is None:
                         problem = self._precheck(call)
                         if problem is not None:  # the tool would refuse: do not ask first
-                            ticket.result = ToolResult(
-                                tool_call_id=call.id, content=problem, is_error=True
+                            first_line = problem.splitlines()[0] if problem else ""
+                            ticket.outcome = ToolOutcome(
+                                result=ToolResult(
+                                    tool_call_id=call.id, content=problem, is_error=True
+                                ),
+                                summary=first_line[:120],
                             )
                             # Seen as an ordinary tool error: the row appears, then fails.
                             yield ToolStarted(
@@ -1252,7 +1256,7 @@ class Agent:
                                 summary=summary,
                                 timestamp=datetime.now(UTC),
                             )
-                    if ticket.result is None:
+                    if ticket.result is None and ticket.outcome is None:
                         decision = self.permissions.decide(call)
                         if decision is Decision.ASK:
                             answer = yield PermissionRequested(
@@ -1266,7 +1270,7 @@ class Agent:
                                 is_error=True,
                             )
                             ticket.label = "izin verilmedi"
-                    if ticket.result is None:
+                    if ticket.result is None and ticket.outcome is None:
                         yield ToolStarted(
                             call=call,
                             category=category,

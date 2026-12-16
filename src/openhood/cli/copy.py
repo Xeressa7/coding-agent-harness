@@ -787,7 +787,7 @@ COMMAND_SUMMARIES = {
     "/sessions": "Geçmiş oturumları gez",
     "/resume": "Oturuma devam et",
     "/new": "Yeni oturum başlat",
-    "/undo": "Son görevin dosya değişikliğini geri al",
+    "/undo": "Son görevin değişikliğini geri al",
     "/compact": "Oturumu özetleyip bağlamı küçült",
     "/export": "Oturumu dışa aktar",
     "/copy": "Son cevabı panoya kopyala",
