@@ -100,7 +100,7 @@ async def _serve(tmp_path: Path, first: list[AssistantMessage]) -> AsyncIterator
         make_session(project, next(scripts)), lambda: make_session(project, next(scripts))
     )
     transport = httpx.ASGITransport(app=create_desktop_app(service, TOKEN))
-    async with httpx.AsyncClient(transport=transport, base_url="http://masaustu") as client:
+    async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:35355") as client:
         yield Api(service, client)
     await service.aclose()
 
@@ -130,10 +130,10 @@ def test_the_socket_refuses_a_stranger_and_accepts_the_shell(tmp_path: Path) -> 
     project = tmp_path / "proje"
     project.mkdir()
     service = DesktopService(make_session(project, []), lambda: make_session(project, []))
-    with TestClient(create_desktop_app(service, TOKEN)) as client:
-        with pytest.raises(Exception), client.websocket_connect("/api/events"):  # noqa: B017, PT011
+    with TestClient(create_desktop_app(service, TOKEN), base_url="http://127.0.0.1") as client:
+        with pytest.raises(Exception), client.websocket_connect("ws://127.0.0.1/api/events"):  # noqa: B017, PT011
             pass
-        with client.websocket_connect(f"/api/events?token={TOKEN}") as socket:
+        with client.websocket_connect(f"ws://127.0.0.1/api/events?token={TOKEN}") as socket:
             service.publish({"type": "sidebar"})
             assert socket.receive_json() == {"type": "sidebar"}
 
@@ -327,7 +327,7 @@ async def test_projects_open_only_where_the_window_can_and_never_remove_one_in_u
     )
     app = create_desktop_app(service, TOKEN)
     async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="http://m"
+        transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:35355"
     ) as http:
         api = Api(service, http)
         assert (await api.post("/api/projects/open", path=str(tmp_path / "yok")))["ok"] is False
@@ -419,7 +419,7 @@ async def test_a_wrong_key_is_not_kept_and_bad_input_changes_nothing(
     session = make_session(project, [], load_models=rejecting)
     service = DesktopService(session, lambda: session)
     transport = httpx.ASGITransport(app=create_desktop_app(service, TOKEN))
-    async with httpx.AsyncClient(transport=transport, base_url="http://masaustu") as client:
+    async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:35355") as client:
         api = Api(service, client)
         refused = await api.post("/api/connections/deepseek/key", key=SECRET)
         assert refused["ok"] is False and SECRET not in json.dumps(refused)
@@ -464,7 +464,7 @@ async def test_the_chatgpt_login_waits_in_the_background_and_reports_when_it_is_
     session = make_session(project, [], login=browser_login)
     service = DesktopService(session, lambda: session)
     transport = httpx.ASGITransport(app=create_desktop_app(service, TOKEN))
-    async with httpx.AsyncClient(transport=transport, base_url="http://masaustu") as client:
+    async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:35355") as client:
         api = Api(service, client)
         queue = service.subscribe()
         assert (await api.post("/api/connections/chatgpt/login"))["ok"] is True  # returns at once
@@ -653,7 +653,7 @@ async def comparing(tmp_path: Path) -> AsyncIterator[Api]:
         make_session_in=lambda root: make_session(root, write_script("x.txt")),
     )
     transport = httpx.ASGITransport(app=create_desktop_app(service, TOKEN))
-    async with httpx.AsyncClient(transport=transport, base_url="http://masaustu") as client:
+    async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:35355") as client:
         yield Api(service, client)
     await service.aclose()
 
@@ -859,7 +859,7 @@ async def test_a_comparison_arm_that_asks_a_question_is_not_left_waiting(tmp_pat
         make_session_in=lambda root: make_session(root, list(script)),
     )
     transport = httpx.ASGITransport(app=create_desktop_app(service, TOKEN))
-    async with httpx.AsyncClient(transport=transport, base_url="http://masaustu") as client:
+    async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:35355") as client:
         api = Api(service, client)
         session_id, on = await open_inside(api)
         cid = (
@@ -875,3 +875,104 @@ async def test_a_comparison_arm_that_asks_a_question_is_not_left_waiting(tmp_pat
         assert [arm["state"] for arm in arms] == ["done", "done"]
         assert all("varsayımla bitirdim" in arm["answer"] for arm in arms)
     await service.aclose()
+
+
+def test_the_sidecar_app_cannot_be_built_without_a_token(tmp_path: Path) -> None:
+    service = _bare_service(tmp_path)
+    with pytest.raises(ValueError):
+        create_desktop_app(service, "")
+
+
+@pytest.mark.anyio
+async def test_a_web_page_cannot_drive_the_sidecar(tmp_path: Path) -> None:
+    service = _bare_service(tmp_path)
+    app = create_desktop_app(service, TOKEN, 35355)
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:35355") as client:
+        window = {"origin": "null"}
+        assert (
+            await client.get("/health", params={"token": TOKEN}, headers=window)
+        ).status_code == 200
+        web = {"origin": "http://evil.example"}
+        assert (
+            await client.get("/health", params={"token": TOKEN}, headers=web)
+        ).status_code == 403
+        rebound = {"host": "evil.example:35355"}
+        assert (
+            await client.get("/health", params={"token": TOKEN}, headers=rebound)
+        ).status_code == 403
+        # the preflight of a foreign page is not answered with permission
+        asked = {
+            "origin": "http://evil.example",
+            "access-control-request-method": "POST",
+            "access-control-request-headers": "content-type",
+        }
+        reply = await client.options("/api/sessions", headers=asked)
+        assert reply.headers.get("access-control-allow-origin") is None
+        mine = {**asked, "origin": "null"}
+        reply = await client.options("/api/sessions", headers=mine)
+        assert reply.headers.get("access-control-allow-origin") == "null"
+
+
+def test_the_event_socket_refuses_a_foreign_origin(tmp_path: Path) -> None:
+    from starlette.websockets import WebSocketDisconnect
+
+    service = _bare_service(tmp_path)
+    app = create_desktop_app(service, TOKEN)
+    with TestClient(app, base_url="http://127.0.0.1") as client:
+        for origin in ("http://evil.example", "https://evil.example"):
+            with (
+                pytest.raises(WebSocketDisconnect),
+                client.websocket_connect(
+                    f"ws://127.0.0.1/api/events?token={TOKEN}", headers={"origin": origin}
+                ),
+            ):
+                pass
+        with client.websocket_connect(
+            f"ws://127.0.0.1/api/events?token={TOKEN}", headers={"origin": "file://"}
+        ):
+            pass
+
+
+def _bare_service(tmp_path: Path) -> DesktopService:
+    project = tmp_path / "proje"
+    project.mkdir(exist_ok=True)
+    return DesktopService(make_session(project, []), lambda: make_session(project, []))
+
+
+def test_the_file_view_never_shows_secret_files_and_a_home_or_root_is_no_project(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path / "ev"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "ev"))
+    (tmp_path / "ev").mkdir()
+    service = _bare_service(tmp_path)
+    project = tmp_path / "proje"
+    (project / ".ssh").mkdir()
+    (project / ".ssh" / "config").write_text("Host x", encoding="utf-8")
+    (project / ".env").write_text("KEY=1", encoding="utf-8")
+    (project / ".env.local").write_text("KEY=2", encoding="utf-8")
+    (project / ".env.example").write_text("KEY=", encoding="utf-8")
+    (project / "sunucu.pem").write_text("-----BEGIN", encoding="utf-8")
+    (project / "notlar.txt").write_text("selam", encoding="utf-8")
+    for secret in (".ssh/config", ".env", ".env.local", "sunucu.pem"):
+        assert service.file_text(secret) == {"text": None, "note": copy.DESKTOP_TREE_SECRET}
+    assert service.file_text("notlar.txt")["text"] == "selam"
+    assert service.file_text(".env.example")["text"] == "KEY="
+
+    assert service.open_project("/") is False
+    assert service.open_project(str(tmp_path / "ev")) is False
+
+
+@pytest.mark.anyio
+async def test_a_slow_window_drops_stale_session_snapshots_not_the_queue(tmp_path: Path) -> None:
+    service = _bare_service(tmp_path)
+    queue = service.subscribe()
+    for number in range(queue.maxsize * 3):
+        service.publish({"type": "session", "id": "a", "data": number})
+    assert queue.qsize() <= queue.maxsize
+    service.publish({"type": "sidebar"})
+    last: JSON = {}
+    while not queue.empty():
+        last = queue.get_nowait()
+    assert last == {"type": "sidebar"}

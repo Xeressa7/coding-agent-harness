@@ -44,7 +44,7 @@ const pid = app.process().pid;
 await app.close();
 await new Promise((resolve) => setTimeout(resolve, 6000));
 const left = execFileSync("powershell", ["-NoProfile", "-Command",
-  "(Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and $_.Name -ne 'powershell.exe' -and $_.CommandLine -like '*sidecar*--token*' } | Measure-Object).Count"]).toString().trim();
+  "(Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and $_.Name -ne 'powershell.exe' -and $_.CommandLine -like '*sidecar*--port*' } | Measure-Object).Count"]).toString().trim();
 console.log("sidecar processes left after closing:", left);
 if (left !== "0") { console.error("FAIL: the sidecar outlived the window"); process.exit(1); }
 console.log("OK (electron pid", pid + ")");

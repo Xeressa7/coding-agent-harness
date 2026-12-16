@@ -11,7 +11,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const work = mkdtempSync(path.join(tmpdir(), "openhood-smoke-")); // a small project, not the whole repository
 const count = () =>
   execFileSync("powershell", ["-NoProfile", "-Command",
-    "(Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and $_.Name -ne 'powershell.exe' -and $_.CommandLine -like '*sidecar*--token*' } | Measure-Object).Count"]).toString().trim();
+    "(Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and $_.Name -ne 'powershell.exe' -and $_.CommandLine -like '*sidecar*--port*' } | Measure-Object).Count"]).toString().trim();
 
 // PACKAGED=release/win-unpacked/Openhood.exe tests the built program instead of the sources.
 const packaged = process.env.PACKAGED ? path.resolve(root, process.env.PACKAGED) : null;
