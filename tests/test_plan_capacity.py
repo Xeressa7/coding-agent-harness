@@ -395,6 +395,13 @@ def test_advice_leader_moves_on_when_the_main_plan_is_nearly_full() -> None:
     assert advice.leader.target.model == "glm-5.3"  # unknown Go windows: gate on the whole plan
 
 
+def test_unknown_chatgpt_quota_says_the_login_does_not_report_it() -> None:
+    advice = advise(owner_inputs(windows={}))
+    assert advice.leader is not None and advice.leader.target.provider == "chatgpt"
+    panel = copy.advise_panel(advice, NOON, layer_on=True)
+    assert f"{copy.QUOTA_UNKNOWN_CHATGPT} [bilinmiyor]" in panel
+
+
 def test_advice_with_unknown_quota_still_recommends_and_says_so() -> None:
     advice = advise(owner_inputs(windows={}))
     assert advice.leader is not None and advice.leader.used is None
