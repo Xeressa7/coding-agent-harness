@@ -840,6 +840,14 @@ class Gap:
     question: str  # the open question written into the document when nobody answers
 
 
+def _names(text: str) -> set[str]:
+    return set(re.findall(r"`([^`\n]+)`", text))
+
+
+def _sources(tagged: Tagged) -> set[str]:
+    return set(tagged.paths) | _names(tagged.text)
+
+
 def compute_gaps(card: Card, *, confirmed: bool) -> list[Gap]:
     """Card fields that are empty or only guessed, in question order (modelless)."""
     gaps: list[Gap] = []
@@ -866,11 +874,15 @@ def compute_gaps(card: Card, *, confirmed: bool) -> list[Gap]:
                 "Tasarımı sınırlayan organizasyon kısıtı var mı (süre, ekip, lisans, platform)?",
             )
         )
-    gaps += [
-        Gap("karar", d.text, f"{d.text} kararının nedeni nedir?")
-        for d in card.decisions
-        if d.why.kind != "belge"
-    ]
+    seen = _sources(card.constraint) if card.constraint.kind != "belge" else set()
+    for d in card.decisions:  # one question per source: the constraint's own file is asked once
+        if d.why.kind == "belge":
+            continue
+        keys = _sources(d.why) | _names(d.text)
+        if keys & seen and seen:
+            continue
+        seen |= keys
+        gaps.append(Gap("karar", d.text, f"{d.text} kararının nedeni nedir?"))
     gaps += [
         Gap("terim", t.name, f"{t.name} terimi ne anlama geliyor?")
         for t in card.terms
@@ -940,6 +952,10 @@ class Asked:
     problems: tuple[str, ...]
 
 
+_CODE_NAME = re.compile(
+    r"`[^`\n]+`|\b[\w/-]+\.(?:py|pyi|ts|tsx|js|jsx|rs|go|java|kt|rb|php|cs|cpp|toml|ya?ml|json|md|sh)\b"
+    r"|\b\w+\(\)"
+)
 _PREFIX = re.compile(r"^\s*\[([^\]]+)\]\s*(.*)$", re.DOTALL)
 
 
@@ -957,8 +973,11 @@ def parse_question(question: str, options: Sequence[str]) -> Asked:
         problems.append(f"longer than {MAX_QUESTION_CHARS} characters")
     if not 2 <= len(kept) <= 4:
         problems.append("give 2-4 options that are your guesses from the code (no 'I don't know')")
-    if slot in {"karar", "terim", "kısıt"} and not re.search(r"`[^`\n]+`", body):
-        problems.append("name what you observed in the code or docs in backticks (`name`)")
+    if _CODE_NAME.search(question):
+        problems.append(
+            "rewrite in product language: no backticked names, file names or function calls; "
+            "the user is a product owner, not the developer"
+        )
     if slot == "kalite" and not re.search(r"\d", question + " ".join(kept)):
         problems.append("a [kalite] question asks for a measure: put numbers and units in options")
     return Asked(slot, body, kept, tuple(problems))

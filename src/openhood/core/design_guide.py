@@ -37,6 +37,13 @@ from openhood.core.design_checks import (
     Gap,
     Violation,
 )
+from openhood.core.design_entry import (
+    coverage_groups,
+    entry_candidates,
+    module_paths,
+    project_documents,
+    uncovered,
+)
 from openhood.environments.git import git_environment, safe_git_args
 from openhood.environments.local import command_environment
 from openhood.messages import ToolCall, ToolResult
@@ -103,6 +110,10 @@ class StoryView:
     constraint: str
     type_name: str
     proposed_type: str | None  # the model's own type, when it differs from the script's
+    files_read: int = 0  # what the card rests on
+    modules: int = 0
+    packages: int = 0
+    unread: tuple[str, ...] = ()  # packages nobody read
 
 
 @dataclass(frozen=True)
@@ -125,6 +136,15 @@ class ReportData:
 def _story_text(view: StoryView) -> str:
     lines = [
         "This is how I understood the project:",
+        *(
+            [
+                f"Basis: {view.files_read} files read; code facts: {view.modules} modules, "
+                f"{view.packages} packages."
+                + (f" Not read: {', '.join(view.unread)}." if view.unread else "")
+            ]
+            if view.modules or view.files_read
+            else []
+        ),
         f"- Purpose: {view.purpose}",
         f"- Users: {view.user}",
         f"- Main flow: {view.flow}",
@@ -178,6 +198,7 @@ class GuideTexts:
     skip_option: str = "I don't know / skip"
     blocked_label: str = "blocked by the guide"
     report: Callable[[ReportData], str] = _report_text
+    why: Callable[[str], str] = lambda slot: ""  # one dim line under a question: why it is asked
 
 
 DEFAULT_TEXTS = GuideTexts()
@@ -247,8 +268,9 @@ A harness-driven process builds the architecture document in stages; this is the
 read-only. Facts from the analyzer script (code, trustworthy):
 {facts}
 Detected project type: {type} (signals: {signals}).
-Read these files first: {must_read}. You may read more; write nothing and run no commands (no
-shell is available).
+Read these files first: {must_read}. They are only a start: the card must describe the whole \
+project, never make one helper module's constraint the project's main constraint. You may read \
+more; write nothing and run no commands (no shell is available).
 Then reply with ONLY this story card and nothing else:
 
 HİKÂYE KARTI
@@ -275,10 +297,14 @@ S1_REPROMPT = (
 S2_PROMPT = """[design_guide S2/6 · interview] The user's answer to the story card: {story}
 Open topics, in this order (at most {budget} more questions): {gaps}
 Ask each with the ask_user tool, one call per topic. The question starts with "[topic]"; first \
-what you observed in the code or docs (a name in backticks), then the question (at most 300 \
-characters); 2-4 options that are your guesses from the code. Do not add an "I don't know" \
-option. Do not ask what the code or a document already answers. A [kalite] question asks for a \
-measure (seconds, days, percent). If there is no answer, do not guess. When the questions are \
+the question in the product owner's language (at most 300 characters): business and product \
+concepts only, no file, function or library names, no backticks, no technical terms. The user is \
+not the developer. Ask about the project as a whole (purpose, who uses it, the most important \
+quality goal, where it runs, external systems, the most important decision and why), never \
+about one helper module. 2-4 options that are your guesses from the code. Do not add an "I \
+don't know" option. Do not ask what the code or a document already answers. A [kalite] \
+question asks for a measure (seconds, days, percent). If there is no answer, do not guess. \
+When the questions are \
 done, reply "GÖRÜŞME BİTTİ".
 {language}"""
 S4_PROMPT = """[design_guide S4/6 · fill] The skeleton is ready: {doc}. Edit only this file.
@@ -729,6 +755,8 @@ class DesignGuide:
             for p in named[:2]:
                 add(p)
         add(self._entry_file())
+        for path in project_documents(root, 3):
+            add(path)
         for name in ("pyproject.toml", "package.json", "pom.xml", "Cargo.toml", "go.mod"):
             if (root / name).is_file():
                 add(root / name)
@@ -736,18 +764,8 @@ class DesignGuide:
         return found[:6]
 
     def _entry_file(self) -> Path | None:
-        main = re.search(r"^- __main__: (\S+)", self.facts, re.MULTILINE)
-        if main and (self.root / main.group(1)).is_file():
-            return self.root / main.group(1)
-        alias = re.search(r"^- \S+ → ([\w.]+):\w+", self.facts, re.MULTILINE)
-        if alias:
-            module = alias.group(1).replace(".", "/")
-            for base in ("src/", ""):
-                for tail in (".py", "/__init__.py"):
-                    candidate = self.root / f"{base}{module}{tail}"
-                    if candidate.is_file():
-                        return candidate
-        return None
+        ranked = entry_candidates(self.root, self.facts)
+        return ranked[0] if ranked else None
 
     # --- tool gate ---------------------------------------------------------------------------
 
@@ -825,6 +843,12 @@ class DesignGuide:
         self._pending = (index, asked)
         return None
 
+    def question_text(self, question: str) -> str:
+        """The question as the user sees it: a dim line says why it is asked."""
+        slot = checks.parse_question(question, ()).slot
+        why = self.texts.why(slot) if slot else ""
+        return f"{question}\n{why}" if why else question
+
     def _reject(self, slot: str, problems: list[str], *, count: bool = True) -> str:
         if count:
             self._rejects[slot] = self._rejects.get(slot, 0) + 1
@@ -833,8 +857,8 @@ class DesignGuide:
         return (
             "[design_guide] Question rejected (it does not use the question budget): "
             + "; ".join(problems)
-            + ". Ask again in the form: [topic] observation in `backticks` + question; "
-            "2-4 options."
+            + ". Ask again in the form: [topic] question in product language "
+            "(no code names); 2-4 options."
         )
 
     def _degrade(self, slot: str) -> None:
@@ -991,15 +1015,25 @@ class DesignGuide:
         unread = [p for p in self.must_read if p not in self.read_paths]
         if unread:
             problems.append(f"you did not read: {', '.join(unread)}")
-        if problems and self._reprompts["story"] < REPROMPTS:
+        gaps = uncovered(coverage_groups(self.facts), self.read_paths)
+        if gaps:
+            problems.append(
+                f"you read {len(self.read_paths)} files, but nothing from these packages: "
+                f"{', '.join(gaps)}. Read one representative file of each (its entry, router or "
+                "service root, or README) and describe the whole project"
+            )
+        limit = REPROMPTS + (1 if gaps else 0)
+        if problems and self._reprompts["story"] < limit:
             self._reprompts["story"] += 1
             note = Note(
                 "reprompt", f"S1 kart kabul edilmedi: {len(problems)} sorun", {"problems": problems}
             )
             return self._move([note], S1_REPROMPT.format(violations="; ".join(problems)))
         notes: list[Note] = []
-        if problems:
+        if problems and not gaps:
             notes.append(Note("degrade", "S1 kartın bozuk alanları (bilinmiyor) sayıldı"))
+        if gaps:
+            notes.append(Note("degrade", f"S1 okuma kapsamı eksik, devam: {', '.join(gaps)}"))
         self.card = checks.sanitize_card(card, self.root)
         if not self.ask_tool:
             self._open_all(self.card)
@@ -1014,6 +1048,7 @@ class DesignGuide:
         def show(tagged: checks.Tagged) -> str:
             return tagged.text if tagged.kind not in {"bilinmiyor", ""} else "?"
 
+        groups = coverage_groups(self.facts)
         said = card.type.text
         proposed = (
             said if card.type.kind not in {"kod", "bilinmiyor"} and said != self.type_name else None
@@ -1025,6 +1060,10 @@ class DesignGuide:
             show(card.constraint),
             self.type_name,
             proposed or None,
+            files_read=len(self.read_paths),
+            modules=len(module_paths(self.facts)),
+            packages=len(groups),
+            unread=tuple(uncovered(groups, self.read_paths)),
         )
         return Ask("story", self.texts.story(view), self.texts.story_options)
 

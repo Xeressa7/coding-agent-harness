@@ -97,19 +97,19 @@ def interview_questions() -> list[Step]:
             call(
                 "ask_user",
                 "q1",
-                question="[paydaş] `app/core.py` çalışanları gösteriyor; asıl okur kim?",
+                question="[paydaş] Panel çalışanları gösteriyor; asıl okur kim?",
                 options=["Sahip", "Yeni geliştirici"],
             ),
             call(
                 "ask_user",
                 "q2",
-                question="[kalite] `Service.open` kaç sn sürmeli?",
+                question="[kalite] Açılış kaç sn sürmeli?",
                 options=["30 sn", "90 sn"],
             ),
             call(
                 "ask_user",
                 "q3",
-                question="[kısıt] `docs/plan.md` tek dongle diyor; başka kısıt var mı?",
+                question="[kısıt] Plan belgesi tek dongle diyor; başka kısıt var mı?",
                 options=["Yok", "Süre", "Lisans"],
             ),
         ),
@@ -117,13 +117,13 @@ def interview_questions() -> list[Step]:
             call(
                 "ask_user",
                 "q4",
-                question="[karar] `app/store.py` durumu dosyada tutuyor; neden?",
+                question="[karar] Depo durumu dosyada tutuyor; neden?",
                 options=["Tek süreç", "Bağımlılık azlığı"],
             ),
             call(
                 "ask_user",
                 "q5",
-                question="[terim] `YDS` kodda geçiyor ama açılımı yok; ne demek?",
+                question="[terim] YDS kodda geçiyor ama açılımı yok; ne demek?",
                 options=["Yapı Denetim Sistemi", "Başka"],
             ),
         ),

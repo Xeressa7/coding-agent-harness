@@ -217,13 +217,13 @@ def interactive_questions() -> list[Any]:
             call(
                 "ask_user",
                 "q2",
-                question="[kalite] `Service.open` kaç sn sürmeli?",
+                question="[kalite] Service.open kaç sn sürmeli?",
                 options=["30 sn", "90 sn"],
             ),
             call(
                 "ask_user",
                 "q3",
-                question="[kısıt] `docs/plan.md` tek dongle diyor; başka var mı?",
+                question="[kısıt] plan belgesi tek dongle diyor; başka var mı?",
                 options=["Yok", "Süre"],
             ),
         ),
@@ -231,13 +231,13 @@ def interactive_questions() -> list[Any]:
             call(
                 "ask_user",
                 "q4",
-                question="[karar] `app/store.py` durumu dosyada tutuyor; neden?",
+                question="[karar] depo durumu dosyada tutuyor; neden?",
                 options=["Tek süreç", "Bağımlılık azlığı"],
             ),
             call(
                 "ask_user",
                 "q5",
-                question="[terim] `YDS` kodda geçiyor; ne demek?",
+                question="[terim] YDS kodda geçiyor; ne demek?",
                 options=["Yapı Denetim Sistemi", "Başka"],
             ),
         ),
@@ -295,13 +295,13 @@ async def test_dont_know_and_stop_words_turn_into_open_questions(project: Path) 
             call(
                 "ask_user",
                 "q1",
-                question="[paydaş] `app/core.py` çalışanlar; okur kim?",
+                question="[paydaş] çekirdek çalışanlar; okur kim?",
                 options=["Sahip", "Geliştirici"],
             ),
             call(
                 "ask_user",
                 "q2",
-                question="[kalite] `Service.open` kaç sn sürmeli?",
+                question="[kalite] Service.open kaç sn sürmeli?",
                 options=["30 sn", "90 sn"],
             ),
         ),
@@ -309,7 +309,7 @@ async def test_dont_know_and_stop_words_turn_into_open_questions(project: Path) 
             call(
                 "ask_user",
                 "q4",
-                question="[karar] `app/store.py` dosyada; neden?",
+                question="[karar] depo dosyada; neden?",
                 options=["Tek süreç", "Az bağımlılık"],
             ),
         ),
@@ -627,7 +627,7 @@ async def test_scope_violations_are_reported(project: Path) -> None:
 # --- tool table and path gate ------------------------------------------------------------
 
 README_FILE = "references/arc42-template.md"
-Q_OK = {"question": "[kalite] `x` kaç sn?", "options": ["1 sn", "2 sn"]}
+Q_OK = {"question": "[kalite] x kaç sn?", "options": ["1 sn", "2 sn"]}
 
 
 def make_guide(root: Path, stage: str = "fill") -> dg.DesignGuide:
@@ -730,10 +730,10 @@ def ask(text: str, *options: str) -> ToolCall:
 def test_question_gate_follows_the_open_topics_in_order(project: Path) -> None:
     guide = open_interview(project)  # open: paydaş, kalite, kısıt, karar, terim
 
-    assert guide.allows(ask("[kalite] `x` kaç sn?", "1 sn", "2 sn")) is None
-    guide.answer("[kalite] `x` kaç sn?", "1 sn")
+    assert guide.allows(ask("[kalite] x kaç sn?", "1 sn", "2 sn")) is None
+    guide.answer("[kalite] x kaç sn?", "1 sn")
     assert [g.slot for g in guide.queue] == ["kısıt", "karar", "terim"]  # paydaş was passed
-    refused = guide.allows(ask("[paydaş] `x` kim?", "a", "b"))
+    refused = guide.allows(ask("[paydaş] x kim?", "a", "b"))
     assert refused is not None and "not an open topic" in refused
     assert [e.status for e in guide.ledger] == ["open", "answered"]
 
@@ -741,7 +741,7 @@ def test_question_gate_follows_the_open_topics_in_order(project: Path) -> None:
 def test_a_topic_the_card_answered_is_refused(project: Path) -> None:
     guide = open_interview(project)  # the purpose has a document: no [amaç] topic
 
-    refused = guide.allows(ask("[amaç] `README.md` ne diyor?", "a", "b"))
+    refused = guide.allows(ask("[amaç] belge ne diyor?", "a", "b"))
 
     assert refused is not None and "already" in refused and "Open topics" in refused
 
@@ -752,7 +752,7 @@ def test_the_budget_is_seven_and_a_rejected_question_costs_nothing(project: Path
     assert guide.asked_total == 1  # a refusal does not count
     guide.asked_total = dg.QUESTION_BUDGET
 
-    refused = guide.allows(ask("[kalite] `x` kaç sn?", "1 sn", "2 sn"))
+    refused = guide.allows(ask("[kalite] x kaç sn?", "1 sn", "2 sn"))
 
     assert refused is not None and "interview is over" in refused
 
@@ -770,10 +770,10 @@ def test_a_topic_refused_twice_degrades_to_an_open_question(project: Path) -> No
 
 def test_the_answer_text_for_each_case(project: Path) -> None:
     guide = open_interview(project)
-    guide.allows(ask("[paydaş] `x` kim?", "a", "b"))
+    guide.allows(ask("[paydaş] x kim?", "a", "b"))
     said = guide.answer("q", "Sahip ekibi").content
     assert "«Sahip ekibi»" in said and f"(kullanıcı #{len(guide.ledger)}, {guide.day})" in said
-    guide.allows(ask("[kalite] `x` kaç sn?", "1 sn", "2 sn"))
+    guide.allows(ask("[kalite] x kaç sn?", "1 sn", "2 sn"))
     assert guide.answer("q", copy.DESIGN_SKIP_OPTION).content.startswith("No answer.")
     assert guide.question_options(("a", "bilmiyorum", "b")) == ("a", "b", guide.texts.skip_option)
 
@@ -1171,10 +1171,10 @@ async def test_a_loose_stop_word_is_an_answer_unless_the_question_is_yes_no(
     project: Path,
 ) -> None:
     guide = open_interview(project)
-    guide.allows(ask("[kalite] `x` kaç sn?", "1 sn", "2 sn"))
+    guide.allows(ask("[kalite] x kaç sn?", "1 sn", "2 sn"))
     said = guide.answer("q", "yeterli")
     assert not guide.stopped and "«yeterli»" in said.content
-    guide.allows(ask("[kısıt] `docs/plan.md` var mı?", "Evet", "Hayır"))
+    guide.allows(ask("[kısıt] plan belgesi var mı?", "Evet", "Hayır"))
     guide.answer("q", "yeterli")
     assert guide.stopped
 

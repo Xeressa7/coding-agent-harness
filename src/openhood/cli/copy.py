@@ -1674,6 +1674,15 @@ def action_label(layer: str, action: str) -> str:
 def design_story(view: StoryView) -> str:
     lines = [
         "Projeyi şöyle anladım:",
+        *(
+            [
+                f"Dayanak: {view.files_read} dosya okundu; koddan çıkan olgular: "
+                f"{view.modules} modül, {view.packages} paket."
+                + (f" Okunmayan: {', '.join(view.unread)}." if view.unread else "")
+            ]
+            if view.modules or view.files_read
+            else []
+        ),
         f"{g.BULLET} Amaç: {view.purpose}",
         f"{g.BULLET} Kullanıcı: {view.user}",
         f"{g.BULLET} Ana akış: {view.flow}",
@@ -1683,6 +1692,20 @@ def design_story(view: StoryView) -> str:
     if view.proposed_type:
         lines.append(f'  (Betik "{view.type_name}" dedi, model "{view.proposed_type}" önerdi.)')
     return "\n".join([*lines, "Doğru mu?"])
+
+
+DESIGN_WHY = {
+    "amaç": "Neden soruluyor: kod ne yaptığını gösterir, ne için yapıldığını göstermez.",
+    "paydaş": "Neden soruluyor: kimin neyi beklediği kodda yazmaz.",
+    "kalite": "Neden soruluyor: hedef değer bir iş kararıdır, koddan çıkarılamaz.",
+    "kısıt": "Neden soruluyor: süre, ekip ve lisans sınırları kodda görünmez.",
+    "karar": "Neden soruluyor: bir kararın gerekçesi yalnız onu verenler tarafından bilinir.",
+    "terim": "Neden soruluyor: terimin iş anlamı kodda yazmaz.",
+}
+
+
+def design_why(slot: str) -> str:
+    return DESIGN_WHY.get(slot, "")
 
 
 def design_report(data: ReportData) -> str:
@@ -1718,6 +1741,7 @@ DESIGN_TEXTS = GuideTexts(
     skip_option=DESIGN_SKIP_OPTION,
     blocked_label=DESIGN_BLOCKED,
     report=design_report,
+    why=design_why,
 )
 
 # --- /skills ----------------------------------------

@@ -513,6 +513,9 @@ class Agent:
         if move.prompt:
             self.history.append(UserMessage(text=move.prompt))
 
+    def _question_shown(self, question: str) -> str:
+        return self._guide.question_text(question) if self._guide is not None else question
+
     def _question_options(self, asked: AskUserParams) -> tuple[str, ...]:
         options = tuple(asked.options)
         return self._guide.question_options(options) if self._guide is not None else options
@@ -1285,7 +1288,7 @@ class Agent:
                             reply_text = yield QuestionAsked(
                                 step=step,
                                 call_id=call.id,
-                                question=asked.question,
+                                question=self._question_shown(asked.question),
                                 options=self._question_options(asked),
                                 guided=True if self._guide is not None else None,
                                 timestamp=datetime.now(UTC),

@@ -200,7 +200,7 @@ def test_story_verdicts() -> None:
 
 def test_a_well_formed_question_has_no_problems() -> None:
     asked = dc.parse_question(
-        "[karar] Kalıcı durum `/var/lib` altında JSON; neden?",
+        "[karar] Kalıcı durum /var/lib altında JSON; neden?",
         ["Tek makine", "Bağımlılık azlığı", "Geçici"],
     )
 
@@ -217,16 +217,16 @@ def test_gate_catches_format_problems() -> None:
     assert any("longer than" in p for p in long.problems)
 
     noevidence = dc.parse_question("[karar] Neden JSON?", ["a", "b"])
-    assert any("backticks" in p for p in noevidence.problems)
+    assert not noevidence.problems
 
     quality = dc.parse_question("[kalite] Ne kadar hızlı olmalı?", ["hızlı", "çok hızlı"])
     assert any("measure" in p for p in quality.problems)
-    good = dc.parse_question("[kalite] `giris` kaç sn sürmeli?", ["30 sn", "90 sn"])
+    good = dc.parse_question("[kalite] giris kaç sn sürmeli?", ["30 sn", "90 sn"])
     assert not good.problems
 
 
 def test_the_model_cannot_offer_its_own_skip_option() -> None:
-    asked = dc.parse_question("[amaç] `x` ne işe yarar?", ["A", "B", "Bilmiyorum"])
+    asked = dc.parse_question("[amaç] x ne işe yarar?", ["A", "B", "Bilmiyorum"])
 
     assert asked.options == ("A", "B")
 
