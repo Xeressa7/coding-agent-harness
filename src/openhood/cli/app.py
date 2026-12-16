@@ -39,7 +39,7 @@ from rich.table import Table
 from rich.text import Text
 from rich.theme import ThemeStackError
 
-from openhood.cli import copy
+from openhood.cli import copy, localize
 from openhood.cli import glyphs as g
 from openhood.cli.attachments import AttachmentError, from_file
 from openhood.cli.clipboard import copy_text
@@ -168,6 +168,7 @@ from openhood.tools.ask_user import pick_answer
 from openhood.tools.base import short
 
 app = typer.Typer(help=copy.HELP_APP, no_args_is_help=False)
+localize.install()
 console = Console(theme=rich_theme(palette_for(None)))
 errors = Console(stderr=True, theme=rich_theme(palette_for(None)))
 

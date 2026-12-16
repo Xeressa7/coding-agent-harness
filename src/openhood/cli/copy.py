@@ -1708,6 +1708,82 @@ HELP_CMD_WATCH = "Oturum kayıtlarını tarayıcıda canlı izle"
 HELP_CMD_SERVE = "Oturumu tarayıcıda aç"
 HELP_CMD_INSPECT = "Oturum kaydından inceleme sayfası üret"
 
+# Texts Typer prints itself (help screen, parse errors). Typer looks the first group up with
+# gettext by English message id; cli/localize.py swaps them in. Placeholders stay as they are.
+CLI_FRAMEWORK_TEXTS = {
+    "Options": "Seçenekler",
+    "Arguments": "Argümanlar",
+    "Commands": "Komutlar",
+    "Error": "Hata",
+    "Aborted!": "İptal edildi.",
+    "Aborted.": "İptal edildi.",
+    "Try [blue]'{command_path} {help_option}'[/] for help.": (
+        "Yardım için [blue]'{command_path} {help_option}'[/] yaz."
+    ),
+    "[default: {}]": "[varsayılan: {}]",
+    "[env var: {}]": "[ortam değişkeni: {}]",
+    "[required]": "[zorunlu]",
+    "(deprecated) ": "(kalkıyor) ",
+    "default: {default}": "varsayılan: {default}",
+    "env var: {var}": "ortam değişkeni: {var}",
+    "required": "zorunlu",
+    "(dynamic)": "(dinamik)",
+    "Missing command.": "Komut eksik.",
+    "No such command {name!r}.": "Böyle bir komut yok: {name!r}.",
+}
+CLI_USAGE_PREFIX = "Kullanım: "
+CLI_USAGE_PIECES = {"[OPTIONS]": "[SEÇENEKLER]", "COMMAND [ARGS]...": "KOMUT [ARGÜMANLAR]..."}
+CLI_HELP_OPTION = "Bu yardımı göster ve çık."
+# Typer's bundled Click has fixed English messages; these patterns (named groups) rewrite them.
+CLI_ERROR_PATTERNS = (
+    (r"^Missing argument (?P<hint>.+)\.$", "Eksik argüman {hint}."),
+    (r"^Missing option (?P<hint>.+)\.$", "Eksik seçenek {hint}."),
+    (r"^Missing parameter (?P<hint>.+)\.$", "Eksik parametre {hint}."),
+    (r"^Missing parameter: (?P<hint>.+)$", "Eksik parametre: {hint}"),
+    (r"^Invalid value for (?P<hint>.+?): (?P<rest>.+)$", "{hint} için geçersiz değer: {rest}"),
+    (r"^Invalid value: (?P<rest>.+)$", "Geçersiz değer: {rest}"),
+    (r"^No such option: (?P<name>[^ ]+)$", "Böyle bir seçenek yok: {name}"),
+    (
+        r"^No such option: (?P<name>[^ ]+) \(Possible options: (?P<possible>.+)\)$",
+        "Böyle bir seçenek yok: {name} (Olası seçenekler: {possible})",
+    ),
+    (r"^Option (?P<name>.+) does not take a value\.$", "{name} seçeneği değer almaz."),
+    (r"^Option (?P<name>.+) requires an argument\.$", "{name} seçeneği bir değer ister."),
+    (r"^Option (?P<name>.+) requires (?P<n>\d+) arguments\.$", "{name} seçeneği {n} değer ister."),
+    (r"^Got unexpected extra argument\(s\) \((?P<args>.+)\)$", "Fazladan argüman verildi: {args}"),
+    (r"^(?P<value>.+) is not a valid UUID\.$", "{value} geçerli bir UUID değil."),
+    (
+        r"^(?P<value>.+) is not a valid boolean\. Recognized values: (?P<states>.+)$",
+        "{value} evet ya da hayır değil. Kabul edilenler: {states}",
+    ),
+    (r"^(?P<value>.+) is not in the range (?P<range>.+)\.$", "{value} aralığın dışında: {range}."),
+    (
+        r"^(?P<value>.+) does not match the formats? (?P<formats>.+)\.$",
+        "{value} şu biçime uymuyor: {formats}.",
+    ),
+    (
+        r"^(?P<n>\d+) values are required, but (?P<m>\d+) given\.$",
+        "{n} değer gerekir, {m} değer verildi.",
+    ),
+    (r"^Takes (?P<n>\d+) values but (?P<m>\d+) given\.$", "{n} değer gerekir, {m} değer verildi."),
+    # Last: the type name is looked up in CLI_TYPE_NAMES.
+    (r"^(?P<value>.+) is not a valid (?P<kind>[a-z ]+)\.$", "{value} geçerli bir {kind} değil."),
+)
+# Value type names in "is not a valid {kind}".
+CLI_TYPE_NAMES = {
+    "int range": "tam sayı",
+    "integer": "tam sayı",
+    "integer range": "tam sayı",
+    "float": "ondalıklı sayı",
+    "float range": "ondalıklı sayı",
+}
+CLI_COMPLETION_HELP = {
+    "Install completion for the current shell.": "Kabuk tamamlamasını bu kabuğa kur.",
+    "Show completion for the current shell, to copy it or customize the installation.": (
+        "Kabuk tamamlama betiğini göster, kopyalamak ya da kurulumu özelleştirmek için."
+    ),
+}
+
 
 def help_opt_anatomy(presets: Iterable[str]) -> str:
     return f"Katman paketi: {', '.join(presets)}. Katman eklemek için `+ad`: bash+loop_guard"
