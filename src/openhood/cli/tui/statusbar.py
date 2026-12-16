@@ -18,6 +18,7 @@ from openhood.cli.statusline import (
     cost_segment,
     footer_line,
     git_branch,
+    limit_hit_segment,
     limit_segment,
     model_segment,
     top_line,
@@ -38,7 +39,9 @@ class StatusMixin(PanelMixin):
         found: list[Segment] = [model_segment(self.session.model, self.session.effort)]
         if self.session.permissions.bypass:  # a badge, only when the mode is not the default
             found.append(badge_segment())
+        refused = self.session.limit_of_current()
         for segment in (
+            limit_hit_segment(refused) if refused else None,
             context_segment(self.summary.context_used, window),
             cost_segment(self.summary.cost),
             limit_segment(self._limit_windows, datetime.now().astimezone()),

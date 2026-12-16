@@ -12,6 +12,9 @@ sürdü). Kurallar:
 - Bekleme üstel artar (2, 4, 8 ... en çok 60 sn) ve biraz jitter alır; sunucu Retry-After
   verdiyse ona uyulur (en çok 120 sn). Sunucu bundan uzun bir bekleme isterse (kota bitti)
   beklenmez, hata hemen yükselir. Toplam bekleme ~5 dakikayı aşınca son hata yükselir.
+- Kota ya da bakiye bitti (`UsageLimitError`: 402, `usage_limit_reached`...) yeniden denenmez:
+  bekleme işe yaramaz. Hata sağlayıcı adıyla işaretlenip `observer`a bildirilir; sağlayıcıdan
+  başarılı cevap gelince `observer` bunu da duyar.
 - Tükenen bağlantı hatası ham `httpx.TransportError` olarak değil `ConnectionFailed`
   (LLMError) olarak yükselir; çekirdek tek bir hata sınıfı yakalar.
 
@@ -30,11 +33,18 @@ import time
 from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
 from contextlib import aclosing
 from dataclasses import dataclass, field
+from typing import Protocol
 
 import httpx
 import httpx2
 
-from openhood.llm.base import LLMClient, LLMError, StreamingLLMClient
+from openhood.llm.base import (
+    LLMClient,
+    LLMError,
+    StreamingLLMClient,
+    UsageLimitError,
+    limit_from_error,
+)
 from openhood.messages import AssistantMessage, Message, ReasoningDelta, TextDelta, ToolSpec
 
 Sleep = Callable[[float], Awaitable[None]]
@@ -45,6 +55,14 @@ TRANSPORT_ERRORS = (httpx.TransportError, httpx2.TransportError)
 
 class ConnectionFailed(LLMError):
     """Connection kept failing until the retries ran out; `__cause__` is the transport error."""
+
+
+class LimitObserver(Protocol):
+    """Told when a provider's allowance runs out and when it answers again."""
+
+    def limit_hit(self, provider: str, error: UsageLimitError) -> None: ...
+
+    def reply_ok(self, provider: str) -> None: ...
 
 
 @dataclass
@@ -119,6 +137,24 @@ class RetryingLLM:
     policy: RetryPolicy = field(default_factory=RetryPolicy)
     sleep: Sleep = asyncio.sleep
     waits: list[Waited] = field(default_factory=lambda: [])
+    provider: str = ""
+    observer: LimitObserver | None = None
+
+    def _classify(self, error: BaseException) -> BaseException:
+        """A used-up allowance becomes a `UsageLimitError` of this provider, reported once."""
+        limit = limit_from_error(error)
+        if limit is None:
+            return error
+        if not limit.provider and self.provider:
+            limit = limit.for_provider(self.provider)
+        if self.observer is not None and limit.provider:
+            self.observer.limit_hit(limit.provider, limit)
+        limit.__cause__ = error if error is not limit else None
+        return limit
+
+    def _answered(self) -> None:
+        if self.observer is not None and self.provider:
+            self.observer.reply_ok(self.provider)
 
     async def _backoff(self, attempt: int, waited: float, error: BaseException) -> float:
         """Bekler ve toplam bekleneni döner; bekleme hakkı bittiyse hatayı yükseltir."""
@@ -143,9 +179,11 @@ class RetryingLLM:
         attempt, waited = 1, 0.0
         while True:
             try:
-                return await self.inner.complete(history, tools)
+                reply = await self.inner.complete(history, tools)
+                self._answered()
+                return reply
             except (LLMError, *TRANSPORT_ERRORS) as error:
-                waited = await self._backoff(attempt, waited, error)
+                waited = await self._backoff(attempt, waited, self._classify(error))
                 attempt += 1
 
     async def aclose(self) -> None:
@@ -176,20 +214,28 @@ class RetryingStreamingLLM(RetryingLLM):
                         elif isinstance(part, AssistantMessage):
                             started = True
                         yield part
+                self._answered()
                 return
             except (LLMError, *TRANSPORT_ERRORS) as error:
+                classified = self._classify(error)
                 if started:
-                    wrapped = _as_llm_error(error)
+                    wrapped = _as_llm_error(classified)
                     if wrapped is error:
                         raise
                     raise wrapped from error
-                waited = await self._backoff(attempt, waited, error)
+                waited = await self._backoff(attempt, waited, classified)
                 attempt += 1
 
 
-def with_retry(llm: LLMClient, policy: RetryPolicy | None = None) -> RetryingLLM:
+def with_retry(
+    llm: LLMClient,
+    policy: RetryPolicy | None = None,
+    *,
+    provider: str = "",
+    observer: LimitObserver | None = None,
+) -> RetryingLLM:
     """Akış yeteneği korunarak yeniden deneme eklenir."""
     policy = policy or RetryPolicy()
     if isinstance(llm, StreamingLLMClient):
-        return RetryingStreamingLLM(llm, policy)
-    return RetryingLLM(llm, policy)
+        return RetryingStreamingLLM(llm, policy, provider=provider, observer=observer)
+    return RetryingLLM(llm, policy, provider=provider, observer=observer)

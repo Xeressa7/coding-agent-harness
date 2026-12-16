@@ -206,8 +206,9 @@ def make_llm(
 ) -> LLMClient:
     """Sağlayıcının adaptörünü kurar; geçici hatalarda (429, 5xx, bağlantı) bekleyip yeniden dener.
 
-    Anahtar eksikse hemen anlaşılır bir hata verir (bu hata yeniden denenmez)."""
-    return with_retry(_adapter(provider, model, effort, http, env))
+    Anahtar eksikse hemen anlaşılır bir hata verir (bu hata yeniden denenmez). Kota ya da bakiye
+    bitince hata sağlayıcı adıyla işaretlenir (`UsageLimitError`)."""
+    return with_retry(_adapter(provider, model, effort, http, env), provider=provider.name)
 
 
 def _adapter(

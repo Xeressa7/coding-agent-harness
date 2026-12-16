@@ -98,6 +98,7 @@ from openhood.core.config import (
     LEARNED_BUDGETS_FILE,
     OPENHOOD_HOME,
     PLANS_FILE,
+    PROVIDER_LIMITS_FILE,
     HomeFolderError,
     Settings,
     find_project_root,
@@ -143,6 +144,7 @@ from openhood.core.instructions import (
 )
 from openhood.core.permissions import PermissionMode
 from openhood.core.private_files import private_dir
+from openhood.core.provider_limits import LimitStore
 from openhood.core.roles import RoleRouter, Target, activate_plan_table, parse_config, parse_target
 from openhood.core.session_log import SessionLogger, list_sessions, read_session
 from openhood.environments.hardening import make_undumpable
@@ -171,6 +173,7 @@ from openhood.llm.providers import (
     make_llm,
     readiness,
 )
+from openhood.llm.retry import RetryingLLM
 from openhood.llm.scripted import ScriptedLLM
 from openhood.messages import AssistantMessage, ImageAttachment, ToolCall
 from openhood.tools.ask_user import pick_answer
@@ -399,6 +402,13 @@ def sessions_dir(root: Path) -> Path:
     return project_sessions_dir(root, SESSIONS_HOME)
 
 
+def observed(llm: LLMClient, limits: LimitStore) -> LLMClient:
+    """Reports the model's used-up allowance (and its recovery) into the stored refusals."""
+    if isinstance(llm, RetryingLLM):
+        llm.observer = limits
+    return llm
+
+
 def chat_session(
     root: Path,
     config: RunConfig,
@@ -414,13 +424,17 @@ def chat_session(
     settings = load_settings()
     use_catalog_cache(CATALOG_FILE)  # last fetched prices, no network at startup
     activate_plan_table(plan_table.load(PLANS_FILE))
+    limits = LimitStore(PROVIDER_LIMITS_FILE)
     return ChatSession(
         root=root,
         anatomy=config.anatomy,
         provider=config.provider,
         model=config.model,
         effort=config.effort,
-        make_llm=lambda provider, model, effort: make_llm(provider, model, effort, http),
+        make_llm=lambda provider, model, effort: observed(
+            make_llm(provider, model, effort, http), limits
+        ),
+        limit_store=limits,
         load_models=lambda provider: list_models(provider, http),
         load_limits=lambda provider: fetch_limits(provider, http),
         load_prompt=personal_instructions(settings) if personal else build_instructions,

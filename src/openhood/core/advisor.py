@@ -24,6 +24,7 @@ from datetime import UTC, date, datetime
 from typing import Any, Literal, cast
 
 from openhood.core import capacity as gate
+from openhood.core.provider_limits import ProviderLimit
 from openhood.core.roles import PROFILES, ROLES, PlanConfig, Target
 from openhood.llm import catalog, plan_table, plans, pricing
 from openhood.llm.limits import LimitWindow
@@ -96,6 +97,8 @@ class AdvisorInputs:
     served: Mapping[str, Sequence[str]] = field(default_factory=lambda: {})  # provider -> ids
     local: tuple[str, ...] = ()  # local providers that are ready (no key, no quota)
     config: AdvisorConfig = field(default_factory=AdvisorConfig)
+    # provider -> refusal still in force (allowance or balance used up): never recommended
+    limited: Mapping[str, ProviderLimit] = field(default_factory=lambda: {})
 
 
 @dataclass(frozen=True)
@@ -177,6 +180,7 @@ class Advice:
     stale: StaleNote | None = None
     table_problems: tuple[str, ...] = ()  # plans.toml and `advisor` setting problems
     measured: Mapping[str, Mapping[str, float]] = field(default_factory=lambda: {})
+    limited: tuple[ProviderLimit, ...] = ()  # connected providers kept out: refused for a limit
 
     def role_map(self) -> dict[str, str]:
         """The `roles` setting this advice stands for."""
@@ -326,7 +330,7 @@ def advise(inputs: AdvisorInputs) -> Advice:
     leader: RoleAdvice | None = None
     for provider in sorted(connected, key=rank):
         tiers = tiers_of.get(provider)
-        if not tiers or provider not in order:
+        if not tiers or provider not in order or provider in inputs.limited:
             continue
         want = "strong" if plans.has_allowances(provider) else "balanced"
         if want not in tiers:
@@ -354,6 +358,8 @@ def advise(inputs: AdvisorInputs) -> Advice:
                            None, "", 0.0, False, True)  # fmt: skip
         options.append(((-1, 0, 0.0), local))
     for provider in connected:
+        if provider in inputs.limited:
+            continue
         for model in _pool(provider, tiers_of.get(provider), inputs.served.get(provider, ())):
             found = verdict(provider, model)
             if not found.ok:
@@ -382,7 +388,7 @@ def advise(inputs: AdvisorInputs) -> Advice:
     hard: list[RoleAdvice] = []
     for provider in connected:
         tiers = tiers_of.get(provider)
-        if not tiers or "strong" not in tiers:
+        if not tiers or "strong" not in tiers or provider in inputs.limited:
             continue
         model = tiers["strong"]
         found = verdict(provider, model)
@@ -393,6 +399,7 @@ def advise(inputs: AdvisorInputs) -> Advice:
     if "deepseek" in connected and pricing.in_peak("deepseek", now):
         peak = PeakNote("deepseek", pricing.PEAK_MULTIPLIER, pricing.peak_ends("deepseek", now))
 
+    held = {p: inputs.limited[p] for p in connected if p in inputs.limited}
     stale = _stale(table.updated, now)
     problems = (*loaded.problems, *inputs.config.problems)
     snapshot = {
@@ -411,6 +418,7 @@ def advise(inputs: AdvisorInputs) -> Advice:
         "leader_order": list(order),
         "leader_order_source": order_source,
         "unplanned": [u.provider for u in unplanned],
+        "limited": {p: r.expected_open.isoformat(timespec="minutes") for p, r in held.items()},
         "stale": stale is not None,
         "catalog_problem": stale.problem if stale else "",
     }
@@ -430,4 +438,5 @@ def advise(inputs: AdvisorInputs) -> Advice:
         stale,
         problems,
         {p: dict(v) for p, v in inputs.learned.items() if v},
+        tuple(held.values()),
     )
