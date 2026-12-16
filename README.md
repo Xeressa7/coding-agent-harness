@@ -1,102 +1,78 @@
 # Openhood
 
-> *Open the hood* — kaputu açık kodlama ajanı. Eski adı `harness`; komut olarak `harness` da bir süre çalışır.
+> *Open the hood*: kaputu açık kodlama ajanı. Eski adı `harness`; komut olarak `harness` da bir süre çalışır.
 
-LLM tabanlı coding agent harness'i: büyük dil modeline dosya okuma, yazma,
-düzenleme, arama ve terminal araçları verip bunları denetimli bir döngüde
-çalıştıran komut satırı uygulaması. Tekirdağ Namık Kemal Üniversitesi
+Büyük dil modeline dosya okuma, yazma, düzenleme, arama ve terminal araçları verip
+bunları denetimli bir döngüde çalıştıran komut satırı uygulaması. Katmanlar tek tek
+açılıp kapanır, modele giden her şey görünür. Tekirdağ Namık Kemal Üniversitesi
 Bilgisayar Mühendisliği bitirme projesi.
 
-> Durum: çekirdek döngü, bağlam kırpma, izin katmanı (araç türüne göre sorar),
-> dokuz araç, dokuz sağlayıcı, tam ekran ve sade sohbet, `-p` ile tek seferlik görev,
-> zaman çizelgeli koşu incelemesi ve küçük bir değerlendirme görev seti
-> (`tasks/`, `core/evaluation.py`) var.
->
-> Sunum akışı → [`docs/SUNUM.md`](docs/SUNUM.md).
+Durum: çekirdek döngü, izin katmanı, 13 araç (varsayılan koşu), dokuz sağlayıcı, 24
+ayarlanabilir katman, tam ekran ve sade sohbet, `-p` ile tek seferlik görev, canlı panel,
+koşu incelemesi ve değerlendirme (`eval`) çalışıyor. Masaüstü arayüzü geliştirme aşamasında.
+Güncel sunum akışı: [`docs/sunum/2026-12-16-demo.md`](docs/sunum/2026-12-16-demo.md).
 
 ## Kullanım
 
-Alışılmış kodlama ajanı CLI'larının biçimi:
-
 ```sh
 openhood                          # sohbet: terminalde tam ekran, boruda sade akış
-openhood -p "soru"                # tek görev; yalnız cevap stdout'a (betiklerde kullanılır)
+openhood --plain                  # tam ekran yerine sade akış
+openhood -p "soru"                # tek görev; yalnız cevap stdout'a
 openhood -p "düzelt" --allow write_file --allow bash   # -p'de izin önceden verilir
-openhood -p "görev" --auto        # görevin karmaşıklığına göre effort+anatomi otomatik seçilir
-openhood -c                       # bu projenin son oturumuna devam (-p ile de olur)
+openhood -p "görev" --auto        # düşünme seviyesi ve katman paketi görevden seçilir
+openhood -p "görev" --output-format json    # json ya da stream-json; oturum kimliği çıktıda
+openhood -p "devam et" --session <kimlik>   # önceki -p oturumuna devam
+openhood -p "bu ne?" -i ekran.png           # görsel ekle (tekrarlanabilir)
+openhood -c                       # bu projenin son oturumuna devam
 openhood -r                       # açılışta geçmiş oturumlardan birini seç
 openhood -m opencode-go/glm-5.3 --effort high   # yalnız bu koşu için başka model
-openhood models [sağlayıcı]       # modeller ve effort seviyeleri (betikler için)
-openhood sessions                 # bu projenin oturumları
+openhood --anatomy bash           # katman paketi: raw, files, bash, full
+openhood --permission-mode bypassPermissions    # sormadan çalış (dikkatli kullan)
+openhood models [sağlayıcı]       # modeller ve düşünme seviyeleri
+openhood sessions [--live]        # bu projenin oturumları; --live açık olanlar
+openhood send <kimlik> "mesaj"    # açık oturuma mesaj yolla (--no-wait, --output-format json)
 openhood eval -m opencode-go/glm-5.3 --anatomy files --anatomy bash -n 3   # deney
-openhood eval --report <deney klasörü>  # biten deneyin özetini yeniden göster
+openhood eval --report <deney klasörü>   # biten deneyin özetini göster
 openhood watch [--evals]          # canlı panel: kayıtlar tarayıcıda akar
 openhood serve [-m ...]           # tarayıcıda sohbet (tek sayfa + WebSocket)
-openhood inspect <kayıt>.jsonl --open   # koşu incelemesini (HTML) üret ve aç
-openhood replay <kayıt>.jsonl     # ayrıntılı terminal gösterimiyle yeniden oynat
-openhood demo [--tui]             # sahte modelle hazır görev (eğitim; sağlayıcı çağrısı yok)
+openhood inspect <kayıt>.jsonl --open    # koşu incelemesi (HTML) üret ve aç
+openhood replay <kayıt>.jsonl     # kaydı terminalde yeniden oynat
+openhood demo [--tui]             # sahte modelle hazır görev (sağlayıcı çağrısı yok)
 openhood login | logout           # ChatGPT girişi terminalden (sohbette: /connect chatgpt)
 openhood -V                       # sürüm
 ```
 
-`-m` sağlayıcı adıyla başlarsa sağlayıcı da değişir; OpenRouter'ın kendi `/`'lu
-model adları için tam yol yazılır (`openrouter/openai/gpt-oss-120b`). `ask` ve
-`chat` eski adlarıyla da çalışır. Geliştirme sırasında komutların başına `uv run`
-eklenir; `uv tool install -e .` ile `openhood` her klasörden çağrılır.
+`-p` çıkış kodları: 0 bitti, 1 hata, 3 adım sınırı, 4 izin reddedildi, 130 durduruldu.
+`-m` sağlayıcı adıyla başlarsa sağlayıcı da değişir; OpenRouter'ın kendi `/`'lu model
+adları için tam yol yazılır (`openrouter/openai/gpt-oss-120b`). `ask` ve `chat` eski
+adlarıyla da çalışır. Geliştirirken komutların başına `uv run` eklenir;
+`uv tool install -e .` ile `openhood` her klasörden çağrılır.
 
-### Sohbet içinde seçim ve bağlantı
+Model, düşünme seviyesi, katmanlar, üslup, izin kipi ve tema seçimleri kalıcıdır: bir
+sonraki `openhood` aynı seçimlerle açılır.
 
-Sağlayıcı bağlamak ve model seçmek sohbetin içindedir (Claude Code, Codex ve
-OpenCode gibi). Argümansız yazılan seçim komutu bir liste açar: tam ekranda
-yazdıkça süzülen bir pencere (↑/↓, Enter, Esc), sade akışta numaralı tablo.
+### Sohbet komutları
 
-- `/model`: bağlı bütün sağlayıcıların modelleri tek listede, sağlayıcıya göre
-  gruplu; bağlı olmayan sağlayıcılar sonda, seçilince bağlanmaya gider. Model
-  seçilince düşünme seviyesi sorulur. Doğrudan: `/model opencode-go/glm-5.3`.
-- `/connect`: sağlayıcılar ve durumları. ChatGPT seçilince tarayıcıda giriş açılır;
-  diğerlerinde API anahtarı gizli bir alana girilir, `~/.openhood/auth.json`'a
-  (yalnız sahibinin okuyacağı izinle) kaydedilir ve o sağlayıcının modelleri gelir.
-  `/disconnect <ad>` kaydı siler.
-- Yalnız `/` yazıp Enter: aranabilir komut listesi. `/` ile başlayınca eşleşen komutlar
-  durum satırında görünür, Tab tamamlar. Bilgi komutları (`/help`, `/status`, `/tools`,
-  `/usage`, `/diff`) sohbete yazılmaz, Esc ile kapanan pencerede açılır; onaylar
-  ("Tema: açık", "Yeni oturum") kısa bildirim olarak çıkar.
-- `/sessions`: geçmiş oturumlar gün gruplarıyla (Bugün, Dün, Bu hafta...); satır ilk
-  görev, yazarak aranır. Seçilen oturum için **Devam et**, **Panelde aç** (defter ve
-  dosya tablosuyla incele), **Dışa aktar** (Markdown). `/resume <arama>` görevinde o
-  sözcük geçen oturuma doğrudan döner; birden çok eşleşme varsa süzülmüş liste açar.
-- `/effort`, `/anatomy`: aynı biçimde liste ya da ad. `/memory` hafıza katmanını
-  açıp kapatır (çalışmayacaksa nedenini söyler).
-- `/diff`: son commit'ten beri çalışma dizinindeki değişiklikler. `/copy`: ajanın son
-  cevabını panoya. `/export [dosya]`: oturumun Markdown dökümü (varsayılan kaydın yanı).
-- `/watch`: canlı paneli tarayıcıda açar. Sohbet terminalde sürer, panel aynı
-  kaydı okuyup akıtır; hiçbir şey kaybolmaz, onaylar terminalde verilir.
-  **Akış** sekmesi bir defterdir: üstte koşunun durumu (tamamlandı / adım sınırı /
-  hata) ve Openhood müdahaleleri, altında zaman çizelgesi (model çağrısı "ilk token
-  bekleme" ve "üretim" diye ikiye bölünür; araçlar, Openhood işaretleri ve her adımda
-  modele giden bağlamın boyutu; sürükleyince defter o aralığa süzülür). Defterde her
-  kayıt bir satırdır (adım adım); satıra tıklayınca sağdaki denetçide model satırı
-  için **Model ne gördü** (o adımda modele giden mesajların birebir kopyası, yeniler
-  işaretli, kesik sonuçlar etiketli), araç satırı için **Modele giden** ve kesildiyse
-  **Aracın tam çıktısı** ayrı sekmelerde. Eski kayıtlarda Openhood'un sessizce kestiği
-  sonuçlar "sessiz kesme" diye görünür.
-  **Dosyalar** sekmesi bir tablodur: her satır ajanın dokunduğu bir dosya, her sütun
-  bir adım; hücredeki harf ne yapıldığını söyler (O okudu, D düzenledi, Y yazdı,
-  S sildi, • aramada çıktı). Üstte komut ve arama şeritleri, düz cümleyle özet
-  ("12 adımda 6 dosyaya dokundu, 2'sini değiştirdi... okunan satırların %24'ü tekrar").
-  Hücreye tıklayınca o adımda modelin ne dediği ve sonuç; oradan Akış'ta açılır.
-  Biten bir kayıt doğrudan açılır: `openhood watch <kayıt>.jsonl`. Defterde düzenleme
-  ve yazma satırlarında **Fark** sekmesi var (yazmada eski hâl, dosya önceden tam
-  okunduysa o okumadan çıkarılır).
-- `/theme`: renk teması (koyu, açık, yüksek-kontrast, renk-körü; `~/.openhood/theme.toml`
-  ile kişisel). Tam ekranda Ctrl+T sıradakine geçer. `NO_COLOR` sade akışı renksiz yapar.
-- `/panel` (`/flow`): sağ panel görünümü (özet, akış, kapalı; Ctrl+B dolaşır).
-  `/thinking` (`/thoughts`): düşünce görünümü (katlı, açık, gizli). İkisi de kalıcıdır.
-- `/status` · `/tools` · `/usage` (`/cost`) · `/new` (`/clear`) · `/inspect` · `/help` · `/exit` (`/quit`).
+`/` yazıp Enter aranabilir komut listesini açar; argümansız seçim komutları bir liste
+açar (tam ekranda yazdıkça süzülür, sade akışta numaralı tablo). Bilgi komutları sohbete
+yazılmaz, Esc ile kapanan bir pencerede açılır.
 
-Model, effort, anatomi ve tema seçimleri kalıcıdır: bir sonraki `openhood` aynı
-seçimlerle açılır. Geçiş sırasında geçmiş korunur; "oturum boyu" izinler `/new`,
-`/resume` ve anatomi değişiminde sıfırlanır.
+| Grup | Komutlar |
+|---|---|
+| Model ve bağlantı | `/model` (bağlı bütün sağlayıcıların modelleri tek listede), `/model advise` (model rolü önerisi; `apply` ile yazar), `/effort`, `/connect`, `/disconnect <ad>` |
+| Katman ve davranış | `/anatomy` (katman menüsü; ya da `/anatomy +loop_guard`, `/anatomy -memory`), `/style` (cevap üslubu: varsayılan, kısa, anlatan), `/memory`, `/permissions` (her yazmayı sor ya da sormadan çalış), `/skills`, `/design` (mimari doküman rehberi), `/tools` |
+| Oturum | `/sessions`, `/resume <arama>`, `/new` (`/clear`), `/undo` (son görevin dosya değişikliğini geri al), `/compact` (bağlamı özetleyip küçült), `/export [dosya]`, `/copy` |
+| Bilgi | `/status`, `/usage` (`/cost`), `/diff`, `/deps` (bağımlılık denetimi, modelsiz), `/inspect`, `/watch`, `/help` |
+| Görünüm | `/theme`, `/panel` (`/flow`), `/thinking` (`/thoughts`), `/exit` (`/quit`) |
+
+`/watch` canlı paneli tarayıcıda açar: sohbet terminalde sürer, panel aynı kaydı okuyup
+akıtır, onaylar terminalde verilir. Sekmeler: **Akış** (defter ve zaman çizelgesi; bir
+satıra tıklayınca "model ne gördü", araç çıktısı ve fark), **Dosyalar** (hangi dosyaya
+hangi adımda ne yapıldı), **Diyagram** (adımların akışı). Biten kayıt doğrudan açılır:
+`openhood watch <kayıt>.jsonl`.
+
+Temalar: koyu, açık, yüksek kontrast, renk körü, gece, kâğıt, fosfor, menekşe; kişisel
+tema `~/.openhood/theme.toml` ile. `NO_COLOR` sade akışı renksiz yapar.
 
 ## Sağlayıcılar
 
@@ -127,172 +103,138 @@ desteklenmez ve listede çıkmaz. Ücretsiz modeller yalnız OpenCode'un kendi
 uygulamasında çalışır; Openhood gibi dış istemciler Zen bakiyesi ya da Go
 aboneliği ister. `/model` listesi ve `openhood models opencode-go` her modelin biçimini gösterir.
 
-## Anatomi ve araçlar
+## Anatomi, araçlar ve katmanlar
 
-| Anatomi | Seviye | Araçlar |
-|---|---|---|
-| `raw` | 0 | yok; Openhood cevaptaki adlı kod bloklarını dosyaya yazar |
-| `files` | 1 | `read_file`, `list_dir`, `search`, `write_file`, `edit_file`, `delete_file`, `update_plan` |
-| `bash` | 2 | `files` + `bash` |
-| `full` | 3 | `bash` + `fetch_url` |
+Anatomi, hangi araçların ve katmanların açık olduğunu söyleyen tek ayardır. Önce bir
+**araç paketi** seçilir, üstüne katmanlar `+ad` ile açılır, `-ad` ile kapanır
+(`bash+loop_guard`, `bash-memory`).
 
-Varsayılan `bash+tool_guidance`'tır: `bash` paketi + araç arayüzü yönlendirmesi (komut
-çalıştırır, her çağrıda izin sorar). `bash` paketinin kendisi değiştirilmez; deneylerin
-tabanıdır. Her koşu `TaskStarted.fingerprint`'e talimat ve araç şemalarının özetini yazar:
-aynı parmak izi = modele aynı harness ayarı gitti.
-`read_file` bir seferde en çok 2.000 satır / ~30.000 karakter verir ve devamın
-`start_line`'ını söyler.
-
-Paketin üstüne ek katmanlar `+ad` ile açılır, `-ad` ile kapanır (`bash+loop_guard`;
-sohbette `/anatomy` listesinde tek tıkla):
-
-| Katman | Ne yapar |
+| Paket | Araçlar |
 |---|---|
-| `loop_guard` | Aynı araç aynı argümanlarla art arda 3. kez çağrılınca sonuca hatırlatma ekler, 5.'de çağrıyı çalıştırmaz |
-| `output_limit` (açık) | 40.000 karakteri aşan araç çıktısının ortasını keser; modele söyler, tam çıktı kayıtta kalır (`-output_limit` kapatır) |
-| `agents_md` (açık) | Projedeki `AGENTS.md`'yi (yoksa `CLAUDE.md`, `@dosya` satırları izlenir) sistem talimatına ekler. `ctx init`'in yazdığı hafıza bölümü (harita bloğunu taşıyan başlık) bu katmana girmez; o bölüm `memory` katmanına aittir |
-| `memory` | agent-context hafızası (`ctx`): görev başında ctx'in kendi kancası haritayı ve kullanım kurallarını talimata ekler, dosya okunup yazılınca o dosyayı anan notlar sonuca eklenir. Kapalıyken modele hafızadan hiç söz edilmez. `ctx` ya da `context.yaml` yoksa çalışmadığını söyler |
-| `tool_guidance` (varsayılanda açık) | Araç arayüzü: `read_file` satır öneki numara + sekme, `edit_file` sonucu düzenlenen bölgeyi gösterir, bash açıklaması okuma için dosya araçlarını önerir, talimat bağımsız çağrıları birlikte istemeyi söyler |
-| `timeout_hint` | bash zaman aşımında daha dar testi ve arka plan işini önerir; tam takımı koşmaktan caydırmaz |
-| `scope_focus` | Talimata ekler: kurulu ortamı yeniden kurma, isteğin dışında biçim/tip/lint cilası yapma. Depo talimatıyla çatışabilir, ölçülmeden açılmaz |
+| `raw` | yok; Openhood cevaptaki adlı kod bloklarını dosyaya yazar |
+| `files` | `read_file`, `list_dir`, `search`, `glob`, `write_file`, `edit_file`, `delete_file`, `update_plan` |
+| `bash` | `files` + `bash`, `job_output`, `job_stop` |
+| `full` | `bash` + `fetch_url` |
 
-Her araya giriş `HarnessIntervened` olayı olarak kayda geçer; `/usage`, inceleme
-sayfası, canlı panel ve `openhood eval` "Openhood kaç kez müdahale etti" sorusunu
-buradan sayar.
+Ürün varsayılanı `bash+tool_guidance+skills+context_prune+output_spill+tool_call_fallback+compaction+loop_guard`
+paketidir. Bu koşuda modele 13 araç gider: `bash` paketinin 11 aracı, `ask_user` ve
+`skill`. `subagents` katmanı açılınca `agent`, `agent_output`, `agent_stop` da gelir.
+`bash` paketinin kendisi değiştirilmez; deneylerin tabanıdır. Her koşu
+`TaskStarted.fingerprint`'e talimat ve araç şemalarının özetini yazar: aynı parmak izi =
+modele aynı ayar gitti.
+
+Okuma, arama ve plan araçları sormadan çalışır; yazma, komut ve ağ araçları izin ister
+(çalışma dizini dışı her zaman reddedilir). Her araç ne yapacağını ve sonucunu kayda yazar.
+
+Katmanlar `/anatomy` menüsünde gruplu görünür (bu tablo menüyle aynı kayıttan gelir):
+
+| Grup | Katman | Varsayılan | Ne yapar |
+|---|---|---|---|
+| Bağlam | `context_prune` | açık | Eski araç sonuçlarını nota çevirir |
+| | `compaction` | açık | Dolan bağlamı özetleyip küçültür |
+| | `output_limit` | açık | Çok uzun araç çıktısının ortasını keser |
+| | `output_spill` | açık | Uzun çıktıyı dosyaya yazar |
+| | `memory` | kapalı | Hafıza notlarını göreve ekler |
+| | `model_roles` | kapalı | Yan işler kendi modelinde çalışır |
+| Araçlar | `tool_guidance` | açık | Okuma ve düzenleme sonucunu netleştirir |
+| | `persistent_cwd` | açık | Komutlar arasında `cd` hatırlanır |
+| | `ask_user` | açık | Belirsiz işte sana soru sorar |
+| | `skills` | açık | Skill listesini modele verir |
+| | `tool_call_fallback` | açık | Metne yazılan araç çağrısını çalıştırır |
+| | `subagents` | kapalı | Başka ajanlara iş verir |
+| | `subagent_worktrees` | kapalı | Alt ajan kendi çalışma ağacında çalışır |
+| | `hooks` | kapalı | Çağrı öncesi ve sonrası komut çalıştırır |
+| | `design_guide` | kapalı | Mimari dokümanı aşama aşama yürütür |
+| Güvenlik ağları | `loop_guard` | açık | Tekrarlanan çağrıda uyarır, sonra durdurur |
+| | `test_guard` | kapalı | Testten doğrulama silinirse uyarır |
+| | `finish_check` | kapalı | Bitirmeden önce doğrulamayı sorar |
+| Talimat | `agents_md` | açık | Proje talimat dosyasını (`AGENTS.md`, yoksa `CLAUDE.md`) ekler |
+| | `environment` | açık | Klasör, sistem ve git durumunu bildirir |
+| | `narrow_scope` | kapalı | En dar yerde düzeltmeyi ister |
+| | `scope_focus` | kapalı | İsteğin dışına çıkmamayı ister |
+| | `prompt_refine` | kapalı | Mesajı göndermeden netleştirir |
+| Deney | `minimal_prompt` | kapalı | Kısa deney talimatı kullanır |
+
+Talimat ya da araç metnini değiştiren katmanlar sağlayıcının istem önbelleğini sıfırlar;
+menü bunu söyler. Her araya giriş `HarnessIntervened` olayı olarak kayda geçer; `/usage`,
+inceleme sayfası, canlı panel ve `openhood eval` "Openhood kaç kez müdahale etti"
+sorusunu buradan sayar.
 
 ### Deney: `openhood eval`
 
 `tasks/` altındaki her görev (`task.md` + `repo/` + gizli `tests/`) her varyantla
-(model × anatomi) `-n` kez koşulur, gizli testlerle puanlanır. Tekrarlar iç içe
-koşar (önce her şeyin 1. tekrarı), yarıda kesilen deney de dengeli kalır. Özet:
-geçme oranı ve %95 Wilson aralığı, "bitti" diyen koşu sayısı (geçmekten ayrı),
-ortalama adım, süre, token, önbellek payı, araç hatası, müdahale ve tekrar okuma
-(okunan satırların aynı dosyada daha önce okunmuş payı). Her koşunun
-kaydı `~/.openhood/evals/<deney>/runs/` altındadır; `--watch` deneyi canlı izletir.
-
-Okuma, arama ve plan araçları sormadan çalışır; yazma, komut ve ağ araçları izin
-ister (çalışma dizini dışı her zaman reddedilir). Her araç ne yapacağını
-("README.md · satır 1–40") ve sonucunu ("40 satır", "çıkış kodu 1") kayda yazar.
+(model × anatomi) `-n` kez koşulur, gizli testlerle puanlanır. Tekrarlar iç içe koşar
+(önce her şeyin 1. tekrarı), yarıda kesilen deney de dengeli kalır. Özet: geçme oranı
+ve %95 Wilson aralığı, "bitti" diyen koşu sayısı (geçmekten ayrı), ortalama adım, süre,
+token, önbellek payı, araç hatası, müdahale ve tekrar okuma. Her koşunun kaydı
+`~/.openhood/evals/<deney>/runs/` altındadır; `--watch` deneyi canlı izletir.
+`--headroom <results.jsonl>` koşmadan model yönlendirme payını hesaplar.
 
 ## Sohbet ve görev sonrası inceleme
 
-`chat` etkileşimli terminalde Textual tabanlı **tam ekran** açar: solda kaydırılabilir
-konuşma, sağda panel, altta sabit mesaj editörü bulunur. Sağ panelin üç görünümü var
-(`/panel`, Ctrl+B sıradakine geçer, seçim kalıcıdır):
+Etkileşimli terminalde sohbet Textual tabanlı **tam ekran** açılır: düz bir akış, altta
+sabit mesaj editörü, altında durum satırları (proje ve dal, model, bağlam doluluğu, izin
+kipi). Mesajın yanında rol başlığı yoktur; senin satırın `›` ile başlar, araçlar tek
+satırdır (başlarken `● ad …`, bitince sonuca döner), onaylar akışta yerinde sorulur. `--plain`
+ya da stdin/stdout'un terminal olmaması sade akışı seçer; orada EOF ya da `/exit` çıkar.
 
-| Görünüm | Sağda | Sohbette |
-|---|---|---|
-| `ozet` (varsayılan) | Tur/adım/süre sayacı, şu an ne çalıştığı, plan, dokunulan dosyalar (O okundu, D düzenlendi, Y yazıldı, S silindi; değişenler üstte) ve oturum ölçüleri (model çağrısı, araç/hata, token, bağlam) | Her araç tek, soluk bir satır: `✓ read_file · 2 satır` |
-| `akis` | Her olay ayrı satır: eğitim ve izleme için | Araç satırı yok (akıştadır) |
-| `kapali` | Panel yok | Her araç tek satır |
+Sağ panel `/panel` ile seçilir (Ctrl+B sıradakine geçer; seçim kalıcıdır). Varsayılan
+**kapalı**; `summary` plan, dokunulan dosyalar ve oturum ölçülerini, `flow` her olayı ayrı
+satır olarak gösterir. 100 sütundan dar terminalde panel kendiliğinden gizlenir.
 
-Araç satırı başlarken `● ad …` yazar, bitince aynı satır sonuca döner (iki ayrı satır
-olmaz). Yol, komut ve çıktı canlı ekranda görünmez; bunlar rapordadır. 100 sütundan dar
-terminalde panel kendiliğinden gizlenir, araçlar sohbete geçer. Konuşmanın sağ
-kenarındaki scrollbar, fare tekerleği veya PageUp/PageDown ile kaydırılır; yukarı
-okurken yeni metin görünümü aşağı çekmez. **En alta** düğmesi veya Ctrl+End son
-yanıta döner. Sağ panel ayrıca kaydırılabilir.
+Klavye:
 
-Enter ya da Gönder mesajı yollar. Yeni satır: **Ctrl+J** ya da satır sonunda `\` +
-Enter (her terminalde çalışır); Shift+Enter yalnız gelişmiş klavye protokolünü
-destekleyen terminallerde (kitty, WezTerm, foot, Ghostty) ayrıdır, GNOME Terminal ve
-Konsole onu düz Enter olarak yollar. **Ctrl+V** sistem panosunu yapıştırır (Linux'ta
-`wl-paste`/`xclip`); kopyalama (`/copy`, seçip Ctrl+C) terminalin OSC 52 desteğine ek
-olarak `wl-copy`/`xclip` ile de yazar, çünkü VTE tabanlı terminaller OSC 52'yi yok sayar.
-Wayland'da `wl-clipboard` paketi önerilir. **Ctrl+C** sırayla: seçili metni kopyalar,
-çalışan turu durdurur, taslağı siler; boştayken art arda iki kez basılırsa çıkar.
+- **Enter** gönderir; yeni satır **Ctrl+J** ya da satır sonunda `\` + Enter. Shift+Enter
+  yalnız gelişmiş klavye protokolü olan terminallerde (kitty, WezTerm, foot, Ghostty) ayrıdır.
+- **Esc** çalışan görevi durdurur. **Ctrl+C** sırayla: seçili metni kopyalar, çalışanı
+  durdurur, taslağı siler; boştayken art arda iki kez basılırsa çıkar. **Ctrl+Q** ya da `/exit` çıkar.
+- **Ctrl+T** tema, **Ctrl+B** panel, **Shift+Tab** izin kipi, **Ctrl+O** araç çıktısını
+  aç/kapa, **Ctrl+R** istem geçmişinde ara, **Ctrl+G** mesajı dış düzenleyicide yaz,
+  **Ctrl+End** ya da "En alta" son yanıta döner. PageUp/PageDown ve fare tekerleği kaydırır.
+- **Ctrl+V** panodaki metni ya da görseli yapıştırır (Linux'ta `wl-paste` ya da `xclip`).
+  Kopyalama (`/copy`, seçip Ctrl+C) OSC 52'ye ek olarak `wl-copy`/`xclip` ile de yazar,
+  çünkü VTE tabanlı terminaller OSC 52'yi yok sayar.
 
-Kısayollar `~/.openhood/keybindings.json` ile değiştirilir: `{"panel": "f2",
-"quit": "ctrl+q,ctrl+d"}`. Adlar: `quit`, `stop`, `interrupt`, `panel`, `theme`,
-`latest`, `page_up`, `page_down`; değer Textual tuş adıdır (virgül: birden çok tuş).
-Alt satırdaki kısayol listesi değişikliği gösterir.
+Kısayollar `~/.openhood/keybindings.json` ile değişir: `{"panel": "f2", "quit": "ctrl+q,ctrl+d"}`.
+Adlar: `quit`, `stop`, `interrupt`, `panel`, `theme`, `permissions`, `output`, `history`,
+`editor`, `latest`, `page_up`, `page_down`; değer Textual tuş adıdır (virgül: birden çok tuş).
 
-**Görsel ekleme.** Mesaja görsel üç yoldan eklenir:
+**Görsel ekleme.** Panoda metin yoksa Ctrl+V görseli ekler; görsel dosyasını terminale
+sürükleyip bırakmak da ekler (tırnaklı, `file://` ya da kaçışlı boşluklu yollar tanınır);
+tek görevde `-p ... -i ekran.png`. PNG, JPEG, GIF ve WebP kabul edilir (tür ilk baytlardan
+anlaşılır), görsel başına sınır 5 MB. Ek mesajda `[Görsel 1]` etiketi olarak görünür. Baytlar
+mesaja yazılmaz: görsel `~/.openhood/attachments/` altına kaydedilir, mesaj ve kayıt yalnız
+yolu taşır; `/resume` görselleri geri yükler. Görsel okumayan modelde mesaj gönderilmez,
+taslak korunur ve durum satırı `/model` önerir.
 
-- Panoda metin yoksa **Ctrl+V** panodaki görseli ekler (ekran görüntüsü). Linux'ta `wl-paste` ya da `xclip`, Windows'ta PowerShell gerekir.
-- Görsel dosyasını terminale **sürükleyip bırakmak** onu ekler. Terminal yolu yapıştırır; tırnaklı, `file://` ya da kaçışlı boşluklu yollar tanınır. Yapıştırılanın tamamı var olan görsel dosyaları değilse metin olarak kalır.
-- Tek görevde `openhood -p "bu ne?" -i ekran.png` (`--image` tekrarlanabilir; sohbette değil, yalnız `-p` ile).
+Model çalışırken yazdığın mesaj araya girer: ajan onu bir sonraki adımda görür. Görev
+mesajı almadan biterse aynı metin sıradaki görev olur. Bilgi ve görünüm komutları iş
+sürerken hemen çalışır; modeli, katmanı, üslubu ya da izin kipini değiştirenler sıraya
+girer. Model `ask_user` ile soru sorarsa soru akışa düşer, cevabı alt editörden yazarsın.
+Adım sınırına gelince ajan araçsız son bir çağrıyla kapanış raporu yazar: ne yapıldığı, ne
+kaldığı, neyin doğrulanmadığı görünür. Ani kapanışta bitişsiz kayıt **yarım** sayılır.
 
-Ek, imlecin yerine `[Görsel 1]` etiketi olarak girer. Mesaj kutusunun üstündeki satır ekleri gösterir. Etiket metinden silinirse ek de düşer.
+Sağlayıcının verdiği düşünce özeti `/thinking` ile seçilen görünümde çıkar: `folded`
+(varsayılan; tek satır, tıklayınca açılır), `open` ya da `hidden` (çizilmez; kayıtta ve
+incelemede kalır). Cevap Markdown olarak akarak çizilir.
 
-PNG, JPEG, GIF ve WebP kabul edilir; tür dosya adından değil ilk baytlardan anlaşılır. Görsel başına sınır 5 MB'tır (Anthropic API'sinin sınırı).
+### İnceleme
 
-Baytlar mesajın içine yazılmaz: görsel, içeriğinin özetiyle `~/.openhood/attachments/` altına kaydedilir, mesaj ve kayıt yalnız yolu taşır. `/resume` görselleri de geri yükler; dosya silinmişse modele bunu söyleyen bir not gider.
-
-Model listesi görsel desteğini bildiriyorsa ona bakılır: OpenCode modellerinde models.dev, ChatGPT ve OpenRouter'da API'nin giriş türleri; Claude modelleri her zaman görsel okur. Görsel desteklemeyen modelde mesaj gönderilmez, taslak korunur ve durum satırı `/model` önerir. Destek bilinmiyorsa görsel gönderilir.
-
-Model çalışırken yazdığın mesaj araya girer: sohbete hemen düşer ve ajan onu bir
-sonraki adımda (araç sonucundan sonra, model çağrılmadan önce) görür. Tur mesajı
-almadan biterse aynı metin sıradaki tur olur; yeniden yazman gerekmez. Bilgi ve görünüm
-komutları (`/status`, `/diff`, `/usage`, `/theme`…) iş sürerken hemen çalışır; modeli,
-katmanı, üslubu ya da izin kipini değiştirenler sıraya girer ve tur bitince çalışır.
-Model `ask_user`
-ile soru sorduğunda soru konuşmaya bir mesaj olarak düşer; cevap alt editörden yazılır
-(Enter ya da Gönder cevabı yollar, boş Enter cevap yok demektir; soru beklerken de bilgi
-komutları çalışır). Adım sınırına gelince ajan araçsız son bir çağrıyla kapanış raporu
-yazar: ne yapıldığı, ne kaldığı ve neyin doğrulanmadığı görünür; tur sessizce bitmez.
-Esc/Durdur
-turu iptal eder; sırada bekleyen girişler silinmez, `/new` ya da `/resume` ile oturum
-açılınca çalışır. Ctrl+Q veya `/exit` kaydı koruyarak çıkar. Ctrl+T açık/koyu temayı
-değiştirir. Rapor veya `/inspect` son incelemeyi açar. Kısmi/başarısız geçmişle
-devam edilmez: hata veya kesinti sonrası yeni sohbet açmak gerekir. Bu klavye ve
-kaydırma davranışları Pilot testleriyle doğrulandı; fiziksel Windows Terminal ve
-ekran okuyucu davranışı ayrıca doğrulanmadı.
-
-`--plain` veya stdin/stdout'un terminal olmaması eski sade akışı seçer; burada
-EOF veya `/exit` çıkar, Ctrl+C çalışan turu durdurur. Her iki arayüz aynı süreçte
-geçmişi korur; kapatıp açınca otomatik devam etmez. Boş mesaj atlanır. Başarısız
-tur ve önceki olaylar kaybolmaz. Ani kapanışta bitişsiz kayıt **yarım** sayılır.
-
-Kullanıcı ve ajan mesajları **Sen / Ajan** başlıklarıyla ayrılır. Responses API'den
-gelen metin parçaları tamamlanmayı beklemeden gösterilir; yapay yazma gecikmesi yoktur.
-Tam ekran arayüzde Markdown akarak çizilir (bağlantılar otomatik açılmaz). `ask` ve
-`chat --plain` akışı düz metin olarak yazar; akış sunmayan istemcinin tamamlanmış
-yanıtını Markdown gösterir. Son yanıt tekrar basılmaz. Akış kesilirse **Yanıt
-tamamlanmadı** görünür; kısmi metin başarı/geçmiş yanıtı sayılmaz.
-Metin parçalarının sayısı token sayısı değildir; usage yine sağlayıcı tamamlanma
-bilgisinden gelir. Modelin araç öncesi kullanıcıya yönelik açıklaması akabilir;
-araç JSON argümanları ve sonuçları gösterilmez. Sağlayıcının verdiği düşünce
-(özet ya da açık düşünce) cevabın üstünde soluk bir **Düşünce** bloğunda durur.
-Tam ekranda görünümü `/thinking` seçer: `katli` (varsayılan; tek satır "Düşünce · 37
-kelime", akarken "Düşünüyor…", tıklayınca açılır), `acik` (akarken tamamen görünür) ya
-da `gizli` (çizilmez; kayıtta ve incelemede kalır). Görünüm değişince geçmiş düşünceler
-de uyar. Sade akışta `düşünce ·` ile başlar.
-
-Sohbet araç argümanlarını/çıktılarını ekrana dökmez; her araç için yalnız ne olduğu
-tek satırda görünür ("✓ read_file · 40 satır"). Tur özeti tam ekranda sağ akış
-panelinde, sade çıktıda rapor yolu ile birlikte gösterilir.
-JSONL olayları geldikçe saklanır;
-her tur sonunda bütün oturumun yeni bir HTML anlık görüntüsü oluşturulur.
-`/inspect` son görüntüyü tarayıcıda açar. `inspect` komutu tarayıcıyı yalnız
-`--open` verilirse açar; `--output yeni-dosya.html` ile hedef seçilebilir.
-Var olan dosyalar ezilmez; otomatik hedef doluysa numaralı yeni ad kullanılır.
-HTML yereldir; sunucu, internet, JavaScript veya harici kaynak gerektirmez.
-`demo` açıkça sahte senaryodur; eski ayrıntılı terminal gösterimini ve HTML raporunu sunar.
-
-İnceleme her tur için bir **koşu sayfasıdır**: özet kutuları; kayıttan otomatik
-çıkan bulgular (sürenin ne kadarı model beklemesi, izin beklemesi, en uzun adım,
-ne yaptığını yazmayan adımlar, geçmişin her adımda yeniden gönderilmesi ve
-önbellek, hatalar, değişen dosyalar); model, araç türleri ve izin için ayrı
-şeritli bir **zaman çizelgesi**; adım başına girdi tokenının ne kadarının tekrar,
-ne kadarının yeni olduğu; düşünce özeti ve araç çipleriyle adım kartları; planın
-ilerleyişi ve dosya tablosu. Ham olay kaydının tamamı (bağlam, argümanlar, tam
-araç sonuçları) her turun altında kapalı durur. Dosya başına token **tahmindir**
-(≈); adım toplamları sağlayıcının ölçümüdür. Eksik ölçüm `—` olarak gösterilir;
-sıfır değildir. Kısmi kullanımlardan tam toplam üretilmez, "en az" denir.
-
-**Ortalama token/sn**, çıktı tokenı / toplam model çağrısı süresidir; saf üretim
-hızı değildir. Model süresi ağ, kimlik doğrulama ve sağlayıcı beklemesini de
-kapsar; araç süreleri ayrıdır. İlk metin süresi, ilk boş olmayan metin parçasına
-kadardır (yalnız araç içeren yanıtta olmayabilir). Cache girdi, reasoning çıktı
-tokenlarının alt kümesidir; toplam sayıya yeniden eklenmez. Bu ölçüm alanları
-sahte HTTP yanıtlarıyla testlidir; mevcut hesabın canlı olarak hepsini döndürdüğü
-varsayılmaz. Para maliyeti veya gizli düşünce metni gösterilmez.
+JSONL olayları geldikçe saklanır; her görev sonunda bütün oturumun HTML anlık görüntüsü
+yazılır. `/inspect` son görüntüyü açar; `openhood inspect <kayıt>.jsonl --open` herhangi
+bir kaydı açar (`--output yeni.html` ile hedef seçilir; var olan dosya ezilmez). HTML yereldir;
+sunucu, internet ya da harici kaynak gerektirmez. `openhood replay` aynı kaydı terminalde
+oynatır. Sayfada: özet kutuları; kayıttan çıkan bulgular (sürenin ne kadarı model ya da
+izin beklemesi, en uzun adım, geçmişin yeniden gönderilmesi ve önbellek, hatalar, değişen
+dosyalar); model, araç ve izin şeritli zaman çizelgesi; adım başına yeni ve tekrar girdi
+tokenı; plan ve dosya tablosu. Ham olay kaydı her görevin altında kapalı durur. Dosya başına
+token **tahmindir** (≈); adım toplamları sağlayıcının ölçümüdür. Eksik ölçüm `—` görünür,
+sıfır değildir; kısmi kullanımdan tam toplam üretilmez. Para maliyeti ve gizli düşünce
+metni gösterilmez.
 
 **Gizlilik:** JSONL ve HTML, istem ve dosya içeriği gibi hassas bilgiler içerebilir;
-otomatik gizli veri maskelemesi yoktur. Paylaşmadan önce kontrol edin.
-**Tamamlandı**, modelin araç istemeyi bıraktığı anlamına gelir; testlerin geçtiği
-veya istenen düzeltmenin doğrulandığı iddiası değildir.
+otomatik gizli veri maskelemesi yoktur. Paylaşmadan önce kontrol et. **Tamamlandı**,
+modelin araç istemeyi bıraktığı anlamına gelir; testlerin geçtiğinin kanıtı değildir.
 
 ## Mimari
 
@@ -324,37 +266,16 @@ uv run ruff format --check  # biçim
 uv run pyright              # tip kontrolü (strict)
 ```
 
-### Masaüstü uygulaması (Electron)
 
-Masaüstü arayüzü `desktop-ui/` içinde (Electron + React + TypeScript). Python tarafı gizli
-`openhood sidecar` komutu: pencere onu rastgele bir portta ve belirteçle başlatır, kapanınca o da durur.
+### Masaüstü uygulaması (geliştirme aşamasında)
+
+`desktop-ui/` içinde Electron + React + TypeScript arayüzü var; Python tarafı gizli
+`openhood sidecar` komutu. Henüz kararlı değil. Denemek için:
 
 ```sh
-cd desktop-ui
-npm install
-npm run build
+cd desktop-ui && npm install && npm run build
 npx electron . --dev-sidecar --demo      # sahte modelle; gerçek model için --demo'suz
 ```
 
-Terminalsiz, çift tıklanan bir uygulama için (Başlat menüsü ve masaüstü kısayoluyla kurulur) önce Python tarafını paketle:
-
-```sh
-uv sync --extra exe
-uv run pyinstaller packaging/Sidecar.spec --noconfirm
-cd desktop-ui && npm run dist
-```
-
-Çıktı: `desktop-ui/release/Openhood-Kurulum-0.1.0.exe` (yaklaşık 128 MB, yönetici izni istemez, kullanıcıya kurulur).
-Kurulum gerektirmeyen klasör için `npm run pack` (`release/win-unpacked/Openhood.exe`).
-
-`packaging/Sidecar.spec` içine yeni bir Python-dışı veri dosyası (`prompts/`, `native_assets/` gibi)
-eklenirse `datas` listesine de eklenmelidir, yoksa paketli program açılışta `FileNotFoundError` verir.
-Pencerede ürünün içini gösteren yerler:
-
-- **Kaput**: modele her adımda giden talimat bölümleri, araçlar ve katmanlar token sayılarıyla, bağlam doluluk halkası ve adım adım maliyet çizgisi.
-- **Akış**: çalışan görevin adımları düşey bir zaman çizelgesinde (ne yaptı, ne kadar sürdü, hangi katman araya girdi).
-- **Çizelge**: her görevin değiştirdiği dosyalar, bir göreve dönme. Oturumu kapatıp açınca çizelge geri gelir.
-- **Katman denemesi**: aynı görevi iki katman ayarıyla projenin kopyalarında koşturur, yan yana karşılaştırır (tek koşu kanıt sayılmaz, çok tekrar için `harness eval`).
-- **Bağlantılar**: sağlayıcı kartları (hesapla giriş, API anahtarı, yerel).
-
-Ayrıntı ve deneme listesi: `docs/electron-gecis-plani.md`, `docs/masaustu-elle-deneme.md`.
+Paketleme (`packaging/Sidecar.spec`, `npm run dist`) ve elle deneme listesi:
+`docs/electron-gecis-plani.md`, `docs/masaustu-elle-deneme.md`.
