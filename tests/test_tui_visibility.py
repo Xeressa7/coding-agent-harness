@@ -119,3 +119,42 @@ def test_context_text_gives_the_window_fill_and_marks_a_provider_count() -> None
     text = context_text(sections, history, [], 100_000)
     assert copy.CONTEXT_COUNTED in text and "%5 " in text and "100k" in text
     assert "katman · tool_guidance" in text
+
+
+async def test_loop_guard_block_reads_as_a_harness_intervention_not_a_failure(
+    tmp_path: Path,
+) -> None:
+    import json
+
+    from openhood.core.events import ToolFinished, ToolStarted
+    from openhood.messages import ToolCall, ToolResult
+
+    app = make_app(ScriptedLLM([]), tmp_path)
+    call = ToolCall(id="c5", name="read_file", arguments=json.dumps({"path": "README.md"}))
+    async with app.run_test(size=(100, 30)) as pilot:
+        await app.handle_event(ToolStarted(call=call, category="read", summary="README.md"), [])
+        outcome = "aynı çağrı art arda 5. kez, çalıştırılmadı"
+        finished = ToolFinished(
+            call=call,
+            result=ToolResult(tool_call_id="c5", content="x", is_error=True),
+            category="read",
+            summary="README.md",
+            outcome=outcome,
+            details={"blocked": "loop_guard", "repeats": 5},
+        )
+        await app.handle_event(finished, [])
+        await pilot.pause(0.2)
+        rows = list(app.query("ToolLine, ToolRow"))
+        shown = " ".join(str(r.render()) for r in rows)
+        assert copy.TOOL_BLOCKED in shown and outcome in shown
+        assert "Okuyamadı" not in shown and g.FAIL not in shown
+        assert not any(r.has_class("tool-error") for r in rows)
+
+
+async def test_info_window_colors_a_leading_warning_line(tmp_path: Path) -> None:
+    app = make_app(ScriptedLLM([]), tmp_path)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await app.push_screen(InfoScreen("Başlık", f"{g.WARN} dikkat\n\ngövde"))
+        await until(pilot, lambda: isinstance(app.screen, InfoScreen), "the window")
+        assert [s.has_class("dialog-warning") for s in app.screen.query(Static)].count(True) == 1
+    assert copy.split_warning("düz metin") == ("", "düz metin")

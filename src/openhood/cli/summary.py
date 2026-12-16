@@ -122,7 +122,9 @@ class WorkSummary:
             case ToolFinished(call=call, result=result, details=details):
                 self.tool_calls += 1
                 if result.is_error:
-                    self.tool_errors += 1
+                    self.tool_errors += not details.get(
+                        "blocked"
+                    )  # a stopped call is not a failure
                     return
                 if call.name == "update_plan":
                     self.plan = plan_lines(details)
@@ -161,7 +163,13 @@ class WorkSummary:
                 else ""
             )
             header = copy.summary_header(self.turn, took, self.last_finish)
-        text.append(header + "\n", style="bold")
+        if len(header) > width and " · " in header:
+            # Too long for the panel: the duration gets its own line instead of wrapping.
+            head, _, tail = header.rpartition(" · ")
+            text.append(head + "\n", style="bold")
+            text.append(tail + "\n", style="dim")
+        else:
+            text.append(header + "\n", style="bold")
         if self.plan:
             text.append(f"\n{copy.SECTION_PLAN}\n", style="bold")
             for line in self.plan:
@@ -182,8 +190,8 @@ class WorkSummary:
             errors = f" · {self.tool_errors} {copy.ERRORS_UNIT}" if self.tool_errors else ""
             rows.append((copy.ROW_TOOLS, f"{self.tool_calls}{errors}"))
         if self.usage_seen and (self.input_tokens or self.output_tokens):
-            tokens = f"↑{_compact(self.input_tokens)} ↓{_compact(self.output_tokens)}"
-            rows.append((copy.ROW_TOKENS, tokens))
+            rows.append((copy.ROW_TOKENS_IN, _compact(self.input_tokens)))
+            rows.append((copy.ROW_TOKENS_OUT, _compact(self.output_tokens)))
         if self.last_context:
             rows.append((copy.ROW_CONTEXT, _compact(self.last_context)))
         if self.cost is not None and self.cost > 0:

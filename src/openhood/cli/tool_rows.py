@@ -177,7 +177,14 @@ def _reason(event: ToolFinished, root: Path | None) -> str:
     return copy.FAILED.lower()
 
 
+def is_blocked(event: ToolFinished) -> bool:
+    """The harness stopped this call before it ran (loop guard): an intervention, not a failure."""
+    return event.details.get("blocked") == "loop_guard"
+
+
 def row_glyph(event: ToolFinished) -> str:
+    if is_blocked(event):
+        return g.INTERVENTION
     if event.result.is_error:
         return g.FAIL
     code = event.details.get("exit_code")
@@ -197,12 +204,16 @@ def row_text(event: ToolFinished, root: Path | None, *, with_action: bool = True
     # The plan's outcome already says everything; its summary would repeat it.
     show_action = with_action and event.category != "plan"
     action = action_text(event.call, event.summary, root) if show_action else ""
-    failed = event.result.is_error
-    head = _head(event.call, action, "failed" if failed else "done")
-    if failed:
-        tail = copy.reason_text(_reason(event, root), action)
+    if is_blocked(event):
+        head, tail = f"{copy.TOOL_BLOCKED} {action}".strip(), event.outcome
     else:
-        tail = copy.outcome_text(event.outcome)
+        failed = event.result.is_error
+        head = _head(event.call, action, "failed" if failed else "done")
+        tail = (
+            copy.reason_text(_reason(event, root), action)
+            if failed
+            else copy.outcome_text(event.outcome)
+        )
     return safe_display(f"{row_glyph(event)} {head}" + (f" · {tail}" if tail else ""))
 
 
@@ -212,6 +223,7 @@ BULLET_COLORS = {
     "done": "$success",
     "warn": "$warning",
     "error": "$error",
+    "guard": "$text-muted",  # the harness stepped in: same dim flag as its notes
 }
 
 
@@ -229,9 +241,13 @@ class RowView:
     note: str = ""
     result: str = ""
 
+    @property
+    def bullet(self) -> str:
+        return g.INTERVENTION if self.state == "guard" else g.DOT
+
     def plain(self) -> str:
         """The row as plain text (tests, copy)."""
-        head = " ".join(p for p in (f"{g.DOT} {self.verb}", self.target) if p)
+        head = " ".join(p for p in (f"{self.bullet} {self.verb}", self.target) if p)
         if self.note:
             head += f"  {self.note}"
         return head + (f"\n   {g.CHILD} {self.result}" if self.result else "")
@@ -241,7 +257,11 @@ class RowView:
 
         Built from parts, never from a markup string: the target is a command or a path and may
         hold any bracket sequence."""
-        parts: list[str | tuple[str, str]] = [(g.DOT, BULLET_COLORS[self.state]), " ", self.verb]
+        parts: list[str | tuple[str, str]] = [
+            (self.bullet, BULLET_COLORS[self.state]),
+            " ",
+            self.verb,
+        ]
         if self.target:
             parts += [" ", self.target]
         if self.note:
@@ -260,6 +280,8 @@ def finished_view(event: ToolFinished, root: Path | None, took: str = "") -> Row
     """The finished row: success shows its outcome inline, a warning or failure gets a result
     line; the duration (when long enough to matter) is the last inline note."""
     action = action_text(event.call, event.summary, root) if event.category != "plan" else ""
+    if is_blocked(event):
+        return RowView("guard", copy.TOOL_BLOCKED, action, "", event.outcome)
     if event.result.is_error:
         verb = copy.tool_verb(event.call.name, "failed")
         reason = copy.reason_text(_reason(event, root), action)

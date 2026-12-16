@@ -47,7 +47,8 @@ def test_usage_and_turn_result() -> None:
     summary.update(TaskFinished(reason="done", steps=1, timestamp=NOW))
     shown = summary.render().plain
     assert "Görev 1 · Bitti" in shown
-    assert "↑12,3k ↓800" in shown and re.search(r"bağlam\s+12,3k", shown)
+    assert re.search(r"girdi token\s+12,3k", shown) and re.search(r"çıktı token\s+800", shown)
+    assert re.search(r"bağlam\s+12,3k", shown)
     assert "maliyet" not in shown  # no price known: no row, no made-up number
     summary.update(ModelReplied(step=2, text="", cost_usd=0.4, timestamp=NOW))
     summary.update(ModelReplied(step=3, text="", cost_usd=0.0213, timestamp=NOW))
@@ -60,3 +61,13 @@ def test_fit_path_keeps_the_file_name_and_elapsed_is_short() -> None:
     assert fit_path("src/harness/cli/summary.py", 12) == "…/summary.py"
     assert fit_path("kisa.py", 12) == "kisa.py"
     assert elapsed(4.24) == "4,2 sn" and elapsed(37.4) == "37 sn" and elapsed(125) == "2 dk 05 sn"
+
+
+def test_header_that_does_not_fit_moves_the_duration_to_its_own_line() -> None:
+    summary = WorkSummary()
+    summary.update(TaskStarted(task="t", model="m", timestamp=NOW))
+    summary.update(TaskFinished(reason="cancelled", steps=1, timestamp=NOW))
+    summary.last_duration = 5.0
+    lines = summary.render(25).plain.splitlines()
+    assert lines[0] == "Görev 1 · Durduruldu" and lines[1] == "5,0 sn"
+    assert summary.render(40).plain.splitlines()[0] == "Görev 1 · Durduruldu · 5,0 sn"
