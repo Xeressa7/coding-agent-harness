@@ -2014,13 +2014,17 @@ def usage_text(events: list[Event]) -> str:
     )
     errors = sum(e.result.is_error for e in tools)
     rows = [
-        (copy.USAGE_TASKS, str(turns)),
-        (copy.USAGE_MODEL_CALLS, str(len(replies))),
-        (copy.USAGE_INPUT, total("input_tokens")),
-        (copy.USAGE_CACHED, cache_share()),
-        (copy.USAGE_OUTPUT, total("output_tokens")),
-        (copy.USAGE_REASONING, total("reasoning_tokens")),
-        (copy.USAGE_MODEL_TIME, f"{copy.decimal(seconds)} {copy.UNIT_SECONDS}" if seconds else ""),
+        (copy.USAGE_TASKS, str(turns), False),
+        (copy.USAGE_MODEL_CALLS, str(len(replies)), False),
+        (copy.USAGE_INPUT, total("input_tokens"), False),
+        (copy.USAGE_CACHED, cache_share(), True),
+        (copy.USAGE_OUTPUT, total("output_tokens"), False),
+        (copy.USAGE_REASONING, total("reasoning_tokens"), True),
+        (
+            copy.USAGE_MODEL_TIME,
+            f"{copy.decimal(seconds)} {copy.UNIT_SECONDS}" if seconds else "",
+            False,
+        ),
         (
             copy.USAGE_TOOL_CALLS,
             f"{len(tools)}"
@@ -2030,21 +2034,37 @@ def usage_text(events: list[Event]) -> str:
                 else ""
             )
             + (f" · {copy.usage_errors(errors)}" if errors else ""),
+            False,
         ),
     ]
-    reading = read_stats(events)
-    if reading.lines_read:
-        rows.append((copy.USAGE_REREAD, reread_text(reading)))
-    work = work_stats(events)
-    if work.steps:
-        rows.extend(work_rows(work))
     if interventions:
         listed = ", ".join(
             f"{copy.label_of(copy.LAYER_TITLES, n)} ×{c}" for n, c in interventions.most_common()
         )
-        rows.append((copy.USAGE_INTERVENTIONS, f"{interventions.total()} ({listed})"))
-    shown = [(a, b) for a, b in rows if not _blank(b)]
-    return "\n".join(f"- **{a}:** {b}" for a, b in shown)
+        rows.append((copy.USAGE_INTERVENTIONS, f"{interventions.total()} ({listed})", False))
+    lines: list[str] = []
+    for label, value, nested in rows:
+        if _blank(value):
+            continue
+        # A nested row belongs to the line above (cache under input, reasoning under output).
+        lines.append(f"  - {label}: {value}" if nested else f"- **{label}:** {value}")
+    measures = [(a, b) for a, b in _measure_rows(events) if not _blank(b)]
+    if measures:
+        lines += ["", f"**{copy.USAGE_MEASURES}**", "", copy.USAGE_MEASURES_NOTE, ""]
+        lines += [f"- **{a}:** {b}" for a, b in measures]
+    return "\n".join(lines)
+
+
+def _measure_rows(events: list[Event]) -> list[tuple[str, str]]:
+    """Research measures: re-reads, first edit, verification tail, peak context."""
+    rows: list[tuple[str, str]] = []
+    reading = read_stats(events)
+    if reading.lines_read:
+        rows.append((copy.ITEM_REREAD, reread_text(reading)))
+    work = work_stats(events)
+    if work.steps:
+        rows.extend(work_rows(work))
+    return rows
 
 
 def _named[T](items: list[T], argument: str, names: Callable[[T], tuple[str, ...]]) -> T | None:
