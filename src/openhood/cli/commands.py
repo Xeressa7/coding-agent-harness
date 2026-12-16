@@ -65,6 +65,7 @@ from openhood.core.roles import RoleConfig, RoleRouter, RoleStatus, Route, Targe
 from openhood.core.session_log import (
     SessionLogger,
     SessionSummary,
+    fork_session,
     history_from_events,
     list_sessions,
     read_session,
@@ -730,6 +731,7 @@ class ChatSession:
             case "/usage":
                 return CommandReply(self._usage())
             case "/new":
+                self.log.release()
                 self.log = new_session_log(self.sessions_dir)
                 self.permissions = self._new_permissions()
                 # Undo covers only the new session's tasks.
@@ -1755,6 +1757,7 @@ class ChatSession:
     async def aclose(self, *, own_only: bool = False) -> None:
         """`close` plus the model client: the active one and any replaced one still closing."""
         self.close(own_only=own_only)
+        self.log.release()
         if self._closing:
             await asyncio.gather(*self._closing, return_exceptions=True)
         await close_client(self.agent.llm)
@@ -1874,7 +1877,20 @@ class ChatSession:
         except (OSError, ValueError) as exc:
             return CommandReply(copy.resume_unreadable(copy.error_text(exc)))
 
-        self.log = SessionLogger(path)
+        previous = self.log
+        current = previous if previous.path == path else None  # the open log: no rival
+        if current is None:
+            previous.release()
+        self.log = current or SessionLogger(path)
+        forked = not self.log.lock()
+        if forked:  # another window writes this log: continue on a copy
+            try:
+                self.log = SessionLogger(fork_session(path))
+            except OSError as exc:
+                self.log = previous
+                previous.lock()
+                return CommandReply(copy.resume_unreadable(copy.error_text(exc)))
+            self.log.lock()
         self.permissions = self._new_permissions()
         self.checkpoints = self._new_checkpoints()
         if self.checkpoints is not None:  # the timeline of the earlier run comes back
@@ -1894,6 +1910,8 @@ class ChatSession:
         text = copy.resumed(first, self.label)
         if anatomies - {self.anatomy.name}:
             text += copy.anatomy_mismatch(sorted(anatomies), self.anatomy.name)
+        if forked:
+            text += copy.RESUME_FORKED
         return CommandReply(text, reset=True, transcript=tuple(transcript))
 
 

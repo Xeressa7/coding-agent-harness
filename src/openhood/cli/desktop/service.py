@@ -73,7 +73,8 @@ SUBSCRIBER_QUEUE = 256  # pushes a slow window may fall behind before old ones a
 
 
 def _rows(rows: list[DiffLine]) -> list[JSON]:
-    return [{"kind": r.kind, "number": r.number, "text": r.text} for r in rows]
+    # "note" rows are for the terminal only: the desktop knows add/del/ctx/gap
+    return [{"kind": r.kind, "number": r.number, "text": r.text} for r in rows if r.kind != "note"]
 
 
 @dataclass

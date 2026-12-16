@@ -19,14 +19,17 @@ import re
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from openhood.cli import glyphs as g
 from openhood.cli.safe_text import safe_display
 from openhood.core import capacity as gate
-from openhood.core.advisor import Advice, RoleAdvice
 from openhood.core.design_guide import GuideTexts, ReportData, StoryView
 from openhood.llm import pricing
 from openhood.llm.base import CUT_OFF_PREFIX
+
+if TYPE_CHECKING:  # advisor pulls in the provider registry; only the annotations need it
+    from openhood.core.advisor import Advice, RoleAdvice
 
 # --- Glossary: how things end ---------------------------------------------------------------
 TASK = "Görev"
@@ -227,6 +230,10 @@ def reason_text(reason: str, action: str = "") -> str:
     for pattern, replacement in _REASON_RULES:
         reason = pattern.sub(replacement, reason)
     return reason
+
+
+def diff_replaced_file(size: int) -> str:
+    return f"mevcut {size} baytlık dosya tamamen değişecek"
 
 
 def more_lines(count: int) -> str:
@@ -1427,6 +1434,9 @@ def new_session(label: str) -> str:
 
 def resumed(first_task: str, label: str) -> str:
     return f"Devam: {first_task} · {label}" if first_task else f"Devam · {label}"
+
+
+RESUME_FORKED = "\n\nOturum başka pencerede açık: kopyasından devam ediliyor."
 
 
 def resume_unreadable(detail: str) -> str:
@@ -2954,7 +2964,7 @@ def gate_marks(verdict: gate.Verdict) -> str:
     return " · ".join(parts)
 
 
-def _advise_why(item: RoleAdvice, plan: tuple[str, str] | None = None) -> str:
+def _advise_why(item: "RoleAdvice", plan: tuple[str, str] | None = None) -> str:
     cap = item.verdict.capacity
     parts: list[str] = []
     if cap is not None:
@@ -2980,7 +2990,7 @@ def _advise_why(item: RoleAdvice, plan: tuple[str, str] | None = None) -> str:
     return " · ".join(parts)
 
 
-def advise_panel(advice: Advice, when: datetime, layer_on: bool) -> str:
+def advise_panel(advice: "Advice", when: datetime, layer_on: bool) -> str:
     lines = [
         f"**{ADVISE_TITLE}** · {when.astimezone():%d.%m} {_stamp(when)}",
         "",

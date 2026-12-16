@@ -165,6 +165,8 @@ async def test_file_tools_refuse_the_credential_files(
     for name in ("auth.json", "chatgpt.json"):
         (home / ".openhood" / name).write_text('{"key": "secret"}', encoding="utf-8")
     monkeypatch.setattr(Path, "home", lambda: home)
+    monkeypatch.setenv("HOME", str(home))  # the fallback's child process resolves home itself
+    monkeypatch.setenv("USERPROFILE", str(home))
     root = tmp_path / "project"
     root.mkdir()
     token = OUTSIDE_ROOT_ALLOWED.set(True)  # bypass mode may leave the root

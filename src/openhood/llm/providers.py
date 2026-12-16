@@ -15,12 +15,9 @@ from collections.abc import Mapping
 from typing import Literal
 
 import httpx
-from anthropic import AsyncAnthropic
 from pydantic import BaseModel, ConfigDict
 
-from openhood.llm.anthropic_messages import EFFORTS as ANTHROPIC_EFFORTS
-from openhood.llm.anthropic_messages import AnthropicLLM, list_anthropic_models
-from openhood.llm.base import LLMClient, LLMError, ModelInfo, default_effort
+from openhood.llm.base import ANTHROPIC_EFFORTS, LLMClient, LLMError, ModelInfo, default_effort
 from openhood.llm.chat_completions import (
     EffortStyle,
     StreamingChatCompletionsLLM,
@@ -222,6 +219,10 @@ def _adapter(
             return ResponsesLLM(ChatGPTTokens(http), model, http, effort)
         case "anthropic":
             # Anahtar verilmezse SDK kendi sırasıyla arar (ANTHROPIC_AUTH_TOKEN, `ant` profili).
+            from anthropic import AsyncAnthropic  # heavy SDK: loaded when used
+
+            from openhood.llm.anthropic_messages import AnthropicLLM
+
             key = provider.api_key(env)
             # max_retries=0: retry.py owns the waiting; the SDK's own retries would multiply it.
             client = (
@@ -270,6 +271,10 @@ async def list_models(
         case "chatgpt":
             return await list_chatgpt_models(ChatGPTTokens(http), http)
         case "anthropic":
+            from anthropic import AsyncAnthropic
+
+            from openhood.llm.anthropic_messages import list_anthropic_models
+
             key = provider.api_key(env)
             client = AsyncAnthropic(api_key=key) if key else AsyncAnthropic()
             async with client:

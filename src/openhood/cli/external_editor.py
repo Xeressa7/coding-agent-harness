@@ -4,15 +4,25 @@ import os
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
+
+
+def split_command(value: str, *, windows: bool | None = None) -> list[str]:
+    """`$EDITOR` as argv. POSIX rules eat backslashes (`C:\\tools\\nvim.exe`), so Windows
+    splits without them and strips the quotes itself."""
+    if not (sys.platform == "win32" if windows is None else windows):
+        return shlex.split(value)
+    parts = shlex.split(value, posix=False)
+    return [p[1:-1] if len(p) >= 2 and p[0] == p[-1] and p[0] in "\"'" else p for p in parts]
 
 
 def editor_command() -> list[str] | None:
     for name in ("VISUAL", "EDITOR"):
         value = os.environ.get(name, "").strip()
         if value:
-            parts = shlex.split(value)
+            parts = split_command(value)
             if parts:
                 return parts
     for fallback in ("nano", "vi"):

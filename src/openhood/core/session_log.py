@@ -7,12 +7,16 @@ Kayıt, çekirdeğin ürettiği olayların kendisidir: her satır bir olay. Bu y
 kayıt geri okunup aynı ön yüzle yeniden oynatılabilir.
 """
 
+import errno
 import json
+import os
+import secrets
+import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import cast
+from typing import IO, cast
 
 from pydantic import TypeAdapter
 
@@ -29,7 +33,13 @@ from openhood.core.events import (
 )
 from openhood.core.finish_check import note as finish_note
 from openhood.core.history import close_open_calls
-from openhood.core.private_files import open_private, private_dir
+from openhood.core.private_files import (
+    FILE_MODE,
+    open_private,
+    private_dir,
+    write_flags,
+    write_private_bytes,
+)
 from openhood.messages import AssistantMessage, Message, SystemMessage, UserMessage
 
 _EVENT = TypeAdapter[Event](Event)
@@ -49,8 +59,39 @@ class SessionLogger:
             path.parent.mkdir(parents=True, exist_ok=True)
         self.path = path
         self._context: ContextAssembled | None = None  # bu kaydedicinin yazdığı son bağlam
+        self._lock: IO[bytes] | None = None
+
+    def lock(self) -> bool:
+        """Takes the log for this process (held until it exits or the logger is dropped).
+
+        False when another process holds it: two writers would break the delta contexts."""
+        if self._lock is not None:
+            return True
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            descriptor = os.open(self.path, write_flags(append=True), FILE_MODE)
+        except OSError:
+            return True  # not writable: nothing to protect here, resume stays read-only
+        handle = os.fdopen(descriptor, "ab")
+        held = _try_lock(handle)
+        if held is False:
+            handle.close()
+            return False
+        if held:
+            self._lock = handle
+        else:
+            handle.close()  # locking unsupported here: carry on without
+        return True
+
+    def release(self) -> None:
+        """Gives the log up for other processes; a later `write` takes it again."""
+        if self._lock is not None:
+            self._lock.close()
+            self._lock = None
 
     def write(self, event: Event) -> None:
+        if self._lock is None:
+            self.lock()  # first write claims the log; a refusal here means a rival opened it
         stored = event
         if isinstance(event, ContextAssembled):
             stored = compact_context(event, self._context)
@@ -58,6 +99,35 @@ class SessionLogger:
         # Her olay ayrı açılıp eklenir: oturum yarıda kesilse de o ana kadarki kayıt diskte kalır.
         with open_private(self.path, append=True, make_dir=False) as f:
             f.write(_EVENT.dump_json(stored).decode() + "\n")
+
+
+def _try_lock(handle: IO[bytes]) -> bool | None:
+    """Non-blocking exclusive lock on the open log file; released with the handle.
+
+    False: another process holds it. None: this file system cannot lock (carry on unlocked)."""
+    busy = {errno.EAGAIN, errno.EWOULDBLOCK, errno.EACCES, errno.EDEADLK}
+    try:
+        if sys.platform == "win32":
+            import msvcrt
+
+            handle.seek(1 << 40)  # a byte past any real data: writers through other handles pass
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)  # pyright: ignore
+        else:
+            import fcntl
+
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as e:
+        return False if e.errno in busy else None
+    return True
+
+
+def fork_session(path: Path) -> Path:
+    """A copy of the log under a new name; the copy is a consistent prefix (append-only file)."""
+    target = path.with_name(f"{path.stem}-fork-{secrets.token_hex(3)}{path.suffix}")
+    data = path.read_bytes()
+    data = data[: data.rfind(b"\n") + 1]  # the other process may be mid-line
+    write_private_bytes(target, data)
+    return target
 
 
 def compact_context(event: ContextAssembled, previous: ContextAssembled | None) -> ContextAssembled:
