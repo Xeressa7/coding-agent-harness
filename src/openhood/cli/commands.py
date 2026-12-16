@@ -64,6 +64,7 @@ from openhood.core.roles import RoleConfig, RoleRouter, RoleStatus, Route, Targe
 from openhood.core.session_log import (
     SessionLogger,
     SessionSummary,
+    fork_session,
     history_from_events,
     list_sessions,
     read_session,
@@ -1863,7 +1864,15 @@ class ChatSession:
         except (OSError, ValueError) as exc:
             return CommandReply(copy.resume_unreadable(copy.error_text(exc)))
 
-        self.log = SessionLogger(path)
+        current = self.log if self.log.path == path else None  # resuming the open log: no rival
+        self.log = current or SessionLogger(path)
+        forked = not self.log.lock()
+        if forked:  # another window writes this log: continue on a copy
+            try:
+                self.log = SessionLogger(fork_session(path))
+            except OSError as exc:
+                return CommandReply(copy.resume_unreadable(copy.error_text(exc)))
+            self.log.lock()
         self.permissions = self._new_permissions()
         self.checkpoints = self._new_checkpoints()
         if self.checkpoints is not None:  # the timeline of the earlier run comes back
@@ -1883,6 +1892,8 @@ class ChatSession:
         text = copy.resumed(first, self.label)
         if anatomies - {self.anatomy.name}:
             text += copy.anatomy_mismatch(sorted(anatomies), self.anatomy.name)
+        if forked:
+            text += copy.RESUME_FORKED
         return CommandReply(text, reset=True, transcript=tuple(transcript))
 
 

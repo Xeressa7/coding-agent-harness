@@ -8,11 +8,14 @@ kayıt geri okunup aynı ön yüzle yeniden oynatılabilir.
 """
 
 import json
+import secrets
+import shutil
+import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import cast
+from typing import IO, cast
 
 from pydantic import TypeAdapter
 
@@ -49,8 +52,24 @@ class SessionLogger:
             path.parent.mkdir(parents=True, exist_ok=True)
         self.path = path
         self._context: ContextAssembled | None = None  # bu kaydedicinin yazdığı son bağlam
+        self._lock: IO[bytes] | None = None
+
+    def lock(self) -> bool:
+        """Takes the log for this process (held until it exits or the logger is dropped).
+
+        False when another process holds it: two writers would break the delta contexts."""
+        if self._lock is not None:
+            return True
+        handle = self.path.open("ab")
+        if not _try_lock(handle):
+            handle.close()
+            return False
+        self._lock = handle
+        return True
 
     def write(self, event: Event) -> None:
+        if self._lock is None:
+            self.lock()  # first write claims the log; a refusal here means a rival opened it
         stored = event
         if isinstance(event, ContextAssembled):
             stored = compact_context(event, self._context)
@@ -58,6 +77,30 @@ class SessionLogger:
         # Her olay ayrı açılıp eklenir: oturum yarıda kesilse de o ana kadarki kayıt diskte kalır.
         with open_private(self.path, append=True, make_dir=False) as f:
             f.write(_EVENT.dump_json(stored).decode() + "\n")
+
+
+def _try_lock(handle: IO[bytes]) -> bool:
+    """Non-blocking exclusive lock on the open log file; released with the handle."""
+    try:
+        if sys.platform == "win32":
+            import msvcrt
+
+            handle.seek(1 << 40)  # a byte past any real data: writers through other handles pass
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)  # pyright: ignore
+        else:
+            import fcntl
+
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return False
+    return True
+
+
+def fork_session(path: Path) -> Path:
+    """A copy of the log under a new name; the copy is a consistent prefix (append-only file)."""
+    target = path.with_name(f"{path.stem}-fork-{secrets.token_hex(3)}{path.suffix}")
+    shutil.copyfile(path, target)
+    return target
 
 
 def compact_context(event: ContextAssembled, previous: ContextAssembled | None) -> ContextAssembled:

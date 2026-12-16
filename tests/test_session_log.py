@@ -338,3 +338,12 @@ def test_a_broken_line_in_the_middle_is_still_an_error(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError):
         read_session(path)
+
+
+def test_a_second_logger_cannot_take_a_log_the_first_holds(tmp_path: Path) -> None:
+    first, second = SessionLogger(tmp_path / "s.jsonl"), SessionLogger(tmp_path / "s.jsonl")
+
+    assert first.lock() and first.lock()
+    assert not second.lock()
+    del first
+    assert second.lock()

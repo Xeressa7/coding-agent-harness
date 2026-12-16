@@ -833,3 +833,32 @@ async def test_anatomy_layer_hint_without_a_name_shows_the_usage(tmp_path: Path)
     session, _ = make_session(tmp_path)
     for argument in ("-", "+-loop_guard", "+"):
         assert (await session.run(f"/anatomy {argument}")).text == copy.ANATOMY_LAYER_USAGE
+
+async def test_resuming_a_session_another_window_writes_continues_on_a_copy(
+    tmp_path: Path,
+) -> None:
+    first, _ = make_session(tmp_path)
+    await turn(first, "ilk pencere görevi")
+    original = first.log.path
+    second, _ = make_session(tmp_path)
+
+    reply = await second.run("/resume 1")
+
+    assert reply.text.endswith(copy.RESUME_FORKED)
+    assert second.log.path != original and "-fork-" in second.log.path.name
+    await turn(second, "ikinci pencere görevi")
+    await turn(first, "ilk pencere devam")
+    tasks = [e.task for e in read_session(original) if isinstance(e, TaskStarted)]
+    assert tasks == ["ilk pencere görevi", "ilk pencere devam"]  # the rival never wrote here
+    forked = [e.task for e in read_session(second.log.path) if isinstance(e, TaskStarted)]
+    assert forked == ["ilk pencere görevi", "ikinci pencere görevi"]
+
+
+async def test_resuming_the_log_this_window_already_holds_does_not_fork(tmp_path: Path) -> None:
+    session, _ = make_session(tmp_path)
+    await turn(session, "görev")
+    original = session.log.path
+
+    reply = await session.run("/resume 1")
+
+    assert not reply.text.endswith(copy.RESUME_FORKED) and session.log.path == original
