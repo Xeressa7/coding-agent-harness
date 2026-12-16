@@ -366,3 +366,21 @@ def test_candidates_come_from_the_advisor_pool_without_repeats() -> None:
 
     assert len(names) == len({tuple(ms.name_tokens(n)) for n in names}) <= ms.MAX_CANDIDATES
     assert "glm-5.3" in names and "gpt-6.3-astra" in names
+
+
+def test_skip_reasons_and_unpriced_subscription_cost_are_shown_in_turkish() -> None:
+    from openhood.cli import copy
+
+    skipped = tuple(
+        ms.SourceRead(s.id, s.url, "skipped", s.why_not) for s in ms.SOURCES if not s.fetch
+    )
+    assert {r.id for r in skipped} <= set(copy.SCORECARD_WHY_NOT)
+    card = ms.Scorecard(NOW, (), (), skipped)
+    text = copy.scorecard_panel(card)
+    assert "JavaScript çiziyor" in text and "drawn by" not in text
+
+    usage = TokenUsage(input_tokens=10, output_tokens=5)
+    free = ms.Refresh(card, event={"extractor": "opencode-go/x"}, usage=usage)
+    assert copy.SUBSCRIPTION_NOTE in copy.scorecard_cost(free)
+    other = ms.Refresh(card, event={"extractor": "deepseek/x"}, usage=usage)
+    assert "—" in copy.scorecard_cost(other)

@@ -26,7 +26,7 @@ from openhood.cli import glyphs as g
 from openhood.cli.safe_text import safe_display
 from openhood.core import capacity as gate
 from openhood.core.design_guide import GuideTexts, ReportData, StoryView
-from openhood.llm import pricing
+from openhood.llm import plan_table, pricing
 from openhood.llm.base import CUT_OFF_PREFIX
 
 if TYPE_CHECKING:  # advisor pulls in the provider registry; only the annotations need it
@@ -3383,6 +3383,11 @@ SCORECARD_GENERAL = "genel endeks, kodlamaya özgü değil"
 SCORECARD_UNVERIFIED = "model adı ya da skor sayfada birlikte geçmediği için atıldı"
 SCORECARD_SKIPPED = "okunmadı"
 SCORECARD_FAILED = "okunamadı"
+SCORECARD_WHY_NOT = {
+    "swe-bench": "4 MB'lık tek dosyada tüm tablo varyantları, en yeni kayıt 2026-02",
+    "livecodebench": "tabloyu JavaScript çiziyor, ham veri soru başına ve 2025-04'te bitiyor",
+    "aa-coding-agent-index": "grafiği JavaScript çiziyor, sayfa metninde model başına sayı yok",
+}
 SCORECARD_NO_MATCH = "adayların hiçbiri yok"
 SCORECARD_NO_ROWS = "kayıtlı veri yok"
 
@@ -3421,7 +3426,7 @@ def scorecard_panel(card: "Scorecard", notice: str = "") -> str:
         state = {
             "ok": f"{src.excerpt_chars} karakter okundu",
             "no_candidates": SCORECARD_NO_MATCH,
-            "skipped": f"{SCORECARD_SKIPPED}: {src.detail}",
+            "skipped": f"{SCORECARD_SKIPPED}: {SCORECARD_WHY_NOT.get(src.id, src.detail)}",
             "failed": f"{SCORECARD_FAILED}: {src.detail}",
         }.get(src.status, src.status)
         lines.append(f"- {src.id} · {state}")
@@ -3454,7 +3459,12 @@ def scorecard_cost(refresh: "Refresh") -> str:
         if usage
         else "çağrı yok"
     )
-    return f"Maliyet: {pricing.format_cost(refresh.cost_usd)} ({tokens})"
+    cost = pricing.format_cost(refresh.cost_usd)
+    if refresh.cost_usd is None:
+        provider = str(refresh.event.get("extractor") or "").partition("/")[0]
+        if plan_table.active().table.kind_of(provider) == "subscription":
+            cost = SUBSCRIPTION_NOTE
+    return f"Maliyet: {cost} ({tokens})"
 
 
 def scorecard_summary(event: Mapping[str, Any]) -> str:
