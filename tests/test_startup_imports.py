@@ -19,4 +19,4 @@ def test_python_dash_m_openhood_runs_the_cli() -> None:
         [sys.executable, "-m", "openhood", "--help"], capture_output=True, text=True, check=True
     )
 
-    assert "Usage" in out.stdout
+    assert "Kullanım" in out.stdout

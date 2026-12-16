@@ -47,7 +47,7 @@ def test_usage_and_turn_result() -> None:
     summary.update(TaskFinished(reason="done", steps=1, timestamp=NOW))
     shown = summary.render().plain
     assert "Görev 1 · Bitti" in shown
-    assert "↑12.3k ↓800" in shown and re.search(r"bağlam\s+12.3k", shown)
+    assert "↑12,3k ↓800" in shown and re.search(r"bağlam\s+12,3k", shown)
     assert "maliyet" not in shown  # no price known: no row, no made-up number
     summary.update(ModelReplied(step=2, text="", cost_usd=0.4, timestamp=NOW))
     summary.update(ModelReplied(step=3, text="", cost_usd=0.0213, timestamp=NOW))

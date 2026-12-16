@@ -289,33 +289,48 @@ class SessionSummary:
     last_task: str = ""
     model: str | None = None  # son turun modeli
     anatomy: str | None = None  # son turun anatomisi
+    failed: bool = False  # hiç model yanıtı almadan hatayla bitti
 
 
-def list_sessions(folder: Path) -> list[SessionSummary]:
-    """Klasördeki oturumlar, en son kullanılan önce. Görevi olmayan kayıt listelenmez."""
+def list_sessions(folder: Path, *, keep_failed: bool = False) -> list[SessionSummary]:
+    """Klasördeki oturumlar, en son kullanılan önce.
+
+    Görevi olmayan kayıt listelenmez; hiç model yanıtı almadan hatayla biten oturum da
+    (sağlayıcı bağlı değil, yanlış anahtar) listeye girmez; `keep_failed` onu `failed` işaretiyle
+    getirir (`-c` ve `/resume` bunu ister: son oturumu atlamasın)."""
     summaries: list[SessionSummary] = []
     for path in folder.glob("*.jsonl"):
         tasks: list[str] = []
         model: str | None = None
         anatomy: str | None = None
+        replied = False
+        last_reason: object = None
         with path.open(encoding="utf-8") as stream:
             for line in stream:
                 # Bağlam kayıtları büyük olabilir; yalnız görev satırları çözülür.
-                if '"task_started"' not in line:
+                if '"model_replied"' in line:
+                    replied = True
+                    continue
+                if '"task_started"' not in line and '"task_finished"' not in line:
                     continue
                 try:
                     record = json.loads(line)
                 except json.JSONDecodeError:
                     continue
+                if record.get("kind") == "task_finished":
+                    last_reason = record.get("reason")
                 if record.get("kind") == "task_started":
                     tasks.append(str(record.get("request") or record.get("task", "")))
                     model = record.get("model") or model
                     shape: object = record.get("anatomy")
                     if isinstance(shape, dict):
                         anatomy = str(cast(dict[str, object], shape).get("name") or "") or None
-        if tasks:
+        failed = not replied and last_reason == "error"
+        if tasks and (keep_failed or not failed):
             updated = datetime.fromtimestamp(path.stat().st_mtime)
             summaries.append(
-                SessionSummary(path, updated, len(tasks), tasks[0], tasks[-1], model, anatomy)
+                SessionSummary(
+                    path, updated, len(tasks), tasks[0], tasks[-1], model, anatomy, failed
+                )
             )
     return sorted(summaries, key=lambda s: s.updated, reverse=True)

@@ -589,7 +589,7 @@ async def test_a_diagram_that_never_passes_check_leaves_a_warning_and_kaldi(
 
     events = await drive(agent_for(project, llm), TASK)
 
-    rounds = [s for s in summaries(events, "reprompt") if s.startswith("S5 tur")]
+    rounds = [s for s in summaries(events, "reprompt") if s.startswith("S5 deneme")]
     assert len(rounds) == dg.CHECK_ROUNDS
     doc = doc_of(project)
     assert "> Uyarı: doğrulama KALDI (" in doc

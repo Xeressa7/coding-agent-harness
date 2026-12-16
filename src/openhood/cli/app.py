@@ -39,7 +39,7 @@ from rich.table import Table
 from rich.text import Text
 from rich.theme import ThemeStackError
 
-from openhood.cli import copy
+from openhood.cli import copy, localize
 from openhood.cli import glyphs as g
 from openhood.cli.attachments import AttachmentError, from_file
 from openhood.cli.clipboard import copy_text
@@ -168,6 +168,7 @@ from openhood.tools.ask_user import pick_answer
 from openhood.tools.base import short
 
 app = typer.Typer(help=copy.HELP_APP, no_args_is_help=False)
+localize.install()
 console = Console(theme=rich_theme(palette_for(None)))
 errors = Console(stderr=True, theme=rich_theme(palette_for(None)))
 
@@ -312,6 +313,11 @@ def resolve_config(
         if separator and head in PROVIDERS and rest:
             provider_name, model_name = head, rest
         else:
+            if separator and not getattr(PROVIDERS.get(provider_name), "slash_models", True):
+                try:  # `nope/model`: say which provider is unknown instead of a login error
+                    get_provider(head)
+                except ProviderError as exc:
+                    raise typer.BadParameter(str(exc), param_hint="--model") from exc
             model_name = model
     try:
         picked_provider = get_provider(provider_name)
@@ -1285,7 +1291,9 @@ def chat(
 
 @app.command(hidden=True, help=copy.HELP_CMD_ASK)
 def ask(
-    question: Annotated[str, typer.Argument(help=copy.HELP_ARG_QUESTION)],
+    question: Annotated[
+        str, typer.Argument(metavar=copy.META_QUESTION, help=copy.HELP_ARG_QUESTION)
+    ],
     model: ModelOption = None,
     effort: EffortOption = None,
     anatomy_name: AnatomyOption = None,
@@ -1313,7 +1321,9 @@ def fetch_models(provider: Provider) -> list[ModelInfo]:
 
 @app.command(help=copy.HELP_CMD_MODELS)
 def models(
-    provider_name: Annotated[str | None, typer.Argument(help=copy.HELP_ARG_PROVIDER)] = None,
+    provider_name: Annotated[
+        str | None, typer.Argument(metavar=copy.META_PROVIDER, help=copy.HELP_ARG_PROVIDER)
+    ] = None,
 ) -> None:
     """Models and effort levels of a provider."""
     settings = load_settings()
@@ -1384,8 +1394,8 @@ def sessions(
 
 @app.command(help=copy.HELP_CMD_SEND)
 def send(
-    live_id: Annotated[str, typer.Argument(help=copy.HELP_ARG_LIVE_ID)],
-    message: Annotated[str, typer.Argument(help=copy.HELP_ARG_MESSAGE)],
+    live_id: Annotated[str, typer.Argument(metavar=copy.META_LIVE_ID, help=copy.HELP_ARG_LIVE_ID)],
+    message: Annotated[str, typer.Argument(metavar=copy.META_MESSAGE, help=copy.HELP_ARG_MESSAGE)],
     no_wait: Annotated[bool, typer.Option("--no-wait", help=copy.HELP_OPT_NO_WAIT)] = False,
     output_format: Annotated[
         str, typer.Option("--output-format", help=copy.HELP_OPT_OUTPUT_FORMAT_SEND)
@@ -1523,9 +1533,19 @@ def _run_demo(root: Path, delay: float, tui: bool) -> None:
 
 
 @app.command(help=copy.HELP_CMD_REPLAY)
-def replay(path: Annotated[Path, typer.Argument(help=copy.HELP_ARG_LOG)]) -> None:
+def replay(
+    path: Annotated[Path, typer.Argument(metavar=copy.META_LOG, help=copy.HELP_ARG_LOG)],
+) -> None:
     """Replays a recorded session on the same screen as live."""
-    events = read_session(path)
+    try:
+        events = read_session(path)
+    except (OSError, ValueError) as exc:
+        console.print(Text(copy.replay_failed(exc), style="h.error"))
+        raise typer.Exit(1) from exc
+    if not events:
+        broken = path.stat().st_size > 0 and bool(path.read_text(encoding="utf-8").strip())
+        console.print(Text(copy.LOG_BROKEN if broken else copy.REPLAY_EMPTY, style="h.error"))
+        raise typer.Exit(1)
     completed_steps: set[tuple[int, int]] = set()
     turn_index = 0
     for event in events:
@@ -1638,7 +1658,9 @@ def show_headroom(files: list[Path]) -> None:
 
 @app.command(name="eval", help=copy.HELP_CMD_EVAL, epilog=copy.HELP_CMD_EVAL_EPILOG)
 def eval_command(
-    tasks_dir: Annotated[Path, typer.Argument(help=copy.HELP_ARG_TASKS_DIR)] = Path("tasks"),
+    tasks_dir: Annotated[
+        Path, typer.Argument(metavar=copy.META_TASKS_DIR, help=copy.HELP_ARG_TASKS_DIR)
+    ] = Path("tasks"),
     models: Annotated[
         list[str] | None,
         typer.Option("--model", "-m", help=copy.HELP_OPT_EVAL_MODEL),
@@ -1737,7 +1759,9 @@ def eval_command(
 
 @app.command(name="watch", help=copy.HELP_CMD_WATCH)
 def watch_command(
-    folder: Annotated[Path | None, typer.Argument(help=copy.HELP_ARG_WATCH_FOLDER)] = None,
+    folder: Annotated[
+        Path | None, typer.Argument(metavar=copy.META_FOLDER, help=copy.HELP_ARG_WATCH_FOLDER)
+    ] = None,
     evals: Annotated[bool, typer.Option("--evals", help=copy.HELP_OPT_WATCH_EVALS)] = False,
     port: Annotated[int, typer.Option(help=copy.HELP_OPT_WATCH_PORT)] = 0,
     open_browser: Annotated[
@@ -2037,7 +2061,7 @@ def sidecar(
 
 @app.command(name="inspect", help=copy.HELP_CMD_INSPECT)
 def inspect_session(
-    path: Annotated[Path, typer.Argument(help=copy.HELP_ARG_LOG)],
+    path: Annotated[Path, typer.Argument(metavar=copy.META_LOG, help=copy.HELP_ARG_LOG)],
     output: Annotated[Path | None, typer.Option(help=copy.HELP_OPT_INSPECT_OUTPUT)] = None,
     open_browser: Annotated[bool, typer.Option("--open", help=copy.HELP_OPT_INSPECT_OPEN)] = False,
 ) -> None:

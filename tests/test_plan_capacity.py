@@ -180,7 +180,7 @@ def test_superseded_model_is_excluded_with_a_reason_that_names_the_newer_one() -
     assert reason.by == "gpt-6.2-sol" and reason.released == "2026-11-17"
     text = copy.advise_reason(reason, v)
     assert "aynı hatta daha yeni gpt-6.2-sol var (2026-11-17)" in text
-    assert "fiyatı ~1.0× daha düşük [belge]" in text
+    assert "fiyatı ~1,0× daha düşük [belge]" in text
 
 
 def test_deprecated_model_is_excluded() -> None:

@@ -50,7 +50,7 @@ def cost_text(cost: float) -> str:
 def _compact(count: int | None) -> str:
     if count is None:
         return "—"
-    return f"{count / 1000:.1f}k" if count >= 1000 else str(count)
+    return f"{copy.decimal(count / 1000)}k" if count >= 1000 else str(count)
 
 
 def _path_of(arguments: str) -> str | None:

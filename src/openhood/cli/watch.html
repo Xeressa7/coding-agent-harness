@@ -6,7 +6,9 @@
 <title>Openhood · canlı panel</title>
 <script id="openhood-themes" type="application/json">/*OPENHOOD_THEMES*/</script>
 <script id="openhood-glyphs" type="application/json">/*OPENHOOD_GLYPHS*/</script>
-<script>window.OPENHOOD_GLYPHS = JSON.parse(document.getElementById("openhood-glyphs").textContent);</script>
+<script id="openhood-sections" type="application/json">/*OPENHOOD_SECTIONS*/</script>
+<script>window.OPENHOOD_GLYPHS = JSON.parse(document.getElementById("openhood-glyphs").textContent);
+window.OPENHOOD_SECTIONS = JSON.parse(document.getElementById("openhood-sections").textContent);</script>
 <style>
   /* Renkler cli/themes.py'den sunucuda eklenir (web_css); burada sabit renk yok. */
   /*OPENHOOD_CSS*/
@@ -89,8 +91,8 @@
   .ov-wait { fill: color-mix(in srgb, var(--accent) 30%, transparent); }
   .ov-gen { fill: var(--accent); }
   .ov-tool { fill: var(--muted); } .ov-tool.err { fill: var(--err); }
-  .ov-tool.k-read { fill: var(--accent); } .ov-tool.k-write { fill: var(--ok); } .ov-tool.k-edit { fill: var(--warn); }
-  .ov-tool.k-delete { fill: var(--err); } .ov-tool.k-search { fill: var(--harness); } .ov-tool.k-bash, .ov-tool.k-net { fill: var(--text); }
+  .ov-tool.k-read { fill: var(--cat-read); } .ov-tool.k-write { fill: var(--cat-write); } .ov-tool.k-edit { fill: var(--cat-write); }
+  .ov-tool.k-delete { fill: var(--err); } .ov-tool.k-search { fill: var(--cat-search); } .ov-tool.k-bash { fill: var(--cat-exec); } .ov-tool.k-net { fill: var(--cat-network); }
   .ov-harness { fill: var(--harness); }
   .ov-ctx { fill: color-mix(in srgb, var(--text) 30%, transparent); } .ov-ctx.cut { fill: var(--err); }
   .lg-ov rect { cursor: pointer; } .lg-ov rect.sel { stroke: var(--text); stroke-width: 1.5; }
@@ -118,13 +120,13 @@
             padding: 5px 16px; font-size: 13px; cursor: pointer; border-left: 3px solid transparent; }
   .lg-row:hover { background: var(--surface-2); }
   .lg-row.t-model { border-left-color: var(--agent); }
-  .lg-row.k-read { border-left-color: var(--accent); background: color-mix(in srgb, var(--accent) 7%, transparent); }
-  .lg-row.k-write { border-left-color: var(--ok); background: color-mix(in srgb, var(--ok) 7%, transparent); }
-  .lg-row.k-edit { border-left-color: var(--warn); background: color-mix(in srgb, var(--warn) 7%, transparent); }
+  .lg-row.k-read { border-left-color: var(--cat-read); background: color-mix(in srgb, var(--cat-read) 7%, transparent); }
+  .lg-row.k-write { border-left-color: var(--cat-write); background: color-mix(in srgb, var(--cat-write) 7%, transparent); }
+  .lg-row.k-edit { border-left-color: var(--cat-write); background: color-mix(in srgb, var(--cat-write) 7%, transparent); }
   .lg-row.k-delete { border-left-color: var(--err); background: color-mix(in srgb, var(--err) 7%, transparent); }
-  .lg-row.k-search, .lg-row.k-hit { border-left-color: var(--harness); background: color-mix(in srgb, var(--harness) 7%, transparent); }
-  .lg-row.k-bash, .lg-row.k-net { border-left-color: var(--text); background: color-mix(in srgb, var(--text) 6%, transparent); }
-  .lg-row.k-list { border-left-color: var(--muted); background: color-mix(in srgb, var(--accent) 5%, transparent); }
+  .lg-row.k-search, .lg-row.k-hit { border-left-color: var(--cat-search); background: color-mix(in srgb, var(--cat-search) 7%, transparent); }
+  .lg-row.k-bash { border-left-color: var(--cat-exec); background: color-mix(in srgb, var(--cat-exec) 6%, transparent); } .lg-row.k-net { border-left-color: var(--cat-network); background: color-mix(in srgb, var(--cat-network) 6%, transparent); }
+  .lg-row.k-list { border-left-color: var(--muted); background: color-mix(in srgb, var(--cat-read) 5%, transparent); }
   .lg-row.k-plan, .lg-row.k-other { border-left-color: var(--muted); background: color-mix(in srgb, var(--muted) 8%, transparent); }
   .lg-row.sel { background: color-mix(in srgb, var(--accent) 14%, transparent); border-left-color: var(--accent); }
   .lg-row.t-harness { border-left-color: var(--harness); }
@@ -174,11 +176,11 @@
   }
   /* ---- ortak işaretler (defter ve dosyalar) ---- */
   .dot { width: 9px; height: 9px; border-radius: 50%; flex: none; background: var(--muted); display: inline-block; }
-  .dot.k-read, .fl-mark.k-read { background: var(--accent); } .dot.k-edit, .fl-mark.k-edit { background: var(--warn); }
-  .dot.k-write, .fl-mark.k-write { background: var(--ok); } .dot.k-delete, .fl-mark.k-delete { background: var(--err); }
-  .dot.k-search, .dot.k-hit, .fl-mark.k-search, .fl-mark.k-hit { background: var(--harness); }
-  .dot.k-list, .fl-mark.k-list { background: color-mix(in srgb, var(--accent) 45%, var(--muted)); }
-  .dot.k-bash, .dot.k-net, .fl-mark.k-bash, .fl-mark.k-net { background: var(--text); }
+  .dot.k-read, .fl-mark.k-read { background: var(--cat-read); } .dot.k-edit, .fl-mark.k-edit { background: var(--cat-write); }
+  .dot.k-write, .fl-mark.k-write { background: var(--cat-write); } .dot.k-delete, .fl-mark.k-delete { background: var(--err); }
+  .dot.k-search, .dot.k-hit, .fl-mark.k-search, .fl-mark.k-hit { background: var(--cat-search); }
+  .dot.k-list, .fl-mark.k-list { background: color-mix(in srgb, var(--cat-read) 45%, var(--muted)); }
+  .dot.k-bash, .fl-mark.k-bash { background: var(--cat-exec); } .dot.k-net, .fl-mark.k-net { background: var(--cat-network); }
   .dot.k-plan, .dot.k-other, .dot.k-none { background: var(--muted); }
   .meta.ok { color: var(--ok); } .meta.err { color: var(--err); }
   .linklike { border: 0; background: none; color: var(--accent); padding: 0; font: inherit; cursor: pointer; }
@@ -234,11 +236,11 @@
   .gr-svg { width: min(100%, 900px); height: auto; max-height: 70vh; }
   .gr-legend { font-size: 13px; color: var(--muted); }
   .gr-shape { fill: var(--surface-2); stroke: var(--border); stroke-width: 1.5; transition: fill .2s, stroke .2s; }
-  .gr-node.k-read .gr-shape { fill: color-mix(in srgb, var(--accent) 22%, var(--surface-2)); stroke: var(--accent); }
-  .gr-node.k-search .gr-shape { fill: color-mix(in srgb, var(--harness) 22%, var(--surface-2)); stroke: var(--harness); }
-  .gr-node.k-write .gr-shape { fill: color-mix(in srgb, var(--ok) 22%, var(--surface-2)); stroke: var(--ok); }
-  .gr-node.k-bash .gr-shape { fill: color-mix(in srgb, var(--text) 16%, var(--surface-2)); stroke: var(--text); }
-  .gr-node.k-net .gr-shape { fill: color-mix(in srgb, var(--warn) 22%, var(--surface-2)); stroke: var(--warn); }
+  .gr-node.k-read .gr-shape { fill: color-mix(in srgb, var(--cat-read) 22%, var(--surface-2)); stroke: var(--cat-read); }
+  .gr-node.k-search .gr-shape { fill: color-mix(in srgb, var(--cat-search) 22%, var(--surface-2)); stroke: var(--cat-search); }
+  .gr-node.k-write .gr-shape { fill: color-mix(in srgb, var(--cat-write) 22%, var(--surface-2)); stroke: var(--cat-write); }
+  .gr-node.k-bash .gr-shape { fill: color-mix(in srgb, var(--cat-exec) 16%, var(--surface-2)); stroke: var(--cat-exec); }
+  .gr-node.k-net .gr-shape { fill: color-mix(in srgb, var(--cat-network) 22%, var(--surface-2)); stroke: var(--cat-network); }
   .gr-node.k-plan .gr-shape, .gr-node.k-other .gr-shape { fill: var(--surface-2); stroke: var(--muted); }
   .gr-node.gr-model .gr-shape { fill: color-mix(in srgb, var(--agent) 25%, var(--surface-2)); stroke: var(--agent); stroke-width: 2; }
   .gr-node.gr-endpoint .gr-shape { stroke-width: 2; }
@@ -248,11 +250,11 @@
   .gr-label { font-size: 13px; fill: var(--text); pointer-events: none; }
   .gr-count { font-size: 11px; fill: var(--muted); pointer-events: none; }
   .gr-edge { fill: none; stroke: var(--muted); stroke-width: 1.4; opacity: .55; }
-  .gr-edge.k-read { stroke: var(--accent); }
-  .gr-edge.k-search { stroke: var(--harness); }
-  .gr-edge.k-write { stroke: var(--ok); }
-  .gr-edge.k-bash { stroke: var(--text); }
-  .gr-edge.k-net { stroke: var(--warn); }
+  .gr-edge.k-read { stroke: var(--cat-read); }
+  .gr-edge.k-search { stroke: var(--cat-search); }
+  .gr-edge.k-write { stroke: var(--cat-write); }
+  .gr-edge.k-bash { stroke: var(--cat-exec); }
+  .gr-edge.k-net { stroke: var(--cat-network); }
   .gr-edge.k-plan, .gr-edge.k-other { stroke: var(--muted); }
   .gr-edge.gr-unseen { stroke: var(--border); stroke-dasharray: 2 3; opacity: .3; }
   .gr-edge.active { stroke-width: 2.4; opacity: 1; }
@@ -325,17 +327,17 @@
   .fl-cell:hover { outline: 1px solid var(--accent); }
   .fl-cell.sel { outline: 2px solid var(--text); }
   .fl-empty { height: 24px; border-radius: 4px; background: color-mix(in srgb, var(--surface-2) 40%, transparent); }
-  .fl-cell.k-read { background: color-mix(in srgb, var(--accent) 16%, var(--surface-2)); }
-  .fl-cell.k-write { background: color-mix(in srgb, var(--ok) 16%, var(--surface-2)); }
-  .fl-cell.k-edit { background: color-mix(in srgb, var(--warn) 16%, var(--surface-2)); }
+  .fl-cell.k-read { background: color-mix(in srgb, var(--cat-read) 16%, var(--surface-2)); }
+  .fl-cell.k-write { background: color-mix(in srgb, var(--cat-write) 16%, var(--surface-2)); }
+  .fl-cell.k-edit { background: color-mix(in srgb, var(--cat-write) 16%, var(--surface-2)); }
   .fl-cell.k-delete { background: color-mix(in srgb, var(--err) 16%, var(--surface-2)); }
-  .fl-cell.k-search, .fl-cell.k-hit { background: color-mix(in srgb, var(--harness) 16%, var(--surface-2)); }
-  .fl-cell.k-bash { background: color-mix(in srgb, var(--text) 10%, var(--surface-2)); }
+  .fl-cell.k-search, .fl-cell.k-hit { background: color-mix(in srgb, var(--cat-search) 16%, var(--surface-2)); }
+  .fl-cell.k-bash { background: color-mix(in srgb, var(--cat-exec) 10%, var(--surface-2)); }
   .fl-marks { display: inline-flex; gap: 1px; }
   .fl-mark { display: inline-flex; align-items: center; justify-content: center; min-width: 16px; height: 16px; padding: 0 2px;
              border-radius: 3px; font: 700 11px var(--mono); color: var(--bg); }
-  .fl-mark.k-hit { background: transparent; color: var(--harness); font-size: 16px; }
-  .fl-mark.k-search { background: var(--harness); }
+  .fl-mark.k-hit { background: transparent; color: var(--cat-search); font-size: 16px; }
+  .fl-mark.k-search { background: var(--cat-search); }
   .fl-mark.failed { background: transparent; color: var(--err); outline: 1px solid var(--err); }
   .fl-sum { font-size: 11px; color: var(--muted); padding: 3px 8px; display: flex; gap: 6px; align-items: center; white-space: nowrap; }
   .fl-mark sup { font-size: 8px; margin-left: 1px; }

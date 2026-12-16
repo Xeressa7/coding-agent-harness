@@ -373,6 +373,8 @@ def web_vars(palette: Palette) -> dict[str, str]:
         "err": palette.error,
         "harness": palette.harness,
         "agent": palette.agent,
+        # one source for tool category colours: the report and the live panel share them
+        **{f"cat-{name}": color for name, color in CATEGORY_COLORS[palette.dark].items()},
     }
 
 

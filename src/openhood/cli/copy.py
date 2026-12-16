@@ -14,6 +14,7 @@ düşünce (reasoning block), izin (permission; never "onay"), bitti / durduruld
 (the four ways a task or call ends).
 """
 
+import json
 import os
 import re
 from collections.abc import Iterable, Mapping, Sequence
@@ -180,6 +181,13 @@ def activity_line(activity: str, took: str, stop_key: str) -> str:
 
 # --- Units and hints ----------------------------------------------------------------------------
 UNIT_SECONDS = "sn"
+
+
+def decimal(value: float, digits: int = 1) -> str:
+    """A number with the Turkish decimal comma, for every figure the user reads."""
+    return f"{value:.{digits}f}".replace(".", ",")
+
+
 UNIT_MINUTES = "dk"
 HINT_PICK = "↑↓ gez · Enter seç · Esc vazgeç"  # lists you choose from
 HINT_VIEW = "↑↓ kaydır · Esc kapat"  # read-only windows
@@ -328,8 +336,22 @@ def error_text(error: BaseException | str, root: Path | None = None) -> str:
         or "name or service" in lowered
     ):
         return f"Bağlantı kurulamadı{where}"
+    if isinstance(error, OSError) and (reason := _file_error(error)):
+        return reason
     first = _ERRNO.sub("", next((x for x in raw.splitlines() if x.strip()), "")).strip()
     return (first[:90].rstrip() + "…" if len(first) > 90 else first) or "Beklenmeyen hata"
+
+
+def _file_error(error: OSError) -> str:
+    """A file problem in plain Turkish; empty when the error is something else."""
+    target = f": {error.filename}" if error.filename else ""
+    if isinstance(error, FileNotFoundError):
+        return f"Dosya bulunamadı{target}"
+    if isinstance(error, PermissionError):
+        return f"Dosyaya erişim izni yok{target}"
+    if isinstance(error, IsADirectoryError):
+        return f"Dosya yerine klasör verildi{target}"
+    return ""
 
 
 def _host(error: BaseException | str, raw: str) -> str:
@@ -396,11 +418,18 @@ LAYER_NAMES = {
     "context_prune": "Bağlam budama",
     "compaction": "Bağlam özeti",
     "retry": "Yeniden deneme",
-    "checkpoint": "Kontrol noktası",
+    "checkpoint": "Geri alma noktası",
     "finish_check": "Bitiş kontrolü",
     "prompt_refine": "İstek netleştirme",
     "empty_reply": "Boş yanıt",
     "design_guide": "Mimari rehber",
+    "hooks": "Kancalar",
+    "skills": "Skill'ler",
+    "model_roles": "Model rolleri",
+    "tool_call_fallback": "Metindeki araç çağrısı",
+    "output_spill": "Uzun çıktı dosyası",
+    "step_limit": "Adım sınırı",
+    "code_blocks": "Kod blokları",
 }
 ACTIONS = {
     "warn": "modele hatırlatıldı",
@@ -412,6 +441,8 @@ ACTIONS = {
     "prune": "eski araç sonuçları çıkarıldı",
     "start": "özetleniyor",
     "wait": "bekleniyor",
+    "compact": "oturum özetlendi",
+    "recover": "metinden araç çağrısı çıkarıldı",
     "save": "alındı · /undo ile geri dönülür",
     "rewrite": "mesaj yeniden yazıldı",
     "keep": "mesaj aynen gitti",
@@ -449,6 +480,45 @@ SECTION_SOURCES = {
     "caller": "çağıran kod",
     "settings.language": "ayarlardaki dil",
 }
+
+
+REPORT_TASK_FINDINGS = "Bu görevde ne oldu?"
+
+
+def report_task_heading(number: int) -> str:
+    return f"Görev {number}"
+
+
+def report_timeline_title(number: int) -> str:
+    return f"{report_task_heading(number)} zaman çizelgesi"
+
+
+def section_name(kind: str, name: str) -> str:
+    """An instruction section's name in Turkish where the code names it in English."""
+    if kind == "layer":
+        return label_of(LAYER_TITLES, name)
+    if kind == "style":
+        return label_of(STYLE_LABELS, name)
+    return SECTION_NAMES.get((kind, name), name)
+
+
+def section_texts_json() -> str:
+    """Section kind, name and source labels for the pages that draw them in the browser."""
+    names = {f"{kind}|{name}": section_name(kind, name) for kind, name in SECTION_NAMES}
+    names.update({f"layer|{name}": title for name, title in LAYER_TITLES.items()})
+    names.update({f"style|{name}": label for name, label in STYLE_LABELS.items()})
+    return json.dumps(
+        {
+            "kinds": SECTION_KINDS,
+            "names": names,
+            "sources": SECTION_SOURCES,
+            "layers": LAYER_NAMES,
+            "actions": ACTIONS,
+        },
+        ensure_ascii=False,
+    )
+
+
 ITEM_STATUS = "Durum"
 ITEM_TASK_TIME = "Görev süresi"
 ITEM_MODEL_TIME = "Model süresi"
@@ -465,7 +535,7 @@ ITEM_PEAK_CONTEXT = "En yüksek bağlam"
 ITEM_SPEED = "Hız (token/sn)"
 UNFINISHED = "Yarım kaldı"
 NO_EDIT = "düzenleme yok"
-_EMPTY_VALUES = {"—", "0", "0 / 0", "%0", "0.0 sn", "0.00"}
+_EMPTY_VALUES = {"—", "0", "0 / 0", "%0", "0,0 sn", "0,00"}
 
 
 def is_meaningful(value: str) -> bool:
@@ -1476,8 +1546,15 @@ SESSION_LAST = "son"
 RESUME_NONE = "Devam edilecek oturum yok · yenisi açıldı"
 
 
-def session_detail(when: str, tasks: int, model: str | None, last: str | None) -> str:
+SESSION_FAILED = "başarısız"
+
+
+def session_detail(
+    when: str, tasks: int, model: str | None, last: str | None, failed: bool = False
+) -> str:
     parts = [when, f"{tasks} görev"]
+    if failed:
+        parts.append(SESSION_FAILED)
     if model:
         parts.append(model)
     if last:
@@ -1708,6 +1785,102 @@ HELP_CMD_WATCH = "Oturum kayıtlarını tarayıcıda canlı izle"
 HELP_CMD_SERVE = "Oturumu tarayıcıda aç"
 HELP_CMD_INSPECT = "Oturum kaydından inceleme sayfası üret"
 
+# Texts Typer prints itself (help screen, parse errors). Typer looks the first group up with
+# gettext by English message id; cli/localize.py swaps them in. Placeholders stay as they are.
+CLI_FRAMEWORK_TEXTS = {
+    "Options": "Seçenekler",
+    "Arguments": "Argümanlar",
+    "Commands": "Komutlar",
+    "Error": "Hata",
+    "Aborted!": "İptal edildi.",
+    "Aborted.": "İptal edildi.",
+    "Try [blue]'{command_path} {help_option}'[/] for help.": (
+        "Yardım için [blue]'{command_path} {help_option}'[/] yaz."
+    ),
+    "[default: {}]": "[varsayılan: {}]",
+    "[env var: {}]": "[ortam değişkeni: {}]",
+    "[required]": "[zorunlu]",
+    "(deprecated) ": "(kalkıyor) ",
+    "default: {default}": "varsayılan: {default}",
+    "env var: {var}": "ortam değişkeni: {var}",
+    "required": "zorunlu",
+    "(dynamic)": "(dinamik)",
+    "Missing command.": "Komut eksik.",
+    "No such command {name!r}.": "Böyle bir komut yok: {name!r}.",
+}
+CLI_USAGE_PREFIX = "Kullanım: "
+CLI_USAGE_PIECES = {"[OPTIONS]": "[SEÇENEKLER]", "COMMAND [ARGS]...": "KOMUT [ARGÜMANLAR]..."}
+CLI_HELP_OPTION = "Bu yardımı göster ve çık."
+# Typer's bundled Click has fixed English messages; these patterns (named groups) rewrite them.
+CLI_ERROR_PATTERNS = (
+    (r"^Missing argument (?P<hint>.+)\.$", "Eksik argüman {hint}."),
+    (r"^Missing option (?P<hint>.+)\.$", "Eksik seçenek {hint}."),
+    (r"^Missing parameter (?P<hint>.+)\.$", "Eksik parametre {hint}."),
+    (r"^Missing parameter: (?P<hint>.+)$", "Eksik parametre: {hint}"),
+    (r"^Invalid value for (?P<hint>.+?): (?P<rest>.+)$", "{hint} için geçersiz değer: {rest}"),
+    (r"^Invalid value: (?P<rest>.+)$", "Geçersiz değer: {rest}"),
+    (r"^No such option: (?P<name>[^ ]+)$", "Böyle bir seçenek yok: {name}"),
+    (
+        r"^No such option: (?P<name>[^ ]+) \(Possible options: (?P<possible>.+)\)$",
+        "Böyle bir seçenek yok: {name} (Olası seçenekler: {possible})",
+    ),
+    (r"^Option (?P<name>.+) does not take a value\.$", "{name} seçeneği değer almaz."),
+    (r"^Option (?P<name>.+) requires an argument\.$", "{name} seçeneği bir değer ister."),
+    (r"^Option (?P<name>.+) requires (?P<n>\d+) arguments\.$", "{name} seçeneği {n} değer ister."),
+    (r"^Got unexpected extra argument\(s\) \((?P<args>.+)\)$", "Fazladan argüman verildi: {args}"),
+    (r"^(?P<value>.+) is not a valid UUID\.$", "{value} geçerli bir UUID değil."),
+    (
+        r"^(?P<value>.+) is not a valid boolean\. Recognized values: (?P<states>.+)$",
+        "{value} evet ya da hayır değil. Kabul edilenler: {states}",
+    ),
+    (r"^(?P<value>.+) is not in the range (?P<range>.+)\.$", "{value} aralığın dışında: {range}."),
+    (
+        r"^(?P<value>.+) does not match the formats? (?P<formats>.+)\.$",
+        "{value} şu biçime uymuyor: {formats}.",
+    ),
+    (
+        r"^(?P<n>\d+) values are required, but (?P<m>\d+) given\.$",
+        "{n} değer gerekir, {m} değer verildi.",
+    ),
+    (r"^Takes (?P<n>\d+) values but (?P<m>\d+) given\.$", "{n} değer gerekir, {m} değer verildi."),
+    # Last: the type name is looked up in CLI_TYPE_NAMES.
+    (r"^(?P<value>.+) is not a valid (?P<kind>[^.]+)\.$", "{value} geçerli bir {kind} değil."),
+)
+# Value type names (typer's bundled Click) shown as `<str>` and in "is not a valid {kind}".
+CLI_TYPE_NAMES = {
+    "str": "metin",
+    "int": "tam sayı",
+    "int range": "tam sayı",
+    "integer": "tam sayı",
+    "integer range": "tam sayı",
+    "float": "ondalıklı sayı",
+    "float range": "ondalıklı sayı",
+    "path": "yol",
+    "file": "dosya",
+    "directory": "klasör",
+    "filename": "dosya",
+}
+# `[x>=1]` after a number option: how a range reads.
+CLI_RANGE_PATTERNS = (
+    (r"^x>=(?P<low>.+)$", "en az {low}"),
+    (r"^x<=(?P<high>.+)$", "en çok {high}"),
+    (r"^(?P<low>.+)<=x<=(?P<high>.+)$", "{low} ile {high} arası"),
+)
+# Argument names in the usage line and the argument panel.
+META_QUESTION = "SORU"
+META_PROVIDER = "SAĞLAYICI"
+META_LIVE_ID = "OTURUM"
+META_MESSAGE = "MESAJ"
+META_LOG = "KAYIT"
+META_TASKS_DIR = "GÖREV_KLASÖRÜ"
+META_FOLDER = "KLASÖR"
+CLI_COMPLETION_HELP = {
+    "Install completion for the current shell.": "Kabuk tamamlamasını bu kabuğa kur.",
+    "Show completion for the current shell, to copy it or customize the installation.": (
+        "Kabuk tamamlama betiğini göster, kopyalamak ya da kurulumu özelleştirmek için."
+    ),
+}
+
 
 def help_opt_anatomy(presets: Iterable[str]) -> str:
     return f"Katman paketi: {', '.join(presets)}. Katman eklemek için `+ad`: bash+loop_guard"
@@ -1784,8 +1957,26 @@ def failure_line(error: BaseException | str) -> str:
     return f"{FAILED}: {error_text(error)}"
 
 
+LOG_BROKEN = "Kayıt biçimi bozuk"
+
+
+def log_error_text(error: BaseException) -> str:
+    """Why a log or result file could not be read: the file problem, else a broken format."""
+    if isinstance(error, ValueError | TypeError) and not isinstance(error, OSError):
+        return LOG_BROKEN
+    return error_text(error)
+
+
 def report_failed(error: BaseException | str) -> str:
-    return f"{REPORT_LABEL} oluşturulamadı: {error_text(error)}"
+    reason = log_error_text(error) if isinstance(error, BaseException) else error_text(error)
+    return f"{REPORT_LABEL} oluşturulamadı: {reason}"
+
+
+REPLAY_EMPTY = "Kayıtta oynatılacak olay yok"
+
+
+def replay_failed(error: BaseException) -> str:
+    return f"Kayıt oynatılamadı: {log_error_text(error)}"
 
 
 def report_line(path: object) -> str:
@@ -1953,7 +2144,8 @@ EVAL_INTERRUPTED = f"{STOPPED} · biten koşular kayıtlı"
 
 
 def eval_unreadable(error: BaseException | str) -> str:
-    return f"Deney okunamadı · {error_text(error)}"
+    reason = log_error_text(error) if isinstance(error, BaseException) else error_text(error)
+    return f"Deney okunamadı · {reason}"
 
 
 def eval_plan(tasks: int, variants: int, repeat: int, total: int) -> str:
@@ -2153,9 +2345,9 @@ HEADROOM_ROWS = (
     "En az tekrar (hücre başına)",
     "En iyi tek varyant",
     "Geçme oranı: en iyi tek varyant",
-    "Geçme oranı: oracle",
+    "Geçme oranı: görev başına en iyi seçim",
     "Maliyet: en iyi tek varyant",
-    "Maliyet: oracle",
+    "Maliyet: görev başına en iyi seçim",
     "Geçme kazancı (puan)",
     "Geçme kazancı aralığı (puan)",
     "Maliyet tasarrufu",
@@ -2534,7 +2726,7 @@ DESKTOP_TASKS_FILTERS = {
 }
 DESKTOP_TASKS_SEARCH = "Görevlerde ara"
 DESKTOP_TASKS_NO_MATCH = "Eşleşen görev yok."
-DESKTOP_REVIEW_OFF = "Bu oturumda değişiklikler izlenmiyor (kontrol noktası kapalı)."
+DESKTOP_REVIEW_OFF = "Bu oturumda değişiklikler izlenmiyor (geri alma noktası kapalı)."
 DESKTOP_REVIEW_RUNNING = "Görev sürerken inceleme yapılmaz. Görev bitince değişiklikler burada."
 DESKTOP_REVIEW_REVERTING = "Bir dosya geri alınıyor. Bitince görevi yeniden başlat."
 DESKTOP_REVIEW_PICK = "Soldan bir dosya seç."
@@ -2953,7 +3145,7 @@ def _window_name(label: str) -> str:
 
 
 def _ratio(value: float) -> str:
-    return f"{value:.0f}" if value >= 10 else f"{value:.1f}"
+    return f"{value:.0f}" if value >= 10 else decimal(value)
 
 
 def _stamp(moment: datetime) -> str:

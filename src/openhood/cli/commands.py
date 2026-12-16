@@ -1799,7 +1799,7 @@ class ChatSession:
     def _recent_sessions(self) -> list[SessionSummary]:
         if not self.sessions_dir.is_dir():
             return []
-        return list_sessions(self.sessions_dir)[:SESSION_LIMIT]
+        return list_sessions(self.sessions_dir, keep_failed=True)[:SESSION_LIMIT]
 
     def _sessions_picker(
         self, kind: PickerKind, title: str, only: list[int] | None = None
@@ -1836,7 +1836,7 @@ class ChatSession:
                 Choice(
                     str(i),
                     short(s.first_task.replace("\n", " "), 55),
-                    copy.session_detail(when, s.turns, model, last),
+                    copy.session_detail(when, s.turns, model, last, s.failed),
                     group=group,
                     current=s.path == self.log.path,
                 )
@@ -2020,7 +2020,7 @@ def usage_text(events: list[Event]) -> str:
         (copy.USAGE_CACHED, cache_share()),
         (copy.USAGE_OUTPUT, total("output_tokens")),
         (copy.USAGE_REASONING, total("reasoning_tokens")),
-        (copy.USAGE_MODEL_TIME, f"{seconds:.1f} {copy.UNIT_SECONDS}" if seconds else ""),
+        (copy.USAGE_MODEL_TIME, f"{copy.decimal(seconds)} {copy.UNIT_SECONDS}" if seconds else ""),
         (
             copy.USAGE_TOOL_CALLS,
             f"{len(tools)}"

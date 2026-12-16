@@ -4,6 +4,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+import typer
 from typer.testing import CliRunner
 
 from openhood.cli import app as cli
@@ -127,8 +128,9 @@ def test_model_flag_can_name_the_provider_for_one_run(saved: Path) -> None:
     # OpenRouter'ın kendi `/`'lu adı: tam yol; sağlayıcı olmayan ön ek modelin parçasıdır.
     routed = cli.resolve_config("openrouter/openai/gpt-oss-120b", None, None)
     assert (routed.provider.name, routed.model) == ("openrouter", "openai/gpt-oss-120b")
-    plain = cli.resolve_config("meta/llama-5", None, None)
-    assert (plain.provider.name, plain.model) == ("chatgpt", "meta/llama-5")
+    # chatgpt has no `/` model names: an unknown prefix is a mistyped provider, and is named.
+    with pytest.raises(typer.BadParameter, match="'meta' adında sağlayıcı yok"):
+        cli.resolve_config("meta/llama-5", None, None)
     assert cli.resolve_config(None, "varsayılan", None).effort is None
     assert load_settings(saved) == Settings(provider="chatgpt", model="gpt-6-sol", effort="high")
 
