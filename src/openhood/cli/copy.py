@@ -441,7 +441,7 @@ ACTIONS = {
     "prune": "eski araç sonuçları çıkarıldı",
     "start": "özetleniyor",
     "wait": "bekleniyor",
-    "compact": "konuşma özetlendi",
+    "compact": "oturum özetlendi",
     "recover": "metinden araç çağrısı çıkarıldı",
     "save": "alındı · /undo ile geri dönülür",
     "rewrite": "mesaj yeniden yazıldı",
