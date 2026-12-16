@@ -33,7 +33,7 @@ from openhood.cli.safe_text import safe_display
 from openhood.cli.themes import THEME_FILE, available, palette_for, theme_name
 from openhood.cli.watch import WatchServer
 from openhood.core import capacity as gate
-from openhood.core.advisor import Advice, AdvisorInputs, advise
+from openhood.core.advisor import Advice, AdvisorConfig, AdvisorInputs, advise
 from openhood.core.agent import Agent
 from openhood.core.anatomy import (
     DEFAULT_PRESET,
@@ -44,6 +44,7 @@ from openhood.core.anatomy import (
     get_preset,
     is_product_default,
 )
+from openhood.core.budget_store import BudgetStore
 from openhood.core.checkpoints import Checkpoints, CheckpointUnavailable
 from openhood.core.compaction import ContextBudget
 from openhood.core.dependencies import scan as scan_dependencies
@@ -62,7 +63,15 @@ from openhood.core.metrics import read_stats, work_stats
 from openhood.core.permissions import Decision, PermissionManager, PermissionMode
 from openhood.core.project_context import ctx_command
 from openhood.core.pruning import PRUNE_KEEP_STEPS, estimate_tokens, prune
-from openhood.core.roles import RoleConfig, RoleRouter, RoleStatus, Route, Target, parse_config
+from openhood.core.roles import (
+    RoleConfig,
+    RoleRouter,
+    RoleStatus,
+    Route,
+    Target,
+    activate_plan_table,
+    parse_config,
+)
 from openhood.core.session_log import (
     SessionLogger,
     SessionSummary,
@@ -73,6 +82,7 @@ from openhood.core.session_log import (
 )
 from openhood.environments.git import git_environment, safe_git_args
 from openhood.environments.local import shutdown_all
+from openhood.llm import plan_table
 from openhood.llm.base import LLMClient, LLMError, ModelInfo
 from openhood.llm.chatgpt_auth import DEFAULT_PATH as CHATGPT_CREDENTIALS
 from openhood.llm.credentials import (
@@ -83,7 +93,7 @@ from openhood.llm.credentials import (
     save_key,
 )
 from openhood.llm.limits import LimitWindow
-from openhood.llm.providers import PROVIDERS, Provider, readiness
+from openhood.llm.providers import PROVIDERS, Provider, probe_local, readiness
 from openhood.messages import Message, UserMessage
 from openhood.tools.base import ToolRegistry, short
 from openhood.tools.skill import SkillSet, SkillTool, invocation_text
@@ -421,6 +431,10 @@ class ChatSession:
         role_ready: Callable[[str], tuple[bool, str]] | None = None,
         save_roles: Callable[[dict[str, str], str | None], None] | None = None,
         chatgpt_plan: Callable[[], str | None] | None = None,
+        advisor_config: AdvisorConfig | None = None,
+        plans_file: Path | None = None,
+        refresh_catalog: Callable[[], Awaitable[object]] | None = None,
+        budget_store: BudgetStore | None = None,
     ) -> None:
         """checkpoints: a snapshot before every task (`/undo`). Off for single-task runs (-p):
         nothing to undo, and the snapshot cost stays out of experiment timings."""
@@ -471,7 +485,13 @@ class ChatSession:
             window_of=self._role_window,
             refresh=self._refresh_limits,
             render=_GateWords(),
+            budget_store=budget_store,
+            plan_of=self._plan_name,
         )
+        self._advisor_config = advisor_config or AdvisorConfig()
+        self._plans_file = plans_file
+        self._refresh_catalog = refresh_catalog
+        self._probe_local = probe_local
         self.tools: ToolRegistry = self._build_tools(anatomy)
         # Grants given at startup with `--allow` ("all" included) are applied again to every new
         # permission manager (new session, resume, layer change). Session-wide grants given in
@@ -1010,10 +1030,17 @@ class ChatSession:
 
     async def _advice(self) -> Advice:
         """Reads the connected plans and their windows, then asks the pure advisor."""
+        if self._refresh_catalog is not None:  # prices and context: cache, else a GET, else backup
+            with contextlib.suppress(Exception):
+                await self._refresh_catalog()
+        loaded = plan_table.load(self._plans_file) if self._plans_file else plan_table.active()
+        activate_plan_table(loaded)  # also re-derives tiers from the (possibly new) catalog
         ready = [p for p in PROVIDERS.values() if self.roles.ready(p.name)[0]]
         remote = [p for p in ready if not p.local]
+        local = [p for p in ready if p.local and await self._local_present(p, loaded)]
         windows = await asyncio.gather(*(self._limits_of(p) for p in remote))
-        lists = await asyncio.gather(*(self._models_of(p) for p in remote), return_exceptions=True)
+        every = [*remote, *local]
+        lists = await asyncio.gather(*(self._models_of(p) for p in every), return_exceptions=True)
         return advise(
             AdvisorInputs(
                 connected=tuple(p.name for p in remote),
@@ -1026,11 +1053,28 @@ class ChatSession:
                 now=self.roles.now(),
                 served={
                     p.name: tuple(m.slug for m in found)
-                    for p, found in zip(remote, lists, strict=True)
+                    for p, found in zip(every, lists, strict=True)
                     if not isinstance(found, BaseException)
                 },
+                local=tuple(p.name for p in local),
+                config=self._advisor_config,
             )
         )
+
+    async def _local_present(self, provider: Provider, loaded: plan_table.Loaded) -> bool:
+        """A local provider counts as connected when the user set it up (current model, a role
+        target, a provider in their plans.toml) or it answers on loopback right now."""
+        roles = self.roles.config.roles.values()
+        chosen = provider.name == self.provider.name or any(
+            isinstance(r, Target) and r.provider == provider.name for r in roles
+        )
+        if chosen or provider.name in loaded.user_providers:
+            return True
+        return await self._probe_local(provider)
+
+    def _plan_name(self, provider: str) -> str:
+        found = self._plan_of_chatgpt() if provider == "chatgpt" else None
+        return found[0] if found else ""
 
     def _plan_of_chatgpt(self) -> tuple[str, str] | None:
         """The ChatGPT plan type: the user's setting first, else the login token's claim."""

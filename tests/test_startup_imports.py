@@ -20,3 +20,18 @@ def test_python_dash_m_openhood_runs_the_cli() -> None:
     )
 
     assert "Kullanım" in out.stdout
+
+
+def test_the_screen_text_module_pulls_in_no_planning_code() -> None:
+    code = (
+        "import sys, openhood.cli.copy;"
+        "heavy = ('openhood.core.roles', 'openhood.core.advisor', 'openhood.core.budget_store',"
+        " 'openhood.llm.providers', 'openhood.llm.catalog', 'openhood.cli.app');"
+        "print([m for m in heavy if m in sys.modules],"
+        " len([m for m in sys.modules if m.startswith('openhood')]))"
+    )
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+
+    heavy, count = out.stdout.strip().rsplit(" ", 1)
+    assert heavy == "[]"
+    assert int(count) <= 32

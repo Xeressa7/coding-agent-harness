@@ -1,0 +1,78 @@
+# Built-in plan table: what the advisor (`/model advise`) knows about each provider's plan.
+# The user's `~/.openhood/plans.toml` (same shape) overrides it field by field per provider.
+#
+# kind: "subscription" (flat monthly fee; side jobs go here first), "metered" (pay per token),
+#       "local" (own machine: no cost, no quota).
+# windows: quota windows of the plan; `share` is the fraction of the monthly allowance a window
+#       holds (label must match what the provider's usage endpoint reports).
+# models: per-model monthly allowance, `usd` (list-price dollars) or `pct` (percent of `monthly_usd`).
+# tiers: the model of each tier. A model that is deprecated in the catalog or no longer in the
+#       provider's own list is replaced by the newest of its family (llm/plans.py current_of).
+#       Left out: plans with allowances derive tiers from documented quota share; other
+#       providers get cheap and balanced from their own model list, and no strong tier.
+# Prices, context windows and status come from the live catalog (llm/catalog.py), the model list
+# from the provider itself; this table holds only what no API gives.
+
+updated = "2026-12-15"  # date of the built-in backup tables (here and llm/pricing.py)
+
+# First connected provider that passes the capacity gate leads. A choice, not a measurement.
+leader_order = ["chatgpt", "anthropic", "openai", "opencode-go", "deepseek"]
+
+[providers.chatgpt]
+kind = "subscription"
+notes = "ChatGPT plan; the budget of a window is learned from usage"
+[providers.chatgpt.tiers]
+strong = "gpt-6.3-astra"
+balanced = "gpt-6.2-sol"
+cheap = "gpt-6-luna"
+
+[providers.opencode-go]
+kind = "subscription"
+notes = "OpenCode Go docs: each model has its own monthly dollar allowance"
+windows = [
+  { label = "5 saat", span = "5h", share = 0.20 },
+  { label = "hafta", span = "7d", share = 0.50 },
+  { label = "ay", span = "30d", share = 1.0 },
+]
+[providers.opencode-go.models]
+"glm-5.3" = { usd = 200.0 }
+"deepseek-v4.1-flash" = { usd = 100.0 }
+"kimi-k3.1-pro" = { usd = 60.0 }
+"deepseek-v4-pro" = { usd = 15.0 }
+"glm-5.4" = { usd = 15.0 }
+
+[providers.openai]
+kind = "metered"
+[providers.openai.tiers]
+strong = "gpt-6.3-astra"
+balanced = "gpt-6.2-sol"
+cheap = "gpt-6-luna"
+
+[providers.anthropic]
+kind = "metered"
+[providers.anthropic.tiers]
+strong = "claude-opus-5-5"
+balanced = "claude-sonnet-5-5"
+cheap = "claude-haiku-5-5"
+
+[providers.deepseek]
+kind = "metered"
+notes = "peak-hour multiplier lives in the price table"
+[providers.deepseek.tiers]
+strong = "deepseek-v4-pro"
+balanced = "deepseek-flash"
+cheap = "deepseek-flash"
+
+[providers.opencode]
+kind = "metered"
+notes = "OpenCode Zen; cheap and balanced from its own model list"
+
+[providers.openrouter]
+kind = "metered"
+notes = "many upstream providers; define tiers in plans.toml"
+
+[providers.ollama]
+kind = "local"
+
+[providers.lmstudio]
+kind = "local"

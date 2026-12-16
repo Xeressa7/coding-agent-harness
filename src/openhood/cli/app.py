@@ -81,6 +81,7 @@ from openhood.cli.safe_text import safe_display
 from openhood.cli.themes import palette_for, rich_theme
 from openhood.cli.tool_rows import call_target
 from openhood.cli.watch import WatchServer
+from openhood.core.advisor import parse_advisor_config
 from openhood.core.agent import Agent
 from openhood.core.anatomy import (
     DEFAULT_PRESET,
@@ -89,9 +90,13 @@ from openhood.core.anatomy import (
     get_preset,
     is_product_default,
 )
+from openhood.core.budget_store import BudgetStore
 from openhood.core.config import (
+    CATALOG_FILE,
     DEFAULT_SESSIONS_HOME,
+    LEARNED_BUDGETS_FILE,
     OPENHOOD_HOME,
+    PLANS_FILE,
     HomeFolderError,
     Settings,
     find_project_root,
@@ -137,7 +142,7 @@ from openhood.core.instructions import (
 )
 from openhood.core.permissions import PermissionMode
 from openhood.core.private_files import private_dir
-from openhood.core.roles import RoleRouter, Target, parse_config
+from openhood.core.roles import RoleRouter, Target, activate_plan_table, parse_config
 from openhood.core.session_log import SessionLogger, list_sessions, read_session
 from openhood.environments.hardening import make_undumpable
 from openhood.environments.live_client import (
@@ -148,7 +153,10 @@ from openhood.environments.live_client import (
     run_dir,
     send_message,
 )
+from openhood.llm import plan_table
 from openhood.llm.base import LLMClient, LLMError, ModelInfo
+from openhood.llm.catalog import refresh as refresh_catalog
+from openhood.llm.catalog import use_cache as use_catalog_cache
 from openhood.llm.chatgpt_auth import DEFAULT_PATH as CHATGPT_CREDENTIALS
 from openhood.llm.chatgpt_auth import AuthError, login
 from openhood.llm.chatgpt_auth import plan_type as chatgpt_plan_type
@@ -403,6 +411,8 @@ def chat_session(
     `personal=False` (-p): reply language and style are not read from personal settings (the
     language follows the user's message), so a run's instructions do not vary per machine."""
     settings = load_settings()
+    use_catalog_cache(CATALOG_FILE)  # last fetched prices, no network at startup
+    activate_plan_table(plan_table.load(PLANS_FILE))
     return ChatSession(
         root=root,
         anatomy=config.anatomy,
@@ -428,6 +438,10 @@ def chat_session(
         checkpoints=checkpoints,
         subagent_args=settings.subagent_args,
         role_config=parse_config(settings.roles, settings.role_budgets, settings.plan),
+        advisor_config=parse_advisor_config(settings.advisor),
+        plans_file=PLANS_FILE,
+        refresh_catalog=lambda: refresh_catalog(http, CATALOG_FILE),
+        budget_store=BudgetStore(LEARNED_BUDGETS_FILE),
     )
 
 

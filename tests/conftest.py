@@ -10,8 +10,59 @@ from openhood.cli import app as cli
 from openhood.cli import commands, history, themes
 from openhood.core import checkpoints
 from openhood.core.config import Settings, load_settings, save_settings
+from openhood.core.roles import activate_plan_table
 from openhood.environments import worktrees
-from openhood.llm import credentials, providers
+from openhood.llm import catalog, credentials, plan_table, providers
+
+
+@pytest.fixture(autouse=True)
+def plan_data(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Plan table, price catalog and learned budgets: no test reads the real home or the net;
+    every test starts on the built-in tables and leaves them so."""
+
+    async def offline(*args: object, **kwargs: object) -> None:
+        return None
+
+    monkeypatch.setattr(cli, "PLANS_FILE", tmp_path / "plans.toml")
+    monkeypatch.setattr(cli, "CATALOG_FILE", tmp_path / "catalog.json")
+    monkeypatch.setattr(cli, "LEARNED_BUDGETS_FILE", tmp_path / "learned_budgets.json")
+    monkeypatch.setattr(cli, "refresh_catalog", offline)
+    yield
+    catalog.reset()
+    activate_plan_table(plan_table.Loaded(plan_table.load_builtin()))
+
+
+CLASSIC_PLANS = """
+[providers.opencode-go.tiers]
+strong = "glm-5.3"
+balanced = "deepseek-v4.1-flash"
+cheap = "deepseek-v4.1-flash"
+[providers.chatgpt.tiers]
+strong = "gpt-6.3-astra"
+balanced = "gpt-6.2-sol"
+cheap = "gpt-6-luna"
+[providers.openai.tiers]
+strong = "gpt-6.3-astra"
+balanced = "gpt-6.2-sol"
+cheap = "gpt-6-luna"
+[providers.anthropic.tiers]
+strong = "claude-opus-5-5"
+balanced = "claude-sonnet-5-5"
+cheap = "claude-haiku-5-5"
+[providers.deepseek.tiers]
+strong = "deepseek-v4-pro"
+balanced = "deepseek-flash"
+cheap = "deepseek-flash"
+"""
+
+
+@pytest.fixture
+def classic_world(tmp_path: Path) -> None:
+    """Tier profiles pinned by hand (what plans.toml corrections can do), for tests that
+    describe the role router on a known set of models; derivation has its own tests."""
+    user = tmp_path / "classic-plans.toml"
+    user.write_text(CLASSIC_PLANS, encoding="utf-8")
+    activate_plan_table(plan_table.load(user))
 
 
 @pytest.fixture

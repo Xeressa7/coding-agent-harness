@@ -26,8 +26,9 @@ from datetime import UTC, datetime
 from typing import Any, Literal, NamedTuple, cast
 
 from openhood.core import capacity as gate
+from openhood.core.budget_store import BudgetStore
 from openhood.core.events import HarnessIntervened
-from openhood.llm import plans, pricing
+from openhood.llm import plan_table, plans, pricing
 from openhood.llm.base import LLMClient
 from openhood.llm.limits import LimitWindow
 from openhood.llm.providers import PROVIDERS
@@ -36,34 +37,83 @@ from openhood.tools.subagent import Launch
 from openhood.tools.subagent_harnesses import SubagentResult
 
 LAYER = "model_roles"
-ROLES = ("compact", "refine", "subagent")  # `main` is the conversation model: never remapped
+
+
+@dataclass(frozen=True)
+class RoleSpec:
+    """One role, defined once: the internal id, whether it runs in the background (a side job
+    the router may remap) and the tier it uses without user config. The name shown to the user is
+    in cli/copy.py. `main` is the conversation model: never remapped."""
+
+    id: str
+    background: bool
+    tier: str | None = None
+
+
+ROLE_SPECS = (
+    RoleSpec("main", False),
+    RoleSpec("compact", True, "cheap"),
+    RoleSpec("refine", True, "cheap"),
+    RoleSpec("subagent", True, "balanced"),
+)
+ROLES = tuple(r.id for r in ROLE_SPECS if r.background)
 TIERS = ("strong", "balanced", "cheap")
 # Without user config the layer still follows this policy (the layer itself is off by default).
-DEFAULT_TIERS: dict[str, str] = {"compact": "cheap", "refine": "cheap", "subagent": "balanced"}
+DEFAULT_TIERS: dict[str, str] = {r.id: r.tier for r in ROLE_SPECS if r.background and r.tier}
 
-# Plan profiles: which model fills each tier on a provider. Data, easy to edit. A provider or
-# tier that is missing here has no profile: the role stays on the main model. Ids come from
-# models.dev (see llm/pricing.py); only models with a known price may be listed.
-PROFILES: dict[str, dict[str, str]] = {
-    # Go is derived from per-model quota share (llm/plans.py), not list price: strong glm-5.3,
-    # balanced and cheap deepseek-v4.1-flash. deepseek-v4-pro takes ~25x the quota share and
-    # kimi-k3.1-pro and glm-5.4 would fill >20% of a 5-hour window per task: the gate drops them.
-    "opencode-go": plans.derive_tiers("opencode-go")
-    or {"strong": "glm-5.3", "balanced": "deepseek-v4.1-flash", "cheap": "deepseek-v4.1-flash"},
-    "chatgpt": {"strong": "gpt-6.3-astra", "balanced": "gpt-6.2-sol", "cheap": "gpt-6-luna"},
-    "openai": {"strong": "gpt-6.3-astra", "balanced": "gpt-6.2-sol", "cheap": "gpt-6-luna"},
-    "anthropic": {
-        "strong": "claude-opus-5-5",
-        "balanced": "claude-sonnet-5-5",
-        "cheap": "claude-haiku-5-5",
-    },
-    # v4-flash is deprecated: the flash line is served as deepseek-flash.
-    "deepseek": {
-        "strong": "deepseek-v4-pro",
-        "balanced": "deepseek-flash",
-        "cheap": "deepseek-flash",
-    },
-}
+# Plan profiles: which model fills each tier on a provider, built from the plan table
+# (llm/plan_table.py). A provider without tiers there, or derivable from its quota shares, has
+# no profile: the role stays on the main model. Ids come from models.dev (see llm/pricing.py).
+PROFILES: dict[str, dict[str, str]] = {}
+
+
+def build_profiles(table: plan_table.PlanTable) -> dict[str, dict[str, str]]:
+    """Tiers of the table (a missing model replaced by its family's newest), else, for a plan with
+    allowances, from documented quota share. Other providers get tiers from their own model list
+    at advice time (core/advisor.py), never from here."""
+    out: dict[str, dict[str, str]] = {}
+    for name in dict.fromkeys([*table.providers, *PROVIDERS]):
+        plan = table.providers.get(name)
+        if (plan and plan.kind == "local") or (not plan and PROVIDERS[name].local):
+            continue
+        if plan and plan.tiers:
+            tiers = {t: plans.current_of(name, m) for t, m in plan.tiers.as_dict().items()}
+        else:
+            tiers = plans.derive_tiers(name)
+        if tiers:
+            out[name] = tiers
+    return out
+
+
+def activate_plan_table(loaded: plan_table.Loaded) -> None:
+    """Makes `loaded` the table the harness runs on: allowances, windows and tier profiles.
+    Never raises: a table that cannot be applied (data the validation let through) is replaced
+    by the built-in one and the failure is listed in its `problems`."""
+    try:
+        _apply(loaded)
+    except Exception as exc:  # noqa: BLE001 - bad data must never stop the chat
+        builtin = plan_table.load_builtin()
+        note = (
+            f"plans.toml: could not be applied ({type(exc).__name__}: {exc}); built-in table used"
+        )
+        _apply(plan_table.Loaded(builtin, (*loaded.problems, note)))
+
+
+def _apply(loaded: plan_table.Loaded) -> None:
+    previous = plan_table.active()
+    plan_table.activate(loaded)
+    try:
+        plans.sync()
+        profiles = build_profiles(loaded.table)
+    except Exception:
+        plan_table.activate(previous)
+        plans.sync()
+        raise
+    PROFILES.clear()
+    PROFILES.update(profiles)
+
+
+activate_plan_table(plan_table.active())
 
 CHATGPT_PLANS = ("plus", "pro", "team")
 Source = Literal["provider", "ledger", "unknown"]
@@ -341,8 +391,12 @@ class RoleRouter:
         refresh: Callable[[], Awaitable[None]] | None = None,
         clock: Callable[[], float] = time.time,
         render: gate.Renderer | None = None,
+        budget_store: BudgetStore | None = None,
+        plan_of: Callable[[str], str] = lambda provider: "",
     ) -> None:
         self.config = config
+        self._store = budget_store
+        self._plan_of = plan_of  # plan type of a provider ("plus", "pro"...), "" if unknown
         self._render: gate.Renderer = render or gate.PlainRenderer()
         self._main = main
         self._client = client
@@ -453,12 +507,10 @@ class RoleRouter:
         key = (kind, gate.history_key(target.provider, target.model))
         return list(self._tasks.get(key, ()))
 
-    # -- learned plan rates (providers that publish no allowance: ChatGPT)
+    # -- learned plan rates (any provider whose windows report a percentage)
 
     def _observe(self, provider: str) -> None:
         """Pairs this session's spend on a provider with the percent its windows report."""
-        if plans.has_allowances(provider):
-            return
         spent = self._provider_usd.get(provider, 0.0)
         for w in self.windows(provider):
             if w.percent is None:
@@ -472,17 +524,32 @@ class RoleRouter:
             self._reset_of[(provider, w.label)] = resets
             if not series or w.percent != series[-1][1]:
                 series.append((spent, w.percent))
+                rate = self._session_rate(series)
+                if rate is not None and self._store is not None:
+                    period = resets.isoformat() if resets else ""
+                    self._store.record(
+                        provider, w.label, period, rate, self.now(), self._plan_of(provider)
+                    )
+
+    @staticmethod
+    def _session_rate(series: Sequence[tuple[float, float]]) -> float | None:
+        """USD per 100% from at least `MIN_OBSERVATIONS` observations that together rose by
+        `MIN_RISE` percentage points."""
+        if len(series) < MIN_OBSERVATIONS:
+            return None
+        dollars, percent = series[-1][0] - series[0][0], series[-1][1] - series[0][1]
+        return 100 * dollars / percent if dollars > 0 and percent >= MIN_RISE else None
 
     def learned_rates(self, provider: str) -> dict[str, float]:
-        """USD per 100% of each window, learned only from at least `MIN_OBSERVATIONS`
-        observations that together rose by `MIN_RISE` percentage points."""
-        rates: dict[str, float] = {}
+        """USD per 100% of each window: what this session measured, else what earlier periods
+        taught (the stored median once there are enough samples)."""
+        rates = (
+            self._store.rates(provider, self._plan_of(provider)) if self._store is not None else {}
+        )
         for (name, label), series in self._seen.items():
-            if name != provider or len(series) < MIN_OBSERVATIONS:
-                continue
-            dollars, percent = series[-1][0] - series[0][0], series[-1][1] - series[0][1]
-            if dollars > 0 and percent >= MIN_RISE:
-                rates[label] = 100 * dollars / percent
+            rate = self._session_rate(series) if name == provider else None
+            if rate is not None:
+                rates[label] = rate
         return rates
 
     def verdict(self, target: Target, *, leader: bool = False) -> gate.Verdict:
