@@ -1756,8 +1756,11 @@ def minutes(value: float) -> str:
     return f"{whole} {UNIT_MINUTES} {rest:02d} {UNIT_SECONDS}"
 
 
-def design_open_offer(count: int) -> str:
-    return f"{count} soru cevapsız kaldı (yukarıdaki listede). Şimdi cevaplamak ister misin?"
+def design_open_offer(count: int, total: int) -> str:
+    return (
+        f"Raporda {total} açık soru var, bunlardan {count} tanesini sade dille sorabilirim. "
+        "Şimdi cevaplamak ister misin?"
+    )
 
 
 def design_progress(index: int, total: int, name: str) -> str:

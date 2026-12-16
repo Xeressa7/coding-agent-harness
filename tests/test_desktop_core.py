@@ -134,6 +134,17 @@ def test_question_message_lists_its_options() -> None:
     assert view.question is not None
 
 
+def test_the_why_of_a_question_is_its_own_field_and_paragraph() -> None:
+    view = SessionView()
+    view.apply(
+        QuestionAsked(
+            step=1, call_id="q", question="Kim kullanır?", why="Kod söylemez.", timestamp=NOW
+        )
+    )
+    assert view.messages[-1].text == "Kim kullanır?\n\nKod söylemez."
+    assert view.question is not None and view.question.why == "Kod söylemez."
+
+
 def test_changes_are_announced_to_the_window() -> None:
     seen: list[int] = []
     view = SessionView(changed=lambda: seen.append(1))

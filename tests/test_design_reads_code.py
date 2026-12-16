@@ -24,7 +24,7 @@ from openhood.core import design_checks as dc
 from openhood.core import design_entry as de
 from openhood.core import design_guide as dg
 from openhood.core.events import Event, HarnessIntervened, QuestionAsked, TaskFinished, ToolFinished
-from openhood.messages import UserMessage
+from openhood.messages import ToolResult, UserMessage
 from openhood.tools import skill as skill_module
 
 pytestmark = pytest.mark.anyio
@@ -352,3 +352,118 @@ async def test_the_step_limit_during_reading_still_leaves_a_document(
     assert isinstance(events[-1], TaskFinished) and events[-1].reason == "step_limit"
     assert (repo / dc.DOC).is_file()
     assert any("adım sınırı" in n.summary for n in notes(events, "stage"))
+
+
+async def test_skipping_the_list_costs_no_model_call_and_print_mode_never_offers(
+    repo: Path,
+) -> None:
+    attended = MonorepoModel(repo)
+    await drive(
+        agent_for(repo, attended, unattended=False, max_steps=200),  # type: ignore[arg-type]
+        TASK,
+        ["Evet", "Doğru", "Geç"],
+    )
+    closing_calls = len(attended.received)
+    assert "[design_guide · done] Give the user" in str(prompts_of(attended)[-1])  # the report
+    assert closing_calls == len(attended.received)  # no END prompt after "Geç"
+
+    other = repo.parent / "p"
+    other.mkdir()
+    make_monorepo(other)
+    unattended = MonorepoModel(other)
+    events = await drive(agent_for(other, unattended, max_steps=200), TASK)  # type: ignore[arg-type]
+    assert "design_guide:open_list" not in [
+        q.call_id for q in events if isinstance(q, QuestionAsked)
+    ]
+
+
+async def test_finished_reading_is_replaced_by_a_short_note_in_the_history(repo: Path) -> None:
+    model = MonorepoModel(repo)
+
+    await drive(agent_for(repo, model, max_steps=200), TASK)  # type: ignore[arg-type]
+
+    final = model.received[-1]
+    reads = [
+        m
+        for m in final
+        if isinstance(m, ToolResult) and m.tool_call_id.startswith("r") and m.tool_call_id != "rd"
+    ]
+    assert reads and all(len(m.content) < 400 for m in reads)
+    assert any(m.content.startswith("[package ") for m in reads)
+    first_seen = model.received[1]  # the model saw the real file text before its summary
+    assert any(isinstance(m, ToolResult) and "1  " in m.content for m in first_seen)
+
+
+def test_the_read_budget_counts_successful_reads_only(tmp_path: Path) -> None:
+    make_monorepo(tmp_path)
+    skill = dg.builtin_skill()
+    assert skill is not None
+    guide = dg.DesignGuide(tmp_path, request=TASK, skill=skill, ask_tool=True)
+    guide.stage = "read"
+
+    def read(n: int) -> Any:
+        return call("read_file", f"c{n}", path="server/app/main.py")
+
+    for n in range(30):  # failed reads (a wrong range, a missing file) cost nothing
+        assert guide.allows(read(n)) is None
+        guide.saw(read(n), ToolResult(tool_call_id=f"c{n}", content="x", is_error=True), {})
+    for n in range(100, 100 + de.MAX_READS):
+        assert guide.allows(read(n)) is None
+        guide.saw(read(n), ToolResult(tool_call_id=f"c{n}", content="ok"), {})
+
+    refusal = guide.allows(read(999))
+
+    assert refusal is not None and "read budget" in refusal
+
+
+def test_a_ledger_gap_with_a_code_name_stays_in_the_document_only(tmp_path: Path) -> None:
+    make_monorepo(tmp_path)
+    skill = dg.builtin_skill()
+    assert skill is not None
+    guide = dg.DesignGuide(tmp_path, request=TASK, skill=skill, ask_tool=True)
+    guide.ledger = [
+        dg.LedgerEntry("karar", "`advisory_lock` kararının nedeni nedir?", None, "open", "d"),
+        dg.LedgerEntry("terim", "OkunamadiSatiri terimi ne anlama geliyor?", None, "open", "d"),
+        dg.LedgerEntry("amaç", "Sistemin amacı nedir?", None, "open", "d"),
+    ]
+
+    items = guide._collect_open_items()
+
+    assert [i.question for i in items] == ["Sistemin amacı nedir?"]
+
+
+async def test_the_prompt_gives_a_long_file_its_outline_and_asks_for_end_line(
+    tmp_path: Path,
+) -> None:
+    make_monorepo(tmp_path)
+    big = "\n".join(f"def work{i}():\n    return {i}\n" for i in range(150))
+    (tmp_path / "server/app/services/big.py").write_text(
+        "from app.models import Order\n" + big, encoding="utf-8"
+    )
+    model = MonorepoModel(tmp_path)
+
+    await drive(agent_for(tmp_path, model, max_steps=200), TASK)  # type: ignore[arg-type]
+
+    first = prompts_of(model)[0]
+    services = next(p for p in prompts_of(model) if "app/services (python" in p)
+    assert "`start_line` and `end_line`" in first and "`limit`" not in first
+    assert "Outline of server/app/services/big.py: L2 def work0" in services
+
+
+def test_each_readme_of_a_monorepo_is_compared_with_its_own_subtree(tmp_path: Path) -> None:
+    root = make_monorepo(tmp_path)
+    (root / "server/README.md").write_text("# server\n", encoding="utf-8")
+    (root / "client/README.md").write_text("# client\n", encoding="utf-8")
+    old = "2024-01-01T10:00:00"
+    env = {"GIT_AUTHOR_DATE": old, "GIT_COMMITTER_DATE": old}
+    git = ["git", "-c", "user.email=t@t", "-c", "user.name=t"]
+    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+    subprocess.run(["git", "add", "-A"], cwd=root, check=True)
+    subprocess.run([*git, "commit", "-q", "-m", "all"], cwd=root, check=True, env=env)
+    (root / "server/app/new.py").write_text("x = 1\n", encoding="utf-8")  # only server moves on
+    subprocess.run(["git", "add", "-A"], cwd=root, check=True)
+    subprocess.run([*git, "commit", "-q", "-m", "server"], cwd=root, check=True)
+
+    assert de.readme_age(root) is None  # no root README
+    assert de.readme_age(root, ("client",)) is None  # client did not change
+    assert (de.readme_age(root, ("server", "client")) or 0) > 600

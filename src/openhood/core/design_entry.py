@@ -21,7 +21,7 @@ WEB_APP = re.compile(
 HELPER_DIRS = frozenset({"scripts", "tools", "tests", "test", "examples", "demo", "bench"})
 SOURCE_DIRS = frozenset({"src", "lib", "app"})
 ENTRY_KIND_POINTS = {
-    "web-app": 100, "spring-boot": 100, "script": 90, "package-main": 85, "main": 60, "ui-root": 50,
+    "web-app": 100, "spring-boot": 100, "script": 90, "package-main": 85, "main": 60,
 }  # fmt: skip
 MAX_SCAN_DEPTH = 5
 MARKERS = ("pyproject.toml", "package.json")
@@ -168,9 +168,12 @@ def project_documents(root: Path, limit: int) -> list[Path]:
 
 MAX_PACKAGES = 8
 MAX_START_FILES = 5  # named in the package prompt; the model may read more up to the read cap
-MAX_READS = 10  # read_file calls per package
-MIN_PACKAGE_FILES = 3
+MAX_READS = 10  # successful read_file calls per package
+MIN_PACKAGE_LINES = 300
+MIN_PACKAGE_FILES = 2
+MIN_MODELS = 5  # fewer data models than this do not make a data-model package
 STALE_DAYS = 90
+OUTLINE_MIN_LINES = 300  # a file this long comes with an outline in the prompt
 
 
 @dataclass(frozen=True)
@@ -186,6 +189,8 @@ class PackagePlan:
     endpoints: int = 0
     models: int = 0
     jobs: int = 0
+    samples: str = ""  # a few endpoint paths, model names and jobs, for the prompt
+    outlines: tuple[tuple[str, tuple[str, ...]], ...] = ()  # (file, definitions with line numbers)
 
     @property
     def label(self) -> str:
@@ -201,45 +206,116 @@ class Plan:
     facts: dict[str, Any] = field(default_factory=lambda: {})  # the structure analysis
 
 
-def _score(pkg: dict[str, Any]) -> float:
-    return float(pkg["files"]) ** 0.5 * (1 + float(pkg["fan_in"]) ** 0.5 / 4)
+def package_score(pkg: dict[str, Any]) -> float:
+    """What a package is worth reading: its size (sqrt of lines), more when it carries the
+    product (endpoints, models, jobs, an entry, screens). A pure helper (nobody it depends on,
+    everybody depends on it: instability Ce/(Ca+Ce) near 0) is worth less."""
+    score = float(pkg["lines"]) ** 0.5
+    boost = 1.0
+    boost += 0.5 if int(pkg["endpoints"]) else 0
+    boost += 0.4 if int(pkg["models"]) else 0
+    boost += 0.4 if int(pkg.get("entries", 0)) else 0
+    boost += 0.3 if int(pkg["jobs"]) else 0
+    boost += 0.5 if pkg.get("screen") else 0
+    ca, ce = int(pkg["fan_in"]), int(pkg.get("fan_out", 0))
+    instability = ce / (ca + ce) if ca + ce else 0.5
+    purity = 0.5 + 0.5 * min(instability * 2, 1.0)  # 0.5 for a pure helper, 1 from I >= 0.5
+    if (
+        int(pkg["endpoints"])
+        or int(pkg["models"])
+        or pkg.get("screen")
+        or int(pkg.get("entries", 0))
+    ):
+        purity = max(purity, 0.9)  # a data or interface package is stable on purpose
+    return score * boost * purity * (1 + min(ca, 400) ** 0.5 / 40)
+
+
+def _roles(pkg: dict[str, Any]) -> list[str]:
+    roles = ["domain"]  # any package can be the project's domain layer
+    if int(pkg["endpoints"]):
+        roles.append("api")
+    if int(pkg["models"]) >= MIN_MODELS:
+        roles.append("model")
+    if pkg.get("screen"):
+        roles.append("screen")
+    if int(pkg.get("entries", 0)):
+        roles.append("entry")
+    return roles
 
 
 def reading_plan(structure: dict[str, Any], limit: int = MAX_PACKAGES) -> Plan:
-    """The most important packages (size and import centrality), every sub-project represented,
-    at most `limit`; tool, test and tiny folders are left out unless nothing else is there."""
-    packages = [p for p in structure.get("packages", []) if int(p["files"]) >= MIN_PACKAGE_FILES]
-    packages = packages or list(structure.get("packages", []))
-    ranked = sorted(packages, key=lambda p: (-_score(p), str(p["id"])))
+    """The packages worth reading, at most `limit`. Every sub-project first gets one package of
+    each layer it has (API, data model, screens, domain), then the best scores fill up; tiny
+    packages are left out unless nothing else is there."""
+    everything = list(structure.get("packages", []))
+    packages = [
+        p
+        for p in everything
+        if int(p["lines"]) >= MIN_PACKAGE_LINES and int(p["files"]) >= MIN_PACKAGE_FILES
+    ]
+    if len(packages) < 3:  # a small project: the line floor would leave nothing to read
+        packages = [p for p in everything if int(p["files"]) >= MIN_PACKAGE_FILES]
+    packages = packages or everything
+    ranked = sorted(packages, key=lambda p: (-package_score(p), str(p["id"])))
     chosen: list[dict[str, Any]] = []
-    for project in dict.fromkeys(str(p["project"]) for p in ranked):  # one per sub-project
-        chosen.append(next(p for p in ranked if str(p["project"]) == project))
+    totals: dict[str, int] = {}
+    for pkg in ranked:
+        totals[str(pkg["project"])] = totals.get(str(pkg["project"]), 0) + int(pkg["lines"])
+    for role in ("api", "screen", "model", "entry", "domain"):  # layer by layer, then project
+        for project in sorted(totals, key=lambda k: -totals[k]):
+            best = next(
+                (
+                    p
+                    for p in ranked
+                    if str(p["project"]) == project and p not in chosen and role in _roles(p)
+                ),
+                None,
+            )
+            if best is not None and len(chosen) < limit:
+                chosen.append(best)
     for pkg in ranked:
         if len(chosen) >= limit:
             break
         if pkg not in chosen:
             chosen.append(pkg)
-    chosen = sorted(chosen[:limit], key=lambda p: (-_score(p), str(p["id"])))
-    plans = tuple(
-        PackagePlan(
-            id=str(p["id"]),
-            project=str(p["project"]),
-            lang=str(p["lang"]),
-            files=int(p["files"]),
-            lines=int(p["lines"]),
-            uses=tuple(p["uses"]),
-            used_by=tuple(p["used_by"]),
-            start_files=tuple(
-                (str(r["file"]), str(r["why"])) for r in p["representatives"][:MAX_START_FILES]
-            ),
-            endpoints=int(p["endpoints"]),
-            models=int(p["models"]),
-            jobs=int(p["jobs"]),
-        )
-        for p in chosen
-    )
+    chosen = sorted(chosen, key=lambda p: (-package_score(p), str(p["id"])))
+    plans = tuple(_plan_of(p) for p in chosen)
     return Plan(
         plans, int(structure.get("files", 0)), max(len(packages) - len(plans), 0), structure
+    )
+
+
+def _plan_of(p: dict[str, Any]) -> PackagePlan:
+    reps = list(p["representatives"][:MAX_START_FILES])
+    samples = [
+        f"{int(p['endpoints'])} endpoints (e.g. {', '.join(p.get('endpoint_paths', [])[:5])})"
+        if int(p["endpoints"])
+        else "",
+        f"{int(p['models'])} data models (e.g. {', '.join(p.get('model_names', [])[:6])})"
+        if int(p["models"])
+        else "",
+        f"{int(p['jobs'])} background jobs ({', '.join(p.get('job_names', [])[:4])})"
+        if int(p["jobs"])
+        else "",
+    ]
+    return PackagePlan(
+        id=str(p["id"]),
+        project=str(p["project"]),
+        lang=str(p["lang"]),
+        files=int(p["files"]),
+        lines=int(p["lines"]),
+        uses=tuple(p["uses"]),
+        used_by=tuple(p["used_by"]),
+        start_files=tuple((str(r["file"]), str(r["why"])) for r in reps),
+        endpoints=int(p["endpoints"]),
+        models=int(p["models"]),
+        jobs=int(p["jobs"]),
+        samples="; ".join(s for s in samples if s) or "none found",
+        outlines=tuple(
+            (str(r["file"]), tuple(r["outline"]))
+            for r in reps
+            if r.get("outline") and int(r["lines"]) >= OUTLINE_MIN_LINES
+        ),
     )
 
 
@@ -249,10 +325,9 @@ def structure_digest(structure: dict[str, Any], limit: int = 12) -> str:
     counts = structure.get("counts", {})
     entries = [f"{e['file']} ({e['kind']})" for e in structure.get("entry_points", [])[:limit]]
     lines.append("Entry points: " + (", ".join(entries) or "none found"))
-    by_file: dict[str, int] = {}
-    for e in structure.get("api_endpoints", []):
-        by_file[str(e["file"])] = by_file.get(str(e["file"]), 0) + 1
-    top = sorted(by_file.items(), key=lambda kv: (-kv[1], kv[0]))[:limit]
+    top = [
+        (str(e["file"]), int(e["count"])) for e in structure.get("top_endpoint_files", [])[:limit]
+    ]
     lines.append(
         f"API endpoints: {counts.get('api_endpoints', 0)}"
         + (" (most in: " + ", ".join(f"{f} {n}" for f, n in top) + ")" if top else "")
@@ -273,30 +348,9 @@ def structure_digest(structure: dict[str, Any], limit: int = 12) -> str:
     return "\n".join(lines)
 
 
-def package_facts(pkg: PackagePlan, structure: dict[str, Any], limit: int = 8) -> str:
-    """What the analysis knows about one package: its endpoints, models, jobs."""
-    prefix = pkg.id + "/"
-    nested = [
-        str(p["id"]) for p in structure.get("packages", []) if str(p["id"]).startswith(prefix)
-    ]
-
-    def inside(item: dict[str, Any]) -> bool:
-        path = str(item["file"])
-        if not path.startswith(prefix):
-            return False
-        return not any(path.startswith(n + "/") for n in nested)  # a sub-package has its own
-
-    found: list[str] = []
-    for key, label in (
-        ("api_endpoints", "endpoints"),
-        ("data_models", "data models"),
-        ("background_jobs", "jobs"),
-    ):
-        items = [i for i in structure.get(key, []) if inside(i)]
-        if items:
-            names = [str(i.get("path") or i.get("name")) for i in items[:limit]]
-            found.append(f"{len(items)} {label}: {', '.join(names)}")
-    return "; ".join(found) or "none found"
+def package_facts(pkg: PackagePlan) -> str:
+    """What the analysis knows about one package (counts are exact, not from a cut list)."""
+    return pkg.samples
 
 
 # --- how old the README is against the code ------------------------------------------------------
@@ -319,17 +373,22 @@ def _git_time(root: Path, *spec: str) -> int | None:
     return int(text) if done.returncode == 0 and text.isdigit() else None
 
 
-def readme_age(root: Path) -> int | None:
-    """Days the newest code change is ahead of the README's last change (git); None when there
-    is no README, no git history, or the README is not behind."""
-    readmes = sorted(p for p in root.glob("README*") if p.is_file())
-    if not readmes:
-        return None
-    doc = _git_time(root, readmes[0].name)
-    code = _git_time(root, ".", ":(exclude)*.md", ":(exclude)docs")
-    if doc is None or code is None or code <= doc:
-        return None
-    return (code - doc) // 86400
+def readme_age(root: Path, folders: tuple[str, ...] = ()) -> int | None:
+    """Days the newest code change is ahead of a README's last change (git). The root README is
+    compared with all code; in a monorepo each sub-project's README with its own subtree. The
+    largest gap wins; None when there is no README, no git history, or no README is behind."""
+    gaps: list[int] = []
+    for folder in ("", *folders):
+        base = root / folder if folder else root
+        readmes = sorted(p for p in base.glob("README*") if p.is_file())
+        if not readmes:
+            continue
+        rel = readmes[0].relative_to(root).as_posix()
+        doc = _git_time(root, rel)
+        code = _git_time(root, folder or ".", ":(exclude)*.md", ":(exclude)docs")
+        if doc is not None and code is not None and code > doc:
+            gaps.append((code - doc) // 86400)
+    return max(gaps) if gaps else None
 
 
 def readme_is_stale(days: int | None) -> bool:

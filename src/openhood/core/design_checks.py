@@ -877,12 +877,16 @@ def card_problems(card: Card, root: Path) -> list[str]:
     if len(card.terms) > MAX_LIST:
         problems.append(f"Terimler: at most {MAX_LIST}")
     for decision in card.decisions:
+        if code_names(decision.text) or code_names(decision.why.text):
+            problems.append(f"karar '{decision.text[:30]}': product language only, no code names")
         problem = _tag_problem(f"karar '{decision.text[:30]}' neden", decision.why, root)
         if problem and decision.why.kind != "":
             problems.append(problem)
         elif decision.why.kind == "":
             problems.append(f"karar '{decision.text[:30]}': 'neden:' needs a tag or bilinmiyor")
     for term in card.terms:
+        if code_names(term.name) or code_names(term.meaning.text):
+            problems.append(f"terim '{term.name}': product language only, no code names")
         problem = _tag_problem(f"terim '{term.name}'", term.meaning, root)
         if problem:
             problems.append(problem)
@@ -903,8 +907,16 @@ def sanitize_card(card: Card, root: Path) -> Card:
         constraint=clean("Kısıt", card.constraint, product=True),
         type=clean("Tür", card.type, allow_code=True),
         conflict=clean("Çelişki", card.conflict),
-        decisions=tuple(Decision(d.text, clean("neden", d.why)) for d in card.decisions[:MAX_LIST]),
-        terms=tuple(Term(t.name, clean("terim", t.meaning)) for t in card.terms[:MAX_LIST]),
+        decisions=tuple(
+            Decision(d.text, clean("neden", d.why))
+            for d in card.decisions[:MAX_LIST]
+            if not (code_names(d.text) or code_names(d.why.text))
+        ),
+        terms=tuple(
+            Term(x.name, clean("terim", x.meaning))
+            for x in card.terms[:MAX_LIST]
+            if not (code_names(x.name) or code_names(x.meaning.text))
+        ),
         present=card.present,
         found=card.found,
     )
@@ -1051,17 +1063,29 @@ _CODE_NAME = re.compile(
     r"|\b[\w/-]+\.(?:py|pyi|ts|tsx|js|jsx|rs|go|java|kt|rb|php|cs|cpp|toml|ya?ml|json|md|sh)\b"
     r"|\b\w+\(\)"
     r"|\b[a-z0-9]+_[a-z0-9_]+\b"  # snake_case
+    r"|\b[A-Z0-9]+_[A-Z0-9_]+\b"  # CONSTANT_NAME
     r"|\b[A-Za-z_]\w*\.[a-z_]\w+\b"  # dotted names: Service.open, app.belge.common
+    r"|\b[a-z]+(?:[A-Z][a-z0-9]+)+\b"  # camelCase
+    r"|\b(?:[A-Z][a-z0-9]+){2,}\b"  # PascalCase with two or more humps
+    r"|[\w.-]+(?:/[\w.-]+){2,}"  # a path of three or more parts
 )
-# Product and format names that look like code but are plain words for a product owner.
+# Product, brand, domain and mail names that look like code but are plain words for a product
+# owner (checked first, their text is removed before the code patterns run).
 _NOT_CODE = re.compile(
-    r"\b(?:node|vue|next|nuxt|react|express|d3|three|chart|alpine)\.js\b|\breadme\.md\b|\.net\b",
+    r"\b(?:node|vue|next|nuxt|react|express|d3|three|chart|alpine|angular|ember|backbone|socket"
+    r"|knockout|svelte)\.js\b|\breadme\.md\b|\.net\b"
+    r"|[\w.+-]+@[\w-]+(?:\.[\w-]+)+"
+    r"|\b[\w-]+(?:\.[\w-]+)*\.(?:gov|com|org|net|edu|io|dev|co|biz|info)(?:\.[a-z]{2})?\b"
+    r"|\b(?:YouTube|GitHub|GitLab|JavaScript|TypeScript|LinkedIn|WhatsApp|OpenAI|WordPress"
+    r"|PowerPoint|SharePoint|OneDrive|PayPal|iPhone|iPad|eBay|PostgreSQL|MySQL|MongoDB|DevOps"
+    r"|AutoCAD|ArcGIS|OpenStreetMap|FaceTime|LibreOffice|OpenOffice|TeamViewer|AnyDesk)\b",
     re.IGNORECASE,
 )
 
 
 def code_names(text: str) -> list[str]:
-    """Code-looking names in text meant for a product owner (backticks, files, snake_case, dots)."""
+    """Code-looking names in text meant for a product owner: backticks, files, snake_case,
+    camelCase, PascalCase, constants, dotted names and paths."""
     return [m.group(0) for m in _CODE_NAME.finditer(_NOT_CODE.sub(" ", text))]
 
 

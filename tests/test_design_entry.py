@@ -138,39 +138,105 @@ def test_technical_questions_are_rejected_and_product_ones_pass() -> None:
 # --- reading plan ------------------------------------------------------------------------
 
 
-def package(
-    name: str, project: str, files: int, fan_in: int = 0, **extra: object
-) -> dict[str, Any]:
-    return {
+def package(name: str, project: str, lines: int, **extra: object) -> dict[str, Any]:
+    base: dict[str, Any] = {
         "id": name,
         "project": project,
         "lang": "python",
-        "files": files,
-        "lines": files * 50,
-        "fan_in": fan_in,
+        "files": max(lines // 100, 2),
+        "lines": lines,
+        "fan_in": 0,
+        "fan_out": 5,
         "uses": [],
         "used_by": [],
-        "representatives": [{"file": f"{name}/m{i}.py", "why": "central"} for i in range(8)],
+        "representatives": [
+            {"file": f"{name}/m{i}.py", "why": "x", "lines": 100} for i in range(8)
+        ],
         "endpoints": 0,
         "models": 0,
         "jobs": 0,
-        **extra,
+        "entries": 0,
+        "screen": False,
     }
+    return {**base, **extra}
 
 
-def test_the_plan_takes_the_biggest_central_packages_and_every_sub_project() -> None:
-    packages = [package(f"srv/p{i}", "srv", 40 - i, fan_in=i) for i in range(12)]
-    packages.append(package("cli/src", "cli", 5))  # small, but the only one of its project
-    packages.append(package("srv/tiny", "srv", 1))  # dropped: under the minimum
-    structure = {"packages": packages, "files": 400}
+def yapit_like() -> dict[str, Any]:
+    """Infrastructure everybody imports, plus the packages that carry the product."""
+    packages = [
+        package("be/app/services", "be", 80_000, fan_in=600, fan_out=900),
+        package("be/app", "be", 20_000, fan_in=1000, fan_out=50, models=400),
+        package("be/app/api", "be", 30_000, fan_in=10, fan_out=400, endpoints=668),
+        package("be/app/yonetim", "be", 10_000, fan_in=5, fan_out=60, endpoints=53, entries=1),
+        package("fe/src/pages", "fe", 33_000, fan_in=40, fan_out=2000, screen=True),
+        package("fe/electron", "fe", 24_000, fan_in=19, fan_out=100, entries=1),
+        package("fe/src/lib", "fe", 9_000, fan_in=600, fan_out=20),  # imported by all, does little
+        package("fe/src/components", "fe", 9_600, fan_in=560, fan_out=100),
+        package("fe/src/hooks", "fe", 3_600, fan_in=240, fan_out=60),
+        package("be/app/repositories", "be", 14_000, fan_in=650, fan_out=60),
+        package("be/app/belge", "be", 32_000, fan_in=200, fan_out=300),
+        package("be/scripts", "be", 21_000),
+    ]
+    return {"packages": packages, "files": 1200}
 
-    plan = de.reading_plan(structure)
+
+def test_the_plan_prefers_screens_endpoints_and_models_over_shared_helpers() -> None:
+    plan = de.reading_plan(yapit_like())
 
     ids = [p.id for p in plan.packages]
-    assert len(ids) == de.MAX_PACKAGES and "cli/src" in ids and "srv/tiny" not in ids
-    assert plan.skipped == 14 - 1 - de.MAX_PACKAGES  # the tiny one is no package at all
-    assert all(len(p.start_files) == de.MAX_START_FILES for p in plan.packages)
-    assert plan.packages[0].label == "srv/p11"  # central beats big and plan.files == 400
+    assert len(ids) == de.MAX_PACKAGES
+    for wanted in ("fe/src/pages", "be/app/api", "be/app/services", "be/app", "be/app/yonetim"):
+        assert wanted in ids, wanted
+    assert "fe/electron" in ids  # an entry carrier
+    assert "fe/src/lib" not in ids and "fe/src/hooks" not in ids  # helpers lose
+    assert plan.skipped == 12 - de.MAX_PACKAGES
+
+
+def test_every_sub_project_gets_its_api_model_screen_and_domain_package() -> None:
+    structure = yapit_like()
+    structure["packages"].append(package("tiny/app", "tiny", 400, models=2))  # a small sub-project
+
+    ids = [p.id for p in de.reading_plan(structure, limit=10).packages]
+
+    assert "tiny/app" in ids
+    assert {"be/app/api", "be/app", "fe/src/pages"} <= set(ids)
+
+
+def test_packages_under_the_line_floor_are_left_out_when_enough_remain() -> None:
+    structure = yapit_like()
+    structure["packages"].append(package("be/tiny", "be", 120, files=3))
+
+    assert "be/tiny" not in [p.id for p in de.reading_plan(structure).packages]
+
+
+def test_plan_counts_and_samples_come_from_the_whole_package() -> None:
+    structure = yapit_like()
+    structure["packages"][2].update(
+        endpoint_paths=["/jobs", "/announcements"], model_names=["Job"], job_names=[]
+    )
+
+    api = next(p for p in de.reading_plan(structure).packages if p.id == "be/app/api")
+
+    assert (
+        api.endpoints == 668
+        and "668 endpoints (e.g. /jobs, /announcements)" in de.package_facts(api)
+    )
+
+
+def test_a_long_file_comes_with_its_outline() -> None:
+    structure = yapit_like()
+    reps = structure["packages"][0]["representatives"]
+    reps[0].update(file="be/app/services/archive_service.py", lines=4060, outline=["L10 class A"])
+
+    pkg = next(p for p in de.reading_plan(structure).packages if p.id == "be/app/services")
+
+    assert pkg.outlines == (("be/app/services/archive_service.py", ("L10 class A",)),)
+
+
+def test_a_small_project_keeps_its_packages() -> None:
+    structure = {"packages": [package("a", "p", 200), package("b", "p", 150)], "files": 9}
+
+    assert len(de.reading_plan(structure).packages) == 2
 
 
 def test_a_project_without_packages_gets_the_usual_files_as_one_package(tmp_path: Path) -> None:
@@ -192,10 +258,7 @@ def test_the_digest_names_entries_endpoints_models_and_dependencies() -> None:
     structure = {
         "entry_points": [{"file": "app/main.py", "kind": "web-app"}],
         "counts": {"api_endpoints": 2, "data_models": 1, "background_jobs": 0},
-        "api_endpoints": [
-            {"file": "app/api.py", "path": "/a"},
-            {"file": "app/api.py", "path": "/b"},
-        ],
+        "top_endpoint_files": [{"file": "app/api.py", "count": 2}],
         "data_models": [{"name": "Order", "kind": "sqlalchemy"}],
         "background_jobs": [],
         "projects": [{"path": "srv", "dependencies": ["fastapi", "celery"]}],

@@ -30,6 +30,11 @@ LANG = {
     ".java": "java",
 }
 JS_EXT = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs")
+SCREEN_DIRS = {"pages", "screens", "views", "routes", "ekran", "ekranlar", "sayfalar"}
+HELPER_NAMES = (
+    "common", "util", "helper", "lock", "error", "hata", "icons", "format", "toast", "skeleton",
+    "modal", "panel", "types", "constants", "config", "const", "exceptions", "logger",
+)  # fmt: skip
 SKIP_DIRS = {
     "node_modules", "venv", "env", "dist", "build", "target", "site-packages", "wt", "worktrees",
     "vendor", "third_party", "public", "static", "release", "coverage", "out", "logs", "cache",
@@ -50,7 +55,8 @@ TEST_DIRS = {
 HELPER_AT_ROOT = {
     "scripts", "tools", "tests", "test", "examples", "example", "demo", "demos", "bench",
     "benchmarks", "docs", "kurulum", "deploy", "ci", "research", "research_notes", "arastirma",
-    "playground", "sandbox", "experiments", "prototypes", "legacy", "samples",
+    "playground", "sandbox", "experiments", "prototypes", "legacy", "samples", "tasks",
+    "tasks-intent", "fixtures", "testdata", "test-data", "benchmark", "smoke",
 }  # fmt: skip
 HELPER_ANYWHERE = {"migrations", "alembic", "versions"}
 MANIFESTS = (
@@ -60,7 +66,7 @@ MANIFESTS = (
 MAX_FILES = 25_000
 MAX_READ = 400_000
 MAX_LIST = 200
-MAX_GROUPS = 40
+MAX_GROUPS = 80
 TARGET_GROUPS = 14
 SPLIT_SHARE = 0.4
 CENTRAL_NAMES = {
@@ -74,7 +80,8 @@ PY_ROUTE = re.compile(
     re.M,
 )
 JS_ROUTE = re.compile(
-    rf"\b(?:app|router|server|api|fastify|route|routes)\.(?P<verb>{HTTP}|all|use)\(\s*[\"'`](?P<path>/[^\"'`]*)[\"'`]"
+    rf"\b(?:app|router|server|fastify|route|routes)\.(?P<verb>{HTTP}|all|use)\(\s*[\"'`](?P<path>/[^\"'`]*)[\"'`]"
+    r"\s*,\s*(?:async\b|\(|function\b|[A-Za-z_][\w.]*\s*[,)])"  # a handler, not a client call
 )
 NEST_ROUTE = re.compile(
     r"^\s*@(?P<verb>Get|Post|Put|Delete|Patch)\(\s*[\"'`]?(?P<path>[^\"'`)]*)", re.M
@@ -89,6 +96,7 @@ JOB_PATTERNS = (
         re.compile(r"\.add_job\(|@\w+\.scheduled_job\(|BackgroundScheduler\(|AsyncIOScheduler\("),
         "apscheduler",
     ),
+    (re.compile(r"asyncio\.create_task\([^\n]*\bname\s*="), "asyncio-task"),
     (
         re.compile(r"@repeat_every\(|@\w+\.on_event\(\s*[\"']startup|BackgroundTasks"),
         "fastapi-background",
@@ -156,6 +164,16 @@ def _is_test(rel: str) -> bool:
     )
 
 
+def _regular(path: Path, root: Path) -> bool:
+    """A plain file inside the project (no FIFO, no link that leads out of the root)."""
+    try:
+        if path.is_symlink() and not path.resolve().is_relative_to(root.resolve()):
+            return False
+        return path.is_file()
+    except OSError:
+        return False
+
+
 def walk(root: Path) -> tuple[list[str], dict[str, str], Counter[str]]:
     """(source files, manifest dir -> manifest, language counts of everything skipped as tests)."""
     files: list[str] = []
@@ -169,6 +187,8 @@ def walk(root: Path) -> tuple[list[str], dict[str, str], Counter[str]]:
             if d not in SKIP_DIRS and not d.startswith(".") and not d.endswith(".egg-info")
         )  # fmt: skip
         for name in sorted(names):
+            if name.startswith(".") or not _regular(Path(folder) / name, root):
+                continue
             rel = f"{rel_dir}/{name}" if rel_dir else name
             if name in MANIFESTS:
                 manifests.setdefault(rel_dir, name)
@@ -302,7 +322,7 @@ def _py_model_kind(node: ast.ClassDef) -> str:
     for base in node.bases:
         name = ast.unparse(base)
         tail = name.rpartition(".")[2]
-        if tail in {"Model", "Base", "DeclarativeBase", "SQLModel", "BaseModel", "BaseSettings"}:
+        if tail in {"Model", "Base", "SQLModel", "BaseModel", "BaseSettings"}:
             if tail == "Model" and not name.startswith(("db.", "models.")):
                 continue
             return PY_MODEL_BASES[tail]
@@ -396,8 +416,6 @@ def analyze_js(src: Source, text: str, known: set[str], aliases: dict[str, str])
         src.entry = src.entry or "web-app"
     if re.fullmatch(r"(?:main|index|server|app)\.[jt]sx?", name) and len(parts) <= 4:
         src.entry = src.entry or "main"
-    if re.search(r"createRoot\(|ReactDOM\.render|createApp\(", text):
-        src.entry = "ui-root"
 
 
 # --- Java --------------------------------------------------------------------------------------
@@ -558,6 +576,7 @@ def _assemble(
             group_project_of[key] = project
     group_of = {rel: key for key, members in groups.items() for rel in members}
     fan_in: Counter[str] = Counter()
+    outside: Counter[str] = Counter()  # importers from another package
     group_edges: Counter[tuple[str, str]] = Counter()
     for rel, src in sources.items():
         for target in src.imports:
@@ -565,12 +584,20 @@ def _assemble(
             a, b = group_of.get(rel), group_of.get(target)
             if a and b and a != b:
                 group_edges[(a, b)] += 1
+                outside[target] += 1
     packages: list[dict[str, object]] = []
     for key, members in groups.items():
         incoming = sum(n for (a, b), n in group_edges.items() if b == key)
         uses = sorted({b for (a, b) in group_edges if a == key})
         used_by = sorted({a for (a, b) in group_edges if b == key})
-        reps = _representatives(members, sources, fan_in, group_of, key)
+        reps = _representatives(members, sources, fan_in, outside)
+        outgoing = sum(n for (a, b), n in group_edges.items() if a == key)
+        paths = list(dict.fromkeys(str(e["path"]) for m in members for e in sources[m].endpoints))
+        names = list(dict.fromkeys(x["name"] for m in members for x in sources[m].models))
+        jobs = list(
+            dict.fromkeys(f"{j['name']} ({j['kind']})" for m in members for j in sources[m].jobs)
+        )
+        screen = any(part in SCREEN_DIRS for part in key.split("/"))
         langs = Counter(sources[m].lang for m in members)
         packages.append(
             {
@@ -580,6 +607,12 @@ def _assemble(
                 "files": len(members),
                 "lines": sum(sources[m].lines for m in members),
                 "fan_in": incoming,
+                "fan_out": outgoing,
+                "screen": screen,
+                "entries": sum(1 for m in members if sources[m].entry),
+                "endpoint_paths": paths[:8],
+                "model_names": names[:8],
+                "job_names": jobs[:8],
                 "uses": uses,
                 "used_by": used_by,
                 "representatives": reps,
@@ -588,7 +621,8 @@ def _assemble(
                 "jobs": sum(len(sources[m].jobs) for m in members),
             }
         )
-    packages.sort(key=lambda p: (-_score(p), str(p["id"])))
+    packages.sort(key=lambda p: (-int(str(p["lines"])), str(p["id"])))
+    endpoint_files = Counter({rel: len(s.endpoints) for rel, s in sources.items() if s.endpoints})
     projects = [
         {
             "path": path or ".",
@@ -612,6 +646,7 @@ def _assemble(
             "data_models": sum(len(s.models) for s in sources.values()) + len(extra_models),
             "background_jobs": sum(len(s.jobs) for s in sources.values()),
         },
+        "top_endpoint_files": [{"file": f, "count": n} for f, n in endpoint_files.most_common(12)],
         "api_endpoints": _flat(sources, "endpoints"),
         "data_models": sorted(
             [*_flat(sources, "models"), *extra_models], key=lambda m: m["kind"] == "pydantic"
@@ -620,62 +655,87 @@ def _assemble(
     }
 
 
-def _score(pkg: dict[str, object]) -> float:
-    files = int(str(pkg["files"]))
-    return (
-        math.sqrt(files)
-        * (1 + math.log1p(int(str(pkg["fan_in"]))))
-        * (1 + 0.1 * int(str(pkg["endpoints"])) ** 0.5)
-    )
-
-
 def _representatives(
     members: list[str],
     sources: dict[str, Source],
     fan_in: Counter[str],
-    group_of: dict[str, str],
-    group: str,
+    outside: Counter[str],
 ) -> list[dict[str, object]]:
+    """Files worth reading first: endpoints, models and entries weigh most, then size (log),
+    orchestrators (imports many) and files others depend on; tiny and helper-named files last."""
     ranked: list[tuple[float, str, list[str]]] = []
     for rel in members:
         src = sources[rel]
-        name = Path(rel).stem.lower()
-        outside = sum(
-            1
-            for other in sources.values()
-            if rel in other.imports and group_of.get(other.path) != group
-        )
+        stem = Path(rel).stem.lower()
         why: list[str] = []
-        score = 0.0
-        if fan_in[rel]:
-            why.append(f"imported by {fan_in[rel]} files")
-            score += fan_in[rel] + 2 * outside
-        if src.entry:
-            why.append(f"entry: {src.entry}")
-            score += 12
+        score = 1.5 * math.log1p(src.lines) + 1.0 * math.log1p(fan_in[rel])
+        score += 0.8 * math.log1p(outside[rel]) + 2.0 * math.log1p(len(src.imports))
         if src.endpoints:
             why.append(f"{len(src.endpoints)} endpoints")
-            score += min(len(src.endpoints), 20) * 0.8
+            score += 3.0 * math.log1p(len(src.endpoints))
         if src.models:
             why.append(f"{len(src.models)} data models")
-            score += min(len(src.models), 10)
+            score += 3.0 * math.log1p(len(src.models))
+        if src.entry:
+            why.append(f"entry: {src.entry}")
+            score += 5.0
         if src.jobs:
             why.append("background jobs")
-            score += 4
-        if name in CENTRAL_NAMES:
-            why.append("central name")
-            score += 3
-        if name == "__init__" and src.lines < 40:
-            score -= 2
-        if src.lines < 12:
-            score -= 3
-        score += min(src.lines, 600) / 300
+            score += 2.0
+        if len(src.imports) >= 6:
+            why.append(f"orchestrates {len(src.imports)} modules")
+        if fan_in[rel]:
+            why.append(f"imported by {fan_in[rel]} files")
+        if src.lines < 80:
+            score -= 4.0
+        if any(name in stem for name in HELPER_NAMES) or stem == "__init__":
+            score -= 4.0
         ranked.append((score, rel, why))
     ranked.sort(key=lambda r: (-r[0], r[1]))
-    return [
-        {"file": rel, "why": ", ".join(why) or "largest", "lines": sources[rel].lines}
-        for _, rel, why in ranked[:12]
-    ]
+    found: list[dict[str, object]] = []
+    for _, rel, why in ranked[:12]:
+        item: dict[str, object] = {
+            "file": rel,
+            "why": ", ".join(why) or "largest",
+            "lines": sources[rel].lines,
+        }
+        if sources[rel].lines >= 150:
+            item["outline"] = _outline(sources[rel])
+        found.append(item)
+    return found
+
+
+JS_DEF = re.compile(
+    r"^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:function\s*\*?\s*(\w+)|class\s+(\w+)"
+    r"|const\s+(\w+)\s*=\s*(?:async\s*)?(?:\([^)]*\)|\w+)\s*=>)"
+)
+
+
+def _outline(src: Source, limit: int = 40) -> list[str]:
+    """Definitions with their line numbers, so a long file can be read where it matters."""
+    found: list[str] = []
+    if src.lang == "python":
+        try:
+            tree = ast.parse(src.text)
+        except (SyntaxError, ValueError):
+            return found
+        for node in tree.body:
+            if isinstance(node, ast.ClassDef):
+                found.append(f"L{node.lineno} class {node.name}")
+                found += [
+                    f"L{m.lineno}   def {m.name}"
+                    for m in node.body
+                    if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef))
+                    and not m.name.startswith("_")
+                ][:8]
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                found.append(f"L{node.lineno} def {node.name}")
+    else:
+        for number, line in enumerate(src.text.split("\n"), 1):
+            match = JS_DEF.match(line)
+            if match:
+                found.append(f"L{number} {next(g for g in match.groups() if g)}")
+    return found[:limit]
 
 
 def _flat(sources: dict[str, Source], attr: str) -> list[dict[str, object]]:
@@ -705,7 +765,9 @@ def _dependencies(folder: Path, manifest: str) -> list[str]:
             return []
         deps = data.get("project", {}).get("dependencies", [])
         names += [re.split(r"[\s<>=!~;\[]", str(d), maxsplit=1)[0] for d in deps]
-    for req in sorted(folder.glob("requirements*.txt"))[:2]:
+    for req in sorted(folder.glob("requirements*.txt"), key=lambda r: r.name != "requirements.txt")[
+        :2
+    ]:
         for line in _read(req).splitlines():
             line = line.strip()
             if line and not line.startswith(("#", "-")):

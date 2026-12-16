@@ -579,3 +579,51 @@ def test_the_card_may_name_a_conflict_and_keeps_product_language(tmp_path: Path)
     )
     assert any("product language" in p for p in dc.card_problems(bad, tmp_path))
     assert dc.sanitize_card(bad, tmp_path).purpose == dc.NOT_FOUND
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "`advisory_lock` ile eşzamanlılık kararının nedeni?",
+        "OkunamadiSatiri terimi ne anlama geliyor?",
+        "getUserName neden çağrılıyor?",
+        "MAX_RETRY değeri kaç olmalı?",
+        "app/belge/common neden ayrı?",
+    ],
+)
+def test_camel_pascal_constant_and_path_names_are_code(text: str) -> None:
+    assert dc.code_names(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "e-devlet.gov.tr üzerinden mi giriliyor?",
+        "destek@yapit.com.tr adresine mi yazılıyor?",
+        "YDS.gov kaydı gerekli mi?",
+        "Socket.io ve Angular.js kullanılıyor mu?",
+        "YouTube, GitHub ve PostgreSQL ile bağlantı var mı?",
+        "ve/veya seçimi nasıl yapılıyor?",
+    ],
+)
+def test_domains_mails_and_brands_are_not_code(text: str) -> None:
+    assert dc.code_names(text) == []
+
+
+def test_decisions_and_terms_of_the_card_are_product_language_too(tmp_path: Path) -> None:
+    text = (
+        "HİKÂYE KARTI\nAmaç: Sipariş alır (bilinmiyor)\nKullanıcı: Çalışanlar (bilinmiyor)\n"
+        "Ana akış: Sipariş girilir (bilinmiyor)\nKısıt: Tek kasa (bilinmiyor)\nTür: t (kod)\n"
+        "Kararlar:\n- `advisory_lock` ile kilit — neden: bilinmiyor\n"
+        "- Tek veritabanı — neden: bilinmiyor\n"
+        "Terimler:\n- OkunamadiSatiri — bilinmiyor\n- Hakedis — bilinmiyor\n"
+    )
+    card = dc.parse_card(text)
+
+    problems = dc.card_problems(card, tmp_path)
+
+    assert any("advisory_lock" in p or "karar" in p for p in problems)
+    assert any("OkunamadiSatiri" in p for p in problems)
+    clean = dc.sanitize_card(card, tmp_path)
+    assert [d.text for d in clean.decisions] == ["Tek veritabanı"]
+    assert [t.name for t in clean.terms] == ["Hakedis"]

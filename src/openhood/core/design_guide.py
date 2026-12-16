@@ -221,8 +221,8 @@ class GuideTexts:
     blocked_label: str = "blocked by the guide"
     report: Callable[[ReportData], str] = _report_text
     why: Callable[[str], str] = lambda slot: ""  # one dim line under a question: why it is asked
-    open_offer: Callable[[int], str] = lambda n: (
-        f"{n} open questions remain (listed above). Answer them now?"
+    open_offer: Callable[[int, int], str] = lambda n, total: (
+        f"The report lists {total} open questions; {n} can be asked in plain words. Answer now?"
     )
     open_options: tuple[str, str] = ("Answer now", "Skip")
     open_why: str = "The code cannot answer this."
@@ -266,6 +266,8 @@ class Move:
     done: bool = False  # the guided run is over (final answer given)
     abort: bool = False  # the guide steps aside; the task continues as a normal one
     declined: bool = False  # the user said no to the offer
+    prune_ids: tuple[str, ...] = ()  # tool calls whose results the agent shortens ...
+    prune_note: str = ""  # ... to this note
 
 
 @dataclass
@@ -315,9 +317,12 @@ README may be missing or stale). Read-only: write nothing and run no commands (n
 Package {index}/{total}: {name} ({lang}, {files} files, {lines} lines).
 Uses: {uses}. Used by: {used_by}.
 Structure analysis of this package (code, trustworthy): {facts}.
-Start with these files, most central first. Read them in one step as parallel read_file calls, \
-about 200 lines each (use `limit`; more only when a file is clearly the core): {start}
-Read other files of this package only when needed; at most {cap} read_file calls for it.{docs}
+Start with these files, most central first. Read them in one step as parallel read_file calls. \
+A file of 300 lines or more comes with an outline (definitions with line numbers): read the \
+part you need with `start_line` and `end_line` (about 150-250 lines), never just the imports at \
+the top: {start}
+{outlines}Read other files of this package only when needed; at most {cap} successful read_file \
+calls for it.{docs}
 Then reply with ONLY this block:
 
 PAKET ÖZETİ
@@ -374,10 +379,6 @@ Edit only {doc}: replace the matching "Açık soru: …" text (find it by meanin
 and end the sentence with (kullanıcı #N, date) of its row. Leave other lines, gen blocks and \
 every unanswered question alone. When done reply "İŞLEME BİTTİ".
 {language}"""
-END_PROMPT = (
-    "[design_guide · done] The user chose not to answer the open questions now. Say in one "
-    "sentence, in the user's language, that the document stays as it is. Add nothing else."
-)
 S2_PROMPT = """[design_guide S2/6 · interview] The user's answer to the story card: {story}
 Open topics, in this order (at most {budget} more questions): {gaps}
 Ask each with the ask_user tool, one call per topic. The question starts with "[topic]"; first \
@@ -543,7 +544,9 @@ class DesignGuide:
         self.tokens: int | None = None
         self._pkg_index = 0
         self._pkg_files: list[str] = []
-        self._pkg_calls = 0  # read_file calls accepted for the open package
+        self._pkg_calls = 0  # successful read_file calls of the open package
+        self._pkg_pending: set[str] = set()  # accepted, result not seen yet
+        self._pkg_call_ids: list[str] = []  # their ids, for shortening the history later
         self._pkg_reprompt = 0
         self._open_items: list[OpenItem] = []
         self._open_pos = 0
@@ -824,7 +827,10 @@ class DesignGuide:
                 0,
                 self.structure,
             )
-        days = await asyncio.to_thread(readme_age, self.root)
+        folders = tuple(
+            str(p["path"]) for p in self.structure.get("projects", []) if p["path"] != "."
+        )
+        days = await asyncio.to_thread(readme_age, self.root, folders)
         self.readme_days = days if readme_is_stale(days) else None
         self._git_before = await self._git_snapshot()
         folder = self.state_dir
@@ -852,6 +858,7 @@ class DesignGuide:
     def _begin_package(self, index: int, notes: list[Note]) -> Move:
         """The prompt that sends the model into package `index`."""
         self._pkg_index, self._pkg_files, self._pkg_calls, self._pkg_reprompt = index, [], 0, 0
+        self._pkg_pending, self._pkg_call_ids = set(), []
         pkg, total = self.plan.packages[index], len(self.plan.packages)
         notes.append(
             Note(
@@ -873,8 +880,11 @@ class DesignGuide:
             lines=pkg.lines,
             uses=", ".join(pkg.uses) or "none",
             used_by=", ".join(pkg.used_by) or "none",
-            facts=package_facts(pkg, self.structure),
+            facts=package_facts(pkg),
             start="; ".join(f"{f} ({why})" for f, why in pkg.start_files) or "(choose yourself)",
+            outlines="".join(
+                f"Outline of {f}: {' | '.join(items[:30])}\n" for f, items in pkg.outlines
+            ),
             cap=MAX_READS,
             docs=docs,
             all=", ".join(p.id for p in self.plan.packages),
@@ -942,12 +952,12 @@ class DesignGuide:
             )
         args = _arguments(call)
         if self.stage == "read" and call.name == "read_file":
-            if self._pkg_calls >= MAX_READS:
+            if self._pkg_calls + len(self._pkg_pending) >= MAX_READS:
                 return (
                     f"[design_guide] This package's read budget ({MAX_READS} files) is used: "
                     "write the PAKET ÖZETİ block now."
                 )
-            self._pkg_calls += 1
+            self._pkg_pending.add(call.id)  # counted for real once it succeeds (see `saw`)
         if call.name in {"write_file", "edit_file"} and not self._is_doc(args.get("path")):
             return f"[design_guide] Only {DOC} may be written; {args.get('path')!r} is refused."
         if call.name == "skill" and (args.get("name") != SKILL_NAME or not args.get("file")):
@@ -1100,8 +1110,12 @@ class DesignGuide:
 
     def saw(self, call: ToolCall, result: ToolResult, details: dict[str, Any]) -> None:
         """Reading ledger: which files the model read (the story card checks it)."""
+        self._pkg_pending.discard(call.id)
         if result.is_error:
             return
+        if self.stage == "read" and call.name == "read_file":
+            self._pkg_calls += 1
+            self._pkg_call_ids.append(call.id)
         if call.name == "read_file":
             path = _arguments(call).get("path")
             if isinstance(path, str):
@@ -1238,9 +1252,20 @@ class DesignGuide:
                 },
             )
         )
-        if self._pkg_index + 1 < total:
-            return self._begin_package(self._pkg_index + 1, notes)
-        return self._begin_story(notes)
+        ids = tuple(self._pkg_call_ids)
+        if ids:
+            notes.append(Note("prune", f"{pkg.label}: {len(ids)} okuma sonucu kısaltıldı"))
+        note = (
+            f"[package {pkg.id} summarised: {summary.does or 'unknown'} "
+            f"- read: {', '.join(done.files)}]"
+        )
+        move = (
+            self._begin_package(self._pkg_index + 1, notes)
+            if self._pkg_index + 1 < total
+            else self._begin_story(notes)
+        )
+        move.prune_ids, move.prune_note = ids, note
+        return move
 
     def _summaries_text(self) -> str:
         blocks: list[str] = []
@@ -1646,7 +1671,7 @@ class DesignGuide:
         items = [
             OpenItem(e.question, self.texts.why(e.slot) or self.texts.open_why, row)
             for row, e in enumerate(self.ledger)
-            if e.status == "open"
+            if e.status == "open" and not checks.code_names(e.question)
         ]
         known = [_words(i.question) for i in items]
         doc = self._read_doc() if self.doc_path.is_file() else ""
@@ -1669,8 +1694,12 @@ class DesignGuide:
             return None
         self._asking = "open_list"
         note = Note("stage", f"{len(self._open_items)} açık soru kullanıcıya sunuluyor")
+        doc = self._read_doc() if self.doc_path.is_file() else ""
+        total = max(checks.open_question_count(doc, self.template), len(self._open_items))
         ask = Ask(
-            "open_list", self.texts.open_offer(len(self._open_items)), self.texts.open_options
+            "open_list",
+            self.texts.open_offer(len(self._open_items), total),
+            self.texts.open_options,
         )
         return Move(notes=[note], question=ask)
 
@@ -1684,7 +1713,7 @@ class DesignGuide:
             self.texts.open_options[0]
         )
         if not yes:
-            return self._move([Note("skip", "kullanıcı açık soruları geçti")], END_PROMPT)
+            return Move(notes=[Note("skip", "kullanıcı açık soruları geçti")], done=True)
         self._open_pos = 0
         return self._next_open_question()
 
@@ -1709,7 +1738,7 @@ class DesignGuide:
         if not stop and self._open_pos < len(self._open_items):
             return self._next_open_question()
         if not self._folded:
-            return self._move([Note("skip", "açık sorulardan cevaplanan yok")], END_PROMPT)
+            return Move(notes=[Note("skip", "açık sorulardan cevaplanan yok")], done=True)
         return self._fold_answers()
 
     def _fold_answers(self) -> Move:

@@ -351,11 +351,16 @@ class MonorepoModel:
 
     def _on_prompt(self, text: str) -> AssistantMessage:
         if text.startswith("[design_guide S1/7 · read"):
-            start = re.search(r"most central first\.[^:]*: (.+)", text)
+            start = re.search(r"imports at the top: (.+)", text)
             files = [
                 f.split(" (")[0].strip() for f in (start.group(1) if start else "").split("; ")
             ]
-            return use(*(call("read_file", f"r{i}", path=f) for i, f in enumerate(files[:2])))
+            return use(
+                *(
+                    call("read_file", f"r{len(self.summaries)}_{i}", path=f)
+                    for i, f in enumerate(files[:2])
+                )
+            )
         if text.startswith("[design_guide S1/7 · story]"):
             return say(self.card)
         if text.startswith(("[design_guide S4", "[design_guide S7")):

@@ -228,7 +228,7 @@ class SessionView:
             case QuestionAsked(question=question, options=options, why=why):
                 self.question = QuestionAsk(question, options, why or "")
                 lines = [f"{i}. {option}" for i, option in enumerate(options, 1)]
-                head = [question, *([why] if why else [])]
+                head = [question + (f"\n\n{why}" if why else "")]  # its own paragraph
                 self.messages.append(Message("question", "\n".join([*head, *lines])))
                 self.status = copy.ACTIVITY_WAITING_ANSWER
             case ToolStarted(call=call, category=category, summary=summary):

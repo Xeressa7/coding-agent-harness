@@ -226,7 +226,7 @@ async def test_the_card_and_reading_list_reach_the_model_prompts(project: Path) 
     prompts = [h[-1].text for h in llm.received if isinstance(h[-1], UserMessage)]
     assert prompts[0].startswith("[design_guide S1/7 · read 1/1]")
     assert "Package 1/1: app (python, 3 files" in prompts[0] and "app/core.py" in prompts[0]
-    assert "at most 10 read_file calls" in prompts[0]
+    assert "at most 10 successful read_file" in prompts[0]
     card_prompt = next(p for p in prompts if p.startswith("[design_guide S1/7 · story]"))
     assert "Ne yapar" not in card_prompt and "app: Ofiste tek dongle" in card_prompt
     assert "Read: app/core.py, app/store.py" in card_prompt

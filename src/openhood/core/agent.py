@@ -421,6 +421,8 @@ class Agent:
 
     def _apply_guide_move(self, move: Move, *, add_prompt: bool = True) -> DesignGuide | None:
         """Prompt into the history; the guide steps aside when the move says so."""
+        if move.prune_ids:
+            self._prune_results(move.prune_ids, move.prune_note)
         if move.prompt and add_prompt:
             self.history.append(UserMessage(text=move.prompt))
         if move.declined:
@@ -428,6 +430,15 @@ class Agent:
         if move.abort:
             self._guide = None
         return self._guide
+
+    def _prune_results(self, ids: tuple[str, ...], note: str) -> None:
+        """Results of finished reading become a short note (the first one carries it)."""
+        wanted, first = set(ids), True
+        for index, message in enumerate(self.history):
+            if isinstance(message, ToolResult) and message.tool_call_id in wanted:
+                text = note if first else "(shortened: see the package note above)"
+                self.history[index] = message.model_copy(update={"content": text})
+                first = False
 
     def _guide_question(self, step: int, ask: Ask) -> QuestionAsked:
         return QuestionAsked(
@@ -976,6 +987,18 @@ class Agent:
                         answer = yield self._guide_question(step, guide_move.question)
                         said = answer if isinstance(answer, str) else None
                         guide_move = await guide.receive(said)
+                    if (
+                        guide_move.done and not guide_move.prompt
+                    ):  # the user closed it: no model call
+                        for item in guide_move.notes:
+                            yield self._guide_event(step, item)
+                        yield TaskFinished(
+                            reason="done",
+                            steps=step,
+                            duration_seconds=perf_counter() - started,
+                            timestamp=datetime.now(UTC),
+                        )
+                        return
                     guide = self._apply_guide_move(guide_move)
                     guide_move = None
                 if self._roles is not None:
