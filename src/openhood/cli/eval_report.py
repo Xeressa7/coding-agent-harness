@@ -48,7 +48,7 @@ def result_line(result: TaskResult) -> Text:
 def summary_table(summaries: Sequence[VariantSummary]) -> Table:
     table = Table(title=copy.EVAL_SUMMARY_TITLE, title_justify="left")
     first, *numeric = copy.EVAL_COLUMNS
-    table.add_column(first)
+    table.add_column(first, overflow="fold", min_width=28)
     for header in numeric:
         table.add_column(header, justify="right")
     for s in summaries:
@@ -78,7 +78,7 @@ def task_table(results: Sequence[TaskResult]) -> Table:
     table = Table(title=copy.EVAL_TASK_TITLE, title_justify="left")
     table.add_column(copy.EVAL_COLUMN_TASK)
     for variant in variants:
-        table.add_column(variant, justify="center")
+        table.add_column(variant, justify="center", overflow="fold")
     for task in tasks:
         row: list[str | Text] = [task]
         for variant in variants:
@@ -118,12 +118,14 @@ def headroom_table(found: Headroom) -> Table:
     saving = copy.EVAL_NO_VALUE if found.cost_saving is None else percent(found.cost_saving)
     values = (
         str(found.tasks),
+        str(found.repeats),
         found.best_variant or copy.EVAL_NO_VALUE,
         f"%{found.best_pass:.0f}",
         f"%{found.oracle_pass:.0f}",
         format_cost(found.best_cost),
         format_cost(found.oracle_cost),
         f"{found.pass_gain:+.0f}",
+        copy.headroom_interval(found.gain_low, found.gain_high),
         saving,
         copy.headroom_dropped(found.dropped),
     )
