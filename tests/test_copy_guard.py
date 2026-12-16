@@ -153,3 +153,10 @@ def test_one_term_per_concept_in_every_catalog_string() -> None:
         and ONE_TERM.search(node.value)
     ]
     assert not problems, "\n".join(problems)
+
+
+def test_error_text_says_key_missing_for_an_llm_error_with_a_401_status() -> None:
+    from openhood.llm.base import LLMError
+
+    shown = copy.error_text(LLMError('HTTP 401: {"error": ...}', status=401))
+    assert shown.startswith("Anahtar yok ya da geçersiz") and "{" not in shown

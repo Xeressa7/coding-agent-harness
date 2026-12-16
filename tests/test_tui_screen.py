@@ -69,7 +69,10 @@ async def test_shift_tab_cycles_the_permission_mode_and_shows_a_badge(tmp_path: 
         assert app.session.permissions.mode is PermissionMode.DEFAULT
 
 
-async def test_welcome_is_quiet_and_the_panel_says_what_the_session_is(tmp_path: Path) -> None:
+async def test_welcome_is_quiet_and_the_panel_says_what_the_session_is(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("openhood.cli.tui.app.readiness", lambda provider: (True, ""))
     app = make_app(ScriptedLLM([]), tmp_path, permission_mode=PermissionMode.BYPASS)
     async with app.run_test(size=(120, 36)) as pilot:
         await until(
@@ -278,3 +281,13 @@ async def test_stopped_task_closes_with_a_warning_note_and_no_time(tmp_path: Pat
             lambda: [n.plain for n in app.query(TurnNote)] == [f"{g.WARN} {copy.STOPPED}"],
             "the stopped note",
         )
+
+
+async def test_welcome_points_to_connect_when_the_provider_is_not_connected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("openhood.cli.tui.app.readiness", lambda provider: (False, "yok"))
+    app = make_app(ScriptedLLM([]), tmp_path)
+    async with app.run_test(size=(120, 36)):
+        welcome = str(app.query_one("#welcome", Static).render())
+        assert copy.WELCOME_NO_PROVIDER in welcome

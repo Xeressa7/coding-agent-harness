@@ -100,7 +100,7 @@ def load_credentials(path: Path = DEFAULT_PATH) -> Credentials:
         except (OSError, ValueError, ValidationError) as e:
             raise AuthError(
                 f"The saved ChatGPT login ({path}) is unreadable or corrupt. "
-                "Sign in again: harness login"
+                "Sign in again: openhood login"
             ) from e
     # Host ID kişisel bilgi taşımaz: rastgele bir UUID, bu kurulumu tanıtır.
     return Credentials(host_id=f"urn:uuid:{uuid.uuid4()}")
@@ -405,7 +405,7 @@ class ChatGPTTokens:
         """The saved login and its access token if that is still valid for a minute."""
         credentials = load_credentials(self._path)
         if credentials.access_token is None or credentials.client_id is None:
-            raise AuthError("Önce giriş yapın: harness login")
+            raise AuthError("ChatGPT girişi yok · sohbette `/connect`, terminalde `openhood login`")
         valid = credentials.expires_at - 60 > time.time()
         return credentials, credentials.access_token if valid else None
 
@@ -420,12 +420,16 @@ class ChatGPTTokens:
                 return token
             token = (await self._refresh(credentials)).access_token
             if not token:
-                raise AuthError("Belirteç yenilenemedi; yeniden giriş: harness login")
+                raise AuthError(
+                    "Belirteç yenilenemedi · yeniden giriş: `/connect` ya da `openhood login`"
+                )
             return token
 
     async def _refresh(self, credentials: Credentials) -> Credentials:
         if credentials.refresh_token is None:
-            raise AuthError("Oturumun süresi doldu; yeniden giriş yapın: harness login")
+            raise AuthError(
+                "Oturumun süresi doldu · yeniden giriş: `/connect` ya da `openhood login`"
+            )
         try:
             response = await self._http.post(
                 TOKEN_URL,
@@ -444,7 +448,9 @@ class ChatGPTTokens:
             error = _token_error(response)
             if response.status_code in {400, 401}:
                 # Yenileme belirteci geçersiz/eskimiş: tek çare yeniden giriş.
-                raise AuthError(f"{error} — oturumun süresi dolmuş; yeniden giriş: harness login")
+                raise AuthError(
+                    f"{error} — oturum doldu · yeniden giriş: `/connect` ya da `openhood login`"
+                )
             raise error
         credentials = apply_token_response(credentials, response.json())
         save_credentials(credentials, self._path)

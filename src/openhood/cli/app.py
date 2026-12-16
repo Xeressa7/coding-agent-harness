@@ -15,7 +15,9 @@ import json
 import os
 import queue
 import secrets
+import shutil
 import sys
+import tempfile
 import threading
 import time
 from collections.abc import Callable, Coroutine
@@ -183,6 +185,9 @@ DEMO_PROVIDER = Provider(
     api="chat_completions",
     default_model="scripted",
 )
+
+# The demo reads this file from a throwaway project, so it works the same in any folder.
+DEMO_PYPROJECT = copy.DEMO_PYPROJECT
 
 # Scripted scenario: asks for a wrong file name, sees the error, fixes it, then answers
 # from the file it read.
@@ -1397,8 +1402,16 @@ def demo(
     tui: Annotated[bool, typer.Option("--tui", help=copy.HELP_OPT_DEMO_TUI)] = False,
 ) -> None:
     """Runs the scripted scenario on the fake model: loop, tool, error and log together."""
-    root = start_session(DEMO_PROVIDER.label)
+    root = Path(tempfile.mkdtemp(prefix="openhood-demo-"))
+    (root / "pyproject.toml").write_text(DEMO_PYPROJECT, encoding="utf-8")
+    console.print(Text(copy.start_line(DEMO_PROVIDER.label, root), style="h.muted"))
+    try:
+        _run_demo(root, delay, tui)
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
 
+
+def _run_demo(root: Path, delay: float, tui: bool) -> None:
     async def no_models(provider: Provider) -> list[ModelInfo]:
         raise RuntimeError(copy.PLAIN_NO_MODELS)
 

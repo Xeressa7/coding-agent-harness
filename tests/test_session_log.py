@@ -57,9 +57,7 @@ def test_events_survive_a_round_trip_through_the_log(tmp_path: Path) -> None:
 def test_demo_runs_end_to_end_and_can_be_replayed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Demo, çalıştığı klasördeki pyproject.toml'u okur ve kaydı oraya yazar.
-    project_file = Path(__file__).parent.parent / "pyproject.toml"
-    (tmp_path / "pyproject.toml").write_text(project_file.read_text(encoding="utf-8"), "utf-8")
+    # Demo kendi örnek projesini kurar: boş klasörde de aynı cevabı verir.
     monkeypatch.chdir(tmp_path)
     runner = CliRunner()
 
@@ -68,6 +66,7 @@ def test_demo_runs_end_to_end_and_can_be_replayed(
     assert result.exit_code == 0, result.output
     assert copy.DONE in result.output
     assert "no such file" in result.output
+    assert "requires-python" in result.output and "dosya bulunamadı" not in result.output
 
     (log_path,) = (tmp_path / "harness-sessions").rglob("*.jsonl")
     replayed = runner.invoke(app, ["replay", str(log_path)])

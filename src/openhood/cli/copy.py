@@ -291,6 +291,9 @@ def error_text(error: BaseException | str, root: Path | None = None) -> str:
     where = f" ({host})" if host else ""
     status = getattr(getattr(error, "response", None), "status_code", None)
     lowered = raw.lower()
+    llm_status = getattr(error, "status", None)  # an LLMError that carries the HTTP status
+    if llm_status in (401, 403):
+        return f"Anahtar yok ya da geçersiz ({llm_status})"
     if isinstance(status, int):
         if status in (401, 403):
             return f"Yetki reddedildi ({status})"
@@ -499,9 +502,13 @@ HISTORY_TITLE = "Geçmiş"
 SHORTCUTS_TITLE = "Kısayollar"
 
 
-def welcome_markup() -> str:
+WELCOME_NO_PROVIDER = "Sağlayıcı bağlı değil · /connect"
+
+
+def welcome_markup(*, connected: bool = True) -> str:
     """Opening screen: the name and the keys the footer does not show."""
-    return f"[b]{APP_NAME}[/]\n[$text-muted]@ dosya · Ctrl+J yeni satır · Shift+Tab izin kipi[/]"
+    text = f"[b]{APP_NAME}[/]\n[$text-muted]@ dosya · Ctrl+J yeni satır · Shift+Tab izin kipi[/]"
+    return text if connected else f"{text}\n[$warning]{WELCOME_NO_PROVIDER}[/]"
 
 
 def key_dialog_title(provider: str) -> str:
@@ -1843,6 +1850,23 @@ def send_failed(label: str, detail: str) -> str:
 # --- demo ----------------------------------------------------------------------------------------
 DEMO_TASK = "Bu proje hangi Python sürümünü istiyor, bağımlılıkları neler?"
 DEMO_PROVIDER_LABEL = "Sahte model"
+DEMO_PYPROJECT = """\
+[project]
+name = "ornek-proje"
+version = "0.1.0"
+description = "Demo için örnek proje"
+requires-python = ">=3.12"
+dependencies = [
+    "httpx>=0.28",
+    "pydantic>=2.13",
+    "rich>=15.0",
+    "typer>=0.15",
+]
+
+[build-system]
+requires = ["uv-build>=0.12"]
+build-backend = "uv_build"
+"""
 DEMO_REPLY_FIRST = "Önce proje ayarlarına bakayım."
 DEMO_REPLY_RETRY = "Dosya yok. Python projelerinde ayar dosyası pyproject.toml olur."
 DEMO_REPLY_FINAL = (

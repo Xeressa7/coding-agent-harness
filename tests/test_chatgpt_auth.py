@@ -189,7 +189,7 @@ async def test_expired_token_is_refreshed_and_saved(tmp_path: Path) -> None:
 @pytest.mark.anyio
 async def test_without_login_asks_user_to_log_in(tmp_path: Path) -> None:
     async with httpx.AsyncClient() as http:
-        with pytest.raises(AuthError, match="harness login"):
+        with pytest.raises(AuthError, match="openhood login"):
             await ChatGPTTokens(http, tmp_path / "yok.json").access_token()
 
 
