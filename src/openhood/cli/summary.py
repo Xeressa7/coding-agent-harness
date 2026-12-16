@@ -14,6 +14,7 @@ from rich.text import Text
 from openhood.cli import copy
 from openhood.cli import glyphs as g
 from openhood.cli.render import plan_lines
+from openhood.cli.tool_rows import is_blocked
 from openhood.core.events import (
     ContextCompacted,
     Event,
@@ -122,9 +123,7 @@ class WorkSummary:
             case ToolFinished(call=call, result=result, details=details):
                 self.tool_calls += 1
                 if result.is_error:
-                    self.tool_errors += not details.get(
-                        "blocked"
-                    )  # a stopped call is not a failure
+                    self.tool_errors += not is_blocked(event)  # a stopped call is no failure
                     return
                 if call.name == "update_plan":
                     self.plan = plan_lines(details)

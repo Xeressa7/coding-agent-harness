@@ -434,7 +434,7 @@ def test_peak_note_appears_for_the_direct_deepseek_key() -> None:
     assert advice.peak is not None and advice.peak.ends is not None
     assert advice.roles["compact"].peak
     panel = copy.advise_panel(advice, nine_forty, layer_on=True)
-    assert "(UTC 10:00)'e kadar zirve fiyatında" in panel  # local time, UTC beside it
+    assert "(UTC 10:00) saatine kadar zirve fiyatında" in panel  # local time, UTC beside it
     assert "(UTC 09:40)" in panel.splitlines()[0]
     assert "$0.30/$1.20 [belge]" in panel
     assert advise(AdvisorInputs(("deepseek",), now=NOON)).peak is None

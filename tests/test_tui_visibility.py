@@ -133,13 +133,12 @@ async def test_loop_guard_block_reads_as_a_harness_intervention_not_a_failure(
     call = ToolCall(id="c5", name="read_file", arguments=json.dumps({"path": "README.md"}))
     async with app.run_test(size=(100, 30)) as pilot:
         await app.handle_event(ToolStarted(call=call, category="read", summary="README.md"), [])
-        outcome = "aynı çağrı art arda 5. kez, çalıştırılmadı"
+        outcome = copy.blocked_outcome(5)
         finished = ToolFinished(
             call=call,
             result=ToolResult(tool_call_id="c5", content="x", is_error=True),
             category="read",
             summary="README.md",
-            outcome=outcome,
             details={"blocked": "loop_guard", "repeats": 5},
         )
         await app.handle_event(finished, [])
@@ -190,3 +189,15 @@ def test_usage_errors_do_not_count_a_blocked_call() -> None:
     failed = blocked.model_copy(update={"details": {}})
     assert copy.usage_errors(1) not in usage_text([TaskStarted(task="t"), blocked])
     assert copy.usage_errors(1) in usage_text([TaskStarted(task="t"), failed])
+
+
+async def test_hook_and_guide_blocks_keep_their_reason_in_the_chat(tmp_path: Path) -> None:
+    app = make_app(ScriptedLLM([]), tmp_path)
+    async with app.run_test(size=(100, 30)) as pilot:
+        for layer in ("hooks", "design_guide"):
+            block = HarnessIntervened(
+                step=1, layer=layer, action="block", summary="gerekçe", timestamp=datetime.now(UTC)
+            )
+            await app.handle_event(block, [])
+        await pilot.pause(0.2)
+        assert len(notes(app)) == 2 and all("gerekçe" in n for n in notes(app))

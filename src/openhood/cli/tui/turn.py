@@ -213,7 +213,7 @@ class TurnMixin(CommandsMixin):
                 if (
                     event.is_intervention
                     and event.layer not in FLOW_ONLY_LAYERS
-                    and event.action != "block"  # the stopped call's own row says it
+                    and not (event.layer == "loop_guard" and event.action == "block")  # row says it
                 ):
                     await self.show_harness_note(shorten(note, NOTE_CHARS))
             case ContextCompacted():

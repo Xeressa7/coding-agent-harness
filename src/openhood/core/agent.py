@@ -1209,7 +1209,6 @@ class Agent:
                         ticket.result = ToolResult(
                             tool_call_id=call.id, content=verdict.message(call.name), is_error=True
                         )
-                        ticket.label = f"aynı çağrı art arda {verdict.repeats}. kez, çalıştırılmadı"
                         ticket.details = {"blocked": "loop_guard", "repeats": verdict.repeats}
                     if guide is not None:
                         async for event in self._guide_gate(ticket, guide, step):

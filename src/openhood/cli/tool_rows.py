@@ -182,6 +182,10 @@ def is_blocked(event: ToolFinished) -> bool:
     return event.details.get("blocked") == "loop_guard"
 
 
+def blocked_text(event: ToolFinished) -> str:
+    return copy.blocked_outcome(event.details.get("repeats"))
+
+
 def row_glyph(event: ToolFinished) -> str:
     if is_blocked(event):
         return g.INTERVENTION
@@ -205,7 +209,7 @@ def row_text(event: ToolFinished, root: Path | None, *, with_action: bool = True
     show_action = with_action and event.category != "plan"
     action = action_text(event.call, event.summary, root) if show_action else ""
     if is_blocked(event):
-        head, tail = f"{copy.TOOL_BLOCKED} {action}".strip(), event.outcome
+        head, tail = f"{copy.TOOL_BLOCKED} {action}".strip(), blocked_text(event)
     else:
         failed = event.result.is_error
         head = _head(event.call, action, "failed" if failed else "done")
@@ -281,7 +285,7 @@ def finished_view(event: ToolFinished, root: Path | None, took: str = "") -> Row
     line; the duration (when long enough to matter) is the last inline note."""
     action = action_text(event.call, event.summary, root) if event.category != "plan" else ""
     if is_blocked(event):
-        return RowView("guard", copy.TOOL_BLOCKED, action, "", event.outcome)
+        return RowView("guard", copy.TOOL_BLOCKED, action, "", blocked_text(event))
     if event.result.is_error:
         verb = copy.tool_verb(event.call.name, "failed")
         reason = copy.reason_text(_reason(event, root), action)

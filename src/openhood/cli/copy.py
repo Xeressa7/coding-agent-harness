@@ -155,6 +155,13 @@ _FORMS = ("done", "running", "ask", "failed")
 TOOL_BLOCKED = "Engellendi"  # a call the harness stopped before it ran
 
 
+def blocked_outcome(repeats: object) -> str:
+    """Why the loop guard did not run a call: built here from `details["repeats"]`."""
+    if isinstance(repeats, int):
+        return f"aynı çağrı art arda {repeats}. kez, çalıştırılmadı"
+    return "aynı çağrı art arda tekrarlandı, çalıştırılmadı"
+
+
 def tool_verb(name: str, form: str = "done") -> str:
     """`form` is "done", "running", "ask" (permission title) or "failed"."""
     verbs = TOOL_VERBS.get(name)
@@ -192,39 +199,47 @@ def decimal(value: float, digits: int = 1) -> str:
 
 
 # --- Turkish suffixes after numbers: the ending follows how the number is read -----------------
-# Last spoken word of a number -> (last vowel as 4-way harmony class, ends in a vowel).
-_ONES = {
-    0: ("ı", False),  # sıfır
-    1: ("i", False),  # bir
-    2: ("i", True),  # iki
-    3: ("ü", False),  # üç
-    4: ("ü", False),  # dört
-    5: ("i", False),  # beş
-    6: ("ı", True),  # altı
-    7: ("i", True),  # yedi
-    8: ("i", False),  # sekiz
-    9: ("u", False),  # dokuz
+# Last spoken word of a number -> (last vowel as 4-way harmony class, ends in a vowel, ends in a
+# voiceless consonant).
+_Word = tuple[str, bool, bool]
+_ONES: dict[int, _Word] = {
+    0: ("ı", False, False),  # sıfır
+    1: ("i", False, False),  # bir
+    2: ("i", True, False),  # iki
+    3: ("ü", False, True),  # üç
+    4: ("ü", False, True),  # dört
+    5: ("i", False, True),  # beş
+    6: ("ı", True, False),  # altı
+    7: ("i", True, False),  # yedi
+    8: ("i", False, False),  # sekiz
+    9: ("u", False, False),  # dokuz
 }
-_TENS = {
-    1: ("u", False),  # on
-    2: ("i", True),  # yirmi
-    3: ("u", False),  # otuz
-    4: ("ı", False),  # kırk
-    5: ("i", True),  # elli
-    6: ("ı", False),  # altmış
-    7: ("i", False),  # yetmiş
-    8: ("i", False),  # seksen
-    9: ("ı", False),  # doksan
+_TENS: dict[int, _Word] = {
+    1: ("u", False, False),  # on
+    2: ("i", True, False),  # yirmi
+    3: ("u", False, False),  # otuz
+    4: ("ı", False, True),  # kırk
+    5: ("i", True, False),  # elli
+    6: ("ı", False, True),  # altmış
+    7: ("i", False, True),  # yetmiş
+    8: ("i", False, False),  # seksen
+    9: ("ı", False, False),  # doksan
 }
-_BIG = {2: ("ü", False), 3: ("i", False), 6: ("u", False), 9: ("ı", False)}  # yüz bin milyon milyar
+_BIG: dict[int, _Word] = {  # yüz, bin, milyon, milyar, trilyon
+    2: ("ü", False, False),
+    3: ("i", False, False),
+    6: ("u", False, False),
+    9: ("ı", False, False),
+    12: ("u", False, False),
+}
 _NUMBER_END = re.compile(r"\d[\d.]*(?:,\d+)?$")
 
 
-def _last_word(number: int) -> tuple[str, bool]:
+def _last_word(number: int) -> _Word:
     if number == 0:
         return _ONES[0]
     zeros = len(str(number)) - len(str(number).rstrip("0"))
-    for size in (9, 6, 3, 2):  # milyar, milyon, bin, yüz
+    for size in (12, 9, 6, 3, 2):
         if zeros >= size:
             return _BIG[size]
     last = number % 100
@@ -234,14 +249,16 @@ def _last_word(number: int) -> tuple[str, bool]:
 def number_suffix(text: str, kind: str = "possessive") -> str:
     """Apostrophe + ending for the number that ends `text` ("%16" -> "'sı").
 
-    `kind` is "possessive" (-i/-si: "yüzde on altısı") or "accusative" (-i/-yi). The number is in
-    Turkish form: dot groups thousands, comma starts decimals; a decimal takes its ending from the
-    digits read after the comma."""
+    `kind` is "possessive" (-i/-si: "yüzde on altısı"), "accusative" (-i/-yi) or "locative"
+    (-de/-da/-te/-ta). The number is in Turkish form: dot groups thousands, comma starts
+    decimals; a decimal takes its ending from the digits read after the comma."""
     found = _NUMBER_END.search(text)
     if found is None:
         raise ValueError(f"no number at the end of {text!r}")
     whole, _, fraction = found.group().replace(".", "").partition(",")
-    vowel, open_end = _last_word(int(fraction) if fraction else int(whole))
+    vowel, open_end, voiceless = _last_word(int(fraction) if fraction else int(whole))
+    if kind == "locative":
+        return "'" + ("t" if voiceless else "d") + ("e" if vowel in "iü" else "a")
     glue = "s" if kind == "possessive" else "y"
     return f"'{glue if open_end else ''}{vowel}"
 
@@ -253,7 +270,13 @@ def with_suffix(text: str, kind: str = "possessive") -> str:
 
 def percent(value: float) -> str:
     """A percentage the user reads: two decimals under 1, one under 10, whole above."""
-    shown = f"{value:.0f}" if value >= 10 else f"{value:.1f}" if value >= 1 else f"{value:.2f}"
+    # Compare the rounded value: 9.96 shows as "%10", not "%10,0".
+    if round(value, 1) >= 10:
+        shown = f"{value:.0f}"
+    elif round(value, 2) >= 1:
+        shown = f"{value:.1f}"
+    else:
+        shown = f"{value:.2f}"
     return "%" + shown.replace(".", ",")
 
 
@@ -372,6 +395,8 @@ def error_text(error: BaseException | str, root: Path | None = None) -> str:
 
     Paths become root-relative before the line is cut, so a cut never leaves `~/…` behind.
     """
+    if code := getattr(error, "refused_code", None):
+        return login_refused(code)  # a full explanation: never cut
     raw = relativize(str(error), root)
     if (cut := _CUT_OFF.match(raw)) and cut.group(1) in CUT_OFF_TEXTS:
         return CUT_OFF_TEXTS[cut.group(1)]  # also reached from a task's error string
@@ -1098,7 +1123,21 @@ def login_done(email: str | None) -> str:
     return "ChatGPT girişi yapıldı" + (f" · {email}" if email else "")
 
 
+LOGIN_REFUSED_HEAD = "ChatGPT girişi tamamlanamadı"
+
+
+def login_refused(code: str) -> str:
+    """OpenAI refused the login token exchange (free accounts, reused or expired code)."""
+    return (
+        f"{LOGIN_REFUSED_HEAD} · OpenAI izni vermedi ({code}). Bu bağlantı ücretli bir ChatGPT "
+        "planı (Plus, Pro, Team) ister; ücretsiz hesapta çalışmayabilir. Ayrıca: yetkilendirme "
+        "kodu tek kullanımlıktır, dönüş sayfasını yenileme ve izni birkaç dakika içinde ver."
+    )
+
+
 def login_failed(detail: str) -> str:
+    if detail.startswith(LOGIN_REFUSED_HEAD):
+        return detail  # already says it is a login failure
     return f"Giriş yapılamadı · {detail}"
 
 
@@ -2170,7 +2209,7 @@ TRUST_HOOKS_SCRIPTS = "Kancaların çağırdığı betik dosyaları bu izne dahi
 
 
 def login_error(error: BaseException | str) -> str:
-    return f"Giriş yapılamadı · {error_text(error)}"
+    return login_failed(error_text(error))
 
 
 def login_succeeded(email: str | None) -> str:
@@ -3101,8 +3140,16 @@ def desktop_plan_progress(done: int, total: int) -> str:
     return f"{done}/{total} adım tamam"
 
 
+def clock_suffix(clock: str, kind: str = "locative") -> str:
+    """ "14:30" -> "14:30'da", "15:00" -> "15:00'te": the ending follows how the time is read
+    (the minutes, or the hour on the hour)."""
+    hour, _, minute = clock.partition(":")
+    spoken = hour if not minute or int(minute) == 0 else minute
+    return clock + number_suffix(str(int(spoken)), kind)
+
+
 def desktop_resets(when: str) -> str:
-    return f"{when}'de sıfırlanır"
+    return f"{clock_suffix(when)} sıfırlanır"
 
 
 def desktop_memory_line(action: str, summary: str) -> str:
@@ -3345,7 +3392,7 @@ def advise_panel(advice: "Advice", when: datetime, layer_on: bool) -> str:
             )
     if advice.peak is not None:
         flash = pricing.price_of("deepseek", "deepseek-flash")
-        end = f"{_stamp(advice.peak.ends)}'e kadar " if advice.peak.ends else ""
+        end = f"{_stamp(advice.peak.ends)} saatine kadar " if advice.peak.ends else ""
         prices = (
             f": flash ${flash.input * advice.peak.multiplier:.2f}/"
             f"${flash.output * advice.peak.multiplier:.2f} {tag('docs')}"

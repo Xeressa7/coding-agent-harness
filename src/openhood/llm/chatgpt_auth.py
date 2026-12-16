@@ -71,7 +71,13 @@ class AuthError(LLMError):
 
     Bir LLMError'dır: model çağrısı sırasında (belirteç yenileme) fırlayınca çekirdek ve yeniden
     deneme katmanı onu başka hatalar gibi yakalar. Geçici olanlar (bağlantı, 429/5xx)
-    `retryable`; geçersiz belirteç ve bozuk dosya değildir."""
+    `retryable`; geçersiz belirteç ve bozuk dosya değildir.
+    `refused_code`: giriş takasında OpenAI'ın izni reddettiği durumda hata kodu (invalid_grant...);
+    kullanıcıya gösterilen açıklama cli/copy.py'de kurulur."""
+
+    def __init__(self, message: str, *, refused_code: str | None = None, **kwargs: Any) -> None:
+        super().__init__(message, **kwargs)
+        self.refused_code = refused_code
 
 
 class Credentials(BaseModel):
@@ -269,11 +275,6 @@ def apply_token_response(credentials: Credentials, data: dict[str, Any]) -> Cred
     )
 
 
-LOGIN_REFUSED = (
-    "ChatGPT girişi tamamlanamadı · OpenAI izni vermedi. Bu bağlantı ücretli bir ChatGPT planı "
-    "(Plus, Pro, Team) ister; ücretsiz hesapta çalışmayabilir. Ayrıca: yetkilendirme kodu tek "
-    "kullanımlıktır, dönüş sayfasını yenileme ve izni birkaç dakika içinde ver."
-)
 _REFUSED_CODES = {"invalid_grant", "invalid_scope", "access_denied", "unauthorized_client"}
 
 
@@ -285,11 +286,10 @@ def _token_error(response: httpx.Response, *, login: bool = False) -> AuthError:
         code = str(body.get("error") or "")
     except ValueError:
         detail = response.text
-    message = f"Token isteği başarısız (HTTP {response.status_code}): {detail}"
-    if login and response.status_code in {400, 401, 403} and code in _REFUSED_CODES:
-        message = f"{LOGIN_REFUSED} ({code}, HTTP {response.status_code})"
+    refused = login and response.status_code in {400, 401, 403} and code in _REFUSED_CODES
     return AuthError(
-        message,
+        f"Token isteği başarısız (HTTP {response.status_code}): {detail}",
+        refused_code=code if refused else None,
         # Only a server-side hiccup is worth retrying; a rejected grant never is.
         status=response.status_code if response.status_code in RETRYABLE_STATUS else None,
         retry_after=retry_after_from_headers(response.headers),

@@ -78,3 +78,21 @@ def test_percent_uses_the_decimal_comma_and_fewer_digits_as_it_grows() -> None:
     assert copy.percent(6.8) == "%6,8"
     assert copy.percent(16.4) == "%16"
     assert "." not in copy.percent(0.5)
+
+
+def test_trillion_and_locative_endings() -> None:
+    assert copy.number_suffix("1.000.000.000.000") == "'u"
+    assert copy.clock_suffix("14:30") == "14:30'da"  # otuz
+    assert copy.clock_suffix("15:00") == "15:00'te"  # on beş
+    assert copy.clock_suffix("09:40") == "09:40'ta"  # kırk
+    assert copy.clock_suffix("12:15") == "12:15'te"  # on beş
+    assert copy.clock_suffix("08:20") == "08:20'de"  # yirmi
+    assert copy.clock_suffix("10:00") == "10:00'da"  # on
+    assert copy.desktop_resets("14:30") == "14:30'da sıfırlanır"
+
+
+def test_percent_compares_the_rounded_value() -> None:
+    assert copy.percent(9.96) == "%10"
+    assert copy.percent(0.999) == "%1,0"
+    assert copy.percent(9.94) == "%9,9"
+    assert copy.percent(0.994) == "%0,99"
