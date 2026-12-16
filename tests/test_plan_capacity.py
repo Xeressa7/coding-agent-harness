@@ -1,6 +1,7 @@
 """Plan capacity: quota share instead of list price, the gate, model recency, provider-aware
 quota, the DeepSeek peak-hour multiplier, and the advisor (`/model advise`)."""
 
+import re
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -8,6 +9,7 @@ from typing import Any
 import pytest
 
 from openhood.cli import copy
+from openhood.cli import glyphs as g
 from openhood.cli.commands import ChatSession, _GateWords
 from openhood.core import capacity as gate
 from openhood.core.advisor import LEADER_ORDER, AdvisorInputs, advise
@@ -116,7 +118,7 @@ def test_capacity_numbers_carry_their_source() -> None:
     v = judge("glm-5.3")
     assert v.capacity is not None
     text = copy.capacity_numbers(v.capacity)
-    assert text == "görev başı ~%1.2 aylık [tahmin], ayda ~83 görev [tahmin]"
+    assert text == "görev başı ~%1,2 aylık [tahmin], ayda ~83 görev [tahmin]"
     measured = judge("glm-5.3", history=[2.0, 2.0, 2.0]).capacity
     assert measured is not None and "[ölçüm]" in copy.capacity_numbers(measured)
 
@@ -301,7 +303,7 @@ def test_explicit_choice_is_never_blocked_but_carries_the_numbers() -> None:
     rig = Rig({"subagent": f"{GO}/kimi-k3.1-pro", "refine": f"{GO}/deepseek-v4-pro"})
     kimi = rig.router.resolve("subagent")
     assert kimi.target == Target(GO, "kimi-k3.1-pro") and kimi.action == "route"
-    assert "görev başı ~%6.8 aylık [tahmin]" in kimi.marks and "kapıdan geçmezdi" in kimi.marks
+    assert "görev başı ~%6,8 aylık [tahmin]" in kimi.marks and "kapıdan geçmezdi" in kimi.marks
     assert kimi.marks in rig.router.event(kimi).summary
     pro = rig.router.resolve("refine")
     assert pro.target is not None and "kapıdan geçmezdi" in pro.marks
@@ -408,14 +410,22 @@ def test_advice_panel_shows_numbers_reasons_sources_and_the_apply_hint() -> None
     assert "referans görev ≈ $3.88 [tahmin] (liste fiyatı, abonelikte faturalanmaz)" in leader
     assert copy.GATE_NOT_APPLIED in leader  # ChatGPT publishes no plan capacity
     assert lines
-    assert "görev başı ~%0.25 aylık [tahmin], ayda ~407 görev [tahmin]" in panel
+    assert "görev başı ~%0,25 aylık [tahmin], ayda ~407 görev [tahmin]" in panel
     assert "aylık pencere %36 dolu [sağlayıcı]" in panel
-    assert "tek görev ≈ aylık %6.8 [tahmin], 5 saatlik pencerenin %34'i (eşik %19)" in panel
+    assert "tek görev ≈ aylık %6,8 [tahmin], 5 saatlik pencerenin %34'ü (eşik %19)" in panel
     assert panel.count("tek görev ≈ aylık %16") == 1  # glm-5.4 fails three windows, one lead
     assert "deepseek-v4-pro" in panel and "aynı hatta" not in panel  # v4-pro: gate, not recency
     assert "OpenCode Go belgeleri, models.dev, DeepSeek fiyat sayfası, 2026-12-15" in panel
     assert "(UTC 12:00)" in panel
     assert "/model advise apply" in panel and copy.ADVISE_LAYER_OFF in panel
+    # The layer warning leads the window, the title is the window's own, decimals use commas.
+    assert panel.startswith(f"{g.WARN} {copy.ADVISE_LAYER_OFF}\n")
+    assert panel.index(copy.ADVISE_LAYER_OFF) < panel.index(f"**{copy.ADVISE_HEAD_ROLES}**")
+    assert copy.ADVISE_TITLE not in panel
+    assert not re.search(r"%\d+\.\d", panel)
+    assert "pencerenin %32'si" in panel and "pencerenin %16'sı" in panel
+    on = copy.advise_panel(advise(owner_inputs()), NOON, layer_on=True)
+    assert copy.ADVISE_LAYER_OFF not in on
 
 
 def test_peak_note_appears_for_the_direct_deepseek_key() -> None:
@@ -700,12 +710,12 @@ async def test_status_shows_quota_share_and_gate_per_role(tmp_path: Path) -> Non
     session = advise_session(tmp_path, [])
     session.roles.config = parse_config({"compact": f"{GO}/deepseek-v4.1-flash"})
     text = (await session.run("/status")).text
-    assert "görev başı ~%0.25 aylık" in text and "kota bilinmiyor" in text
+    assert "görev başı ~%0,25 aylık" in text and "kota bilinmiyor" in text
     session.roles.config = parse_config({"compact": f"{GO}/kimi-k3.1-pro"})
     assert "kapıdan geçmezdi" in (await session.run("/status")).text
     auto = advise_session(tmp_path, [], main=(GO, "glm-5.3"))  # tier roles on the Go plan
     shown = (await auto.run("/status")).text
-    assert "görev başı ~%0.25 aylık" in shown and copy.GATE_PASSED in shown
+    assert "görev başı ~%0,25 aylık" in shown and copy.GATE_PASSED in shown
 
 
 def _logged(session: ChatSession) -> list[Any]:

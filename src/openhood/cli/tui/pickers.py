@@ -117,8 +117,11 @@ class InfoScreen(ModalScreen[None]):
     def compose(self) -> ComposeResult:
         with Vertical(classes="dialog info-dialog"):
             yield Static(Text(self.title_text), classes="dialog-title")
+            warning, body = copy.split_warning(self.text)
+            if warning:
+                yield Static(Text(warning), classes="dialog-warning")
             with VerticalScroll(id="info-body"):
-                yield Markdown(self.text, open_links=False)
+                yield Markdown(body, open_links=False)
             yield Static(copy.HINT_VIEW, classes="dialog-keys")
 
     def on_mount(self) -> None:

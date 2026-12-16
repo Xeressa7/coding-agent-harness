@@ -31,6 +31,18 @@
     return p.replace(/^\.\//, "") || ".";
   }
 
+  // "%16" -> "%16'sı": the ending follows how the number is read (mirrors copy.number_suffix).
+  const ONES = ["ı", "i", "i", "ü", "ü", "i", "ı", "i", "i", "u"], ONES_OPEN = [0, 0, 1, 0, 0, 0, 1, 1, 0, 0];
+  const TENS = ["", "u", "i", "u", "ı", "i", "ı", "i", "i", "ı"], TENS_OPEN = [0, 0, 1, 0, 0, 1, 0, 0, 0, 0];
+  const possessive = (text) => {
+    const n = parseInt(text.replace(/\D/g, ""), 10) || 0;
+    let vowel, open = 0;
+    if (n >= 100 && n % 100 === 0) vowel = n % 1000 === 0 ? "i" : "ü";
+    else if (n > 0 && n % 10 === 0) { vowel = TENS[(n % 100) / 10]; open = TENS_OPEN[(n % 100) / 10]; }
+    else { vowel = ONES[n % 10]; open = ONES_OPEN[n % 10]; }
+    return `${text}'${open ? "s" : ""}${vowel}`;
+  };
+
   // ---------------------------------------------------------------- hesap (saf)
   const byName = (x, y) => x.name.localeCompare(y.name, "tr", { sensitivity: "base" });
 
@@ -166,7 +178,7 @@
     if (most && most.counts.read > 2) sentence += ` En çok bakılan: ${most.path.split("/").pop()} (${most.counts.read} kez).`;
     const shown = touched.reduce((n, f) => n + f.shown, 0), unique = touched.reduce((n, f) => n + f.lines.size, 0);
     const reread = shown ? Math.round((100 * (shown - unique)) / shown) : 0;
-    if (reread >= 5) sentence += ` Okunan satırların %${reread}'i daha önce okunmuştu.`;
+    if (reread >= 5) sentence += ` Okunan satırların ${possessive('%' + reread)} daha önce okunmuştu.`;
     const moves = jumps(trail);
     for (const f of rows) f.lines = f.lines.size;  // çizim yalnız sayıyı kullanır (JSON'a da girer)
     const rootName = rootPath ? rootPath.split("/").pop() : "proje";

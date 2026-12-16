@@ -152,6 +152,9 @@ TOOL_VERBS = {
 _FORMS = ("done", "running", "ask", "failed")
 
 
+TOOL_BLOCKED = "Engellendi"  # a call the harness stopped before it ran
+
+
 def tool_verb(name: str, form: str = "done") -> str:
     """`form` is "done", "running", "ask" (permission title) or "failed"."""
     verbs = TOOL_VERBS.get(name)
@@ -186,6 +189,72 @@ UNIT_SECONDS = "sn"
 def decimal(value: float, digits: int = 1) -> str:
     """A number with the Turkish decimal comma, for every figure the user reads."""
     return f"{value:.{digits}f}".replace(".", ",")
+
+
+# --- Turkish suffixes after numbers: the ending follows how the number is read -----------------
+# Last spoken word of a number -> (last vowel as 4-way harmony class, ends in a vowel).
+_ONES = {
+    0: ("ı", False),  # sıfır
+    1: ("i", False),  # bir
+    2: ("i", True),  # iki
+    3: ("ü", False),  # üç
+    4: ("ü", False),  # dört
+    5: ("i", False),  # beş
+    6: ("ı", True),  # altı
+    7: ("i", True),  # yedi
+    8: ("i", False),  # sekiz
+    9: ("u", False),  # dokuz
+}
+_TENS = {
+    1: ("u", False),  # on
+    2: ("i", True),  # yirmi
+    3: ("u", False),  # otuz
+    4: ("ı", False),  # kırk
+    5: ("i", True),  # elli
+    6: ("ı", False),  # altmış
+    7: ("i", False),  # yetmiş
+    8: ("i", False),  # seksen
+    9: ("ı", False),  # doksan
+}
+_BIG = {2: ("ü", False), 3: ("i", False), 6: ("u", False), 9: ("ı", False)}  # yüz bin milyon milyar
+_NUMBER_END = re.compile(r"\d[\d.]*(?:,\d+)?$")
+
+
+def _last_word(number: int) -> tuple[str, bool]:
+    if number == 0:
+        return _ONES[0]
+    zeros = len(str(number)) - len(str(number).rstrip("0"))
+    for size in (9, 6, 3, 2):  # milyar, milyon, bin, yüz
+        if zeros >= size:
+            return _BIG[size]
+    last = number % 100
+    return _TENS[last // 10] if last % 10 == 0 else _ONES[last % 10]
+
+
+def number_suffix(text: str, kind: str = "possessive") -> str:
+    """Apostrophe + ending for the number that ends `text` ("%16" -> "'sı").
+
+    `kind` is "possessive" (-i/-si: "yüzde on altısı") or "accusative" (-i/-yi). The number is in
+    Turkish form: dot groups thousands, comma starts decimals; a decimal takes its ending from the
+    digits read after the comma."""
+    found = _NUMBER_END.search(text)
+    if found is None:
+        raise ValueError(f"no number at the end of {text!r}")
+    whole, _, fraction = found.group().replace(".", "").partition(",")
+    vowel, open_end = _last_word(int(fraction) if fraction else int(whole))
+    glue = "s" if kind == "possessive" else "y"
+    return f"'{glue if open_end else ''}{vowel}"
+
+
+def with_suffix(text: str, kind: str = "possessive") -> str:
+    """`text` followed by the ending its closing number asks for: "%32" -> "%32'si"."""
+    return text + number_suffix(text, kind)
+
+
+def percent(value: float) -> str:
+    """A percentage the user reads: two decimals under 1, one under 10, whole above."""
+    shown = f"{value:.0f}" if value >= 10 else f"{value:.1f}" if value >= 1 else f"{value:.2f}"
+    return "%" + shown.replace(".", ",")
 
 
 UNIT_MINUTES = "dk"
@@ -377,7 +446,8 @@ SECTION_FILES = "Dosyalar"
 SECTION_SESSION = "Oturum"
 ROW_MODEL = "model çağrısı"
 ROW_TOOLS = "araç çağrısı"
-ROW_TOKENS = "token"
+ROW_TOKENS_IN = "girdi token"
+ROW_TOKENS_OUT = "çıktı token"
 ROW_CONTEXT = "bağlam"
 ROW_COST = "maliyet"
 ERRORS_UNIT = "hata"
@@ -528,9 +598,9 @@ ITEM_INPUT_TOKENS = "Girdi tokeni"
 ITEM_OUTPUT_TOKENS = "Çıktı tokeni"
 ITEM_CACHED = "Önbellekten gelen"
 ITEM_INTERVENTIONS = "Müdahale"
-ITEM_REREAD = "Yinelenen okuma"
+ITEM_REREAD = "Tekrar okunan satır"
 ITEM_FIRST_EDIT = "İlk düzenleme"
-ITEM_AFTER_LAST_EDIT = "Son düzenlemeden sonra"
+ITEM_AFTER_LAST_EDIT = "Son düzenlemeden sonraki çağrı"
 ITEM_PEAK_CONTEXT = "En yüksek bağlam"
 ITEM_SPEED = "Hız (token/sn)"
 UNFINISHED = "Yarım kaldı"
@@ -556,12 +626,21 @@ def chars(count: int) -> str:
     return f"{count:,} karakter".replace(",", ".")
 
 
-def call_number(step: int) -> str:
-    return f"{step}. çağrı"
+def first_edit_text(step: int, total: int) -> str:
+    return f"{step}. model çağrısında (toplam {total})"
 
 
 def call_count(count: int) -> str:
-    return f"{count} çağrı"
+    return f"{count} model çağrısı"
+
+
+def reread_text(ratio: float, again: int, total: int) -> str:
+    """ "%26 (230 satırın 60'ı)": the share of read lines that had been read before."""
+    return f"%{ratio * 100:.0f} ({thousands(total)} satırın {with_suffix(thousands(again))})"
+
+
+def context_peak_text(tokens: int) -> str:
+    return f"{thousands(tokens)} token"
 
 
 # ======== Full-screen TUI ========
@@ -1353,12 +1432,12 @@ def capacity_numbers(cap: gate.Capacity) -> str:
     """One task's share of the plan and how many tasks the plan holds, each with its source."""
     # A learned budget was measured in this session: say so, whatever the task cost is.
     mark = tag("measured" if cap.learned else cap.source)
-    share = gate.fmt_pct(cap.window_pct[cap.base])
+    share = percent(cap.window_pct[cap.base])
     if cap.base == "ay":
-        text = f"görev başı ~%{share} aylık {mark}, ayda ~{cap.tasks_full:.0f} görev {mark}"
+        text = f"görev başı ~{share} aylık {mark}, ayda ~{cap.tasks_full:.0f} görev {mark}"
     else:
         window = WINDOW_NAMES.get(cap.base, f"{cap.base} penceresi")
-        text = f"görev başı ~%{share} {window} {mark}, pencerede ~{cap.tasks_full:.0f} görev {mark}"
+        text = f"görev başı ~{share} {window} {mark}, pencerede ~{cap.tasks_full:.0f} görev {mark}"
     return f"{text} ({LEARNED_BUDGET})" if cap.learned else text
 
 
@@ -1521,12 +1600,16 @@ USAGE_UNREADABLE = "Kayıt okunamadı"
 USAGE_TASKS = "Görev"
 USAGE_MODEL_CALLS = "Model çağrısı"
 USAGE_INPUT = "Girdi (token)"
-USAGE_CACHED = "  önbellekten"
+USAGE_CACHED = "önbellekten"
 USAGE_OUTPUT = "Çıktı (token)"
-USAGE_REASONING = "  düşünme"
+USAGE_REASONING = "düşünme"
 USAGE_MODEL_TIME = "Model süresi"
 USAGE_TOOL_CALLS = "Araç çağrısı"
-USAGE_REREAD = "Tekrar okuma"
+USAGE_MEASURES = "Ölçümler"
+USAGE_MEASURES_NOTE = (
+    "Ajanın çabasını nereye harcadığını gösterir: aynı satırları yeniden okumak, düzenlemeye geç "
+    "başlamak ve son düzenlemeden sonra çok çağrı yapmak maliyeti artırır."
+)
 USAGE_INTERVENTIONS = "Katman müdahalesi"
 USAGE_AT_LEAST = "en az"
 USAGE_UNKNOWN = "—"
@@ -3161,18 +3244,17 @@ def advise_reason(reason: gate.Reason, verdict: gate.Verdict, *, lead: bool = Tr
         case "window":
             month = ""
             if lead and cap is not None and cap.month_pct is not None:
-                month = f"tek görev ≈ aylık %{gate.fmt_pct(cap.month_pct)} {tag(cap.source)}, "
+                month = f"tek görev ≈ aylık {percent(cap.month_pct)} {tag(cap.source)}, "
             elif lead:
                 month = "tek görev "
             area = WINDOW_OF.get(reason.window, f"{reason.window} penceresinin")
             return (
-                f"{month}{area} %{gate.fmt_pct(reason.value)}'i "
-                f"(eşik %{gate.fmt_pct(reason.limit)})"
+                f"{month}{area} {with_suffix(percent(reason.value))} (eşik {percent(reason.limit)})"
             )
         case "unknown":
             return (
-                f"kota bilinmiyor ve tek görev ≈ aylık %{gate.fmt_pct(reason.value)} "
-                f"(bilinmeyende en çok %{gate.fmt_pct(reason.limit)})"
+                f"kota bilinmiyor ve tek görev ≈ aylık {percent(reason.value)} "
+                f"(bilinmeyende en çok {percent(reason.limit)})"
             )
         case "leader":
             return (
@@ -3244,10 +3326,12 @@ def _advise_why(item: "RoleAdvice", plan: tuple[str, str] | None = None) -> str:
 
 def advise_panel(advice: "Advice", when: datetime, layer_on: bool) -> str:
     lines = [
-        f"**{ADVISE_TITLE}** · {when.astimezone():%d.%m} {_stamp(when)}",
+        f"{when.astimezone():%d.%m} {_stamp(when)}",
         "",
         f"**{ADVISE_HEAD_ROLES}**",
     ]
+    if not layer_on:
+        lines[:0] = [f"{g.WARN} {ADVISE_LAYER_OFF}", ""]
     rows: list[tuple[str, RoleAdvice | None]] = [("main", advice.leader)]
     rows += [(role, advice.roles.get(role)) for role in ("compact", "refine", "subagent")]
     for role, item in rows:
@@ -3280,9 +3364,15 @@ def advise_panel(advice: "Advice", when: datetime, layer_on: bool) -> str:
         lines += ["", f"**{ADVISE_HEAD_EXCLUDED}**"]
         lines += [f"- `{v.label}` · {_reasons_text(v)}" for v in advice.excluded]
     lines += ["", advise_sources(str(advice.inputs["tables_dated"])), ADVISE_HOW]
-    if not layer_on:
-        lines.append(f"{g.WARN} {ADVISE_LAYER_OFF}")
     return "\n".join(lines)
+
+
+def split_warning(text: str) -> tuple[str, str]:
+    """Splits a leading warning line (`! ...`) off a window text so a front end can color it."""
+    first, _, rest = text.partition("\n")
+    if first.startswith(f"{g.WARN} "):
+        return first, rest.lstrip("\n")
+    return "", text
 
 
 def advise_applied(roles: Mapping[str, str], main: str | None) -> str:
