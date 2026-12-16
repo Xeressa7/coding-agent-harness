@@ -269,14 +269,27 @@ def apply_token_response(credentials: Credentials, data: dict[str, Any]) -> Cred
     )
 
 
-def _token_error(response: httpx.Response) -> AuthError:
+LOGIN_REFUSED = (
+    "ChatGPT girişi tamamlanamadı · OpenAI izni vermedi. Bu bağlantı ücretli bir ChatGPT planı "
+    "(Plus, Pro, Team) ister; ücretsiz hesapta çalışmayabilir. Ayrıca: yetkilendirme kodu tek "
+    "kullanımlıktır, dönüş sayfasını yenileme ve izni birkaç dakika içinde ver."
+)
+_REFUSED_CODES = {"invalid_grant", "invalid_scope", "access_denied", "unauthorized_client"}
+
+
+def _token_error(response: httpx.Response, *, login: bool = False) -> AuthError:
+    code = ""
     try:
         body: dict[str, Any] = response.json()
         detail = body.get("error_description") or body.get("error") or response.text
+        code = str(body.get("error") or "")
     except ValueError:
         detail = response.text
+    message = f"Token isteği başarısız (HTTP {response.status_code}): {detail}"
+    if login and response.status_code in {400, 401, 403} and code in _REFUSED_CODES:
+        message = f"{LOGIN_REFUSED} ({code}, HTTP {response.status_code})"
     return AuthError(
-        f"Token isteği başarısız (HTTP {response.status_code}): {detail}",
+        message,
         # Only a server-side hiccup is worth retrying; a rejected grant never is.
         status=response.status_code if response.status_code in RETRYABLE_STATUS else None,
         retry_after=retry_after_from_headers(response.headers),
@@ -319,7 +332,7 @@ def login(
         timeout=30,
     )
     if response.status_code != 200:
-        raise _token_error(response)
+        raise _token_error(response, login=True)
     data: dict[str, Any] = response.json()
 
     claims = validate_id_token(

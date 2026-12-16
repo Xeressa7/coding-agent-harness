@@ -210,7 +210,11 @@ class TurnMixin(CommandsMixin):
             case HarnessIntervened():
                 note = f"{copy.APP_NAME} · {intervention_summary(event)}"
                 await self.add_flow(f"{g.INTERVENTION} {note}")
-                if event.is_intervention and event.layer not in FLOW_ONLY_LAYERS:
+                if (
+                    event.is_intervention
+                    and event.layer not in FLOW_ONLY_LAYERS
+                    and event.action != "block"  # the stopped call's own row says it
+                ):
                     await self.show_harness_note(shorten(note, NOTE_CHARS))
             case ContextCompacted():
                 note = f"{copy.APP_NAME} · {compaction_summary(event)}"

@@ -31,6 +31,7 @@ from openhood.cli.inspector import compaction_summary, reread_text, work_rows
 from openhood.cli.layer_menu import LayerMenu, build_menu, layer_changes, layer_names, status_text
 from openhood.cli.safe_text import safe_display
 from openhood.cli.themes import THEME_FILE, available, palette_for, theme_name
+from openhood.cli.tool_rows import is_blocked
 from openhood.cli.watch import WatchServer
 from openhood.core import capacity as gate
 from openhood.core.advisor import Advice, AdvisorInputs, advise
@@ -2012,7 +2013,7 @@ def usage_text(events: list[Event]) -> str:
     interventions = Counter(
         e.layer for e in events if isinstance(e, HarnessIntervened) and e.is_intervention
     )
-    errors = sum(e.result.is_error for e in tools)
+    errors = sum(e.result.is_error and not is_blocked(e) for e in tools)
     rows = [
         (copy.USAGE_TASKS, str(turns), False),
         (copy.USAGE_MODEL_CALLS, str(len(replies)), False),

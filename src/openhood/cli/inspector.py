@@ -8,6 +8,7 @@ from pathlib import Path
 from openhood.cli import copy
 from openhood.cli.themes import report_css
 from openhood.cli.timeline import build_turns, render_turn
+from openhood.cli.tool_rows import is_blocked
 from openhood.core.context import grouped
 from openhood.core.events import (
     CodeBlocksSaved,
@@ -120,7 +121,7 @@ def summary_items(events: Sequence[Event]) -> list[tuple[str, str]]:
         (
             copy.ITEM_TOOL_CALLS,
             f"{copy.thousands(len(tools))} / "
-            f"{copy.thousands(sum(e.result.is_error for e in tools))}",
+            f"{copy.thousands(sum(e.result.is_error and not is_blocked(e) for e in tools))}",
         ),
         (copy.ITEM_INPUT_TOKENS, copy.thousands(input_total) if input_total is not None else "—"),
         (

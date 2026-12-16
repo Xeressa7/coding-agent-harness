@@ -205,3 +205,19 @@ def test_local_listener_captures_browser_redirect() -> None:
         params = wait_for_callback(server, timeout=10)
 
     assert params == {"code": "k", "state": "s", "client_id": "oaiapp_1"}
+
+
+def test_refused_login_exchange_explains_the_plan_requirement_and_keeps_the_code() -> None:
+    from openhood.llm.chatgpt_auth import LOGIN_REFUSED, _token_error
+
+    for code in ("invalid_grant", "invalid_scope"):
+        response = httpx.Response(400, json={"error": code})
+        message = str(_token_error(response, login=True))
+        assert message.startswith(LOGIN_REFUSED) and code in message and "HTTP 400" in message
+        assert "Plus, Pro, Team" in message
+    # A refresh failure keeps the plain text: the plan hint would mislead there.
+    plain = str(_token_error(httpx.Response(400, json={"error": "invalid_grant"})))
+    assert plain.startswith("Token isteği başarısız (HTTP 400)")
+    # Other failures at login stay as they were.
+    other = str(_token_error(httpx.Response(500, text="boom"), login=True))
+    assert other.startswith("Token isteği başarısız (HTTP 500)")

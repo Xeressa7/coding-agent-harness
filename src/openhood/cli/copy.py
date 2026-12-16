@@ -3196,7 +3196,7 @@ ADVISE_HEAD_EXCLUDED = "Önerilmedi"
 ADVISE_HOW = (
     "Uygula: `/model advise apply` (roller) · `/model advise apply main` (ana model dahil)."
 )
-ADVISE_LAYER_OFF = "Model rolleri katmanı kapalı. `/anatomy` ile aç, yoksa roller çalışmaz."
+ADVISE_LAYER_OFF = "Model rolleri katmanı kapalı. /anatomy ile aç, yoksa roller çalışmaz."
 ADVISE_ROLE_LABELS = {"main": "Lider", **ROLE_LABELS}
 WINDOW_NAMES = {"5 saat": "5 saatlik pencere", "hafta": "haftalık pencere", "ay": "aylık pencere"}
 WINDOW_OF = {
