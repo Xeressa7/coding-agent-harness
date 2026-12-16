@@ -1414,7 +1414,7 @@ def send(
 
 @app.command(name="trust-hooks", help=copy.HELP_CMD_TRUST_HOOKS)
 def trust_hooks_command() -> None:
-    """Approves this project's hooks (path + content digest); a change needs a new approval."""
+    """Approves this project's hooks (path + content digest); a change needs a new grant."""
     root = project_root()
     if trust_project_hooks(root):
         console.print(copy.TRUST_HOOKS_DONE)

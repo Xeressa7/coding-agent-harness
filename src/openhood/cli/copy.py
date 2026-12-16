@@ -1630,7 +1630,7 @@ HELP_CMD_SESSIONS = "Bu projenin oturumlarını listele"
 HELP_CMD_SEND = "Açık oturuma mesaj yolla"
 HELP_CMD_LOGIN = "ChatGPT hesabıyla giriş yap"
 HELP_CMD_LOGOUT = "ChatGPT girişini sil"
-HELP_CMD_TRUST_HOOKS = "Projenin kancalarını onayla"
+HELP_CMD_TRUST_HOOKS = "Proje kancalarına izin ver"
 HELP_CMD_DEMO = "Hazır senaryoyu sahte modelle çalıştır"
 HELP_CMD_REPLAY = "Oturum kaydını yeniden oynat"
 HELP_CMD_EVAL = "Görevleri model ve katman paketi varyantlarıyla koş, gizli testlerle puanla"
@@ -1820,7 +1820,7 @@ LOGIN_BROWSER_OPENING = "Tarayıcıda ChatGPT girişi açılıyor…"
 LOGOUT_DONE = "Çıkış yapıldı"
 LOGOUT_NONE = "Giriş yok"
 
-TRUST_HOOKS_DONE = "Proje kancaları onaylandı"
+TRUST_HOOKS_DONE = "Proje kancalarına izin verildi"
 TRUST_HOOKS_NONE = "Projede kanca yok"
 
 

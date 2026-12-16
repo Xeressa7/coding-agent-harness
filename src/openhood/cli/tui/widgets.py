@@ -87,7 +87,8 @@ class ChatMessage(Vertical):
 
     def compose(self) -> ComposeResult:
         if self.kind == "user" and self.role and self.role != copy.ROLE_USER:
-            yield Static(Text(safe_display(self.role)), classes="message-sender")  # an outside sender
+            sender = Text(safe_display(self.role))  # an outside sender
+            yield Static(sender, classes="message-sender")
         mark = {"user": g.PROMPT, "ask": g.ASK}.get(self.kind)
         if mark is None:
             yield self.markdown

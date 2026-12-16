@@ -237,8 +237,8 @@ def trust_project_hooks(root: Path, home: Path = OPENHOOD_HOME) -> bool:
 
 def untrusted_notice(path: Path) -> str:
     return (
-        f"{path}: proje kancaları onaylanmadığı için yüklenmedi. "
-        "Dosyayı gözden geçirip `openhood trust-hooks` ile onayla"
+        f"{path}: proje kancalarına izin verilmediği için yüklenmedi. "
+        "Dosyayı gözden geçirip `openhood trust-hooks` ile izin ver"
     )
 
 
