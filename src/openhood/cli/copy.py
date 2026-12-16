@@ -398,8 +398,11 @@ _HTTP_PREFIX = re.compile(r"HTTP (401|403)\b")
 
 
 PROVIDER_FALLBACK = "Sağlayıcı"
-LIMIT_QUOTA_HEAD = "kullanım sınırın doldu"
-LIMIT_BALANCE_HEAD = "bakiyen boş"
+LIMIT_QUOTA_HEAD = "kullanım sınırı doldu"
+LIMIT_BALANCE_HEAD = "bakiyesi boş"
+LIMIT_QUOTA_HEAD_YOU = "Kullanım sınırın doldu"
+LIMIT_BALANCE_HEAD_YOU = "Bakiyen boş"
+LIMIT_HELD_WAY = "yanlışsa /model ile seç, başarılı yanıt kaydı siler"
 LIMIT_SWITCH = "şimdilik /model ile başka bir modele geç"
 LIMIT_ZEN_BALANCE = (
     "bu model Go aboneliğinde değil, bakiyeden faturalanır · "
@@ -427,10 +430,10 @@ def usage_limit_text(error: UsageLimitError, plan: str = "") -> str:
     """A refusal for a used-up allowance or empty balance, in plain words with the way on."""
     who = provider_label(error.provider, plan or error.plan) if error.provider else ""
     if error.kind == "balance":
-        head = f"{who} {LIMIT_BALANCE_HEAD}" if who else LIMIT_BALANCE_HEAD.capitalize()
+        head = f"{who} {LIMIT_BALANCE_HEAD}" if who else LIMIT_BALANCE_HEAD_YOU
         way = LIMIT_ZEN_BALANCE if error.provider == "opencode" else LIMIT_BALANCE_OTHER
         return f"{head} · {way}"
-    head = f"{who} {LIMIT_QUOTA_HEAD}" if who else LIMIT_QUOTA_HEAD.capitalize()
+    head = f"{who} {LIMIT_QUOTA_HEAD}" if who else LIMIT_QUOTA_HEAD_YOU
     when = f" ({_moment(error.resets_at)})" if error.resets_at else ""
     return f"{head} · sıfırlanınca devam eder{when}, {LIMIT_SWITCH}"
 
@@ -439,8 +442,9 @@ def limit_held_line(item: "ProviderLimit") -> str:
     """Advisor reason for a provider kept out because it refused for a limit."""
     hit = _moment(item.hit_at)
     if item.kind == "balance":
-        return f"bakiye boş ({hit}'de), bakiye eklenince açılır"
-    return f"kullanım sınırı doldu ({hit}'de), tahmini açılış {_moment(item.expected_open)}"
+        return f"bakiye boş (saat {hit}), bakiye ekleyip /model ile seçince açılır"
+    opens = _moment(item.expected_open)
+    return f"kullanım sınırı doldu (saat {hit}), tahmini açılış {opens} · {LIMIT_HELD_WAY}"
 
 
 def advise_limited_note(item: "ProviderLimit") -> str:

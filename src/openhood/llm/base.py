@@ -144,11 +144,12 @@ _BALANCE_MARKERS = (
     "payment required",
 )
 _QUOTA_PHRASES = (
-    ("exceeded your current quota", "insufficient_quota"),
+    ("reached your specified api usage limits", "api_usage_limit"),
     ("reached their subscription sharing usage limit", QUOTA_CODES[0]),
     ("usage limit has been reached", "usage_limit_reached"),
 )
 _RESETS_AT = re.compile(r"resets_at['\"]?\s*:\s*['\"]?(\d{9,})")
+_REGAIN = re.compile(r"regain access on (\d{4}-\d{2}-\d{2})(?: at (\d{2}:\d{2}))?", re.IGNORECASE)
 _RESETS_IN = re.compile(r"resets_in_seconds['\"]?\s*:\s*['\"]?(\d+(?:\.\d+)?)")
 _PLAN_TYPE = re.compile(r"plan_type['\"]?\s*:\s*['\"]?([A-Za-z0-9_-]+)")
 _LIMIT_HEAD = re.compile(
@@ -247,12 +248,19 @@ def limit_from_text(
         return None
     now = now or datetime.now(UTC)
     resets: datetime | None = None
-    if at := _RESETS_AT.search(text):
-        resets = datetime.fromtimestamp(float(at.group(1)), UTC)
-    elif within := _RESETS_IN.search(text):
-        resets = now + timedelta(seconds=float(within.group(1)))
-    elif retry_after:
-        resets = now + timedelta(seconds=retry_after)
+    try:
+        if at := _RESETS_AT.search(text):
+            stamp = float(at.group(1))
+            resets = datetime.fromtimestamp(stamp / 1000 if stamp > 1e11 else stamp, UTC)
+        elif within := _RESETS_IN.search(text):
+            resets = now + timedelta(seconds=float(within.group(1)))
+        elif regain := _REGAIN.search(text):
+            clock = regain.group(2) or "00:00"
+            resets = datetime.fromisoformat(f"{regain.group(1)}T{clock}:00+00:00")
+        elif retry_after:
+            resets = now + timedelta(seconds=retry_after)
+    except (ValueError, OverflowError, OSError):
+        resets = None  # an unusable hint: the default wait applies
     plan = m.group(1).lower() if (m := _PLAN_TYPE.search(text)) else ""
     # OpenCode's 402 names its own billing: Zen (balance), not the Go subscription.
     zen = "opencode" if kind == "balance" and "from opencode api" in lowered else ""

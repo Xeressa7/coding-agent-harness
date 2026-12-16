@@ -101,7 +101,7 @@ def test_quota_text_is_plain_turkish_for_every_code(code: str) -> None:
         "quota", code, f"raw {code} {{'a': 1}}", provider="chatgpt", plan="plus"
     )
     text = copy.error_text(error)
-    assert text.startswith("ChatGPT Plus kullanım sınırın doldu")
+    assert text.startswith("ChatGPT Plus kullanım sınırı doldu")
     assert "/model" in text
     assert "Akış hatası" not in text and "{" not in text and code not in text
 
@@ -110,7 +110,7 @@ def test_the_raw_chatgpt_failure_shows_without_the_stream_prefix_or_dict() -> No
     for source in (CHATGPT_RAW, LLMError(CHATGPT_RAW)):
         text = copy.error_text(source)
         assert "Akış hatası" not in text and "{" not in text
-        assert "ınırın doldu" in text
+        assert "doldu" in text
 
 
 def test_reset_clock_is_in_the_text_when_known() -> None:
@@ -124,10 +124,10 @@ def test_reset_clock_is_in_the_text_when_known() -> None:
 def test_zen_balance_text_names_go_and_the_balance() -> None:
     error = UsageLimitError("balance", "insufficient_balance", ZEN_RAW, provider="opencode")
     text = copy.error_text(error)
-    assert text.startswith("OpenCode Zen bakiyen boş")
+    assert text.startswith("OpenCode Zen bakiyesi boş")
     assert "bakiyeden faturalanır" in text and "opencode-go" in text
     assert "HTTP 402" not in text
-    assert "bakiyen boş" in copy.error_text(ZEN_RAW)
+    assert "bakiyesi boş" in copy.error_text(ZEN_RAW)
 
 
 class Failing:

@@ -1952,12 +1952,15 @@ def _web_app_runner(
 
         from openhood.cli.web import create_app
 
+        limits = LimitStore(PROVIDER_LIMITS_FILE)
         async with httpx.AsyncClient(timeout=120) as http:
 
             def llm_factory() -> LLMClient:
                 if demo:
                     return ScriptedLLM(DEMO_SCRIPT)
-                return make_llm(config.provider, config.model, config.effort, http)
+                return observed(
+                    make_llm(config.provider, config.model, config.effort, http), limits
+                )
 
             web_app = create_app(
                 config.anatomy,
