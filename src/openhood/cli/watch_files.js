@@ -103,7 +103,7 @@
     };
     const mark = (f, key, kind, rec) => {
       (f.cells[key] ||= []).push({ kind, rec });
-      f.counts[kind] = (f.counts[kind] || 0) + 1;
+      if (!rec.failed) f.counts[kind] = (f.counts[kind] || 0) + 1;  // a failed call is not done work
     };
 
     let order = 0;

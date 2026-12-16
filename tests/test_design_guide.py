@@ -171,7 +171,7 @@ async def test_the_closing_prompt_carries_the_harness_report(project: Path) -> N
     assert closing.startswith("[design_guide · done]")
     assert f"Mimari doküman: {dc.DOC}" in closing
     assert "Doğrulama (archdoc check): GEÇTİ" in closing
-    assert "Görüşme: 6 soru sorulandı, 0 cevaplandı." in closing
+    assert "Görüşme: 6 soru soruldu, 0 cevaplandı." in closing
     assert "Kapsam ihlali: yok" in closing
 
 
@@ -865,12 +865,11 @@ async def test_an_empty_document_file_counts_as_absent(project: Path) -> None:
 
 
 async def test_a_doc_folder_that_leaves_the_project_stops_the_guide(project: Path) -> None:
-    (project / "elsewhere").mkdir()
+    outside = project.parent / f"{project.name}-outside"  # the project root is tmp_path itself
+    outside.mkdir()
     (project / "docs" / "architecture").parent.mkdir(exist_ok=True)
     try:
-        (project / "docs" / "architecture").symlink_to(
-            project / "elsewhere", target_is_directory=True
-        )
+        (project / "docs" / "architecture").symlink_to(outside, target_is_directory=True)
     except OSError:
         pytest.skip("symlinks need a privilege on this account")
     guide = make_guide(project, "facts")

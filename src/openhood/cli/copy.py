@@ -728,6 +728,7 @@ KIND_MODEL = "Model"
 KIND_EFFORT = "Düşünme seviyesi"
 KIND_PROVIDER = "Sağlayıcı"
 KIND_ANATOMY = "Katman paketi"
+KIND_LAYER = "Katman"
 KIND_PERMISSION = "İzin kipi"
 KIND_THEME = "Tema"
 KIND_PANEL = "Panel"
@@ -1324,7 +1325,7 @@ def design_report(data: ReportData) -> str:
         + (f" · {data.check_errors} hata" if data.check_errors else ""),
         f"Kaynak etiketi oranı: %{data.tag_percent} · Açık soru: {data.open_count} · "
         f"(kullanıcı) etiketi: {data.user_tags}",
-        f"Görüşme: {data.asked} soru sorulandı, {data.answered} cevaplandı.",
+        f"Görüşme: {data.asked} soru soruldu, {data.answered} cevaplandı.",
     ]
     if data.open_questions:
         lines.append(

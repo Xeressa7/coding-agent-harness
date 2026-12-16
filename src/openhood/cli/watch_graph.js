@@ -69,7 +69,7 @@
       } else {
         const cat = CATS.includes(r.category) ? r.category : "other";
         const n = node(cat);
-        n.count += 1;
+        if (r.status !== "error") n.count += 1;  // a failed call is not done work
         activeEdge = edge("model", cat); activeEdge.count += 1;
         pos = cat; activeNode = cat;
         if (r.status !== "running" && r.status !== "permission") {

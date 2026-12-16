@@ -12,6 +12,7 @@ Model, effort and layer choices are saved: the next `openhood` starts with them.
 import asyncio
 import contextlib
 import os
+import re
 import secrets
 import subprocess
 import time
@@ -1364,6 +1365,16 @@ class ChatSession:
                 ),
                 layers=build_menu(self.anatomy),
             )
+        if argument[0] in "+-":
+            # `+layer` / `-layer` edits the current anatomy, like `--anatomy bash+loop_guard`.
+            wanted = set(self.anatomy_layers())
+            for change in re.split(r"(?=[+-])", argument.casefold().replace(" ", "")):
+                if not change:
+                    continue
+                if len(change) < 2 or change[1:] not in LAYERS:
+                    return CommandReply(copy.not_found(copy.KIND_LAYER, change[1:], "/anatomy"))
+                (wanted.add if change[0] == "+" else wanted.discard)(change[1:])
+            argument = compose(base, wanted)
         try:
             picked = get_preset(argument.casefold())
         except ValueError:

@@ -179,3 +179,17 @@ def test_turns_get_their_own_step_labels() -> None:
     out = build(events)
     assert [c["label"] for c in out["columns"]] == ["1·1", "2·1"]
     assert out["sentence"] == "Ajan 2 adımda hiçbir dosyaya dokunmadı."
+
+
+def test_a_failed_edit_does_not_count_as_a_changed_file() -> None:
+    events = [
+        ev("task_started", task="düzelt", root=ROOT),
+        *step(1),
+        tool("e1", "edit_file", {"path": "a.py", "old_text": "x", "new_text": "y"}, error=True),
+        ev("task_finished", reason="done", steps=1),
+    ]
+    out = build(events)
+
+    assert out["changed"] == []
+    assert "değiştirdi" not in out["sentence"]
+    assert out["rows"][0]["cells"]["1:1"][0]["rec"]["failed"]
