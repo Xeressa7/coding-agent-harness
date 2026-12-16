@@ -74,7 +74,19 @@ class EditFile(Tool[EditFileParams]):
     def describe(self, params: EditFileParams) -> str:
         return params.path
 
+    def precheck(self, params: EditFileParams) -> str | None:
+        try:
+            self._check(params)
+        except ToolError as e:
+            return str(e)
+        return None
+
     async def run(self, params: EditFileParams) -> ToolOutput:
+        path = self._check(params)
+        return await asyncio.to_thread(self._edit, path, params)
+
+    def _check(self, params: EditFileParams) -> Path:
+        """What must hold before the file is touched; raises ToolError otherwise."""
         path = resolve_inside(self._root, params.path)
         if path.is_dir():
             raise ToolError(f"{params.path}: is a directory, not a file.")
@@ -96,7 +108,7 @@ class EditFile(Tool[EditFileParams]):
                 "change it with a bash command (sed, python) instead."
             )
         self._tracker.check_fresh(path, params.path)
-        return await asyncio.to_thread(self._edit, path, params)
+        return path
 
     def _edit(self, path: Path, params: EditFileParams) -> ToolOutput:
         try:

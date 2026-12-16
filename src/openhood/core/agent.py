@@ -1240,6 +1240,19 @@ class Agent:
                                 timestamp=datetime.now(UTC),
                             )
                     if ticket.result is None:
+                        problem = self._precheck(call)
+                        if problem is not None:  # the tool would refuse: do not ask first
+                            ticket.result = ToolResult(
+                                tool_call_id=call.id, content=problem, is_error=True
+                            )
+                            # Seen as an ordinary tool error: the row appears, then fails.
+                            yield ToolStarted(
+                                call=call,
+                                category=category,
+                                summary=summary,
+                                timestamp=datetime.now(UTC),
+                            )
+                    if ticket.result is None:
                         decision = self.permissions.decide(call)
                         if decision is Decision.ASK:
                             answer = yield PermissionRequested(
@@ -1463,6 +1476,14 @@ class Agent:
             else:
                 async for event in self._finish_call(ticket, step, tests, finish, guard):
                     yield event
+
+    def _precheck(self, call: ToolCall) -> str | None:
+        """Invalid arguments or a failed pre-condition, known before the user is asked."""
+        reset = OUTSIDE_ROOT_ALLOWED.set(self.permissions.bypass)
+        try:
+            return self._tools.precheck(call)
+        finally:
+            OUTSIDE_ROOT_ALLOWED.reset(reset)
 
     async def _execute_all(self, tickets: list["_Ticket"]) -> None:
         """Runs the tools concurrently. `ToolRegistry.execute` turns a tool's own failure into
