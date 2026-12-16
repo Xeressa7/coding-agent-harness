@@ -5,11 +5,16 @@ alamamış kalabilir; sağlayıcılar böyle bir geçmişi 400 ile reddeder. Eks
 "iptal edildi" sonucu yazılır; böylece oturum aynı geçmişle sürebilir.
 """
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 
 from openhood.messages import AssistantMessage, Message, ToolCall, ToolResult
 
-CANCELLED_RESULT = "İptal edildi: araç çalıştırılmadı."
+# Never started: safe to retry as is. Started (or unknown): it may have changed things already.
+CANCELLED_RESULT = "Cancelled: the tool was not run."
+INTERRUPTED_RESULT = (
+    "Interrupted: the tool had started and may have partly run; "
+    "check the current state before retrying."
+)
 
 # Adım sınırına gelince modele verilen son not: tur sessizce bitmesin, kapanış raporu yazsın.
 STEP_LIMIT_NOTE = (
@@ -25,8 +30,9 @@ EMPTY_REPLY_NOTE = (
 )
 
 
-def cancelled_result(call: ToolCall) -> ToolResult:
-    return ToolResult(tool_call_id=call.id, content=CANCELLED_RESULT, is_error=True)
+def cancelled_result(call: ToolCall, *, started: bool = False) -> ToolResult:
+    content = INTERRUPTED_RESULT if started else CANCELLED_RESULT
+    return ToolResult(tool_call_id=call.id, content=content, is_error=True)
 
 
 def open_calls(history: Sequence[Message]) -> list[ToolCall]:
@@ -42,8 +48,13 @@ def open_calls(history: Sequence[Message]) -> list[ToolCall]:
     return []
 
 
-def close_open_calls(history: Sequence[Message]) -> list[Message]:
-    """Her araç isteyen cevabın eksik sonuçlarını, mevcut sonuçlarının hemen ardına ekler."""
+def close_open_calls(
+    history: Sequence[Message], started: Collection[str] | None = None
+) -> list[Message]:
+    """Her araç isteyen cevabın eksik sonuçlarını, mevcut sonuçlarının hemen ardına ekler.
+
+    `started`: ids known to have started; any other id is reported as not run. None: unknown,
+    so every open call is reported as possibly run."""
     fixed: list[Message] = []
     index = 0
     while index < len(history):
@@ -59,5 +70,9 @@ def close_open_calls(history: Sequence[Message]) -> list[Message]:
             answered.add(result.tool_call_id)
             fixed.append(result)
             index += 1
-        fixed.extend(cancelled_result(c) for c in message.tool_calls if c.id not in answered)
+        fixed.extend(
+            cancelled_result(c, started=started is None or c.id in started)
+            for c in message.tool_calls
+            if c.id not in answered
+        )
     return fixed

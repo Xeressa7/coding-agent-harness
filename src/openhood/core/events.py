@@ -250,6 +250,11 @@ class HarnessIntervened(_Event):
     # (`model_roles`: role, tier, model, quota, reason).
     data: dict[str, Any] | None = None
 
+    @property
+    def is_intervention(self) -> bool:
+        """False for the pre-turn checkpoint: it records state, the model sees nothing of it."""
+        return self.layer != "checkpoint"
+
 
 class TaskFinished(_Event):
     """done yalnız modelin araç istemeyi bıraktığıdır; test başarısı değildir."""

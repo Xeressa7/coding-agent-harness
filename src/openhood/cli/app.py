@@ -11,6 +11,7 @@ Provider, model, effort and layer choices are made inside the chat (`/connect`, 
 """
 
 import asyncio
+import contextlib
 import json
 import os
 import queue
@@ -127,6 +128,7 @@ from openhood.core.instructions import (
     user_section,
 )
 from openhood.core.permissions import PermissionMode
+from openhood.core.private_files import private_dir
 from openhood.core.roles import RoleRouter, Target, parse_config
 from openhood.core.session_log import SessionLogger, list_sessions, read_session
 from openhood.environments.live_client import (
@@ -1932,4 +1934,6 @@ def main() -> None:
         moved = copy.home_move_failed(exc)
     if moved:
         errors.print(Text(moved, style="h.muted"))
+    with contextlib.suppress(OSError):  # a read-only home must not stop even `--help`
+        private_dir(OPENHOOD_HOME)  # chats and prompts are for the owner only
     app()

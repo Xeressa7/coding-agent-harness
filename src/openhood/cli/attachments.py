@@ -13,6 +13,7 @@ from urllib.parse import unquote, urlparse
 
 from openhood.cli import copy
 from openhood.core.config import OPENHOOD_HOME
+from openhood.core.private_files import write_private_bytes
 from openhood.messages import ImageAttachment
 
 ATTACHMENTS_HOME = OPENHOOD_HOME / "attachments"
@@ -57,8 +58,7 @@ def store(data: bytes, name: str, folder: Path | None = None) -> ImageAttachment
     folder = folder or ATTACHMENTS_HOME  # read at call time (tests pass another folder)
     path = folder / f"{digest}.{_EXTENSIONS[media_type]}"
     if not path.exists():
-        folder.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
+        write_private_bytes(path, data)
     return ImageAttachment(path=str(path), media_type=media_type, name=name, size=len(data))
 
 

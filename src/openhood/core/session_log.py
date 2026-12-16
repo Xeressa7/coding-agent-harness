@@ -16,6 +16,7 @@ from typing import cast
 
 from pydantic import TypeAdapter
 
+from openhood.core.config import OPENHOOD_HOME
 from openhood.core.events import (
     ContextAssembled,
     ContextCompacted,
@@ -28,6 +29,7 @@ from openhood.core.events import (
 )
 from openhood.core.finish_check import note as finish_note
 from openhood.core.history import close_open_calls
+from openhood.core.private_files import open_private, private_dir
 from openhood.messages import AssistantMessage, Message, SystemMessage, UserMessage
 
 _EVENT = TypeAdapter[Event](Event)
@@ -41,7 +43,10 @@ class SessionLogger:
     """
 
     def __init__(self, path: Path) -> None:
-        path.parent.mkdir(parents=True, exist_ok=True)
+        if OPENHOOD_HOME in path.parents:  # eval output elsewhere keeps the user's folder modes
+            private_dir(path.parent)
+        else:
+            path.parent.mkdir(parents=True, exist_ok=True)
         self.path = path
         self._context: ContextAssembled | None = None  # bu kaydedicinin yazdığı son bağlam
 
@@ -51,7 +56,7 @@ class SessionLogger:
             stored = compact_context(event, self._context)
             self._context = event
         # Her olay ayrı açılıp eklenir: oturum yarıda kesilse de o ana kadarki kayıt diskte kalır.
-        with self.path.open("a", encoding="utf-8") as f:
+        with open_private(self.path, append=True, make_dir=False) as f:
             f.write(_EVENT.dump_json(stored).decode() + "\n")
 
 

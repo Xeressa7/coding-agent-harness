@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 
 from openhood.core.config import OPENHOOD_HOME
+from openhood.core.private_files import open_private
 
 HISTORY_HOME = OPENHOOD_HOME / "history"
 HISTORY_CAP = 500
@@ -54,12 +55,12 @@ class PromptHistory:
         if self.path is None:
             return
         try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
             if rewrite:
                 body = "".join(json.dumps(e, ensure_ascii=False) + "\n" for e in self.entries)
-                self.path.write_text(body, encoding="utf-8")
+                with open_private(self.path) as handle:
+                    handle.write(body)
             else:
-                with self.path.open("a", encoding="utf-8") as handle:
+                with open_private(self.path, append=True) as handle:
                     handle.write(json.dumps(last, ensure_ascii=False) + "\n")
         except OSError:
             return  # history is a convenience; never break typing

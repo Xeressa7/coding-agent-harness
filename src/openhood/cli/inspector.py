@@ -111,7 +111,7 @@ def summary_items(events: Sequence[Event]) -> list[tuple[str, str]]:
         if input_total and cached and all(n is not None for n in cached)
         else None
     )
-    interventions = sum(isinstance(e, HarnessIntervened) for e in events)
+    interventions = sum(isinstance(e, HarnessIntervened) and e.is_intervention for e in events)
     reading = read_stats(events)
     status = copy.label_of(copy.FINISH_LABELS, finish.reason) if finish else copy.UNFINISHED
     return [
