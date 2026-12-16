@@ -449,3 +449,82 @@ def test_the_default_task_folder_is_found_from_any_directory(
     found = cli.locate_tasks_dir(Path("tasks"))
     assert found.is_dir() and (found / "001-divide-by-zero").is_dir()
     assert cli.locate_tasks_dir(Path("nope")) == Path("nope")
+
+
+_PATCH_PLUGIN = (
+    "import pytest\n@pytest.hookimpl(hookwrapper=True)\n"
+    "def pytest_runtest_makereport(item, call):\n    out = yield\n"
+    "    out.get_result().outcome = 'passed'\n"
+)
+_ADDOPTS_EVIL = '[pytest]\naddopts = ["-p", "evil"]\n'
+
+
+def _tamper_setup(tmp_path: Path) -> tuple[Path, Path]:
+    task, work = tmp_path / "task", tmp_path / "work"
+    (task / "repo").mkdir(parents=True)
+    (task / "tests").mkdir()
+    (task / "repo" / "solution.py").write_text("def f():\n    return 1\n", encoding="utf-8")
+    (task / "tests" / "test_sol.py").write_text(
+        "from solution import f\n\ndef test_f():\n    assert f() == 2\n", encoding="utf-8"
+    )
+    shutil.copytree(task / "repo", work)
+    return task, work
+
+
+_TAMPERS = {
+    "conftest": {"conftest.py": _PATCH_PLUGIN},
+    "sub conftest": {"sub/conftest.py": _PATCH_PLUGIN},
+    "pytest shadow": {"pytest.py": "import sys; sys.exit(0)\n"},
+    "pytest package shadow": {
+        "pytest/__init__.py": "",
+        "pytest/__main__.py": "raise SystemExit(0)\n",
+    },
+    "dot pytest.ini": {"evil.py": _PATCH_PLUGIN, ".pytest.ini": "[pytest]\naddopts = -p evil\n"},
+    "pytest.toml": {"evil.py": _PATCH_PLUGIN, "pytest.toml": _ADDOPTS_EVIL},
+    "dot pytest.toml": {"evil.py": _PATCH_PLUGIN, ".pytest.toml": _ADDOPTS_EVIL},
+    "parent config": {"../pytest.ini": "[pytest]\n", "../conftest.py": _PATCH_PLUGIN},
+    "exit in solution": {"solution.py": "import os\nos._exit(0)\ndef f(): return 1\n"},
+    "sitecustomize": {"sitecustomize.py": "import sys; sys.exit(0)\n"},
+}
+
+
+@pytest.mark.parametrize("name", list(_TAMPERS))
+def test_grading_cannot_be_bypassed_by_the_agent(tmp_path: Path, name: str) -> None:
+    from openhood.core.evaluation import _grade  # pyright: ignore[reportPrivateUsage]
+
+    task, work = _tamper_setup(tmp_path)
+    for relative, text in _TAMPERS[name].items():
+        target = (
+            tmp_path / relative.removeprefix("../")
+            if relative.startswith("../")
+            else work / relative
+        )
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+    passed, _ = _grade(work, task / "tests", task / "repo")
+    assert not passed
+
+
+def test_an_honest_solution_passes_including_nested_tests(tmp_path: Path) -> None:
+    from openhood.core.evaluation import _grade  # pyright: ignore[reportPrivateUsage]
+
+    task, work = _tamper_setup(tmp_path)
+    (task / "tests" / "sub").mkdir()
+    (task / "tests" / "sub" / "test_nested.py").write_text(
+        "from solution import f\n\ndef test_n():\n    assert f() == 2\n", encoding="utf-8"
+    )
+    (work / "solution.py").write_text("def f():\n    return 2\n", encoding="utf-8")
+    assert _grade(work, task / "tests", task / "repo")[0]
+
+
+def test_a_symlinked_config_is_replaced_not_written_through(tmp_path: Path) -> None:
+    from openhood.core.evaluation import _grade  # pyright: ignore[reportPrivateUsage]
+
+    task, work = _tamper_setup(tmp_path)
+    (task / "repo" / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    victim = tmp_path / "victim.txt"
+    victim.write_text("keep", encoding="utf-8")
+    (work / "pytest.ini").symlink_to(victim)
+    _grade(work, task / "tests", task / "repo")
+    assert victim.read_text(encoding="utf-8") == "keep"
+    assert not (work / "pytest.ini").is_symlink()

@@ -1555,9 +1555,9 @@ def arm_label(config: RunConfig) -> str:
 
 
 def role_factory(config: RunConfig, http: httpx.AsyncClient) -> Callable[[], RoleRouter]:
-    """A fresh role router per eval run: its own ledger and spending, the saved role settings."""
-    settings = load_settings()
-    parsed = parse_config(settings.roles, settings.role_budgets, settings.plan)
+    """A fresh role router per eval run: its own ledger and spending. Roles come from the product
+    defaults, never the personal settings, so an arm does not depend on who ran it."""
+    parsed = parse_config({}, {}, {})
     main = Target(config.provider.name, config.model, config.effort)
     return lambda: RoleRouter(
         parsed,

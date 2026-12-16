@@ -48,11 +48,8 @@ def result_line(result: TaskResult) -> Text:
 def summary_table(summaries: Sequence[VariantSummary]) -> Table:
     table = Table(title=copy.EVAL_SUMMARY_TITLE, title_justify="left")
     first, *numeric = copy.EVAL_COLUMNS
-    table.add_column(first, overflow="fold", min_width=28)
-    for header in numeric:
-        table.add_column(header, justify="right")
-    for s in summaries:
-        table.add_row(
+    rows = [
+        (
             s.variant,
             f"{s.passed}/{s.runs} ({percent(s.pass_rate)})",
             f"{percent(s.pass_low)}–{percent(s.pass_high)}",
@@ -67,6 +64,15 @@ def summary_table(summaries: Sequence[VariantSummary]) -> Table:
             percent(s.reread_ratio),
             f"{s.asked}/{s.runs}",
         )
+        for s in summaries
+    ]
+    table.add_column(first, overflow="fold", min_width=16)
+    for index, header in enumerate(numeric, start=1):
+        # Headers may wrap, values never: each number column is at least as wide as its widest.
+        widest = max((len(row[index]) for row in rows), default=1)
+        table.add_column(header, justify="right", min_width=widest)
+    for row in rows:
+        table.add_row(*row)
     table.caption = copy.EVAL_SUMMARY_CAPTION
     return table
 

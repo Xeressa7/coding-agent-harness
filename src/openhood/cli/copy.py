@@ -2081,7 +2081,7 @@ HEADROOM_CAPTION = (
 )
 HEADROOM_JUSTIFIED = "Karar: yönlendirme yatırımı değebilir, eşik aşıldı, aralık sıfırın üstünde"
 HEADROOM_NOT_JUSTIFIED = (
-    "Karar: yönlendirme yatırımı haklı değil, kazanç 10 puanın ya da maliyet tasarrufu %30'un "
+    "Karar: yönlendirme yatırımı haklı değil, kazanç 10 puanın ve maliyet tasarrufu %30'un "
     "altında, ya da aralık sıfırı içeriyor"
 )
 HEADROOM_NOTHING = "Karşılaştırılacak veri yok: her varyantın koştuğu ortak görev bulunamadı"

@@ -14,14 +14,17 @@ kesilen bir deney de dengeli bir karşılaştırma bırakır. Her koşunun olayl
 ayrı bir oturum kaydına yazılır (replay, inspect ve canlı izleme için).
 """
 
+import configparser
 import hashlib
 import json
 import math
 import re
+import secrets
 import shutil
 import subprocess
 import sys
 import tempfile
+import xml.etree.ElementTree as ET
 from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
@@ -191,7 +194,7 @@ async def run_task(
                     tool_calls += 1
                     tool_errors += event.result.is_error
                     questions += event.call.name == "ask_user"
-                elif isinstance(event, HarnessIntervened):
+                elif isinstance(event, HarnessIntervened) and event.is_intervention:
                     interventions += 1
                 elif isinstance(event, TaskFinished):
                     steps = event.steps
@@ -504,6 +507,9 @@ _CONFIG_NAMES = frozenset(
     {
         "conftest.py",
         "pytest.ini",
+        ".pytest.ini",
+        "pytest.toml",
+        ".pytest.toml",
         "tox.ini",
         "setup.cfg",
         "pyproject.toml",
@@ -519,9 +525,11 @@ def _restore_config(work: Path, original: Path | None) -> None:
         relative = path.relative_to(work)
         if path.name not in _CONFIG_NAMES or _SKIPPED_DIRS.intersection(relative.parts):
             continue
-        if not path.is_file():
+        if not (path.is_file() or path.is_symlink()):
             continue
         source = original / relative if original is not None else None
+        if path.is_symlink():  # copying onto a link would write through it
+            path.unlink()
         if source is not None and source.is_file():
             shutil.copy2(source, path)
         else:
@@ -546,24 +554,82 @@ def _hidden_test_paths(tests_dir: Path) -> list[str]:
     )
 
 
+def _grading_ini(out: Path, work: Path, original: Path | None) -> Path:
+    """The pytest config the hidden tests run with: written by the harness outside the work
+    folder (the task's own `pytest.ini`, when it has one, is the base), importing from `work`."""
+    parser = configparser.ConfigParser(interpolation=None)
+    if original is not None and (original / "pytest.ini").is_file():
+        try:
+            parser.read(original / "pytest.ini", encoding="utf-8")
+        except configparser.Error:
+            parser = configparser.ConfigParser(interpolation=None)
+    if not parser.has_section("pytest"):
+        parser.add_section("pytest")
+    kept = parser.get("pytest", "pythonpath", fallback="").split()
+    parser.set("pytest", "pythonpath", " ".join([str(work), *(str(work / k) for k in kept)]))
+    ini = out / "pytest.ini"
+    with ini.open("w", encoding="utf-8") as f:
+        parser.write(f)
+    return ini
+
+
+def _junit_counts(path: Path) -> tuple[int, int]:
+    """(tests run, failures + errors) from a junit file; (0, 1) when it is missing or broken."""
+    try:
+        root = ET.parse(path).getroot()
+    except (OSError, ET.ParseError):
+        return 0, 1
+    suites = [root] if root.tag == "testsuite" else list(root.iter("testsuite"))
+    ran = sum(int(x.get("tests", 0)) for x in suites)
+    bad = sum(int(x.get("failures", 0)) + int(x.get("errors", 0)) for x in suites)
+    return ran, bad
+
+
 def _grade(work: Path, tests_dir: Path, original: Path | None = None) -> tuple[bool, str]:
+    """Runs the hidden tests in `work`. The verdict is the junit file (outside `work`, random
+    path), not the exit code: tests must have run and none failed. Config comes from the
+    harness (`-c`, `--rootdir`, `--confcutdir`), `-P` keeps `work` off the interpreter's path so
+    it cannot shadow pytest. Open: agent code that the tests import can still patch pytest
+    inside the test process."""
     if not tests_dir.is_dir():
         return False, f"{tests_dir}: tests/ klasörü yok."
     _restore_config(work, original)
     shutil.copytree(tests_dir, work, dirs_exist_ok=True)
-    env = {k: v for k, v in _environment().items() if k not in ("PYTEST_ADDOPTS", "PYTEST_PLUGINS")}
+    drop = ("PYTEST_ADDOPTS", "PYTEST_PLUGINS", "PYTHONPATH", "PYTHONSTARTUP")
+    env = {k: v for k, v in _environment().items() if k not in drop}
     env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
-    command = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"]
-    try:
-        result = subprocess.run(
-            [*command, *_hidden_test_paths(tests_dir)],
-            cwd=work,
-            capture_output=True,
-            text=True,
-            timeout=120,
-            env=env,
-        )
-    except subprocess.TimeoutExpired:
-        return False, "Gizli testler 120 saniyede bitmedi."
+    with tempfile.TemporaryDirectory(prefix="openhood-grade-") as raw_out:
+        out = Path(raw_out)
+        env["PYTHONPYCACHEPREFIX"] = str(out / "pycache")
+        report = out / f"junit-{secrets.token_hex(8)}.xml"
+        ini = _grading_ini(out, work, original)
+        command = [
+            sys.executable,
+            "-P",
+            "-m",
+            "pytest",
+            "-q",
+            "-p",
+            "no:cacheprovider",
+            "-c",
+            str(ini),
+            "--rootdir",
+            str(work),
+            "--confcutdir",
+            str(work),
+            f"--junitxml={report}",
+        ]
+        try:
+            result = subprocess.run(
+                [*command, *_hidden_test_paths(tests_dir)],
+                cwd=work,
+                capture_output=True,
+                text=True,
+                timeout=120,
+                env=env,
+            )
+        except subprocess.TimeoutExpired:
+            return False, "Gizli testler 120 saniyede bitmedi."
+        ran, bad = _junit_counts(report)
     detail = (result.stdout + result.stderr)[-2000:]
-    return result.returncode == 0, detail
+    return result.returncode == 0 and ran > 0 and bad == 0, detail
