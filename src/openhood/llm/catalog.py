@@ -11,6 +11,8 @@ What no catalog gives (a plan's monthly fee, a personal leader order) is the use
 in `plans.toml` (`llm/plan_table.py`); window budgets are learned from usage.
 """
 
+import asyncio
+import contextlib
 import json
 import os
 import time
@@ -37,6 +39,9 @@ PROVIDERS = (
     "lmstudio",
 )
 TTL_SECONDS = 24 * 3600
+MAX_BYTES = 32 * 2**20  # a catalog larger than this is not read
+TOTAL_SECONDS = 15  # one catalog document must arrive within this
+RETRY_AFTER = 600  # after a failed fetch, no new try for this long
 CACHE_VERSION = 1
 
 Source = Literal["live", "cache", "fallback"]
@@ -49,12 +54,14 @@ class Snapshot:
     meta: dict[Key, tuple[str, str | None]]
     context: dict[Key, int]
     tools: dict[Key, bool] = field(default_factory=lambda: {})
+    text_out: dict[Key, bool] = field(default_factory=lambda: {})
 
 
 @dataclass(frozen=True)
 class State:
     source: Source
     fetched: float | None = None  # epoch seconds of the data (None: the built-in backup)
+    problem: str = ""  # why the last refresh failed, when it did
 
     def age_days(self, now: float) -> int | None:
         return None if self.fetched is None else max(0, int((now - self.fetched) // 86400))
@@ -88,7 +95,7 @@ def _price(cost: dict[str, Any]) -> Entry | None:
 
 
 def parse_models_dev(payload: dict[str, Any]) -> Snapshot:
-    snap = Snapshot({}, {}, {}, {})
+    snap = Snapshot({}, {}, {}, {}, {})
     for name in PROVIDERS:
         models = _obj(_obj(payload.get(name)).get("models"))
         for model, raw in models.items():
@@ -105,6 +112,9 @@ def parse_models_dev(payload: dict[str, Any]) -> Snapshot:
             tools = entry.get("tool_call")
             if isinstance(tools, bool):
                 snap.tools[key] = tools
+            out_modes = _obj(entry.get("modalities")).get("output")
+            if isinstance(out_modes, list):
+                snap.text_out[key] = cast(list[Any], out_modes) == ["text"]
             status = entry.get("status")
             snap.meta[key] = (
                 str(entry.get("release_date") or ""),
@@ -127,6 +137,7 @@ def parse_openrouter(payload: dict[str, Any], into: Snapshot) -> Snapshot:
         _without_openrouter(into.meta),
         _without_openrouter(into.context),
         _without_openrouter(into.tools),
+        _without_openrouter(into.text_out),
     )
     for row in rows:
         pricing_row = _obj(row.get("pricing"))
@@ -147,6 +158,9 @@ def parse_openrouter(payload: dict[str, Any], into: Snapshot) -> Snapshot:
         params = row.get("supported_parameters")
         if isinstance(params, list):
             out.tools[key] = "tools" in cast(list[Any], params)
+        out_modes = _obj(row.get("architecture")).get("output_modalities")
+        if isinstance(out_modes, list):
+            out.text_out[key] = cast(list[Any], out_modes) == ["text"]
         created = _num(row.get("created"))
         released = datetime.fromtimestamp(created, UTC).date().isoformat() if created else ""
         out.meta[key] = (released, "deprecated" if row.get("expiration_date") else None)
@@ -168,12 +182,14 @@ def _dump(snap: Snapshot) -> dict[str, Any]:
         row["m"] = list(snap.meta.get(key, ("", None)))
         if key in snap.tools:
             row["k"] = snap.tools[key]
+        if key in snap.text_out:
+            row["o"] = snap.text_out[key]
         out.setdefault(key[0], {})[key[1]] = row
     return out
 
 
 def _load(data: dict[str, Any]) -> Snapshot:
-    snap = Snapshot({}, {}, {}, {})
+    snap = Snapshot({}, {}, {}, {}, {})
     for provider, models in data.items():
         for model, row in models.items():
             key = (provider, model)
@@ -188,6 +204,8 @@ def _load(data: dict[str, Any]) -> Snapshot:
                 snap.context[key] = int(row["c"])
             if "k" in row:
                 snap.tools[key] = bool(row["k"])
+            if "o" in row:
+                snap.text_out[key] = bool(row["o"])
             released, status = row["m"]
             snap.meta[key] = (str(released), status)
     return snap
@@ -219,6 +237,7 @@ def write_cache(path: Path, fetched: float, snap: Snapshot) -> None:
 # -- state and loading
 
 _state = State("fallback")
+_failed_at: float | None = None  # when the last fetch failed: no new try for `RETRY_AFTER`
 
 
 def state() -> State:
@@ -227,16 +246,17 @@ def state() -> State:
 
 def _apply(snap: Snapshot, new: State) -> State:
     global _state
-    pricing.use_catalog(snap.prices, snap.meta, snap.context, snap.tools)
+    pricing.use_catalog(snap.prices, snap.meta, snap.context, snap.tools, snap.text_out)
     _state = new
     return new
 
 
 def reset() -> None:
     """Built-in backup table again (tests, and a catalog that turned out unusable)."""
-    global _state
+    global _state, _failed_at
     pricing.use_fallback()
     _state = State("fallback")
+    _failed_at = None
 
 
 def use_cache(path: Path) -> State:
@@ -248,30 +268,52 @@ def use_cache(path: Path) -> State:
     return _apply(snap, State("cache", fetched))
 
 
+async def _get_json(http: httpx.AsyncClient, url: str) -> dict[str, Any]:
+    """One catalog document: streamed, at most `MAX_BYTES`, the whole read within
+    `TOTAL_SECONDS`."""
+    async with asyncio.timeout(TOTAL_SECONDS), http.stream("GET", url) as response:
+        response.raise_for_status()
+        body = bytearray()
+        async for chunk in response.aiter_bytes():
+            body += chunk
+            if len(body) > MAX_BYTES:
+                raise ValueError(f"{url}: larger than {MAX_BYTES // 2**20} MB")
+        return _obj(json.loads(body))
+
+
+_FAILURES = (httpx.HTTPError, ValueError, OSError, TimeoutError, AttributeError, OverflowError)
+
+
 async def refresh(
     http: httpx.AsyncClient, path: Path, now: float | None = None, *, force: bool = False
 ) -> State:
     """Fresh cache: used as is. Else fetch both catalogs; when that fails, the last cache is
-    used and marked `cache` (old); with no cache the backup table stays and the state says so."""
+    used and marked `cache` (old); with no cache the backup table stays and the state says so.
+    The reason of a failure is kept in `State.problem`, and after one the network is left alone
+    for `RETRY_AFTER` seconds."""
+    global _failed_at, _state
     now = time.time() if now is None else now
     cached = read_cache(path)
     if cached is not None and not force and now - cached[0] < TTL_SECONDS:
         return _apply(cached[1], State("live", cached[0]))
-    try:
-        first = await http.get(MODELS_DEV_URL, timeout=30)
-        first.raise_for_status()
-        snap = parse_models_dev(first.json())
-        try:
-            second = await http.get(OPENROUTER_URL, timeout=30)
-            second.raise_for_status()
-            snap = parse_openrouter(second.json(), snap)
-        except (httpx.HTTPError, ValueError):
-            pass  # models.dev still lists OpenRouter models
-    except (httpx.HTTPError, ValueError):
-        if cached is not None:
-            return _apply(cached[1], State("cache", cached[0]))
+    if _failed_at is not None and not force and now - _failed_at < RETRY_AFTER:
         return _state
-    if not snap.prices:
-        return _apply(cached[1], State("cache", cached[0])) if cached else _state
+    problem = ""
+    snap = Snapshot({}, {}, {}, {}, {})
+    try:
+        snap = parse_models_dev(await _get_json(http, MODELS_DEV_URL))
+        with contextlib.suppress(*_FAILURES):  # models.dev still lists OpenRouter models
+            snap = parse_openrouter(await _get_json(http, OPENROUTER_URL), snap)
+        if not snap.prices:
+            problem = "the catalog held no priced model"
+    except _FAILURES as exc:
+        problem = f"{type(exc).__name__}: {exc}"[:200]
+    if problem:
+        _failed_at = now
+        if cached is not None:
+            return _apply(cached[1], State("cache", cached[0], problem))
+        _state = State(_state.source, _state.fetched, problem)
+        return _state
+    _failed_at = None
     write_cache(path, now, snap)
     return _apply(snap, State("live", now))

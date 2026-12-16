@@ -86,11 +86,31 @@ def build_profiles(table: plan_table.PlanTable) -> dict[str, dict[str, str]]:
 
 
 def activate_plan_table(loaded: plan_table.Loaded) -> None:
-    """Makes `loaded` the table the harness runs on: allowances, windows and tier profiles."""
+    """Makes `loaded` the table the harness runs on: allowances, windows and tier profiles.
+    Never raises: a table that cannot be applied (data the validation let through) is replaced
+    by the built-in one and the failure is listed in its `problems`."""
+    try:
+        _apply(loaded)
+    except Exception as exc:  # noqa: BLE001 - bad data must never stop the chat
+        builtin = plan_table.load_builtin()
+        note = (
+            f"plans.toml: could not be applied ({type(exc).__name__}: {exc}); built-in table used"
+        )
+        _apply(plan_table.Loaded(builtin, (*loaded.problems, note)))
+
+
+def _apply(loaded: plan_table.Loaded) -> None:
+    previous = plan_table.active()
     plan_table.activate(loaded)
-    plans.sync()
+    try:
+        plans.sync()
+        profiles = build_profiles(loaded.table)
+    except Exception:
+        plan_table.activate(previous)
+        plans.sync()
+        raise
     PROFILES.clear()
-    PROFILES.update(build_profiles(loaded.table))
+    PROFILES.update(profiles)
 
 
 activate_plan_table(plan_table.active())
@@ -372,9 +392,11 @@ class RoleRouter:
         clock: Callable[[], float] = time.time,
         render: gate.Renderer | None = None,
         budget_store: BudgetStore | None = None,
+        plan_of: Callable[[str], str] = lambda provider: "",
     ) -> None:
         self.config = config
         self._store = budget_store
+        self._plan_of = plan_of  # plan type of a provider ("plus", "pro"...), "" if unknown
         self._render: gate.Renderer = render or gate.PlainRenderer()
         self._main = main
         self._client = client
@@ -505,7 +527,9 @@ class RoleRouter:
                 rate = self._session_rate(series)
                 if rate is not None and self._store is not None:
                     period = resets.isoformat() if resets else ""
-                    self._store.record(provider, w.label, period, rate, self.now())
+                    self._store.record(
+                        provider, w.label, period, rate, self.now(), self._plan_of(provider)
+                    )
 
     @staticmethod
     def _session_rate(series: Sequence[tuple[float, float]]) -> float | None:
@@ -519,7 +543,9 @@ class RoleRouter:
     def learned_rates(self, provider: str) -> dict[str, float]:
         """USD per 100% of each window: what this session measured, else what earlier periods
         taught (the stored median once there are enough samples)."""
-        rates = self._store.rates(provider) if self._store is not None else {}
+        rates = (
+            self._store.rates(provider, self._plan_of(provider)) if self._store is not None else {}
+        )
         for (name, label), series in self._seen.items():
             rate = self._session_rate(series) if name == provider else None
             if rate is not None:

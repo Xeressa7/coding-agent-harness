@@ -192,6 +192,8 @@ def peak_factor(provider: str | None, at: datetime | None) -> float:
 CONTEXT: dict[tuple[str, str], int] = {}
 # Whether the catalog says a model can call tools; a missing pair means unknown (not "no").
 TOOL_CALL: dict[tuple[str, str], bool] = {}
+# Whether the catalog says a model's output is text only (no image, audio or video output).
+TEXT_OUT: dict[tuple[str, str], bool] = {}
 _FALLBACK = (dict(PRICES), dict(META))  # the built-in backup table, for when there is no catalog
 _priced_ids = frozenset(model for _, model in PRICES)
 
@@ -201,17 +203,19 @@ def use_catalog(
     meta: dict[tuple[str, str], tuple[str, str | None]],
     context: dict[tuple[str, str], int],
     tools: dict[tuple[str, str], bool] | None = None,
+    text_out: dict[tuple[str, str], bool] | None = None,
 ) -> None:
     """Replaces the tables of every provider the catalog covers; others keep the backup table."""
     global _priced_ids
     covered = {p for p, _ in prices}
-    for table in (PRICES, META, CONTEXT, TOOL_CALL):
+    for table in (PRICES, META, CONTEXT, TOOL_CALL, TEXT_OUT):
         for key in [k for k in table if k[0] in covered]:
             del table[key]
     PRICES.update(prices)
     META.update(meta)
     CONTEXT.update(context)
     TOOL_CALL.update(tools or {})
+    TEXT_OUT.update(text_out or {})
     _priced_ids = frozenset(model for _, model in PRICES)
 
 
@@ -224,12 +228,18 @@ def use_fallback() -> None:
     META.update(_FALLBACK[1])
     CONTEXT.clear()
     TOOL_CALL.clear()
+    TEXT_OUT.clear()
     _priced_ids = frozenset(model for _, model in PRICES)
 
 
 def tool_call(provider: str | None, model: str | None) -> bool | None:
     """True/False when the catalog says whether the model can call tools; None: unknown."""
     return TOOL_CALL.get((price_provider(provider) or "", base_id(model)))
+
+
+def text_output(provider: str | None, model: str | None) -> bool | None:
+    """True/False when the catalog says whether the model outputs text only; None: unknown."""
+    return TEXT_OUT.get((price_provider(provider) or "", base_id(model)))
 
 
 def context_window(provider: str | None, model: str | None) -> int | None:

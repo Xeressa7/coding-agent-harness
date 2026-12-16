@@ -101,7 +101,7 @@ def parse_id(model: str | None) -> tuple[str, tuple[int, ...]]:
             )
             if glued:
                 words.append(glued.group(1))
-            version = version or tuple(int(x) for x in digits.split("."))
+            version += tuple(int(x) for x in digits.split("."))  # claude-opus-4-10: (4, 10)
         else:
             words.append(token)
     return "-".join(words), version
@@ -172,13 +172,14 @@ RECENT_DAYS = 180  # older than this against the provider's newest candidate: la
 # models.dev and provider lists; locked by tests/test_plan_data.py). Never a tier candidate.
 SPECIAL_WORDS = frozenset(
     {
-        "healthcare", "cyber", "contributor", "preview", "tts", "audio", "realtime", "search",
-        "codex", "embed", "embedding", "transcribe", "image", "imagine", "video", "vision",
-        "live", "free", "decision", "fast", "ultra", "omni", "voice", "whisper", "exp",
-        "experimental", "rerank", "speech", "sonic", "veo", "seedance", "seedream", "kokoro",
-        "bge", "voyage", "moderation", "guard", "savant", "ember", "wonder",
+        "healthcare", "cyber", "contributor", "decision", "preview", "exp", "experimental",
+        "fast", "embed", "embedding", "tts", "audio", "realtime", "transcribe", "search",
+        "codex", "live", "voice", "whisper", "rerank", "speech", "image", "imagine", "video",
+        "veo", "seedance", "seedream", "sonic", "kokoro", "bge", "voyage", "moderation", "guard",
     }
 )  # fmt: skip
+# Brand and family words (ember, wonder, savant, omni, ultra...) are NOT here: they name
+# legitimate models. A model whose catalog output is not text only is dropped by `usable`.
 
 
 def is_specialized(model: str | None) -> bool:
@@ -193,7 +194,7 @@ def usable(provider: str, model: str) -> bool:
         return False
     if pricing.is_deprecated(provider, model) or pricing.status(provider, model) is not None:
         return False
-    if pricing.tool_call(provider, model) is False:
+    if pricing.tool_call(provider, model) is False or pricing.text_output(provider, model) is False:
         return False
     window = pricing.context_window(provider, model)
     return (window is None or window >= MIN_CONTEXT) and superseded(provider, model) is None
@@ -284,7 +285,9 @@ def derive_tiers(
     listed = ALLOWANCE_USD.get(provider)
     if not listed:
         return None
-    fraction = WINDOW_FRACTION["5 saat"]
+    fraction = WINDOW_FRACTION.get("5 saat")
+    if not fraction:  # the plan table names no 5-hour window: no gate to judge the shares by
+        return None
     ranked: list[tuple[float, str]] = []
     for model in listed:
         if served and served_id(model, served) not in served:

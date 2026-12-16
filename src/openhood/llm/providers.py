@@ -309,14 +309,18 @@ PROBE_SECONDS = 0.3
 
 async def probe_local(provider: Provider, env: Mapping[str, str] | None = None) -> bool:
     """Whether a local provider answers on this machine right now: one short GET of its model
-    list, loopback addresses only (a remote OLLAMA_HOST is never probed)."""
-    env = environment() if env is None else env
-    url = provider.url(env)
-    host = httpx.URL(url).host
-    if not provider.local or host not in LOOPBACK_HOSTS:
+    list, loopback addresses only (a remote OLLAMA_HOST is never probed; 0.0.0.0, the "listen
+    everywhere" address, is probed as 127.0.0.1). Proxy settings are ignored."""
+    if not provider.local:
         return False
+    env = environment() if env is None else env
     try:
-        async with httpx.AsyncClient(timeout=PROBE_SECONDS) as probe:
+        url = httpx.URL(provider.url(env))
+        if url.host == "0.0.0.0":  # noqa: S104 - a host to talk to, not to listen on
+            url = url.copy_with(host="127.0.0.1")
+        if url.host not in LOOPBACK_HOSTS:
+            return False
+        async with httpx.AsyncClient(timeout=PROBE_SECONDS, trust_env=False) as probe:
             return (await probe.get(f"{url}/models")).status_code == 200
-    except (httpx.HTTPError, OSError):
+    except (httpx.HTTPError, httpx.InvalidURL, OSError, ValueError):
         return False

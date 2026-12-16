@@ -24,6 +24,7 @@ from openhood.core.roles import (
     activate_plan_table,
 )
 from openhood.llm import catalog, plan_table, plans, pricing
+from openhood.llm.providers import get_provider, probe_local
 
 pytestmark = pytest.mark.anyio
 
@@ -166,7 +167,6 @@ def test_specialised_ids_are_never_candidates() -> None:
         "text-embedding-3-small",
         "qwen3-embedding-8b",
         "deepseek-v4.1-flash-fast",
-        "deepseek-v4.1-flash-free",
         "deepseek-v4.1-flash-ultra-fast",
         "gpt-6-luna-decision",
         "whisper-large-v3",
@@ -174,9 +174,7 @@ def test_specialised_ids_are_never_candidates() -> None:
         "veo-3.1",
         "seedance-2.5",
         "voyage-code-4",
-        "qwen3.8-omni-flash",
         "iceman-contributor-free",
-        "subq-savant-1.4-free",
     ):
         assert plans.is_specialized(odd), odd
     for fine in (
@@ -192,6 +190,12 @@ def test_specialised_ids_are_never_candidates() -> None:
         "minimax-m4",
         "qwen4-max",
         "mistral-large-4",
+        # brand and family words are not variant suffixes
+        "muse-ember-1.1",
+        "muse-wonder-1.0",
+        "qwen3.8-omni-flash",
+        "nemotron-3-ultra",
+        "subq-savant-1.4",
     ):
         assert not plans.is_specialized(fine), fine
 
@@ -572,3 +576,210 @@ def test_roles_are_defined_once() -> None:
     assert copy.ADVISE_ROLE_LABELS["main"] == "Lider"
     advice = advise(AdvisorInputs(("deepseek",), now=NOON))
     assert tuple(advice.roles) == ROLES
+
+
+# --- review round: data that must never break the chat ---------------------------------------
+
+
+@pytest.mark.parametrize(
+    "windows", ["windows = []", 'windows = [{ label = "5h", span = "5h", share = 0.2 }]']
+)
+def test_a_go_table_without_a_5_hour_window_does_not_break_startup(
+    tmp_path: Path, windows: str
+) -> None:
+    path = write(tmp_path, f'[providers.opencode-go]\nkind = "subscription"\n{windows}\n')
+    loaded = plan_table.load(path)
+    activate_plan_table(loaded)  # must not raise
+    assert plans.derive_tiers("opencode-go") is None  # no gate window: no derived tiers
+    assert advise(AdvisorInputs(("opencode-go", "anthropic"), now=NOON)).role_map()
+
+
+def test_a_table_that_cannot_be_applied_falls_back_and_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from openhood.core import roles  # noqa: PLC0415
+
+    real = roles.build_profiles
+    calls: list[int] = []
+
+    def broken(table: plan_table.PlanTable) -> dict[str, dict[str, str]]:
+        calls.append(1)
+        if len(calls) == 1:
+            raise KeyError("5 saat")
+        return real(table)
+
+    monkeypatch.setattr(roles, "build_profiles", broken)
+    activate_plan_table(plan_table.load(write(tmp_path, '[providers.acme]\nkind = "metered"\n')))
+    active = plan_table.active()
+    assert "acme" not in active.table.providers  # the built-in table is in force
+    assert any("could not be applied" in p for p in active.problems)
+    assert PROFILES["anthropic"]  # and works
+    assert advise(AdvisorInputs(("anthropic",), now=NOON)).table_problems == active.problems
+
+
+def test_ids_with_two_version_numbers_order_correctly() -> None:
+    assert plans.parse_id("claude-opus-4-10") == ("claude-opus", (4, 10))
+    assert plans.parse_id("claude-opus-4-10")[1] > plans.parse_id("claude-opus-4-9")[1]
+    assert plans.parse_id("gpt-6.2-sol") == ("gpt-sol", (6, 2))
+    assert plans.latest_per_family("anthropic", ["claude-opus-4-9", "claude-opus-4-10"]) == [
+        "claude-opus-4-10"
+    ]
+
+
+# --- learned budgets: plan type and plan changes ---------------------------------------------
+
+
+def test_budgets_are_kept_per_plan_type(tmp_path: Path) -> None:
+    store = BudgetStore(tmp_path / "learned.json")
+    for i, usd in enumerate((10.0, 11.0, 12.0)):
+        store.record("chatgpt", "5 saat", f"p{i}", usd, NOON, "plus")
+    for i, usd in enumerate((100.0, 110.0, 120.0)):  # Pro holds ten times as much
+        assert store.record("chatgpt", "5 saat", f"q{i}", usd, NOON, "pro")
+    assert store.rates("chatgpt", "plus") == {"5 saat": pytest.approx(11.0)}
+    assert store.rates("chatgpt", "pro") == {"5 saat": pytest.approx(110.0)}
+    assert store.rates("chatgpt") == {}  # an unknown plan shares neither
+
+
+def test_a_changed_plan_starts_a_new_series_after_three_periods_in_a_row(tmp_path: Path) -> None:
+    path = tmp_path / "learned.json"
+    store = BudgetStore(path)
+    for i, usd in enumerate((10.0, 11.0, 12.0)):
+        store.record("go", "ay", f"p{i}", usd, NOON)
+    assert not store.record("go", "ay", "n1", 100.0, NOON)  # misfits, kept out for now
+    assert not store.record("go", "ay", "n1", 101.0, NOON)  # the same period is not a new one
+    assert not store.record("go", "ay", "n2", 105.0, NOON)
+    assert store.rates("go") == {"ay": pytest.approx(11.0)}
+    assert BudgetStore(path).rates("go") == {"ay": pytest.approx(11.0)}  # counted on disk too
+    assert not store.record("go", "ay", "n3", 110.0, NOON)  # third in a row: the series restarts
+    assert store.rates("go") == {}  # the old series is gone
+    store.record("go", "ay", "n4", 100.0, NOON)
+    store.record("go", "ay", "n5", 102.0, NOON)
+    store.record("go", "ay", "n6", 104.0, NOON)
+    assert store.rates("go") == {"ay": pytest.approx(102.0)}
+
+
+def test_a_fitting_period_ends_the_run_of_misfits(tmp_path: Path) -> None:
+    store = BudgetStore(tmp_path / "learned.json")
+    for i, usd in enumerate((10.0, 11.0, 12.0)):
+        store.record("go", "ay", f"p{i}", usd, NOON)
+    store.record("go", "ay", "n1", 100.0, NOON)
+    store.record("go", "ay", "n2", 100.0, NOON)
+    assert store.record("go", "ay", "fit", 11.5, NOON)
+    store.record("go", "ay", "n3", 100.0, NOON)  # counted from zero again
+    assert store.rates("go")["ay"] < 20
+
+
+# --- catalog hardening ------------------------------------------------------------------------
+
+
+async def test_an_oversized_catalog_is_not_read_and_the_reason_shows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(catalog, "MAX_BYTES", 1000)
+    big = {"opencode": {"models": {f"m{i}": model(1, 2, "2026-01-01") for i in range(200)}}}
+    state = await catalog.refresh(transport(big), tmp_path / "catalog.json", 1.0)
+    assert state.source == "fallback" and "larger than" in state.problem
+    advice = advise(AdvisorInputs((PROV,), now=NOON, served={PROV: SERVED}))
+    assert advice.stale is not None and "larger than" in advice.stale.problem
+    assert "larger than" in copy.advise_stale(advice.stale)
+    assert advice.inputs["catalog_problem"] == advice.stale.problem
+
+
+@pytest.mark.parametrize("body", [[], {"opencode": []}, {"opencode": {"models": 5}}, "text"])
+async def test_a_malformed_catalog_is_a_visible_problem_not_a_crash(
+    tmp_path: Path, body: Any
+) -> None:
+    state = await catalog.refresh(transport(body), tmp_path / "catalog.json", 1.0)
+    assert state.source == "fallback" and state.problem
+
+
+async def test_after_a_failed_fetch_the_network_is_left_alone_for_ten_minutes(
+    tmp_path: Path,
+) -> None:
+    await load(WORLD, tmp_path)
+    attempts: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        attempts.append(str(request.url))
+        raise httpx.ConnectError("down")
+
+    down = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    path = tmp_path / "catalog.json"
+    day2 = 1_000_000.0 + 2 * 86_400
+    first = await catalog.refresh(down, path, day2)
+    assert first.source == "cache" and "ConnectError" in first.problem and len(attempts) == 1
+    await catalog.refresh(down, path, day2 + 300)
+    assert len(attempts) == 1  # too soon: no new request
+    await catalog.refresh(down, path, day2 + 601)
+    assert len(attempts) == 2  # ten minutes later it tries again
+
+
+async def test_a_catalog_that_is_too_slow_is_given_up_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio  # noqa: PLC0415
+
+    monkeypatch.setattr(catalog, "TOTAL_SECONDS", 0.05)
+
+    class Slow(httpx.AsyncByteStream):
+        async def __aiter__(self) -> Any:
+            await asyncio.sleep(1)
+            yield b"{}"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, stream=Slow())
+
+    slow = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    state = await catalog.refresh(slow, tmp_path / "catalog.json", 1.0)
+    assert state.source == "fallback" and "TimeoutError" in state.problem
+
+
+async def test_catalog_output_modalities_keep_non_text_models_out(tmp_path: Path) -> None:
+    world = _copy.deepcopy(WORLD)
+    world[PROV]["models"]["acme-pixel-1"] = {
+        **model(0.1, 0.2, "2026-10-01"),
+        "modalities": {"input": ["text"], "output": ["text", "image"]},
+    }
+    world[PROV]["models"]["acme-free-1"] = model(0, 0, "2026-10-01")  # free: no price to rank by
+    await load(world, tmp_path)
+    served = (*SERVED, "acme-pixel-1", "acme-free-1")
+    assert ask(served).providers[0].tiers == {"cheap": "acme-lite-1", "balanced": "acme-mid-1"}
+    assert pricing.text_output(PROV, "acme-pixel-1") is False
+    assert plans.usable(PROV, "acme-mid-1")
+
+
+# --- local providers --------------------------------------------------------------------------
+
+
+async def test_probe_survives_odd_hosts_and_reads_0_0_0_0_as_loopback() -> None:
+    import asyncio  # noqa: PLC0415
+
+    async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        await reader.readuntil(b"\r\n\r\n")
+        writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
+        await writer.drain()
+        writer.close()
+
+    ollama = get_provider("ollama")
+    assert not await probe_local(ollama, {"OLLAMA_HOST": "::1"})  # an invalid URL: no raise
+    server = await asyncio.start_server(handle, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    async with server:
+        assert await probe_local(ollama, {"OLLAMA_HOST": f"0.0.0.0:{port}"})
+
+
+def test_a_local_model_without_tiers_is_never_an_embedding_model() -> None:
+    advice = advise(
+        AdvisorInputs(
+            (),
+            now=NOON,
+            local=("ollama",),
+            served={"ollama": ("nomic-embed-text", "qwen3-coder")},
+            config=AdvisorConfig(local_side=True),
+        )
+    )
+    assert advice.roles["compact"].label == "ollama/qwen3-coder"
+
+
+def test_copy_keeps_the_same_side_roles_as_the_registry() -> None:
+    assert copy.SIDE_ROLES == ROLES

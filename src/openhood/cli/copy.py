@@ -26,7 +26,6 @@ from openhood.cli import glyphs as g
 from openhood.cli.safe_text import safe_display
 from openhood.core import capacity as gate
 from openhood.core.design_guide import GuideTexts, ReportData, StoryView
-from openhood.core.roles import ROLES
 from openhood.llm import pricing
 from openhood.llm.base import CUT_OFF_PREFIX
 
@@ -1296,7 +1295,8 @@ _ROLE_NAMES = {
     "refine": "İstek netleştirme",
     "subagent": "Alt ajan",
 }
-ROLE_LABELS = {role: _ROLE_NAMES[role] for role in ROLES}
+SIDE_ROLES = ("compact", "refine", "subagent")  # same ids and order as core/roles.py ROLES
+ROLE_LABELS = {role: _ROLE_NAMES[role] for role in SIDE_ROLES}
 TIER_LABELS = {"strong": "güçlü", "balanced": "dengeli", "cheap": "ucuz"}
 QUOTA_SOURCES = {"provider": "sağlayıcı bildirdi", "ledger": "yerel defter, oturum içi"}
 PRICE_UNKNOWN = "fiyat bilinmiyor"
@@ -3155,11 +3155,11 @@ def advise_unplanned(item: "Unplanned") -> str:
 
 
 def advise_stale(note: "StaleNote") -> str:
-    if note.source == "cache":
-        age = "" if note.age_days is None else f" ({note.age_days} gün eski)"
-        return f"fiyat ve bağlam verisi eski{age}: katalog alınamadı, son önbellek kullanıldı"
     age = "" if note.age_days is None else f" ({note.age_days} gün eski)"
-    return f"fiyat verisi yerleşik yedek tablodan{age}: katalog hiç alınamadı"
+    why = f" [{note.problem}]" if note.problem else ""
+    if note.source == "cache":
+        return f"fiyat ve bağlam verisi eski{age}: katalog alınamadı, son önbellek kullanıldı{why}"
+    return f"fiyat verisi yerleşik yedek tablodan{age}: katalog hiç alınamadı{why}"
 
 
 WINDOW_NAMES = {"5 saat": "5 saatlik pencere", "hafta": "haftalık pencere", "ay": "aylık pencere"}
@@ -3298,7 +3298,7 @@ def advise_panel(advice: "Advice", when: datetime, layer_on: bool) -> str:
         f"**{ADVISE_HEAD_ROLES}**",
     ]
     rows: list[tuple[str, RoleAdvice | None]] = [("main", advice.leader)]
-    rows += [(role, advice.roles.get(role)) for role in ROLES]
+    rows += [(role, advice.roles.get(role)) for role in SIDE_ROLES]
     for role, item in rows:
         label = ADVISE_ROLE_LABELS[role]
         if item is None:

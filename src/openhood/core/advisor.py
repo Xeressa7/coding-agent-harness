@@ -157,6 +157,7 @@ class StaleNote:
 
     source: Literal["cache", "fallback"]
     age_days: int | None  # None: unknown
+    problem: str = ""  # why the catalog could not be fetched, when known
 
 
 @dataclass(frozen=True)
@@ -219,8 +220,9 @@ def _stale(table_date: str, now: datetime) -> StaleNote | None:
     if state.source == "live":
         return None
     if state.source == "cache":
-        return StaleNote("cache", state.age_days(now.timestamp()))
-    return StaleNote("fallback", (now.astimezone(UTC).date() - date.fromisoformat(table_date)).days)
+        return StaleNote("cache", state.age_days(now.timestamp()), state.problem)
+    age = (now.astimezone(UTC).date() - date.fromisoformat(table_date)).days
+    return StaleNote("fallback", age, state.problem)
 
 
 def advise(inputs: AdvisorInputs) -> Advice:
@@ -274,7 +276,9 @@ def advise(inputs: AdvisorInputs) -> Advice:
             continue
         listed = inputs.served.get(provider, ())
         tiers = PROFILES.get(provider)
-        model = (tiers or {}).get("cheap") or (listed[0] if listed else None)
+        model = (tiers or {}).get("cheap") or next(
+            (m for m in listed if not plans.is_specialized(m)), None
+        )
         model = model or (PROVIDERS[provider].default_model if provider in PROVIDERS else "")
         if model:
             free[provider] = model
@@ -408,6 +412,7 @@ def advise(inputs: AdvisorInputs) -> Advice:
         "leader_order_source": order_source,
         "unplanned": [u.provider for u in unplanned],
         "stale": stale is not None,
+        "catalog_problem": stale.problem if stale else "",
     }
     return Advice(
         leader,

@@ -486,6 +486,7 @@ class ChatSession:
             refresh=self._refresh_limits,
             render=_GateWords(),
             budget_store=budget_store,
+            plan_of=self._plan_name,
         )
         self._advisor_config = advisor_config or AdvisorConfig()
         self._plans_file = plans_file
@@ -1070,6 +1071,10 @@ class ChatSession:
         if chosen or provider.name in loaded.user_providers:
             return True
         return await self._probe_local(provider)
+
+    def _plan_name(self, provider: str) -> str:
+        found = self._plan_of_chatgpt() if provider == "chatgpt" else None
+        return found[0] if found else ""
 
     def _plan_of_chatgpt(self) -> tuple[str, str] | None:
         """The ChatGPT plan type: the user's setting first, else the login token's claim."""
