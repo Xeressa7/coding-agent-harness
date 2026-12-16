@@ -7,7 +7,9 @@ result says how many were left out and how to page (`offset`).
 """
 
 import asyncio
+import json
 import re
+import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -44,6 +46,7 @@ _MAX_LINE_CHARS = 300
 _SCAN_EXTRA = 2000  # matches counted past the page; beyond this the remainder reads "N+"
 _MAX_PATHS = 100
 _SEARCH_SECONDS = 60
+_BATCH_FILES = 64  # files per content-search call
 _PY_MAX_FILE_BYTES = 10_000_000  # the Python fallback skips bigger files
 
 OutputMode = Literal["content", "files_with_matches", "count"]
@@ -201,7 +204,9 @@ class Search(Tool[SearchParams]):
         if self._rg is None:
             regex = _compile(params)
             try:
-                return await asyncio.to_thread(self._python, params, base, regex)
+                if getattr(sys, "frozen", False):  # no interpreter to spawn in a bundle
+                    return await asyncio.to_thread(self._python, params, base, regex)
+                return await self._python_isolated(params, base)
             except TimeoutError as e:
                 raise ToolError(
                     f"search timed out after {_SEARCH_SECONDS}s; narrow it with path or glob."
@@ -225,19 +230,58 @@ class Search(Tool[SearchParams]):
     async def _ripgrep(self, params: SearchParams, base: Path) -> ToolOutput:
         assert self._rg is not None
         allowed = await rg_allowed(self._rg, self._root, base) if params.glob != "*" else None
-        args = self._rg_args(params, base, pcre=False)
-        run = await self._rg_run(self._rg, params, args, allowed)
+        # `--sort path` would make rg single-threaded; sort here instead
+        mode = "files_with_matches" if params.output_mode == "content" else params.output_mode
+        pcre = False
+        run = await self._rg_run(self._rg, params, self._rg_args(params, base, pcre, mode), allowed)
         if run.error and "--pcre2" in run.error:
             # look-around or backreferences: retry once with the PCRE2 engine
-            args = self._rg_args(params, base, pcre=True)
-            retry = await self._rg_run(self._rg, params, args, allowed)
-            run = retry if not retry.error else run
+            retry = await self._rg_run(
+                self._rg, params, self._rg_args(params, base, True, mode), allowed
+            )
+            if not retry.error:
+                run, pcre = retry, True
+            elif "not available" not in retry.error:
+                run = retry  # the real failure (e.g. match limit), not "look-around unsupported"
         if run.error:
             raise ToolError(_regex_error(run.error))
+        if params.output_mode == "content":
+            return await self._rg_content(params, base, pcre, run.files, allowed)
+        run.counts.sort(key=lambda item: _path_key(item[0]))
         files = sort_newest_first(self._root, run.files)
         return _result(params, run.hits, files, run.counts)
 
-    def _rg_args(self, params: SearchParams, base: Path, *, pcre: bool) -> list[str]:
+    async def _rg_content(
+        self,
+        params: SearchParams,
+        base: Path,
+        pcre: bool,
+        found: list[str],
+        allowed: set[str] | None,
+    ) -> ToolOutput:
+        """Content search over the matching files in path order, a batch at a time."""
+        assert self._rg is not None
+        hits = _Hits(cap=params.offset + params.head_limit + _SCAN_EXTRA)
+        ordered = sorted(found, key=_path_key)
+        for start in range(0, len(ordered), _BATCH_FILES):
+            if hits.full:
+                break
+            if start and (params.context or params.before or params.after):
+                hits.separator()
+            args = self._rg_args(
+                params, base, pcre, "content", ordered[start : start + _BATCH_FILES]
+            )
+            await self._rg_run(self._rg, params, args, allowed, hits)  # regex already checked
+        return _result(params, hits, [], [])
+
+    def _rg_args(
+        self,
+        params: SearchParams,
+        base: Path,
+        pcre: bool,
+        mode: str,
+        targets: list[str] | None = None,
+    ) -> list[str]:
         assert params.pattern is not None
         args = rg_base_args(filtered=not inside_skipped(_rel(self._root, base)), base=base)
         if "\r" not in params.pattern and "\\r" not in params.pattern:
@@ -250,17 +294,17 @@ class Search(Tool[SearchParams]):
             args.append("--pcre2")
         if params.glob != "*":
             args += ["--glob", rg_glob(params.glob)]
-        if params.output_mode == "files_with_matches":
+        if mode == "files_with_matches":
             args.append("--files-with-matches")
-        elif params.output_mode == "count":
-            args += ["--count", "--with-filename", "--null", "--sort", "path"]
+        elif mode == "count":
+            args += ["--count", "--with-filename", "--null"]
         else:
             args += [
                 "--no-heading",
                 "--with-filename",
                 "--line-number",
                 "--null",
-                "--sort",
+                "--sort",  # a few explicit files: cheap, and keeps their order
                 "path",
                 "--max-columns",
                 "1000",
@@ -271,28 +315,34 @@ class Search(Tool[SearchParams]):
                 args += ["-B", str(before)]
             if after:
                 args += ["-A", str(after)]
-        args += ["-e", params.pattern, "--", display_arg(self._root, base)]
+        args += ["-e", params.pattern, "--", *(targets or [display_arg(self._root, base)])]
         return args
 
     async def _rg_run(
-        self, rg: str, params: SearchParams, args: list[str], allowed: set[str] | None
+        self,
+        rg: str,
+        params: SearchParams,
+        args: list[str],
+        allowed: set[str] | None,
+        hits: "_Hits | None" = None,
     ) -> "_RgRun":
-        run = _RgRun(_Hits(cap=params.offset + params.head_limit + _SCAN_EXTRA))
+        run = _RgRun(hits or _Hits(cap=params.offset + params.head_limit + _SCAN_EXTRA))
+        content = "--files-with-matches" not in args and "--count" not in args
         async with rg_process(rg, args, self._root) as (proc, stderr_task):
             assert proc.stdout is not None
             async for raw in proc.stdout:
                 line = raw.decode("utf-8", errors="replace").rstrip("\r\n")
-                if params.output_mode == "files_with_matches":
-                    if allowed is None or clean_path(line) in allowed:
-                        run.files.append(clean_path(line))
-                elif params.output_mode == "count":
-                    path, _, number = line.partition("\0")
-                    if number.isdigit() and (allowed is None or clean_path(path) in allowed):
-                        run.counts.append((clean_path(path), int(number)))
-                else:
+                if content:
                     _parse_content(line, run.hits, allowed)
                     if run.hits.full:
                         break
+                elif "--files-with-matches" in args:
+                    if allowed is None or clean_path(line) in allowed:
+                        run.files.append(clean_path(line))
+                else:
+                    path, _, number = line.partition("\0")
+                    if number.isdigit() and (allowed is None or clean_path(path) in allowed):
+                        run.counts.append((clean_path(path), int(number)))
             if not run.hits.full:
                 await proc.wait()
                 # exit 2 = bad regex; partial read errors still leave usable output
@@ -302,6 +352,37 @@ class Search(Tool[SearchParams]):
         return run
 
     # ---------------------------------------------------------------------- python fallback
+
+    async def _python_isolated(self, params: SearchParams, base: Path) -> ToolOutput:
+        """The Python walk in a child process: a catastrophic regex cannot freeze this one.
+
+        `re` holds the GIL while matching, so only killing a process enforces the time limit."""
+        request = json.dumps(
+            {"root": str(self._root), "base": str(base), "params": params.model_dump()}
+        )
+        proc = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-I",
+            "-c",
+            "from openhood.tools.search import _worker; _worker()",
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        try:
+            async with asyncio.timeout(_SEARCH_SECONDS):
+                stdout, _ = await proc.communicate(request.encode())
+        finally:
+            if proc.returncode is None:
+                proc.kill()
+            await proc.wait()
+        try:
+            reply = json.loads(stdout)
+        except ValueError as e:
+            raise ToolError("search failed: the fallback worker stopped unexpectedly.") from e
+        if reply.get("timeout"):
+            raise TimeoutError
+        return ToolOutput(reply["content"], reply["summary"], reply["details"])
 
     def _python(self, params: SearchParams, base: Path, regex: "re.Pattern[str]") -> ToolOutput:
         matcher = GlobMatcher(params.glob) if params.glob != "*" else None
@@ -334,6 +415,11 @@ class Search(Tool[SearchParams]):
 
 
 # ------------------------------------------------------------------------------ helpers
+
+
+def _path_key(path: str) -> tuple[str, ...]:
+    """rg's `--sort path` order: component by component."""
+    return tuple(path.split("/"))
 
 
 def _rel(root: Path, path: Path) -> str:
@@ -547,3 +633,20 @@ def _count_result(counts: list[tuple[str, int]], params: SearchParams) -> ToolOu
         summary=f"{total} eşleşme · {total_files} dosya",
         details=_details(total, [p for p, _ in page], remaining > 0),
     )
+
+
+def _worker() -> None:
+    """Child-process entry of the Python fallback: JSON request on stdin, JSON reply on stdout."""
+    request = json.loads(sys.stdin.read())
+    params = SearchParams.model_validate(request["params"])
+    tool = Search(Path(request["root"]), rg=None)
+    try:
+        out = tool._python(params, Path(request["base"]), _compile(params))  # pyright: ignore[reportPrivateUsage]
+        reply: dict[str, object] = {
+            "content": out.content,
+            "summary": out.summary,
+            "details": out.details,
+        }
+    except TimeoutError:
+        reply = {"timeout": True}
+    sys.stdout.write(json.dumps(reply))
