@@ -42,14 +42,16 @@ openhood login | logout           # ChatGPT girişi terminalden (sohbette: /conn
 openhood -V                       # sürüm
 ```
 
-`-p` çıkış kodları: 0 bitti, 1 hata, 3 adım sınırı, 4 izin reddedildi, 130 durduruldu.
+`-p` çıkış kodları: 0 bitti, 1 hata, 2 kullanım hatası (yanlış bayrak ya da değer), 3 adım sınırı,
+4 izin reddedildi, 130 durduruldu.
 `-m` sağlayıcı adıyla başlarsa sağlayıcı da değişir; OpenRouter'ın kendi `/`'lu model
 adları için tam yol yazılır (`openrouter/openai/gpt-oss-120b`). `ask` ve `chat` eski
 adlarıyla da çalışır. Geliştirirken komutların başına `uv run` eklenir;
 `uv tool install -e .` ile `openhood` her klasörden çağrılır.
 
-Model, düşünme seviyesi, katmanlar, üslup, izin kipi ve tema seçimleri kalıcıdır: bir
-sonraki `openhood` aynı seçimlerle açılır.
+Model, düşünme seviyesi, katmanlar, üslup, tema, sağ panel ve düşünce görünümü seçimleri
+kalıcıdır: bir sonraki `openhood` aynı seçimlerle açılır. İzin kipi kalıcı değildir:
+`/permissions` ve Shift+Tab yalnız o oturum için geçerlidir, başlangıçta `--permission-mode` ile verilir.
 
 ### Sohbet komutları
 
@@ -124,35 +126,37 @@ paketidir. Bu koşuda modele 13 araç gider: `bash` paketinin 11 aracı, `ask_us
 modele aynı ayar gitti.
 
 Okuma, arama ve plan araçları sormadan çalışır; yazma, komut ve ağ araçları izin ister
-(çalışma dizini dışı her zaman reddedilir). Her araç ne yapacağını ve sonucunu kayda yazar.
+(çalışma dizini dışı reddedilir). `.git`, `.openhood`, `.agents` ve `.claude` altına yazma,
+"oturum boyu" izni verilmiş olsa bile her seferinde sorulur. `bypassPermissions` kipinde hiçbir
+şey sorulmaz: bu klasörler ve çalışma dizini dışı da dahil. Her araç ne yapacağını ve sonucunu kayda yazar.
 
-Katmanlar `/anatomy` menüsünde gruplu görünür (bu tablo menüyle aynı kayıttan gelir):
+Katmanlar `/anatomy` menüsünde gruplu görünür (grup adları ve sırası menüyle aynıdır, `tests/test_readme.py` bunu denetler):
 
 | Grup | Katman | Varsayılan | Ne yapar |
 |---|---|---|---|
-| Bağlam | `context_prune` | açık | Eski araç sonuçlarını nota çevirir |
-| | `compaction` | açık | Dolan bağlamı özetleyip küçültür |
-| | `output_limit` | açık | Çok uzun araç çıktısının ortasını keser |
-| | `output_spill` | açık | Uzun çıktıyı dosyaya yazar |
-| | `memory` | kapalı | Hafıza notlarını göreve ekler |
-| | `model_roles` | kapalı | Yan işler kendi modelinde çalışır |
+| Bağlam yönetimi | `context_prune` | açık | Eski araç sonuçlarını nota çevirir |
+|  | `compaction` | açık | Dolan bağlamı özetleyip küçültür |
+|  | `output_limit` | açık | Çok uzun araç çıktısının ortasını keser |
+|  | `output_spill` | açık | Uzun çıktıyı dosyaya yazar |
+|  | `memory` | kapalı | Hafıza notlarını göreve ekler |
+|  | `model_roles` | kapalı | Yan işler kendi modelinde çalışır |
 | Araçlar | `tool_guidance` | açık | Okuma ve düzenleme sonucunu netleştirir |
-| | `persistent_cwd` | açık | Komutlar arasında `cd` hatırlanır |
-| | `ask_user` | açık | Belirsiz işte sana soru sorar |
-| | `skills` | açık | Skill listesini modele verir |
-| | `tool_call_fallback` | açık | Metne yazılan araç çağrısını çalıştırır |
-| | `subagents` | kapalı | Başka ajanlara iş verir |
-| | `subagent_worktrees` | kapalı | Alt ajan kendi çalışma ağacında çalışır |
-| | `hooks` | kapalı | Çağrı öncesi ve sonrası komut çalıştırır |
-| | `design_guide` | kapalı | Mimari dokümanı aşama aşama yürütür |
+|  | `persistent_cwd` | açık | Komutlar arasında `cd` hatırlanır |
+|  | `ask_user` | açık | Belirsiz işte sana soru sorar |
+|  | `skills` | açık | Skill listesini modele verir |
+|  | `subagents` | kapalı | Başka ajanlara iş verir |
+|  | `subagent_worktrees` | kapalı | Alt ajan kendi çalışma ağacında çalışır |
+|  | `hooks` | kapalı | Çağrı öncesi ve sonrası komut çalıştırır |
+|  | `tool_call_fallback` | açık | Metne yazılan araç çağrısını çalıştırır |
+|  | `design_guide` | kapalı | Mimari dokümanı aşama aşama yürütür |
 | Güvenlik ağları | `loop_guard` | açık | Tekrarlanan çağrıda uyarır, sonra durdurur |
-| | `test_guard` | kapalı | Testten doğrulama silinirse uyarır |
-| | `finish_check` | kapalı | Bitirmeden önce doğrulamayı sorar |
+|  | `test_guard` | kapalı | Testten doğrulama silinirse uyarır |
+|  | `finish_check` | kapalı | Bitirmeden önce doğrulamayı sorar |
 | Talimat | `agents_md` | açık | Proje talimat dosyasını (`AGENTS.md`, yoksa `CLAUDE.md`) ekler |
-| | `environment` | açık | Klasör, sistem ve git durumunu bildirir |
-| | `narrow_scope` | kapalı | En dar yerde düzeltmeyi ister |
-| | `scope_focus` | kapalı | İsteğin dışına çıkmamayı ister |
-| | `prompt_refine` | kapalı | Mesajı göndermeden netleştirir |
+|  | `environment` | açık | Klasör, sistem ve git durumunu bildirir |
+|  | `narrow_scope` | kapalı | En dar yerde düzeltmeyi ister |
+|  | `scope_focus` | kapalı | İsteğin dışına çıkmamayı ister |
+|  | `prompt_refine` | kapalı | Mesajı göndermeden netleştirir |
 | Deney | `minimal_prompt` | kapalı | Kısa deney talimatı kullanır |
 
 Talimat ya da araç metnini değiştiren katmanlar sağlayıcının istem önbelleğini sıfırlar;
