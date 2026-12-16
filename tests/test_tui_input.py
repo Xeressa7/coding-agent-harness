@@ -455,3 +455,28 @@ async def test_undo_after_send_does_not_resurrect_a_chip_without_its_image(
         editor.clear_attachments()  # what start_turn does on send
         await pilot.press("ctrl+z")
         assert editor.text == ""
+
+
+def test_history_overflow_in_one_window_keeps_the_other_windows_entries(tmp_path: Path) -> None:
+    path = tmp_path / "h.jsonl"
+    a, b = PromptHistory(path, cap=3), PromptHistory(path, cap=3)
+    a.add("a1")
+    a.add("a2")
+    b.add("b1-important")
+    a.add("a3")
+    a.add("a4")  # overflow: the rewrite merges the file instead of a's memory
+
+    on_disk = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    assert on_disk == ["b1-important", "a3", "a4"]
+    assert not list(tmp_path.glob("*.tmp"))
+
+
+def test_a_huge_paste_is_not_written_to_the_history_file(tmp_path: Path) -> None:
+    path = tmp_path / "h.jsonl"
+    history = PromptHistory(path)
+
+    history.add("x" * 10_000)
+    history.add("small")
+
+    assert path.read_text(encoding="utf-8").splitlines() == ['"small"']
+    assert history.entries[0] == "x" * 10_000
