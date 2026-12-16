@@ -11,6 +11,7 @@ from openhood.cli import copy
 from openhood.core import design_sections as sections
 from openhood.core.design_guide import StoryView
 from openhood.core.design_jobs import READ_TOOLS, Job, run_job
+from openhood.llm.base import UsageLimitError
 from openhood.messages import ToolResult, UserMessage
 from openhood.tools.base import ToolRegistry
 from openhood.tools.read_file import ReadFile
@@ -81,11 +82,11 @@ async def test_out_of_steps_forces_an_answer_without_tools(root: Path) -> None:
 async def test_a_provider_failure_is_a_result_and_a_quota_one_is_named(root: Path) -> None:
     class Failing:
         async def complete(self, history: Sequence[Any], tools: Sequence[Any] = ()) -> Any:
-            raise RuntimeError("subscription_sharing_usage_limit_exceeded")
+            raise UsageLimitError("quota", "subscription_sharing_usage_limit_exceeded", "later")
 
     result = await run_job(Failing(), registry(root), job())  # type: ignore[arg-type]
 
-    assert result.error.startswith("RuntimeError") and result.quota and not result.text
+    assert result.error.startswith("UsageLimitError") and result.quota and not result.text
 
 
 async def test_the_budget_can_stop_a_job_before_its_first_call(root: Path) -> None:
@@ -205,3 +206,24 @@ def test_text_replaced_outside_generated_blocks_only() -> None:
     new = sections.replace_outside_gen(doc, "(doldur)", "BOŞ")
 
     assert new == "a BOŞ\n<!-- gen:x -->\n(doldur)\n<!-- /gen:x -->\nb BOŞ"
+
+
+def test_an_unpaired_generated_comment_of_a_model_is_dropped() -> None:
+    doc = "## 1. A\n\n<!-- gen:x -->\nGEN\n<!-- /gen:x -->\n\n## 2. B\n\nmetin\n"
+
+    merged = sections.merge(doc, "1. A", "Yazı.\n<!-- gen:y -->\nMetin\n<!-- /gen:z -->\nSon.")
+
+    assert merged is not None
+    assert "gen:y" not in merged and "gen:z" not in merged
+    assert "Yazı." in merged and "Son." in merged and "## 2. B\n\nmetin" in merged
+    assert "GEN" in merged  # the block it owns came back
+
+
+async def test_a_used_up_plan_is_found_by_the_error_class_not_by_words(root: Path) -> None:
+    class Words:
+        async def complete(self, history: Sequence[Any], tools: Sequence[Any] = ()) -> Any:
+            raise RuntimeError("quota billing usage_limit exceeded your plan")  # only words
+
+    result = await run_job(Words(), registry(root), job())  # type: ignore[arg-type]
+
+    assert result.error and not result.quota  # not a plan error: the guide must not stop on it

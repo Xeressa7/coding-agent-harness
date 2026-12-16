@@ -364,6 +364,12 @@ def _stems(text: str) -> set[str]:
     return {w[:5] for w in re.findall(r"\w+", fold(plain)) if len(w) > 3}
 
 
+def _claim_text(text: str) -> str:
+    """The words of a claim: no tags, no paths in parentheses, no list number at the start."""
+    body = re.sub(r"\([^)\n]*\)", " ", text)
+    return re.sub(r"^\s*(?:[-*+]|\d+[.)])\s+", "", body)
+
+
 def unbacked_user_tags(
     doc: str, refs: Mapping[int, str], threshold: float = 0.75
 ) -> list[tuple[int, str, int]]:
@@ -380,8 +386,8 @@ def unbacked_user_tags(
                 continue
             ref = refs[int(match.group(1))]
             shared = len(claim & _stems(ref)) / len(claim)
-            invented = set(re.findall(r"\d+", USER_TAG.sub(" ", unit.text))) - set(
-                re.findall(r"\d+", ref)
+            invented = set(re.findall(r"\d+", _claim_text(unit.text))) - set(
+                re.findall(r"\d+", _claim_text(ref))
             )  # a figure the user never gave
             if shared < threshold or invented:
                 found.append((unit.line, unit.text, int(match.group(1))))

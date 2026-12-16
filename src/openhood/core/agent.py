@@ -45,6 +45,7 @@ from openhood.core.design_guide import (
     DOC_EXISTS_NOTICE,
     GUIDE_MIN_STEPS,
     MAX_GUIDE_QUESTIONS,
+    MAX_GUIDE_ROUNDS,
     Ask,
     DesignGuide,
     GuideTexts,
@@ -433,50 +434,96 @@ class Agent:
 
     async def _run_guide_jobs(
         self, guide: DesignGuide, jobs: list[Job], step: int
-    ) -> AsyncGenerator[HarnessIntervened]:
+    ) -> AsyncGenerator[Event]:
         """The guide's jobs, a few at a time, each in a conversation of its own (nothing of it
-        enters the main history). The side role `subagent` answers when the model-roles layer
-        is on, else the main model. Each finished job is booked and reported at once."""
-        acquired = self._roles.acquire("subagent") if self._roles is not None else None
-        side = acquired.llm if acquired is not None else None
+        enters the main history). The side role `subagent` answers when the model-roles layer is
+        on, else the main model; when the side model fails (a used-up plan too) this and every
+        later job goes to the main model. Each call is booked and reported as a side
+        `ModelReplied`, so /usage, the panels and the session record see the whole spend."""
+        roles = self._roles
+        acquired = roles.acquire("subagent") if roles is not None else None
+        state: dict[str, Any] = {
+            "side": acquired.llm if acquired is not None else None,
+            "main": acquired,  # what main-model calls are booked as (`failed` replaces it)
+        }
         gate = asyncio.Semaphore(max(1, self.design_parallel))
 
-        async def one(job: Job) -> tuple[Job, JobResult]:
-            async with gate:
-                result = await run_job(
-                    side or self._llm, self._tools, job, guide.stop_check, guide.book_job_usage
-                )
-                if side is not None and result.error and not result.quota:  # the side model failed
-                    if acquired is not None and self._roles is not None:
-                        self._roles.failed(acquired, RuntimeError(result.error))
-                    result = await run_job(
-                        self._llm, self._tools, job, guide.stop_check, guide.book_job_usage
-                    )
-                return job, result
+        async def hooks(call: ToolCall) -> str | None:
+            if self._hooks is None:
+                return None
+            verdict = await self._hooks.pre(call)
+            return f"A hook blocked the call: {verdict.message}" if verdict.blocked else None
 
-        reset = OUTSIDE_ROOT_ALLOWED.set(self.permissions.bypass)
+        async def attempt(llm: LLMClient, job: Job) -> JobResult:
+            return await run_job(
+                llm, self._tools, job, guide.stop_check, guide.book_job_usage, hooks
+            )
+
+        async def one(job: Job) -> tuple[Job, JobResult, list[tuple[bool, JobResult]]]:
+            async with gate:
+                OUTSIDE_ROOT_ALLOWED.set(self.permissions.bypass)  # this task's own context
+                runs: list[tuple[bool, JobResult]] = []
+                side = state["side"]
+                if side is not None:
+                    result = await attempt(side, job)
+                    runs.append((True, result))
+                    if not result.error:
+                        return job, result, runs
+                    if state["side"] is not None and acquired is not None and roles is not None:
+                        state["side"] = None  # once: the role is off, later jobs go to main
+                        state["main"] = roles.failed(acquired, RuntimeError(result.error))
+                result = await attempt(self._llm, job)
+                runs.append((False, result))
+                return job, result, runs
+
         tasks = [asyncio.ensure_future(one(job)) for job in jobs]
         try:
             for finished in asyncio.as_completed(tasks):
-                job, result = await finished
-                usage = TokenUsage(
-                    input_tokens=result.input_tokens,
-                    output_tokens=result.output_tokens,
-                    cached_tokens=result.cached_tokens,
-                )
-                if side is not None and acquired is not None and self._roles is not None:
-                    self._roles.record(acquired, usage)
-                    target = acquired.route.model
-                    self._note_side_cost(usage, target.provider, target.model)
-                else:
-                    self._note_side_cost(usage, self._provider, self._model_label)
+                job, result, runs = await finished
+                for from_side, run in runs:
+                    for event in self._job_replies(step, run, acquired if from_side else None):
+                        yield event
+                    spent = TokenUsage(
+                        input_tokens=run.input_tokens,
+                        output_tokens=run.output_tokens,
+                        cached_tokens=run.cached_tokens,
+                    )
+                    if from_side and acquired is not None and roles is not None:
+                        roles.record(acquired, spent)
+                    elif state["main"] is not None and roles is not None:
+                        roles.record(state["main"], spent)  # main again, as `failed` said
+                    else:
+                        self._book_main(spent)
                 for item in await guide.job_finished(job, result):
                     yield self._guide_event(step, item)
         finally:
-            OUTSIDE_ROOT_ALLOWED.reset(reset)
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
+
+    def _job_replies(
+        self, step: int, run: JobResult, acquired: "Acquired | None"
+    ) -> list[ModelReplied]:
+        """One side `ModelReplied` per model call of a job run, with its cost."""
+        if acquired is not None:
+            target = acquired.route.model
+            provider, model = target.provider, target.model
+        else:
+            provider, model = self._provider, self._model_label
+        return [
+            ModelReplied(
+                step=step,
+                text="",
+                usage=usage,
+                duration_seconds=seconds,
+                cost_usd=pricing.cost_usd(provider, model, usage, datetime.now(UTC)),
+                provider=provider,
+                model=model,
+                side=True,
+                timestamp=datetime.now(UTC),
+            )
+            for usage, seconds in run.usages
+        ]
 
     def _guide_question(self, step: int, ask: Ask) -> QuestionAsked:
         return QuestionAsked(
@@ -1017,24 +1064,32 @@ class Agent:
                     yield steered
                 guide_move = guide_move or await self._guide_tick(guide, step)
                 if guide is not None and guide_move is not None:
-                    for _ in range(MAX_GUIDE_QUESTIONS):  # a question may lead to the next one
+                    asked = rounds = 0  # a question may lead to the next one, a job to more jobs
+                    while True:
                         for item in guide_move.notes:
                             yield self._guide_event(step, item)
                         if guide_move.jobs:  # isolated reading and writing jobs, then the next move
-                            async for event in self._run_guide_jobs(guide, guide_move.jobs, step):
-                                yield event
+                            rounds += 1
+                            if rounds > MAX_GUIDE_ROUNDS:
+                                raise RuntimeError("design_guide: too many rounds of jobs")
+                            async with aclosing(
+                                self._run_guide_jobs(guide, guide_move.jobs, step)
+                            ) as stream:
+                                async for event in stream:
+                                    yield event
                             guide_move = await guide.jobs_done()
                             continue
                         if guide_move.question is None:
                             break
-                        answer = yield self._guide_question(step, guide_move.question)
-                        said = answer if isinstance(answer, str) else None
+                        asked += 1
+                        said = None  # past the cap the question is left unanswered, not dropped
+                        if asked <= MAX_GUIDE_QUESTIONS:
+                            answer = yield self._guide_question(step, guide_move.question)
+                            said = answer if isinstance(answer, str) else None
                         guide_move = await guide.receive(said)
                     if (
                         guide_move.done and not guide_move.prompt
                     ):  # the user closed it: no model call
-                        for item in guide_move.notes:
-                            yield self._guide_event(step, item)
                         yield TaskFinished(
                             reason="done",
                             steps=step,

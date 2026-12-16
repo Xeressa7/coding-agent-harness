@@ -8,12 +8,12 @@ and the agent's tool registry.
 
 import asyncio
 import json
-import re
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from openhood.llm.base import limit_from_error
 from openhood.messages import (
     AssistantMessage,
     Message,
@@ -30,10 +30,6 @@ if TYPE_CHECKING:
 
 READ_TOOLS = frozenset({"read_file", "list_dir", "search", "glob"})
 RESULT_CHARS = 24_000  # one tool result in a job, middle cut beyond this
-QUOTA = re.compile(
-    r"usage_limit|usage limit|quota|insufficient_|exceeded your|billing|rate_limit_exceeded",
-    re.IGNORECASE,
-)
 
 
 @dataclass(frozen=True)
@@ -60,15 +56,13 @@ class JobResult:
     cached_tokens: int = 0
     seconds: float = 0.0
     error: str = ""
+    quota: bool = False  # the error is a used-up plan or balance (`limit_from_error`)
     stopped: str = ""  # the budget said stop before the job could finish
+    usages: list[tuple[TokenUsage | None, float]] = field(default_factory=lambda: [])  # per call
 
     @property
     def tokens(self) -> int:
         return self.input_tokens + self.output_tokens
-
-    @property
-    def quota(self) -> bool:
-        return bool(self.error) and QUOTA.search(self.error) is not None
 
 
 def _add(result: JobResult, usage: TokenUsage | None) -> None:
@@ -93,6 +87,7 @@ async def run_job(
     job: Job,
     stop: Callable[[], str] = lambda: "",
     book: Callable[[TokenUsage | None], None] = lambda usage: None,
+    gate: Callable[[ToolCall], Awaitable[str | None]] | None = None,
 ) -> JobResult:
     """The job's own conversation until it answers without a tool call, hits its step cap, or the
     budget says stop. Never raises: a provider failure is `result.error`."""
@@ -111,14 +106,17 @@ async def run_job(
             last and job.tools and not isinstance(messages[-1], UserMessage)
         ):  # out of steps: no tools offered, an answer is required
             messages.append(UserMessage(text="Stop reading. Write the answer now, in the format."))
+        asked = time.perf_counter()
         try:
             reply: AssistantMessage = await llm.complete(tuple(messages), () if last else specs)
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # any provider failure: the guide decides what it means
             result.error = " ".join(f"{type(exc).__name__}: {exc}".split())[:300]
+            result.quota = limit_from_error(exc) is not None
             break
         result.calls += 1
+        result.usages.append((reply.usage, time.perf_counter() - asked))
         _add(result, reply.usage)
         book(reply.usage)  # at once: the budget check of the next job must see it
         messages.append(reply)
@@ -130,13 +128,17 @@ async def run_job(
                 continue
             result.text = reply.text
             break
-        messages.extend(await _run_calls(registry, job, reply.tool_calls, result))
+        messages.extend(await _run_calls(registry, job, reply.tool_calls, result, gate))
     result.seconds = time.perf_counter() - started
     return result
 
 
 async def _run_calls(
-    registry: "ToolRegistry", job: Job, calls: tuple[ToolCall, ...], result: JobResult
+    registry: "ToolRegistry",
+    job: Job,
+    calls: tuple[ToolCall, ...],
+    result: JobResult,
+    gate: Callable[[ToolCall], Awaitable[str | None]] | None = None,
 ) -> list[Message]:
     allowed: list[ToolCall] = []
     answers: dict[str, ToolResult] = {}
@@ -149,6 +151,8 @@ async def _run_calls(
             and reads + sum(c.name == "read_file" for c in allowed) >= job.read_cap
         ):
             note = f"Read budget ({job.read_cap} files) is used: write the answer now."
+        elif gate is not None and (blocked := await gate(call)) is not None:
+            note = blocked  # a PreToolUse hook said no
         else:
             allowed.append(call)
             continue

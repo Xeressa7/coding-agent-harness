@@ -679,3 +679,14 @@ def test_a_stakeholder_with_maintainer_in_the_name_is_no_quality_goal() -> None:
     assert not dc._unmeasured(bare)  # pyright: ignore[reportPrivateUsage]
     slow = dc.Unit(3, "10", "- Bakım kolaylığı önemli (çıkarım)", item=True)
     assert dc._unmeasured(slow)  # pyright: ignore[reportPrivateUsage]
+
+
+def test_list_numbers_and_numbers_in_paths_are_no_invented_figures() -> None:
+    refs = {1: "Sunucu kamu sistemine doğrudan erişemez; veri istemci bağlantısından gelir"}
+    doc = (
+        "## 1. G\n\n"
+        f"1. Sunucu kamu sistemine doğrudan erişemez (kullanıcı #1, {DAY}).\n"
+        f"2. Veri istemci bağlantısından gelir (çıkarım: server/v2/app.py) (kullanıcı #1, {DAY}).\n"
+    )
+
+    assert dc.unbacked_user_tags(doc, refs) == []

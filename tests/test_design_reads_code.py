@@ -13,18 +13,34 @@ from design_support import (
     MonorepoModel,
     ReactiveLLM,
     agent_for,
+    call,
     drive,
     make_monorepo,
     say,
+    use,
 )
 
 from openhood.cli import copy
+from openhood.cli.commands import usage_text
+from openhood.cli.summary import WorkSummary
 from openhood.core import design_checks as dc
 from openhood.core import design_entry as de
 from openhood.core import design_guide as dg
-from openhood.core.events import Event, HarnessIntervened, QuestionAsked, TaskFinished, ToolFinished
-from openhood.messages import SystemMessage, TokenUsage, ToolResult, UserMessage
+from openhood.core.design_jobs import Job, run_job
+from openhood.core.events import (
+    Event,
+    HarnessIntervened,
+    ModelReplied,
+    QuestionAsked,
+    TaskFinished,
+    ToolFinished,
+)
+from openhood.core.session_log import history_from_events
+from openhood.llm.base import UsageLimitError
+from openhood.messages import AssistantMessage, SystemMessage, TokenUsage, ToolResult, UserMessage
 from openhood.tools import skill as skill_module
+from openhood.tools.base import ToolRegistry
+from openhood.tools.read_file import ReadFile
 
 pytestmark = pytest.mark.anyio
 
@@ -538,7 +554,9 @@ class UsageModel(MonorepoModel):
             and "S4 · section" in str(history[1])
         ):
             if self.sections_answered >= self.quota_after:
-                raise RuntimeError("subscription_sharing_usage_limit_exceeded: try later")
+                raise UsageLimitError(
+                    "quota", "subscription_sharing_usage_limit_exceeded", "try later"
+                )
             self.sections_answered += 1
         reply = await super().complete(history, tools)
         return reply.model_copy(update={"usage": TokenUsage(input_tokens=self.tokens)})
@@ -699,3 +717,227 @@ async def test_a_package_summary_longer_than_the_old_limit_is_not_lost(repo: Pat
     assert not [n for n in notes(events, "degrade") if "özetlenemedi" in n.summary]
     [story] = [q for q in events if isinstance(q, QuestionAsked)]
     assert "Özetlenemeyen" not in story.question
+
+
+# --- cost visible, cancellation, side model, hooks, resume records -----------------------------
+
+
+def replies(events: list[Event]) -> list[ModelReplied]:
+    return [e for e in events if isinstance(e, ModelReplied)]
+
+
+async def test_every_job_call_is_a_side_reply_the_totals_and_the_panels_see(repo: Path) -> None:
+    model = UsageModel(repo, tokens=1_000)
+
+    events = await drive(agent_for(repo, model, max_steps=200), TASK)  # type: ignore[arg-type]
+
+    seen = replies(events)
+    assert len(seen) == len(model.received)  # one event per model call, jobs included
+    side = [e for e in seen if e.side]
+    assert len(side) > len(seen) // 2 and all(e.text == "" and e.usage for e in side)
+    total = sum(e.usage.input_tokens or 0 for e in seen if e.usage)
+    assert total == 1_000 * len(model.received)
+    state = state_of(repo)
+    assert state["tokens"] == total  # the guide's own count agrees with the events
+    assert f"{usage_text(events)}".count(str(len(seen))) >= 1  # /usage counts them all
+    history = history_from_events(events)  # a resumed session does not replay a job's call
+    assert not [m for m in history if isinstance(m, AssistantMessage) and not m.text.strip()]
+    work = WorkSummary()
+    for event in events:
+        work.update(event)
+    assert work.model_calls == len(seen) and work.input_tokens == total
+
+
+class HangModel(MonorepoModel):
+    def __init__(self, root: Path) -> None:
+        super().__init__(root)
+        self.started = asyncio.Event()
+        self.cancelled = 0
+
+    async def complete(self, history: Any, tools: Any = ()) -> Any:
+        self.started.set()
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            self.cancelled += 1
+            raise
+        return await super().complete(history, tools)
+
+
+async def test_cancelling_the_task_stops_the_running_jobs(repo: Path) -> None:
+    model = HangModel(repo)
+    agent = agent_for(repo, model, max_steps=200)  # type: ignore[arg-type]
+    agent.design_parallel = 3
+
+    async def run() -> None:
+        await drive(agent, TASK)
+
+    task = asyncio.ensure_future(run())
+    await asyncio.wait_for(model.started.wait(), 5)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):  # not a "different Context" ValueError
+        await task
+    await asyncio.sleep(0.05)
+
+    assert model.cancelled >= 1  # the jobs were cancelled with it, none left sleeping
+
+
+class FailingSide:
+    """A side model whose plan is used up after one answer."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+        self.inner: Any = None
+
+    async def complete(self, history: Any, tools: Any = ()) -> Any:
+        self.calls += 1
+        if self.calls == 1:
+            reply = await self.inner.complete(history, tools)
+            return reply.model_copy(update={"usage": TokenUsage(input_tokens=7_000)})
+        raise UsageLimitError("quota", "subscription_sharing_usage_limit_exceeded", "later")
+
+
+async def test_a_used_up_side_model_never_stops_the_run_and_every_token_is_booked(
+    repo: Path,
+) -> None:
+    from unittest.mock import MagicMock
+
+    from openhood.core.roles import Acquired, Target
+
+    side = FailingSide()
+    main = UsageModel(repo, tokens=1_000)
+    side.inner = main
+    first = Acquired(MagicMock(model=Target("side", "cheap")), side)  # type: ignore[arg-type]
+    again = Acquired(MagicMock(model=Target("main", "big")), None)  # type: ignore[arg-type]
+    roles = MagicMock()
+    roles.acquire.return_value = first
+    roles.failed.return_value = again
+    roles.take_events.return_value = []
+    roles.acquire.side_effect = lambda role: again if roles.failed.called else first
+    agent = agent_for(repo, main, max_steps=200)  # type: ignore[arg-type]
+    agent._roles = roles  # pyright: ignore[reportPrivateUsage]
+
+    events = await drive(agent, TASK)
+
+    assert isinstance(events[-1], TaskFinished) and events[-1].reason == "done"
+    state = state_of(repo)
+    assert state["incomplete"] is False and "kota" not in state.get("stop_reason", "")
+    assert roles.failed.call_count == 1  # one event, however many jobs met the failure
+    booked_main = [c.args[0] for c in roles.record.call_args_list]
+    assert again in booked_main  # main calls are booked as `failed` said
+    side_replies = [e for e in replies(events) if e.provider == "side"]
+    assert side_replies and side_replies[0].usage and side_replies[0].usage.input_tokens == 7_000
+    total = sum(e.usage.input_tokens or 0 for e in replies(events) if e.usage)
+    assert state["tokens"] == total  # the failed first attempt's tokens count too
+
+
+async def test_a_pre_tool_hook_can_stop_a_job_call(tmp_path: Path) -> None:
+    (tmp_path / "a.py").write_text("x = 1\n", encoding="utf-8")
+    llm = ReactiveLLM([use(call("read_file", "r", path="a.py")), say("tamam")])
+
+    async def hook(c: Any) -> str | None:
+        return "A hook blocked the call: no" if c.name == "read_file" else None
+
+    result = await run_job(llm, ToolRegistry([ReadFile(tmp_path)]), job_of(), gate=hook)
+
+    assert result.files == []
+    assert any(
+        isinstance(m, ToolResult) and m.is_error and "hook" in m.content for m in llm.received[1]
+    )
+
+
+def job_of() -> Job:
+    return Job(id="j", kind="package", label="p", system="s", prompt="[p] go")
+
+
+async def test_past_the_soft_limit_the_hard_limit_still_stops_a_chat_run(repo: Path) -> None:
+    model = UsageModel(repo, tokens=16_000)
+
+    events = await drive(
+        agent_for(repo, model, unattended=False, max_steps=200),  # type: ignore[arg-type]
+        TASK,
+        ["Evet", "Devam", "Doğru", "Devam", "Geç"],
+    )
+
+    asked = [q.call_id for q in events if isinstance(q, QuestionAsked)]
+    assert asked.count("design_guide:overrun") == 1  # asked once, answered "go on"
+    state = state_of(repo)
+    assert state["incomplete"] is True and "token sınırı" in state["stop_reason"]
+    assert "iki katında" in next(
+        q.question for q in events if isinstance(q, QuestionAsked) and q.call_id.endswith("budget")
+    )
+
+
+def write_half_run(repo: Path) -> dict[str, Any]:
+    """A run stopped by the quota after two section groups; the record and the document stay."""
+    return {}
+
+
+async def half_document(repo: Path) -> None:
+    model = UsageModel(repo, quota_after=2)
+    await drive(agent_for(repo, model, max_steps=200), TASK)  # type: ignore[arg-type]
+    assert state_of(repo)["incomplete"] is True
+
+
+async def resume_run(repo: Path) -> tuple[list[Event], MonorepoModel]:
+    again = UsageModel(repo)
+    agent = agent_for(repo, again, max_steps=200)  # type: ignore[arg-type]
+    agent.design_next = True
+    return await drive(agent, "devam"), again
+
+
+async def test_an_unreadable_or_old_record_does_not_crash_design_and_says_why(
+    repo: Path,
+) -> None:
+    await half_document(repo)
+    state_file = dg.state_dir_for(repo) / "state.json"
+    before = (repo / dc.DOC).read_text(encoding="utf-8")
+
+    for broken in (
+        "{not json",
+        '{"incomplete": true, "resume": {"card": "x"}, "ledger": [{"a": 1}]}',
+    ):
+        state_file.write_text(broken, encoding="utf-8")
+        events, model = await resume_run(repo)
+
+        assert isinstance(events[-1], TaskFinished)
+        assert "already exists" in prompts_of(model)[-1] and "kaydı" in prompts_of(model)[-1]
+        assert (repo / dc.DOC).read_text(encoding="utf-8") == before  # nothing was touched
+
+
+async def test_a_resume_refuses_other_code_and_keeps_hand_edited_sections(repo: Path) -> None:
+    await half_document(repo)
+    state_file = dg.state_dir_for(repo) / "state.json"
+    saved = json.loads(state_file.read_text(encoding="utf-8"))
+    assert saved["section_hashes"] and "head" in saved
+
+    git = ["git", "-c", "user.email=t@t", "-c", "user.name=t"]
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    subprocess.run([*git, "commit", "-q", "-m", "x"], cwd=repo, check=True)
+    other = {**saved, "head": "deadbeef"}  # the code moved on since
+    state_file.write_text(json.dumps(other), encoding="utf-8")
+    events, model = await resume_run(repo)
+    assert "commit farklı" in prompts_of(model)[-1] or "kod yarım" in prompts_of(model)[-1]
+
+    saved["head"] = ""  # no record of the code: the resume goes on
+    done = sorted(saved["sections_done"])
+    doc = (repo / dc.DOC).read_text(encoding="utf-8")
+    title = done[-1]
+    section = sections_find(doc, title)
+    edited = doc.replace(section, section.rstrip() + "\n\nElle eklenen satır.\n", 1)
+    (repo / dc.DOC).write_text(edited, encoding="utf-8")
+    state_file.write_text(json.dumps(saved), encoding="utf-8")
+    events, model = await resume_run(repo)
+
+    final = (repo / dc.DOC).read_text(encoding="utf-8")
+    assert "Elle eklenen satır." in final  # a section touched by hand is not written over
+    assert any(n.data and n.data.get("edited") == [title] for n in notes(events, "stage"))
+
+
+def sections_find(doc: str, title: str) -> str:
+    from openhood.core import design_sections as ds
+
+    found = ds.find(doc, title)
+    assert found is not None
+    return doc[found.start : found.end]

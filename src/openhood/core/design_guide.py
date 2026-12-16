@@ -78,6 +78,7 @@ DOC_EXISTS_NOTICE = (
     f"{DOC} already exists; the guided update path is not implemented, so the guide did not start"
 )
 MAX_GUIDE_QUESTIONS = 12  # questions one guide move may chain (offer, card, open answers)
+MAX_GUIDE_ROUNDS = 24  # rounds of jobs one guide move may chain (read, fill, fix, check)
 GUIDE_MIN_STEPS = 250  # a guided run needs far more steps than the usual task limit
 BUDGET_FACTOR = 2  # unattended: the run stops at this many times its estimate
 SOFT_FACTOR = 1.3  # attended: past this many times the estimate the user is asked
@@ -663,6 +664,8 @@ class DesignGuide:
         self._retries: dict[str, int] = {}  # section title -> rewrites it had (at most one)
         self._overrun: tuple[int, int] | None = None  # (used, estimate) waiting for the user
         self._soft_ok = False  # the user said go on past the estimate
+        self._head: str | None = None  # git HEAD, read once
+        self.resume_note = ""  # why a half document could not be continued
         self._package_reads: dict[int, PackageRead] = {}
         self._cache: dict[str, str] = {}  # card, summaries and digest of an earlier run (resume)
         self._open_items: list[OpenItem] = []
@@ -755,6 +758,45 @@ class DesignGuide:
         found, self.notes = self.notes, []
         return found
 
+    def _head_commit(self) -> str:
+        if self._head is None:
+            try:
+                done = subprocess.run(
+                    ["git", *safe_git_args(self.root), "rev-parse", "HEAD"],
+                    cwd=self.root,
+                    env=git_environment(),
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    timeout=15,
+                    check=False,
+                )
+                self._head = done.stdout.decode().strip() if done.returncode == 0 else ""
+            except (OSError, subprocess.SubprocessError):
+                self._head = ""
+        return self._head
+
+    @staticmethod
+    def _hand_edited(doc: str, title: str, saved: str | None) -> bool:
+        """The section's text is not what the guide wrote (kept as it is on resume)."""
+        section = sections.find(doc, title)
+        if section is None or saved is None:
+            return False
+        body = sections.body_of(doc, section)
+        return hashlib.sha1(body.encode("utf-8")).hexdigest() != saved
+
+    def _section_hashes(self) -> dict[str, str]:
+        """Fingerprint of every section the guide wrote, to see a hand edit on resume."""
+        if not self.sections_done or not self.doc_path.is_file():
+            return {}
+        doc = self._read_doc()
+        found: dict[str, str] = {}
+        for title in self.sections_done:
+            section = sections.find(doc, title)
+            if section is not None:
+                body = sections.body_of(doc, section)
+                found[title] = hashlib.sha1(body.encode("utf-8")).hexdigest()
+        return found
+
     def _save(self) -> None:
         state = {
             "stage": self.stage,
@@ -771,6 +813,8 @@ class DesignGuide:
             ],
             "readme_days": self.readme_days,
             "incomplete": self.stage != "done" or bool(self.stop_reason),
+            "head": self._head_commit(),
+            "section_hashes": self._section_hashes(),
             "stop_reason": self.stop_reason,
             "sections_done": sorted(self.sections_done),
             "resume": {
@@ -921,9 +965,10 @@ class DesignGuide:
             resumed = await self._resume()
             if resumed is not None:
                 return resumed
+            why = f" ({self.resume_note})" if self.resume_note else ""
             return self._stop(
                 [],
-                f"{DOC} already exists and the guided update path is not implemented yet; "
+                f"{DOC} already exists and the guided update path is not implemented yet{why}; "
                 "nothing was changed. Ask the user to move or delete it for a fresh guided run, "
                 "or continue without the guide",
             )
@@ -1893,22 +1938,20 @@ class DesignGuide:
     # the jobs: what the agent reports back ---------------------------------------------------
 
     def stop_check(self) -> str:
-        """Non-empty when no further job may start. Unattended the run stops at its hard limit;
-        attended it stops at the soft one and the user decides (`_overrun_move`); a quota error
-        or a stop found by one job stops the others too."""
+        """Non-empty when no further job may start. At `BUDGET_FACTOR` times the estimate the run
+        stops, attended or not. Attended it is also asked once at `SOFT_FACTOR` (`_overrun_move`).
+        A quota error or a stop found by one job stops the others too."""
         if self.stop_reason:
             return self.stop_reason
         used = (self.tokens or 0) + self.job_tokens
+        if self.limit and used >= self.limit:
+            return f"token sınırı aşıldı ({used} / {self.limit}, tahminin {BUDGET_FACTOR:g} katı)"
         if self._overrun is not None:
             return "tahmin aşıldı, kullanıcı bekleniyor"
-        if self.ask_tool and self.attended:
-            soft = int(self.estimate[0] * SOFT_FACTOR)
-            if not self._soft_ok and self.estimate[0] and used >= soft:
-                self._overrun = (used, self.estimate[0])
-                return "tahmin aşıldı, kullanıcı bekleniyor"
-            return ""
-        if self.limit and used >= self.limit:
-            return f"token sınırı aşıldı ({used} / {self.limit}, tahminin {BUDGET_FACTOR} katı)"
+        asking = self.ask_tool and self.attended and not self._soft_ok and self.estimate[0]
+        if asking and used >= int(self.estimate[0] * SOFT_FACTOR):
+            self._overrun = (used, self.estimate[0])
+            return "tahmin aşıldı, kullanıcı bekleniyor"
         return ""
 
     def book_job_usage(self, usage: Any) -> None:
@@ -2097,33 +2140,56 @@ class DesignGuide:
 
     async def _resume(self) -> Move | None:
         """An earlier run stopped half way: its summaries, card and ledger come back and only the
-        sections not yet written are written."""
+        sections not yet written are written. Anything off (an unreadable or old record, other
+        code since, no record) is None with `resume_note` saying why: nothing is overwritten."""
         try:
             saved = json.loads((self.state_dir / "state.json").read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+            if not isinstance(saved, dict) or not saved.get("incomplete"):
+                return None
+            resume = saved.get("resume") or {}
+            if not isinstance(resume, dict) or not resume.get("card"):
+                self.resume_note = "kayıtta devam için gereken kart yok"
+                return None
+            ledger = [LedgerEntry(**e) for e in saved.get("ledger", [])]
+            done = {str(t) for t in saved.get("sections_done", [])}
+            hashes = dict(saved.get("section_hashes") or {})
+            story = saved.get("story") or {}
+            kept_head = str(saved.get("head") or "")
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+            self.resume_note = "yarım kalan koşunun kaydı okunamadı ya da eski biçimde"
             return None
-        resume = saved.get("resume") or {}
-        if not saved.get("incomplete") or not resume.get("card"):
+        if kept_head and self._head_commit() and kept_head != self._head_commit():
+            self.resume_note = "kod yarım kalan koşudan beri değişti (commit farklı)"
             return None
         self.type_info = saved.get("type") or self.type_info
         self.type_name = str(self.type_info.get("type", "unknown"))
         self._views = checks.required_views(self.type_name)
         self._cache = {k: str(resume.get(k, "")) for k in ("card", "summaries", "digest", "edges")}
-        self.ledger = [LedgerEntry(**e) for e in saved.get("ledger", [])]
-        story = saved.get("story") or {}
+        self.ledger = ledger
         self.story_status, self.story_text = story.get("status", "unanswered"), story.get("text")
         self.asked_total = int(saved.get("asked", 0))
-        self.sections_done = set(saved.get("sections_done", []))
+        self.sections_done = done
         self._git_before = await self._git_snapshot()
         doc = self._read_doc()
+        edited = [
+            t
+            for t in sorted(done)
+            if (s := sections.find(doc, t)) is not None
+            and hashes.get(t)
+            not in {None, hashlib.sha1(sections.body_of(doc, s).encode()).hexdigest()}
+        ]  # touched by hand since: kept as they are
         self._gen_snapshot = checks.gen_bodies(doc)
-        self.estimate = (0, 0)
-        self.limit = 0
+        self.stage = "fill"
+        remaining = self._remaining_tokens()
+        self.estimate = (remaining, 0)  # what is left, priced as a fresh run
+        self.limit = remaining * BUDGET_FACTOR
         left = [s.title for s in sections.sections(doc) if s.title not in self.sections_done]
         note = self._goto(
             "fill",
-            f"yarım doküman bulundu → {len(left)} bölüm kaldığı yerden yazılıyor",
+            f"yarım doküman bulundu → {len(left)} bölüm kaldığı yerden yazılıyor"
+            + (f"; elle değişen bölümlere dokunulmuyor: {', '.join(edited)}" if edited else ""),
             left=left,
+            edited=edited,
         )
         jobs = self._section_jobs(left)
         if not jobs:

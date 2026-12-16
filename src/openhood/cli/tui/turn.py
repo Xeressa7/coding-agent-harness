@@ -264,6 +264,9 @@ class TurnMixin(CommandsMixin):
         self._thought.append(event.text)
 
     async def on_replied(self, event: ModelReplied) -> None:
+        if event.side:  # a job's call: counted by the infobar, nothing to show
+            self.refresh_infobar()
+            return
         if self._thought is None and event.reasoning:
             # No streaming: the summary comes with the reply.
             self._thought = self.new_thought(event.reasoning, done=True)

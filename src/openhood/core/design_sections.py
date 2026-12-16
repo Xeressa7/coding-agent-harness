@@ -12,6 +12,7 @@ from openhood.core.design_checks import fold
 
 _HEAD = re.compile(r"^## (.+?)\s*$", re.MULTILINE)
 _GEN = re.compile(r"<!-- gen:([\w-]+) -->.*?<!-- /gen:\1 -->", re.DOTALL)
+_STRAY_GEN = re.compile(r"<!--\s*/?gen:[\w-]+\s*-->[ \t]*\n?")
 _MARKER = re.compile(r"^[ \t]*<<gen:([\w-]+)>>[ \t]*$", re.MULTILINE)
 _FENCED = re.compile(r"\A\s*```[\w-]*\n(.*)\n```\s*\Z", re.DOTALL)
 _ARC_HEAD = re.compile(r"^(\d+)\.")
@@ -62,6 +63,7 @@ def clean(output: str) -> str:
     if fenced:
         text = fenced.group(1).strip()
     text = _GEN.sub("", text)
+    text = _STRAY_GEN.sub("", text)  # an opening without its closing would swallow what follows
     lines = text.split("\n")
     if lines and lines[0].startswith("## "):
         lines = lines[1:]

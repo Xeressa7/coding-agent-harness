@@ -111,7 +111,7 @@ class ModelReasoningDelta(_Event):
 
 
 class ModelReplied(_Event):
-    _omit_none: ClassVar[tuple[str, ...]] = ("provider", "model")
+    _omit_none: ClassVar[tuple[str, ...]] = ("provider", "model", "side")
     kind: Literal["model_replied"] = "model_replied"
     step: int
     text: str
@@ -130,6 +130,9 @@ class ModelReplied(_Event):
     # değeriyle aynı, eski kayıtta yok. Adım başına yönlendirme ölçülebilir olsun diye var.
     provider: str | None = None
     model: str | None = None
+    # True: a call of an isolated job (design_guide), not a reply of the conversation. It carries
+    # the usage and cost so every total sees it; nothing replays it into the history.
+    side: bool | None = None
 
 
 class PermissionRequested(_Event):

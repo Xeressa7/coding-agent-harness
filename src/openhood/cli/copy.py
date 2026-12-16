@@ -1803,8 +1803,9 @@ DESIGN_OVERRUN_OPTIONS = ("Devam", "Burada bitir")
 def design_overrun(used: int, estimate: int, more: int) -> str:
     return (
         f"Tahmin aşıldı ({used // 1000} bin / {estimate // 1000} bin token). Devam edersem "
-        f"kalan işler için yaklaşık {more // 1000} bin token daha harcanır. Burada bitirirsem "
-        "yazılan kısım tutarlı kalır, kalanı açık soru olur ve `/design` ile sonra tamamlanır. "
+        f"kalan işler için yaklaşık {more // 1000} bin token daha harcanır; tahminin iki "
+        f"katında ({2 * estimate // 1000} bin) yine de dururum. Burada bitirirsem yazılan kısım "
+        "tutarlı kalır, kalanı açık soru olur ve `/design` ile sonra tamamlanır. "
         "Devam edeyim mi?"
     )
 
@@ -1813,8 +1814,9 @@ def design_budget(tokens: int, calls: int, sections: int) -> str:
     return (
         f"Tahmini maliyet: yaklaşık {tokens // 1000} bin token, {calls} model çağrısı "
         f"(paket okuma, kart ve {sections} bölüm). Bağlı planın kotasını bilmiyorum, bu yüzden "
-        "yalnız token yazdım. Tahminin iki katı aşılırsa durur, o ana kadar yazılanı tutarlı "
-        "bırakır ve `/design` ile kaldığı yerden devam edersin. Başlayayım mı?"
+        "yalnız token yazdım. Tahminin 1,3 katını aşarsam sana sorarım, iki katında ise sorusuz "
+        "dururum: o ana kadar yazılan tutarlı kalır ve `/design` ile kaldığı yerden devam "
+        "edersin. Başlayayım mı?"
     )
 
 

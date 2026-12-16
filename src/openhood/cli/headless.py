@@ -77,7 +77,7 @@ def result_object(
     reason = finish.reason if finish is not None else ("cancelled" if interrupted else "error")
     answer = ""
     for event in reversed(events):
-        if isinstance(event, ModelReplied) and not event.tool_calls:
+        if isinstance(event, ModelReplied) and not event.tool_calls and not event.side:
             answer = event.text
             break
     denied = [e.call.name for e in events if isinstance(e, PermissionRequested)]
