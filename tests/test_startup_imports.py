@@ -34,4 +34,4 @@ def test_the_screen_text_module_pulls_in_no_planning_code() -> None:
 
     heavy, count = out.stdout.strip().rsplit(" ", 1)
     assert heavy == "[]"
-    assert int(count) <= 32
+    assert int(count) <= 34  # + design_sections, design_jobs (pure text and dataclasses)

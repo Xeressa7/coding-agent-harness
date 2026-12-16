@@ -51,6 +51,8 @@ def render(console: Console, event: Event) -> None:
         case TaskStarted(task=task):
             console.rule(f"[bold]{copy.TASK}")
             console.print(Text.assemble((f"{g.PROMPT} ", "h.user"), safe_display(task)))
+        case ModelReplied(side=True):
+            pass  # a job's call: counted in the totals, nothing to print
         case ModelReplied(step=step, text=text, tool_calls=calls, reasoning=reasoning):
             console.print()
             console.print(Text(copy.plain_reply_label(step), style="h.agent"))

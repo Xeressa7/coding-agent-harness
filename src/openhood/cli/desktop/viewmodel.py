@@ -141,6 +141,7 @@ class PermissionAsk:
 class QuestionAsk:
     question: str
     options: tuple[str, ...]
+    why: str = ""
 
 
 @dataclass
@@ -212,22 +213,24 @@ class SessionView:
                 self.status = copy.ACTIVITY_WRITING
             case ModelReasoningDelta():
                 self.status = copy.ACTIVITY_THINKING  # the reasoning text itself is not shown
-            case ModelReplied(text=text, usage=usage, cost_usd=cost):
+            case ModelReplied(text=text, usage=usage, cost_usd=cost, side=side):
                 tokens = None
                 if usage is not None and (usage.input_tokens is not None or usage.output_tokens):
                     tokens = (usage.input_tokens or 0) + (usage.output_tokens or 0)
                 self.calls.append(CallUse(self.summary.model_calls + 1, cost, tokens))
                 del self.calls[:-MAX_CALLS]
-                if self._reply is None and text:
-                    self.messages.append(Message("agent", text))
-                self._reply = None
+                if not side:  # a job's call leaves the open reply as it is
+                    if self._reply is None and text:
+                        self.messages.append(Message("agent", text))
+                    self._reply = None
             case PermissionRequested(call=call, summary=summary):
                 self.permission = PermissionAsk(call, summary)
                 self.status = copy.ACTIVITY_WAITING_PERMISSION
-            case QuestionAsked(question=question, options=options):
-                self.question = QuestionAsk(question, options)
+            case QuestionAsked(question=question, options=options, why=why):
+                self.question = QuestionAsk(question, options, why or "")
                 lines = [f"{i}. {option}" for i, option in enumerate(options, 1)]
-                self.messages.append(Message("question", "\n".join([question, *lines])))
+                head = [question + (f"\n\n{why}" if why else "")]  # its own paragraph
+                self.messages.append(Message("question", "\n".join([*head, *lines])))
                 self.status = copy.ACTIVITY_WAITING_ANSWER
             case ToolStarted(call=call, category=category, summary=summary):
                 self.permission = None

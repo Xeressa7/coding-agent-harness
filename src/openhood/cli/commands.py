@@ -138,7 +138,7 @@ COMMANDS: tuple[Command, ...] = (
     _command("/tools", "agent"),
     _command("/permissions", "agent"),
     _command("/skills", "agent"),
-    _command("/design", "agent", "[istek]"),
+    _command("/design", "agent", "[--ask] [istek]"),
     _command("/sessions", "session"),
     _command("/resume", "session", "[sorgu]"),
     _command("/new", "session"),
@@ -876,6 +876,10 @@ class ChatSession:
         if not self.anatomy.design_guide:
             return CommandReply(copy.DESIGN_OFF)
         self.agent.design_next = True
+        flag, _, rest = argument.partition(" ")
+        if flag == "--ask":  # interview before the document
+            self.agent.design_ask_next = True
+            argument = rest.strip()
         return CommandReply(task=argument or copy.DESIGN_TASK)
 
     def _skills_table(self) -> str:

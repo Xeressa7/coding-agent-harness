@@ -1652,17 +1652,21 @@ def context_results(count: int) -> str:
 DESIGN_OFF = "Mimari rehber katmanı kapalı · aç: `/anatomy +design_guide`"
 DESIGN_TASK = "Bu projenin mimari dokümanını hazırla."
 DESIGN_OFFER = (
-    "Mimari doküman rehberini başlatayım mı? En çok 7 soru sorar, "
-    "`docs/architecture/README.md` yazar."
+    "Mimari doküman rehberini başlatayım mı? Projeyi paket paket okur, sana soru sormadan "
+    "`docs/architecture/README.md` yazar. Kodun cevaplayamadığı konular sonda tek listede çıkar."
 )
 DESIGN_OFFER_OPTIONS = ("Evet", "Hayır, normal devam")
-DESIGN_STORY_OPTIONS = ("Doğru", "Kısmen: düzelteceğim", "Yanlış: anlatayım")
+DESIGN_STORY_OPTIONS = ("Doğru", "Düzelt", "Geç")
 DESIGN_STORY_FIX = "Neyin düzelmesi gerekiyor? Kısaca yaz."
 DESIGN_STORY_ROW = "Hikâye kartı doğru mu?"
 DESIGN_SKIP_OPTION = "Bilmiyorum / atla"
 DESIGN_BLOCKED = "rehber engelledi"
 # Where the meaning of an action differs from the general list (see ACTIONS).
-GUIDE_ACTIONS = {"skip": "rehber devreden çıktı", "done": "rehber bitti"}
+GUIDE_ACTIONS = {
+    "skip": "rehber devreden çıktı",
+    "done": "rehber bitti",
+    "read": "paket özeti çıkarıldı",
+}
 
 
 def action_label(layer: str, action: str) -> str:
@@ -1671,41 +1675,152 @@ def action_label(layer: str, action: str) -> str:
     return ACTIONS.get(action, action)
 
 
+DESIGN_TYPES = {
+    "web-service": "web servisi",
+    "web-frontend": "web arayüzü",
+    "full-stack": "sunucu ve arayüz birlikte",
+    "cli-tool": "komut satırı aracı",
+    "library": "kütüphane",
+    "data-ml": "veri ve makine öğrenmesi",
+    "device-agent": "cihaz ajanı",
+    "game-tooling": "oyun araçları",
+    "unknown": "bilinmiyor",
+}
+
+
+def design_type(name: str) -> str:
+    return DESIGN_TYPES.get(name, name)
+
+
 def design_story(view: StoryView) -> str:
-    lines = [
-        "Projeyi şöyle anladım:",
-        f"{g.BULLET} Amaç: {view.purpose}",
-        f"{g.BULLET} Kullanıcı: {view.user}",
-        f"{g.BULLET} Ana akış: {view.flow}",
-        f"{g.BULLET} En önemli kısıt: {view.constraint}",
-        f"{g.BULLET} Tür: {view.type_name}",
+    """Markdown: paragraphs apart, the card as a list (a single newline would run together)."""
+    names = ", ".join(view.packages[:5]) + (" ..." if len(view.packages) > 5 else "")
+    basis = (
+        f"Dayanak: {len(view.packages)} paket özeti ({names}), {view.files_read} dosya okundu, "
+        f"{view.modules} modül analiz edildi."
+    )
+    if view.unreadable:
+        basis += f" Özetlenemeyen: {', '.join(view.unreadable)}."
+    if view.skipped_packages:
+        basis += f" Okunmayan küçük paket: {view.skipped_packages}."
+    notes = [
+        *(
+            [
+                f"Not: README koddan {view.readme_days} gün eski; yalnız ipucu olarak "
+                "kullandım, koda göre yazdım."
+            ]
+            if view.readme_days is not None
+            else []
+        ),
+        *([f"Çelişki: {view.conflict}"] if view.conflict else []),
+    ]
+    card = [
+        f"- Amaç: {view.purpose}",
+        f"- Kullanıcı: {view.user}",
+        f"- Ana akış: {view.flow}",
+        f"- En önemli kısıt: {view.constraint}",
+        f"- Tür: {design_type(view.type_name)}",
     ]
     if view.proposed_type:
-        lines.append(f'  (Betik "{view.type_name}" dedi, model "{view.proposed_type}" önerdi.)')
-    return "\n".join([*lines, "Doğru mu?"])
+        card.append(
+            f'- Betik "{design_type(view.type_name)}" dedi, model '
+            f'"{design_type(view.proposed_type)}" önerdi.'
+        )
+    parts = ["Projeyi şöyle anladım:", basis, *notes, "\n".join(card)]
+    return "\n\n".join([*parts, "Doğru mu? Doğruysa devam ederim, değilse düzeltebilirsin."])
+
+
+DESIGN_WHY = {
+    "amaç": "Neden soruluyor: kod ne yaptığını gösterir, ne için yapıldığını göstermez.",
+    "paydaş": "Neden soruluyor: kimin neyi beklediği kodda yazmaz.",
+    "kalite": "Neden soruluyor: hedef değer bir iş kararıdır, koddan çıkarılamaz.",
+    "kısıt": "Neden soruluyor: süre, ekip ve lisans sınırları kodda görünmez.",
+    "karar": "Neden soruluyor: bir kararın gerekçesi yalnız onu verenler tarafından bilinir.",
+    "terim": "Neden soruluyor: terimin iş anlamı kodda yazmaz.",
+}
+
+
+def design_why(slot: str) -> str:
+    return DESIGN_WHY.get(slot, "")
 
 
 def design_report(data: ReportData) -> str:
     scope = "denetlenemedi (git yok)" if data.scope is None else ", ".join(data.scope[:5]) or "yok"
     rendered = data.render_path or f"üretilemedi ({data.render_error})"
     lines = [
-        f"Mimari doküman: {data.doc}",
-        f"Doğrulama (archdoc check): {'GEÇTİ' if data.passed else 'KALDI'}"
+        f"- Mimari doküman: {data.doc}",
+        f"- Doğrulama (archdoc check): {'GEÇTİ' if data.passed else 'KALDI'}"
         + (f" · {data.check_errors} hata" if data.check_errors else ""),
-        f"Kaynak etiketi oranı: %{data.tag_percent} · Açık soru: {data.open_count} · "
+        f"- Kaynak etiketi oranı: %{data.tag_percent} · Açık soru: {data.open_count} · "
         f"(kullanıcı) etiketi: {data.user_tags}",
-        f"Görüşme: {data.asked} soru soruldu, {data.answered} cevaplandı.",
+        f"- Okuma: {data.packages} paket, {data.files_read} dosya · "
+        f"{minutes(data.seconds)} · {data.model_calls} model çağrısı"
+        + (f" · ~{data.tokens // 1000}k token" if data.tokens else ""),
+        *(
+            [f"- Yarım kaldı: {data.stop_reason}. `/design` ile kaldığı yerden devam edebilirsin."]
+            if data.stop_reason
+            else []
+        ),
+        f"- Görüşme: {data.asked} soru soruldu, {data.answered} cevaplandı.",
     ]
     if data.open_questions:
         lines.append(
-            "Açık sorular: " + " · ".join(f"{i}. {q}" for i, q in enumerate(data.open_questions, 1))
+            "- Açık sorular: "
+            + " · ".join(f"{i}. {q}" for i, q in enumerate(data.open_questions, 1))
         )
     lines += [
-        f"Rapor: {rendered}",
-        "Dürüstlük uyarıları: " + (" | ".join(data.warnings[:5]) or "yok"),
-        f"Kapsam ihlali: {scope}",
+        f"- Rapor: {rendered}",
+        "- Dürüstlük uyarıları: " + (" | ".join(data.warnings[:5]) or "yok"),
+        f"- Kapsam ihlali: {scope}",
     ]
     return "\n".join(lines)
+
+
+def minutes(value: float) -> str:
+    """2 dk 05 sn / 37 sn."""
+    if value < 60:
+        return f"{value:.0f} {UNIT_SECONDS}"
+    whole, rest = divmod(int(value), 60)
+    return f"{whole} {UNIT_MINUTES} {rest:02d} {UNIT_SECONDS}"
+
+
+def design_open_offer(count: int, total: int) -> str:
+    return (
+        f"Raporda {total} açık soru var, bunlardan {count} tanesini sade dille sorabilirim. "
+        "Şimdi cevaplamak ister misin?"
+    )
+
+
+def design_progress(index: int, total: int, name: str) -> str:
+    return f"Paketler okunuyor {index}/{total}: {name} …"
+
+
+DESIGN_OPEN_OPTIONS = ("Cevaplayayım", "Geç")
+DESIGN_BUDGET_OPTIONS = ("Devam", "Vazgeç")
+DESIGN_OVERRUN_OPTIONS = ("Devam", "Burada bitir")
+
+
+def design_overrun(used: int, estimate: int, more: int) -> str:
+    return (
+        f"Tahmin aşıldı ({used // 1000} bin / {estimate // 1000} bin token). Devam edersem "
+        f"kalan işler için yaklaşık {more // 1000} bin token daha harcanır; tahminin iki "
+        f"katında ({2 * estimate // 1000} bin) yine de dururum. Burada bitirirsem yazılan kısım "
+        "tutarlı kalır, kalanı açık soru olur ve `/design` ile sonra tamamlanır. "
+        "Devam edeyim mi?"
+    )
+
+
+def design_budget(tokens: int, calls: int, sections: int) -> str:
+    return (
+        f"Tahmini maliyet: yaklaşık {tokens // 1000} bin token, {calls} model çağrısı "
+        f"(paket okuma, kart ve {sections} bölüm). Bağlı planın kotasını bilmiyorum, bu yüzden "
+        "yalnız token yazdım. Tahminin 1,3 katını aşarsam sana sorarım, iki katında ise sorusuz "
+        "dururum: o ana kadar yazılan tutarlı kalır ve `/design` ile kaldığı yerden devam "
+        "edersin. Başlayayım mı?"
+    )
+
+
+DESIGN_OPEN_WHY = "Neden soruluyor: bunu kod söylemiyor, cevabı yalnız sen biliyorsun."
 
 
 DESIGN_TEXTS = GuideTexts(
@@ -1718,6 +1833,15 @@ DESIGN_TEXTS = GuideTexts(
     skip_option=DESIGN_SKIP_OPTION,
     blocked_label=DESIGN_BLOCKED,
     report=design_report,
+    why=design_why,
+    open_offer=design_open_offer,
+    open_options=DESIGN_OPEN_OPTIONS,
+    open_why=DESIGN_OPEN_WHY,
+    budget=design_budget,
+    budget_options=DESIGN_BUDGET_OPTIONS,
+    overrun=design_overrun,
+    overrun_options=DESIGN_OVERRUN_OPTIONS,
+    progress=design_progress,
 )
 
 # --- /skills ----------------------------------------

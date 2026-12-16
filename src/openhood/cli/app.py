@@ -956,6 +956,8 @@ def tool_trace(event: ToolFinished) -> Text:
 def _question(event: QuestionAsked) -> str | None:
     """The model's question; a number picks an option, other text is the answer, empty skips."""
     console.print(Text(f"{copy.AGENT_ASKS} {event.question}", style="h.agent"))
+    if event.why:
+        console.print(Text(f"  {event.why}", style="h.muted"))
     for number, option in enumerate(event.options, 1):
         console.print(Text(f"  {number}. {option}", style="h.muted"))
     hint = copy.plain_ask_hint(bool(event.options))

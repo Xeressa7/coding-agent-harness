@@ -102,7 +102,7 @@ class WorkSummary:
                 self.started = time.monotonic()
             case ModelStarted(step=step):
                 self.step = step
-            case ModelReplied(usage=usage, cost_usd=cost):
+            case ModelReplied(usage=usage, cost_usd=cost, side=side):
                 self.model_calls += 1
                 if cost is not None:
                     self.cost = (self.cost or 0.0) + cost
@@ -110,7 +110,7 @@ class WorkSummary:
                     self.usage_seen = True
                     self.input_tokens += usage.input_tokens or 0
                     self.output_tokens += usage.output_tokens or 0
-                    if usage.input_tokens is not None:
+                    if usage.input_tokens is not None and not side:  # a job's own small context
                         self.last_context = usage.input_tokens
                         self.last_output = usage.output_tokens
             case ContextCompacted(tokens_after=after, cost_usd=cost):

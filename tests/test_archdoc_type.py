@@ -82,3 +82,19 @@ def test_game_secondary_lists_the_other_signals(tmp_path: Path) -> None:
 
     assert found["type"] == "game-tooling" and found["secondary"] == ["data"]
     assert any(str(s).startswith("game:") for s in found["signals"])  # type: ignore[attr-defined]
+
+
+def test_a_monorepo_with_manifests_three_folders_down_is_found(tmp_path: Path) -> None:
+    found = detect(
+        make(
+            tmp_path,
+            {
+                "yapit-server/backend/requirements.txt": "fastapi\nsqlalchemy\n",
+                "yapit-client/frontend/package.json": '{"dependencies": {"react": "1"}}',
+                "wt/copy/pandas-tool/requirements.txt": "pandas\n",  # worktrees are not the project
+                "node_modules/x/y/z/package.json": '{"dependencies": {"vue": "3"}}',
+            },
+        )
+    )
+
+    assert found["type"] == "full-stack" and found["secondary"] == []

@@ -111,7 +111,7 @@ class ModelReasoningDelta(_Event):
 
 
 class ModelReplied(_Event):
-    _omit_none: ClassVar[tuple[str, ...]] = ("provider", "model")
+    _omit_none: ClassVar[tuple[str, ...]] = ("provider", "model", "side")
     kind: Literal["model_replied"] = "model_replied"
     step: int
     text: str
@@ -130,6 +130,9 @@ class ModelReplied(_Event):
     # değeriyle aynı, eski kayıtta yok. Adım başına yönlendirme ölçülebilir olsun diye var.
     provider: str | None = None
     model: str | None = None
+    # True: a call of an isolated job (design_guide), not a reply of the conversation. It carries
+    # the usage and cost so every total sees it; nothing replays it into the history.
+    side: bool | None = None
 
 
 class PermissionRequested(_Event):
@@ -158,7 +161,9 @@ class QuestionAsked(_Event):
     options: tuple[str, ...] = ()
     # True while a guided process (design_guide) is asking: front ends ask it even in bypass mode.
     guided: bool | None = None
-    _omit_none: ClassVar[tuple[str, ...]] = ("guided",)
+    # One line saying why a guided question is asked; front ends show it apart from the question.
+    why: str | None = None
+    _omit_none: ClassVar[tuple[str, ...]] = ("guided", "why")
 
 
 class Steered(_Event):

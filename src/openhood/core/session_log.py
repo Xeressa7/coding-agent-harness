@@ -228,6 +228,8 @@ def history_from_events(events: Sequence[Event]) -> list[Message]:
         elif isinstance(event, TaskStarted):
             pending, waiting = [], set()
             history.append(UserMessage(text=event.task, images=event.images))
+        elif isinstance(event, ModelReplied) and event.side:
+            continue  # a job's call (design_guide): never part of the conversation
         elif isinstance(event, ModelReplied):
             pending, waiting = [], set()
             reply = AssistantMessage(

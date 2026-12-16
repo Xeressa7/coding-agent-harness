@@ -7,6 +7,7 @@ Yalnız standart kütüphane; hangi harness ya da model çalıştırırsa çalı
     python3 archdoc.py write <doküman> [proje]   yoksa şablondan kurar, üretilen blokları yeniler
     python3 archdoc.py check <doküman> [proje]   bayat blok, boş bölüm, kodda olmayan ok
     python3 archdoc.py render <doküman> [çıktı.html] [--project AD] [--pdf]   HTML rapor
+    python3 archdoc.py structure [proje]         paketler, import grafı, uçlar, modeller (JSON)
 
 Üretilen bloklar `<!-- gen:ad -->` … `<!-- /gen:ad -->` arasındadır ve her `write`ta baştan
 yazılır; dokümanın geri kalanı (kullanıcının cevapları, modelin yazdıkları) hiç değişmez.
@@ -50,6 +51,10 @@ SKIP_DIRS = {
     ".eggs",
     ".idea",
     ".vscode",
+    "wt",
+    "worktrees",
+    "vendor",
+    "arastirma",
 }
 TEST_DIRS = {"tests", "test", "testing"}
 DEPLOY_PATTERNS = (
@@ -1322,9 +1327,9 @@ def _cell(command: str) -> str:
     return command.replace("`", "").replace("|", "\\|")
 
 
-def run_block(facts: Facts) -> str:
-    """How to install, run and test, read from manifests, Makefile targets and the README."""
-    root = facts.root
+def _run_rows(root: Path, readme: bool = True) -> list[tuple[str, str, str]]:
+    """Install, run and test commands of one folder, from its manifests and Makefile (and, for
+    the project root, the README)."""
     rows: list[tuple[str, str, str]] = []
 
     def has(name: str) -> bool:
@@ -1387,7 +1392,46 @@ def run_block(facts: Facts) -> str:
         return re.sub(r"^(?:uv run|poetry run)\s+", "", cmd)
 
     have = {bare(cmd) for _, cmd, _ in rows}
-    rows += [("README", cmd, "README.md") for cmd in readme_commands(root) if bare(cmd) not in have]
+    if readme:
+        rows += [
+            ("README", cmd, "README.md") for cmd in readme_commands(root) if bare(cmd) not in have
+        ]
+    return rows
+
+
+SUB_MANIFESTS = ("pyproject.toml", "requirements.txt", "package.json", "Makefile", "pom.xml")
+
+
+def sub_projects(root: Path, depth: int = 3) -> list[Path]:
+    """Folders below the root (skipped ones left out) that hold a project manifest."""
+    found: list[Path] = []
+    level = [root]
+    for _ in range(depth):
+        nxt: list[Path] = []
+        for folder in level:
+            try:
+                children = sorted(p for p in folder.iterdir() if p.is_dir())
+            except OSError:
+                continue
+            for child in children:
+                if child.name in SKIP_DIRS or child.name.startswith("."):
+                    continue
+                nxt.append(child)
+                if any((child / m).is_file() for m in SUB_MANIFESTS):
+                    found.append(child)
+        level = nxt
+    return found[:6]
+
+
+def run_block(facts: Facts) -> str:
+    """How to install, run and test, read from manifests, Makefile targets and the README; a
+    monorepo's sub-projects each get their own rows, run from their folder."""
+    root = facts.root
+    rows = _run_rows(root)
+    for folder in sub_projects(root):
+        rel = folder.relative_to(root).as_posix()
+        for purpose, cmd, src in _run_rows(folder, readme=False):
+            rows.append((purpose, f"cd {rel} && {cmd}", f"{rel}/{src}"))
     if not rows:
         return "_Çalıştırma/test komutu algılanamadı: README'ye bak ya da `Açık soru:` yaz._"
     lines = ["| Amaç | Komut | Kaynak |", "|---|---|---|"]
@@ -2444,22 +2488,25 @@ DATA_DEPS = ("pandas", "torch", "tensorflow", "scikit-learn", "pyspark", "airflo
 DATA_DEPS += ("prefect", "dagster", "dbt-core")
 
 
-def _type_files(root: Path) -> list[Path]:
-    """Project root and one level below (skipped folders left out)."""
+def _type_files(root: Path, depth: int = 3) -> list[Path]:
+    """Project root and up to `depth` folders below (skipped and hidden folders left out): a
+    monorepo keeps its manifests at `server/backend` and `client/frontend`."""
     found: list[Path] = []
-    try:
-        entries = sorted(root.iterdir())
-    except OSError:
-        return found
-    for entry in entries:
-        if entry.name in SKIP_DIRS:
-            continue
-        found.append(entry)
-        if entry.is_dir():
+    level = [root]
+    for _ in range(depth + 1):
+        nxt: list[Path] = []
+        for folder in level:
             try:
-                found += [c for c in sorted(entry.iterdir()) if c.name not in SKIP_DIRS]
+                entries = sorted(folder.iterdir())[:400]
             except OSError:
                 continue
+            for entry in entries:
+                if entry.name in SKIP_DIRS or entry.name.startswith("."):
+                    continue
+                found.append(entry)
+                if entry.is_dir():
+                    nxt.append(entry)
+        level = nxt
     return found
 
 
@@ -2561,6 +2608,10 @@ def main_with_type(argv: list[str]) -> int:
             if reconfigure is not None:
                 reconfigure(encoding="utf-8")
         return type_command(argv[1:])
+    if argv and argv[0] == "structure":
+        import structure  # sits next to this script
+
+        return structure.main(argv[1:])
     return main(argv)
 
 

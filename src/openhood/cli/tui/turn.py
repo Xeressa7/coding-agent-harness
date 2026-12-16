@@ -264,6 +264,9 @@ class TurnMixin(CommandsMixin):
         self._thought.append(event.text)
 
     async def on_replied(self, event: ModelReplied) -> None:
+        if event.side:  # a job's call: counted by the infobar, nothing to show
+            self.refresh_infobar()
+            return
         if self._thought is None and event.reasoning:
             # No streaming: the summary comes with the reply.
             self._thought = self.new_thought(event.reasoning, done=True)
@@ -319,7 +322,7 @@ class TurnMixin(CommandsMixin):
             return None  # no answer: the model states its own assumption
         await self.add_flow(f"{g.ASK} {event.question}")
         self.alert(copy.ACTIVITY_WAITING_ANSWER)
-        answer = await self.ask_inline(event.question, event.options)
+        answer = await self.ask_inline(event.question, event.options, event.why or "")
         self.restore_status()
         return answer
 

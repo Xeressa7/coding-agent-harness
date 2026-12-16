@@ -54,7 +54,9 @@ async def run_task(session: ChatSession, view: SessionView, text: str, prompts: 
                     send = choice != "deny"
                     view.permission = None
                 elif isinstance(event, QuestionAsked):
-                    answer = await prompts.ask_question(QuestionAsk(event.question, event.options))
+                    answer = await prompts.ask_question(
+                        QuestionAsk(event.question, event.options, event.why or "")
+                    )
                     view.answer_question()
                     send = answer
     except asyncio.CancelledError:

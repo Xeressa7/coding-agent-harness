@@ -307,7 +307,11 @@ class DesktopService:
             "cost": cost_text(summary.cost) if summary.cost is not None else "",
             "permission": permission,
             "question": (
-                {"question": view.question.question, "options": list(view.question.options)}
+                {
+                    "question": view.question.question,
+                    "options": list(view.question.options),
+                    "why": view.question.why,
+                }
                 if view.question is not None
                 else None
             ),
