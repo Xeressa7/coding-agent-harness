@@ -33,10 +33,10 @@ from typing import Any, Literal, NamedTuple
 
 import httpx
 
+from openhood.core.advisor import Advice, AdvisorInputs, advise
 from openhood.core.config import OPENHOOD_HOME
 from openhood.core.instructions import prompt_text
-from openhood.core.roles import PROFILES
-from openhood.llm import plans, pricing
+from openhood.llm import pricing
 from openhood.llm.base import LLMClient
 from openhood.messages import SystemMessage, TokenUsage, UserMessage
 from openhood.tools.base import ToolError
@@ -67,6 +67,7 @@ class Source:
     kind: Kind
     domain: Domain
     measures: str
+    unit: str = "percent"  # unit of the scores on the page
     fetch: bool = True
     why_not: str = ""  # for `fetch=False`: why the page cannot be used
     score_re: str | None = None  # group 1 = the score; default: any number after the name
@@ -97,6 +98,8 @@ SOURCES: tuple[Source, ...] = (
         kind="html",
         domain="general",
         measures="General intelligence index (0-100, not coding-only); the number follows the name",
+        unit="index",
+        score_re=r"\A[^\n]*\n([0-9]+(?:\.[0-9]+)?)\n",
         before=60,
         after=90,
         max_bytes=2_000_000,
@@ -154,14 +157,30 @@ class Candidate(NamedTuple):
         return f"{self.provider}/{self.model}"
 
 
-def candidates_for(connected: Sequence[str]) -> list[Candidate]:
-    """Models worth a scorecard line: the tiers and plan allowances of the connected providers."""
-    found: list[Candidate] = []
-    for provider in connected:
-        names = list(dict.fromkeys(PROFILES.get(provider, {}).values()))
-        names += [m for m in plans.ALLOWANCE_USD.get(provider, {}) if m not in names]
-        found += [Candidate(provider, m) for m in names]
-    return list(dict.fromkeys(found))[:MAX_CANDIDATES]
+def _distinct(found: Sequence[Candidate]) -> list[Candidate]:
+    """One candidate per model: the same model on two providers is asked about once."""
+    seen: dict[tuple[str, ...], Candidate] = {}
+    for candidate in found:
+        seen.setdefault(tuple(name_tokens(candidate.model)), candidate)
+    return list(seen.values())[:MAX_CANDIDATES]
+
+
+def candidates_for(advice: "Advice") -> list[Candidate]:
+    """Models the advisor judged: tiers of the connected providers, models it may recommend or
+    exclude, and the current models of a plan whose quota share is not documented."""
+    found = [Candidate(i.provider, m) for i in advice.providers for m in (i.tiers or {}).values()]
+    found += [Candidate(u.provider, u.model) for u in advice.unverified]
+    picked = [advice.leader, *advice.roles.values(), *advice.hard]
+    found += [Candidate(x.target.provider, x.target.model) for x in picked if x is not None]
+    found += [Candidate(v.provider, v.model) for v in advice.excluded]
+    return _distinct(found)
+
+
+def candidates_from(
+    connected: Sequence[str], served: Mapping[str, Sequence[str]] | None = None
+) -> list[Candidate]:
+    """The same, without an advice at hand (the command line): the advisor is asked offline."""
+    return candidates_for(advise(AdvisorInputs(tuple(connected), served=served or {})))
 
 
 # -- model names ---------------------------------------------------------------------------
@@ -279,9 +298,10 @@ class Scorecard:
     dropped: tuple[Dropped, ...] = ()
     dropped_total: int = 0
     extractor: str = ""  # "provider/model" that read the pages
+    complete: bool = True  # False: a source could not be read, its older rows were carried over
 
     def fresh(self, now: datetime | None = None) -> bool:
-        return (now or datetime.now(UTC)) - self.generated_at < TTL
+        return self.complete and (now or datetime.now(UTC)) - self.generated_at < TTL
 
     def covers(self, candidates: Sequence[Candidate]) -> bool:
         return {c.label for c in candidates} <= set(self.candidates)
@@ -305,6 +325,7 @@ class Scorecard:
             "generated_at": self.generated_at.astimezone(UTC).isoformat(timespec="seconds"),
             "ttl_days": TTL.days,
             "extractor": self.extractor,
+            "complete": self.complete,
             "candidates": list(self.candidates),
             "rows": [r.as_json() for r in self.rows],
             "sources": [s.__dict__ for s in self.sources],
@@ -326,6 +347,7 @@ def scorecard_from_json(data: Any) -> Scorecard | None:
             dropped=tuple(Dropped(str(d["reason"]), dict(d["row"])) for d in data["dropped"]),
             dropped_total=int(data.get("dropped_total", 0)),
             extractor=str(data.get("extractor", "")),
+            complete=bool(data.get("complete", True)),
         )
     except (KeyError, TypeError, ValueError):
         return None
@@ -469,7 +491,7 @@ def build_input(candidates: Sequence[Candidate], parts: Sequence[tuple[Source, s
 
 # -- checks --------------------------------------------------------------------------------
 
-_NUMBER = re.compile(r"(?<![\w.])(-?\d+(?:\.\d+)?)(?![\w])")
+_NUMBER = re.compile(r"(?<![\w.\-])(\d+(?:\.\d+)?)(?![\w])")
 _DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
@@ -505,6 +527,11 @@ def _standalone(text: str, start: int, end: int) -> bool:
         return False
     line_end = text.find("\n", end)
     after = text[end : line_end if line_end >= 0 else len(text)]
+    note = re.match(r"\s*\(([^)]*)\)", after)
+    if note:  # `(Persistent)` names another variant; `(max)` is only an effort note
+        if not all(_extra_ok(w) for w in _SPLIT.split(note.group(1).casefold()) if w):
+            return False
+        after = after[note.end() :]
     follow = re.match(r"([-_.]|\s+)([A-Za-z0-9][A-Za-z0-9.]*)", after)
     if follow is None:
         return True
@@ -534,15 +561,14 @@ def check_row(
     """One row of the model's answer against the page it cites. The page text decides."""
     if not isinstance(raw, dict):
         return Checked(None, "bad_row")
-    model, benchmark, matched = raw.get("model"), raw.get("benchmark"), raw.get("matched_name")
-    unit, url, as_of = raw.get("unit"), raw.get("source_url"), raw.get("as_of", "")
+    model, matched = raw.get("model"), raw.get("matched_name")
+    url, as_of = raw.get("source_url"), raw.get("as_of", "")
     claimed = _decimal(raw.get("score")) if not isinstance(raw.get("score"), str) else None
-    if not all(isinstance(x, str) and x.strip() for x in (model, benchmark, matched, url)):
+    if not all(isinstance(x, str) and x.strip() for x in (model, matched, url)):
         return Checked(None, "bad_row")
-    if claimed is None or not isinstance(unit, str) or not isinstance(as_of, str):
+    if claimed is None or not isinstance(as_of, str):
         return Checked(None, "bad_row")
     assert isinstance(model, str) and isinstance(matched, str) and isinstance(url, str)
-    assert isinstance(benchmark, str)
     candidate = candidates.get(model.strip())
     if candidate is None:
         return Checked(None, "unknown_model")
@@ -567,9 +593,9 @@ def check_row(
         return Checked(
             Score(
                 model=candidate.model,
-                benchmark=benchmark.strip()[:80],
+                benchmark=page.source.benchmark,
                 score=float(claimed),
-                unit=unit.strip()[:20],
+                unit=page.source.unit,
                 source_url=page.source.url,
                 as_of=date if entry else fetched.date().isoformat(),
                 as_of_kind="entry" if entry else "fetched",
@@ -597,11 +623,17 @@ def parse_rows(reply: str) -> list[Any] | None:
 
 
 def _newest(rows: Sequence[Score]) -> list[Score]:
-    """One row per (model, benchmark, source): the newest entry, first one on a tie."""
+    """One row per (model, benchmark, source): a dated entry beats an undated one, then the
+    newest date wins; the first row stays on a tie."""
     best: dict[tuple[str, str, str], Score] = {}
     for row in rows:
         key = (row.model, row.benchmark, row.source)
-        if key not in best or (row.as_of_kind == "entry" and row.as_of > best[key].as_of):
+        rank = (row.as_of_kind == "entry", row.as_of if row.as_of_kind == "entry" else "")
+        if key not in best:
+            best[key] = row
+            continue
+        old = best[key]
+        if rank > (old.as_of_kind == "entry", old.as_of if old.as_of_kind == "entry" else ""):
             best[key] = row
     return list(best.values())
 
@@ -613,6 +645,7 @@ def _newest(rows: Sequence[Score]) -> list[Score]:
 class Refresh:
     card: Scorecard | None
     from_cache: bool = False  # nothing could be read: the stored card is shown as it is
+    failed: Literal["", "pages", "model"] = ""  # what went wrong when `error` is set
     error: str = ""
     event: Mapping[str, Any] = field(default_factory=lambda: {})
     usage: TokenUsage | None = None
@@ -639,7 +672,7 @@ async def refresh(
     stored card (even an expired one) comes back with `from_cache`: no network, no card change.
     """
     moment = now or datetime.now(UTC)
-    wanted = list(dict.fromkeys(candidates))[:MAX_CANDIDATES]
+    wanted = _distinct(candidates)
     say = on_progress or (lambda _: None)
     say("fetch")
     pages, reads = await fetch_pages(sources, transport)
@@ -647,7 +680,13 @@ async def refresh(
         stored = load_cache(path)
         why = "; ".join(f"{r.id}: {r.detail}" for r in reads if r.status == "failed")
         event = {"sources": [r.__dict__ for r in reads], "candidates": [c.label for c in wanted]}
-        return Refresh(stored, from_cache=stored is not None, error=why or "no page", event=event)
+        return Refresh(
+            stored,
+            from_cache=stored is not None,
+            failed="pages",
+            error=why or "no page",
+            event=event,
+        )
 
     parts: list[tuple[Source, str]] = []
     used = 0
@@ -680,20 +719,17 @@ async def refresh(
             try:
                 reply = await asyncio.wait_for(llm.complete(request), CALL_TIMEOUT)
             except TimeoutError:
-                return Refresh(None, error=f"model {CALL_TIMEOUT} sn'de cevap vermedi", usage=usage)
+                return _model_failed(
+                    path, f"{CALL_TIMEOUT} sn'de cevap gelmedi", usage, price_of, moment
+                )
             except Exception as exc:
-                return Refresh(None, error=str(exc) or type(exc).__name__, usage=usage)
+                return _model_failed(path, str(exc) or type(exc).__name__, usage, price_of, moment)
             usage = _add_usage(usage, reply.usage)
             parsed = parse_rows(reply.text)
             if parsed is not None:
                 break
         if parsed is None:
-            return Refresh(
-                None,
-                error="model JSON dizisi vermedi",
-                usage=usage,
-                cost_usd=_cost(price_of, usage, moment),
-            )
+            return _model_failed(path, "cevap JSON dizisi değil", usage, price_of, moment)
         answers = parsed
 
     say("verify")
@@ -707,6 +743,15 @@ async def refresh(
             row = raw if isinstance(raw, dict) else {"value": str(raw)[:80]}
             dropped.append(Dropped(result.reason, {str(k): v for k, v in row.items()}))
     rows = _newest(verified)
+    unread = {r.id for r in finished if r.status == "failed"}
+    carried = 0
+    if unread:  # a page that could not be read keeps its older rows; the card is not complete
+        old = load_cache(path)
+        known = {tuple(name_tokens(c.model)) for c in wanted}
+        for kept in old.rows if old else ():
+            if kept.source in unread and tuple(name_tokens(kept.model)) in known:
+                rows.append(kept)
+                carried += 1
     card = Scorecard(
         generated_at=moment,
         candidates=tuple(c.label for c in wanted),
@@ -715,6 +760,7 @@ async def refresh(
         dropped=tuple(dropped[:MAX_DROPPED_KEPT]),
         dropped_total=len(dropped),
         extractor=extractor,
+        complete=not unread,
     )
     try:
         save_cache(card, path)
@@ -733,6 +779,7 @@ async def refresh(
         "rows_returned": len(answers),
         "rows_verified": len(rows),
         "rows_dropped": len(dropped),
+        "rows_carried": carried,
         "dropped": [{"reason": d.reason, "row": dict(d.row)} for d in card.dropped],
         "verified": [r.as_json() for r in rows],
         "input_tokens": usage.input_tokens if usage else None,
@@ -740,6 +787,25 @@ async def refresh(
         "cost_usd": cost,
     }
     return Refresh(card, event=event, usage=usage, cost_usd=cost)
+
+
+def _model_failed(
+    path: Path | None,
+    error: str,
+    usage: TokenUsage | None,
+    price_of: tuple[str, str] | None,
+    at: datetime,
+) -> Refresh:
+    """The pages were read but the model gave nothing usable: the stored card stays."""
+    stored = load_cache(path)
+    return Refresh(
+        stored,
+        from_cache=stored is not None,
+        failed="model",
+        error=error,
+        usage=usage,
+        cost_usd=_cost(price_of, usage, at),
+    )
 
 
 def _add_usage(total: TokenUsage | None, extra: TokenUsage | None) -> TokenUsage | None:

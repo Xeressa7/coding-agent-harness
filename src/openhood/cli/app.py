@@ -143,7 +143,7 @@ from openhood.core.instructions import (
 )
 from openhood.core.permissions import PermissionMode
 from openhood.core.private_files import private_dir
-from openhood.core.roles import RoleRouter, Target, activate_plan_table, parse_config
+from openhood.core.roles import RoleRouter, Target, activate_plan_table, parse_config, parse_target
 from openhood.core.session_log import SessionLogger, list_sessions, read_session
 from openhood.environments.hardening import make_undumpable
 from openhood.environments.live_client import (
@@ -1368,46 +1368,70 @@ def scorecard(
         bool, typer.Option("--refresh", help=copy.HELP_OPT_SCORECARD_REFRESH)
     ] = False,
 ) -> None:
-    """Model scorecard: the stored one while fresh, else rebuilt on the saved main model."""
+    """Model scorecard: shows the stored one; `--refresh` rebuilds it (the only path that
+    reads the web and calls a model, on the `refine` role model when one is set)."""
+    if not refresh:
+        stored = model_scorecard.load_cache()
+        if stored is None:
+            console.print(copy.SCORECARD_NONE)
+            return
+        notice = "" if stored.fresh() else copy.SCORECARD_STALE
+        console.print(Markdown(safe_display(copy.scorecard_panel(stored, notice))))
+        return
     settings = load_settings()
-    current = get_provider(settings.provider)
-    ready = [p.name for p in PROVIDERS.values() if not p.local and readiness(p)[0]]
-    candidates = model_scorecard.candidates_for(ready)
-    if not candidates:
+    target = refine_target(settings)
+    current = get_provider(target.provider)
+    ready = [p for p in PROVIDERS.values() if not p.local and readiness(p)[0]]
+
+    async def build() -> model_scorecard.Refresh | None:
+        async with httpx.AsyncClient(timeout=120) as http:
+            lists = await asyncio.gather(
+                *(list_models(p, http) for p in ready), return_exceptions=True
+            )
+            served = {
+                p.name: [m.slug for m in found]
+                for p, found in zip(ready, lists, strict=True)
+                if not isinstance(found, BaseException)
+            }
+            candidates = model_scorecard.candidates_from([p.name for p in ready], served)
+            if not candidates:
+                return None
+            llm = make_llm(current, target.model, target.effort, http)
+            with console.status(copy.SCORECARD_FETCHING) as busy:
+                steps = {
+                    "fetch": copy.SCORECARD_FETCHING,
+                    "extract": copy.SCORECARD_EXTRACTING,
+                    "verify": copy.SCORECARD_VERIFYING,
+                }
+                return await model_scorecard.refresh(
+                    llm,
+                    candidates,
+                    extractor=target.label,
+                    price_of=(target.provider, target.model),
+                    on_progress=lambda code: busy.update(Text(f"{steps[code]}…")),
+                )
+
+    done = run_async(build)
+    if done is None:
         console.print(copy.SCORECARD_NO_CANDIDATES)
         return
-    card = None if refresh else model_scorecard.cached(candidates)
-    notice = ""
-    if card is None:
+    if done.card is None:
+        errors.print(Text(copy.scorecard_failure(done), style="h.error"))
+        raise typer.Exit(1)
+    console.print(
+        Markdown(safe_display(copy.scorecard_panel(done.card, copy.scorecard_notice(done))))
+    )
+    if done.usage is not None:
+        console.print(copy.scorecard_cost(done))
 
-        async def build() -> model_scorecard.Refresh:
-            async with httpx.AsyncClient(timeout=120) as http:
-                llm = make_llm(current, settings.model, settings.effort, http)
-                with console.status(copy.SCORECARD_FETCHING) as busy:
-                    steps = {
-                        "fetch": copy.SCORECARD_FETCHING,
-                        "extract": copy.SCORECARD_EXTRACTING,
-                        "verify": copy.SCORECARD_VERIFYING,
-                    }
-                    return await model_scorecard.refresh(
-                        llm,
-                        candidates,
-                        extractor=f"{current.name}/{settings.model}",
-                        price_of=(current.name, settings.model),
-                        on_progress=lambda code: busy.update(Text(f"{steps[code]}…")),
-                    )
 
-        done = run_async(build)
-        if done.card is None:
-            errors.print(Text(f"{copy.SCORECARD_NO_CARD}: {done.error}", style="h.error"))
-            raise typer.Exit(1)
-        card = done.card
-        notice = f"{copy.SCORECARD_OFFLINE}: {done.error}" if done.from_cache else done.error
-        console.print(Markdown(safe_display(copy.scorecard_panel(card, notice))))
-        if not done.from_cache:
-            console.print(copy.scorecard_cost(done))
-        return
-    console.print(Markdown(safe_display(copy.scorecard_panel(card))))
+def refine_target(settings: Settings) -> Target:
+    """The model of the `refine` role when the user named one, else the saved main model."""
+    named = settings.roles.get("refine") if isinstance(settings.roles, dict) else None
+    if isinstance(named, str):
+        with contextlib.suppress(ValueError):
+            return parse_target(named)
+    return Target(settings.provider, settings.model, settings.effort)
 
 
 def show_live_sessions() -> None:

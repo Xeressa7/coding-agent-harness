@@ -3374,6 +3374,10 @@ SCORECARD_EMPTY = "Doğrulanmış satır yok: sayfalarda adaylar bulunamadı."
 SCORECARD_NO_CANDIDATES = "Karne için aday model yok. `/connect` ile bir sağlayıcı ekle."
 SCORECARD_OFFLINE = "Sayfalar okunamadı, kayıtlı karne gösteriliyor"
 SCORECARD_NO_CARD = "Sayfalar okunamadı ve kayıtlı karne yok"
+SCORECARD_MODEL_FAILED = "Model karneyi çıkaramadı"
+SCORECARD_MODEL_FAILED_NO_CARD = "Model karneyi çıkaramadı ve kayıtlı karne yok"
+SCORECARD_NONE = "Kayıtlı karne yok. `openhood scorecard --refresh` ile oluştur."
+SCORECARD_STALE = "Karne eski ya da eksik, `--refresh` ile tazele"
 SCORECARD_HOW = "Karne danışmanın fiyat ve kota kararına girmez, yalnız kanıt olarak gösterilir."
 SCORECARD_GENERAL = "genel endeks, kodlamaya özgü değil"
 SCORECARD_UNVERIFIED = "model adı ya da skor sayfada birlikte geçmediği için atıldı"
@@ -3425,6 +3429,22 @@ def scorecard_panel(card: "Scorecard", notice: str = "") -> str:
         lines += ["", f"{g.WARN} {card.dropped_total} satır doğrulanamadı: {SCORECARD_UNVERIFIED}."]
     lines += ["", SCORECARD_HOW]
     return "\n".join(lines)
+
+
+def scorecard_notice(done: "Refresh") -> str:
+    """The warning line above a card that is not the fresh result of this run."""
+    if not done.error:
+        return ""
+    if done.failed == "model":
+        return f"{SCORECARD_MODEL_FAILED}, kayıtlı karne gösteriliyor: {done.error}"
+    if done.from_cache:
+        return f"{SCORECARD_OFFLINE}: {done.error}"
+    return done.error
+
+
+def scorecard_failure(done: "Refresh") -> str:
+    head = SCORECARD_MODEL_FAILED_NO_CARD if done.failed == "model" else SCORECARD_NO_CARD
+    return f"{head}: {done.error}" if done.error else SCORECARD_EMPTY
 
 
 def scorecard_cost(refresh: "Refresh") -> str:

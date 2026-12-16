@@ -917,7 +917,7 @@ async def test_model_advise_refresh_rebuilds_the_scorecard_and_logs_it(
         return ms.Refresh(card, event={"rows_verified": 1, "rows_dropped": 2})
 
     monkeypatch.setattr(ms, "refresh", fake_refresh)
-    monkeypatch.setattr(ms, "candidates_for", lambda connected: [cand])
+    monkeypatch.setattr(ms, "candidates_for", lambda advice: [cand])
     steps: list[str] = []
     reply = await session.run("/model advise --yenile", on_progress=steps.append)
 
@@ -934,6 +934,6 @@ async def test_model_advise_refresh_without_candidates(
     from openhood.core import model_scorecard as ms
 
     session, _ = make_session(tmp_path)
-    monkeypatch.setattr(ms, "candidates_for", lambda connected: [])
+    monkeypatch.setattr(ms, "candidates_for", lambda advice: [])
 
     assert (await session.run("/model advise --yenile")).text == copy.SCORECARD_NO_CANDIDATES

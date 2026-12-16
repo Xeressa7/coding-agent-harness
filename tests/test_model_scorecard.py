@@ -31,7 +31,10 @@ TB_PAGE = (
 AA_PAGE = (
     "<html><body><table>"
     "<tr><td>GPT-6.3 Astra Max</td><td>64</td><td>$6.13</td></tr>"
+    "<tr><td>GPT-6.3 Astra (Persistent)</td><td>63</td><td>$7.00</td></tr>"
     "<tr><td>GPT-6.3 Astra Healthcare</td><td>31</td><td>$1.00</td></tr>"
+    "<tr><td>GPT-6 Luna Max</td><td>--</td><td>--</td></tr>"
+    "<tr><td>GPT-6.2 Sol Max</td><td>57</td><td>$1.01</td></tr>"
     "<tr><td>Quasar 1.2 Max, Based on GLM-5.3</td><td>23</td></tr>"
     "</table></body></html>"
 )
@@ -41,10 +44,15 @@ SOURCES = (
         "tb", "Terminal-Bench 4.1", TB_URL, "embedded", "coding", "resolution rate",
         score_re=r'"accuracy":\s*([0-9.]+)', before=300, after=150,
     ),
-    ms.Source("aa", "AA Index", AA_URL, "html", "general", "index", before=40, after=60),
+    ms.Source(
+        "aa", "AA Index", AA_URL, "html", "general", "index", unit="index",
+        score_re=r"\A[^\n]*\n([0-9]+(?:\.[0-9]+)?)\n", before=40, after=90,
+    ),
 )  # fmt: skip
 
 CANDIDATES = [
+    ms.Candidate("opencode-go", "gpt-6-luna"),
+    ms.Candidate("opencode-go", "gpt-6.2-sol"),
     ms.Candidate("opencode-go", "glm-5.3"),
     ms.Candidate("chatgpt", "gpt-6.3-astra"),
     ms.Candidate("anthropic", "claude-opus-5-5"),
@@ -121,6 +129,9 @@ async def test_a_row_the_page_shows_passes(tmp_path: Path) -> None:
             row("gpt-6.3-astra", "GPT-6.3 Astra", 31, AA_URL),
             "score_not_near_name",
         ),  # Healthcare row
+        (row("gpt-6.3-astra", "GPT-6.3 Astra", 63, AA_URL), "score_not_near_name"),  # (Persistent)
+        (row("gpt-6-luna", "GPT-6 Luna", 6.3, AA_URL), "score_not_near_name"),  # next name's number
+        (row("gpt-6-luna", "GPT-6 Luna", 57, AA_URL), "score_not_near_name"),  # next row's index
         (row("glm-5.3", "GLM-5.3", 23, AA_URL), "name_not_in_page"),  # tail of another name
         (row("gpt-6.3-astra", "GPT-6.3 Astra", 68.18), "name_not_in_page"),  # not on this page
         (row("glm-5.3", "GLM-5.3", 41.21, "https://other.example/"), "unknown_source"),
@@ -273,3 +284,85 @@ def test_same_model_accepts_spellings_not_other_versions(
     candidate: str, page: str, same: bool
 ) -> None:
     assert ms.same_model(candidate, page) is same
+
+
+async def test_benchmark_and_unit_come_from_the_source_not_the_model(tmp_path: Path) -> None:
+    lie = row("glm-5.3", "GLM-5.3", 41.21, benchmark="Some Other Bench", unit="points")
+    done, _ = await run([lie], tmp_path / "s.json")
+
+    assert done.card is not None
+    assert [(r.benchmark, r.unit) for r in done.card.rows] == [("Terminal-Bench 4.1", "percent")]
+
+
+def test_the_same_model_on_two_providers_is_one_candidate() -> None:
+    both = [ms.Candidate("chatgpt", "gpt-6.3-astra"), ms.Candidate("openai", "gpt-6.3-astra")]
+    many = [ms.Candidate("p", f"model-{i}") for i in range(11)]
+    glm = ms.Candidate("opencode-go", "glm-5.3")
+
+    found = ms._distinct([*both, *both, *many[:10], glm])
+    assert found == [both[0], *many[:10], glm]
+    assert len(ms._distinct([*both, *both])) == 1
+
+
+def _score(model: str, kind: str, date: str) -> ms.Score:
+    return ms.Score(model, "B", 1.0, "percent", "u", date, kind, model, "s", "coding")  # type: ignore[arg-type]
+
+
+def test_a_dated_entry_beats_an_undated_one() -> None:
+    undated = _score("m", "fetched", "2026-12-16")
+    old = _score("m", "entry", "2026-01-01")
+    new = _score("m", "entry", "2026-06-01")
+
+    assert ms._newest([undated, old]) == [old]
+    assert ms._newest([old, undated, new]) == [new]
+
+
+async def test_an_unreadable_source_keeps_its_older_rows_and_the_card_is_not_fresh(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "s.json"
+    first = [
+        row("glm-5.3", "GLM-5.3", 41.21),
+        row("gpt-6.3-astra", "GPT-6.3 Astra Max", 64, AA_URL),
+    ]
+    await run(first, path)
+
+    def half(request: httpx.Request) -> httpx.Response:
+        if str(request.url) == AA_URL:
+            raise httpx.ConnectError("down")
+        return httpx.Response(200, text=TB_PAGE, headers={"content-type": "text/html"})
+
+    later = NOW + timedelta(days=1)
+    done = await ms.refresh(
+        llm([row("glm-5.3", "GLM-5.3", 41.21)]), CANDIDATES, now=later, path=path,
+        sources=SOURCES, transport=httpx.MockTransport(half),
+    )  # fmt: skip
+
+    assert done.card is not None and not done.card.complete and not done.card.fresh(later)
+    assert {(r.model, r.source) for r in done.card.rows} == {
+        ("glm-5.3", "tb"),
+        ("gpt-6.3-astra", "aa"),
+    }
+    assert ms.cached(CANDIDATES, later, path) is None  # incomplete: asked for again
+
+
+async def test_a_failed_model_call_is_told_apart_and_keeps_the_stored_card(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "s.json"
+    await run([row("glm-5.3", "GLM-5.3", 41.21)], path)
+
+    done = await ms.refresh(
+        ScriptedLLM([]), CANDIDATES, now=NOW, path=path, sources=SOURCES, transport=server()
+    )
+
+    assert done.failed == "model" and done.from_cache and done.card is not None
+    assert len(done.card.rows) == 1 and done.error
+
+
+def test_candidates_come_from_the_advisor_pool_without_repeats() -> None:
+    found = ms.candidates_from(["chatgpt", "openai", "opencode-go", "anthropic"])
+    names = [c.model for c in found]
+
+    assert len(names) == len({tuple(ms.name_tokens(n)) for n in names}) <= ms.MAX_CANDIDATES
+    assert "glm-5.3" in names and "gpt-6.3-astra" in names

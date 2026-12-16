@@ -1090,8 +1090,8 @@ class ChatSession:
     async def _scorecard(self, on_progress: Callable[[str], None] | None) -> CommandReply:
         """`/model advise --yenile`: reads the benchmark pages again and rebuilds the scorecard
         on the cheap `refine` role model (the main model when the role stays home)."""
-        ready = [p.name for p in PROVIDERS.values() if not p.local and self.roles.ready(p.name)[0]]
-        candidates = scorecard.candidates_for(ready)
+        advice = await self._advice()
+        candidates = scorecard.candidates_for(advice)
         if not candidates:
             return CommandReply(copy.SCORECARD_NO_CANDIDATES)
         acquired = self.roles.acquire("refine")
@@ -1116,8 +1116,7 @@ class ChatSession:
         if done.usage is not None:
             self.roles.record(acquired, done.usage)
         if done.card is None:
-            reason = f"{copy.SCORECARD_NO_CARD}: {done.error}" if done.error else ""
-            return CommandReply(reason or copy.SCORECARD_EMPTY)
+            return CommandReply(copy.scorecard_failure(done))
         if done.event:
             self.log.write(
                 HarnessIntervened(
@@ -1129,9 +1128,8 @@ class ChatSession:
                     timestamp=datetime.now(UTC),
                 )
             )
-        notice = f"{copy.SCORECARD_OFFLINE}: {done.error}" if done.from_cache else done.error
-        text = copy.scorecard_panel(done.card, notice)
-        if not done.from_cache:
+        text = copy.scorecard_panel(done.card, copy.scorecard_notice(done))
+        if done.usage is not None:
             text += f"\n{copy.scorecard_cost(done)}"
         return CommandReply(text, view="panel", title=copy.SCORECARD_TITLE)
 

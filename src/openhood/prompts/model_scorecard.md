@@ -14,9 +14,7 @@ starts with `### SOURCE <url>` and a line saying what the page measures.
 Output: ONLY a JSON array, no prose, no code fence. Each element:
 
 {"model": "<candidate catalog name, exactly as listed>",
- "benchmark": "<benchmark name as the page calls it, e.g. Terminal-Bench 4.1>",
  "score": <number exactly as written on the page, e.g. 41.21>,
- "unit": "<percent | index | points>",
  "source_url": "<the SOURCE url, exactly>",
  "as_of": "<YYYY-MM-DD of the entry or the page if it shows one, else empty string>",
  "matched_name": "<the model name exactly as the page writes it>",
@@ -32,5 +30,5 @@ Rules:
 - If a model has several entries in one benchmark, report only the newest one (by date); if the
   dates are equal or missing, the one with the best rank.
 - `score` must be one number from the page. Do not average entries.
-- Report each (model, benchmark) at most once.
+- Report each model at most once per source.
 - If nothing matches, output [].
