@@ -157,20 +157,51 @@ def complete(doc: str) -> str:
     return dc.fill_empty(doc)[0]
 
 
-READ_DOC = use(call("read_file", "rd", path=dc.DOC))
+SECTION_PROMPT = re.compile(
+    r"^\[design_guide S4 · section (?P<title>.+?)\] .*?<<<SECTION\n(?P<text>.*?)\nSECTION>>>",
+    re.DOTALL,
+)
 
 
-def fill_step(root: Path, opens: int = 8) -> Callable[[Sequence[Message]], AssistantMessage]:
-    """The model fills the skeleton: placeholders and empty sections become open questions."""
+def section_reply(prompt: str, opens: int = 8) -> str:
+    """What a minimal honest model writes for one section job: placeholders and empty sections
+    become open questions, the stakeholder, decision and quality tables are there; the ledger
+    answers of a fold job are added as user-tagged lines."""
+    match = SECTION_PROMPT.match(prompt)
+    assert match is not None, prompt[:200]
+    title, text = match.group("title"), match.group("text")
+    doc = complete(f"## {title}\n\n{text}\n")
+    if title.startswith("1. "):
+        extra = "\n".join(f"Açık soru: Soru {i}?" for i in range(opens))
+        doc = doc.replace(f"## {title}\n", f"## {title}\n\n{extra}\n", 1)
+    body = doc.split("\n", 1)[1].strip("\n")
+    answers = re.findall(r"answered «(.+?)» -> (\(kullanıcı #\d+, [\d-]+\))", prompt)
+    if answers:
+        body = "\n".join(f"{a} {tag}" for a, tag in answers) + "\n\n" + body
+    return body
+
+
+def section_step(opens: int = 8) -> Callable[[Sequence[Message]], AssistantMessage]:
+    """One section job: the answer follows the prompt in the job's own history."""
 
     def step(history: Sequence[Message]) -> AssistantMessage:
-        path = root / dc.DOC
-        doc = complete(path.read_text(encoding="utf-8"))
-        extra = "\n".join(f"Açık soru: Soru {i}?" for i in range(opens))
-        doc = doc.replace("## 1. Giriş ve hedefler\n", f"## 1. Giriş ve hedefler\n\n{extra}\n", 1)
-        return use(call("write_file", "w1", path=dc.DOC, content=doc))
+        prompt = next(m.text for m in history if isinstance(m, UserMessage))
+        return say(section_reply(prompt, opens))
 
     return step
+
+
+def sections_count() -> int:
+    template = (
+        Path(__file__).resolve().parent.parent
+        / "src/openhood/skills/architecture-docs/references/arc42-template.md"
+    )
+    return len(dc.doc_headings(template.read_text(encoding="utf-8")))
+
+
+def fill(opens: int = 8) -> list[Step]:
+    """The scripted answers of every section job of the first fill round."""
+    return [section_step(opens) for _ in range(sections_count())]
 
 
 def agent_for(
@@ -197,6 +228,7 @@ def agent_for(
         **kwargs,  # type: ignore[arg-type]
     )
     agent.unattended = unattended
+    agent.design_parallel = 1  # jobs one after the other: the scripted steps keep their order
     agent.design_ask_next = ask  # the interview before the document (`/design --ask`)
     return agent
 
@@ -339,14 +371,8 @@ class MonorepoModel:
         )
         if isinstance(last, UserMessage) and "[design_guide" in last.text:
             return self._on_prompt(last.text)
-        if getattr(last, "tool_call_id", "") == "rd":  # the document was read: now write it
-            return self._write(prompt)
         if prompt.startswith("[design_guide S1/7 · read"):
             return self._summary(prompt)
-        if prompt.startswith(("[design_guide S4", "[design_guide S5")):
-            return say("DOLDURMA BİTTİ")
-        if prompt.startswith("[design_guide S7"):
-            return say("İŞLEME BİTTİ")
         return say("tamam")
 
     def _on_prompt(self, text: str) -> AssistantMessage:
@@ -363,16 +389,9 @@ class MonorepoModel:
             )
         if text.startswith("[design_guide S1/7 · story]"):
             return say(self.card)
-        if text.startswith(("[design_guide S4", "[design_guide S7")):
-            return use(call("read_file", "rd", path=dc.DOC))  # a write needs a read first
+        if text.startswith("[design_guide S4 · section"):
+            return say(section_reply(text))
         return say("Rapor iletildi.")
-
-    def _write(self, prompt: str) -> AssistantMessage:
-        if prompt.startswith("[design_guide S7"):
-            return self._fold(prompt)
-        path = self.root / dc.DOC
-        doc = complete(path.read_text("utf-8"))
-        return use(call("write_file", "w1", path=dc.DOC, content=doc))
 
     def _summary(self, prompt: str) -> AssistantMessage:
         name = re.search(r"Package \d+/\d+: (\S+) \(", prompt)
@@ -382,11 +401,3 @@ class MonorepoModel:
             f"PAKET ÖZETİ\nPaket: {package}\nNe yapar: {self.summary_does}\n"
             f"Kavramlar: sipariş; fatura\nArayüz: uçlar\nBağımlılık: yok\nOkunan: -"
         )
-
-    def _fold(self, text: str) -> AssistantMessage:
-        path = self.root / dc.DOC
-        doc = path.read_text("utf-8")
-        rows = re.findall(r"answered «(.+?)» -> (\(kullanıcı #\d+, [\d-]+\))", text)
-        lines = "\n".join(f"{answer} {tag}" for answer, tag in rows)
-        doc = doc.replace("## 1. Giriş ve hedefler\n", f"## 1. Giriş ve hedefler\n\n{lines}\n", 1)
-        return use(call("write_file", "f1", path=dc.DOC, content=doc))

@@ -1675,7 +1675,25 @@ def action_label(layer: str, action: str) -> str:
     return ACTIONS.get(action, action)
 
 
+DESIGN_TYPES = {
+    "web-service": "web servisi",
+    "web-frontend": "web arayüzü",
+    "full-stack": "sunucu ve arayüz birlikte",
+    "cli-tool": "komut satırı aracı",
+    "library": "kütüphane",
+    "data-ml": "veri ve makine öğrenmesi",
+    "device-agent": "cihaz ajanı",
+    "game-tooling": "oyun araçları",
+    "unknown": "bilinmiyor",
+}
+
+
+def design_type(name: str) -> str:
+    return DESIGN_TYPES.get(name, name)
+
+
 def design_story(view: StoryView) -> str:
+    """Markdown: paragraphs apart, the card as a list (a single newline would run together)."""
     names = ", ".join(view.packages[:5]) + (" ..." if len(view.packages) > 5 else "")
     basis = (
         f"Dayanak: {len(view.packages)} paket özeti ({names}), {view.files_read} dosya okundu, "
@@ -1685,9 +1703,7 @@ def design_story(view: StoryView) -> str:
         basis += f" Özetlenemeyen: {', '.join(view.unreadable)}."
     if view.skipped_packages:
         basis += f" Okunmayan küçük paket: {view.skipped_packages}."
-    lines = [
-        "Projeyi şöyle anladım:",
-        basis,
+    notes = [
         *(
             [
                 f"Not: README koddan {view.readme_days} gün eski; yalnız ipucu olarak "
@@ -1697,15 +1713,21 @@ def design_story(view: StoryView) -> str:
             else []
         ),
         *([f"Çelişki: {view.conflict}"] if view.conflict else []),
-        f"{g.BULLET} Amaç: {view.purpose}",
-        f"{g.BULLET} Kullanıcı: {view.user}",
-        f"{g.BULLET} Ana akış: {view.flow}",
-        f"{g.BULLET} En önemli kısıt: {view.constraint}",
-        f"{g.BULLET} Tür: {view.type_name}",
+    ]
+    card = [
+        f"- Amaç: {view.purpose}",
+        f"- Kullanıcı: {view.user}",
+        f"- Ana akış: {view.flow}",
+        f"- En önemli kısıt: {view.constraint}",
+        f"- Tür: {design_type(view.type_name)}",
     ]
     if view.proposed_type:
-        lines.append(f'  (Betik "{view.type_name}" dedi, model "{view.proposed_type}" önerdi.)')
-    return "\n".join([*lines, "Doğru mu? Doğruysa devam ederim, değilse düzeltebilirsin."])
+        card.append(
+            f'- Betik "{design_type(view.type_name)}" dedi, model '
+            f'"{design_type(view.proposed_type)}" önerdi.'
+        )
+    parts = ["Projeyi şöyle anladım:", basis, *notes, "\n".join(card)]
+    return "\n\n".join([*parts, "Doğru mu? Doğruysa devam ederim, değilse düzeltebilirsin."])
 
 
 DESIGN_WHY = {
@@ -1726,24 +1748,30 @@ def design_report(data: ReportData) -> str:
     scope = "denetlenemedi (git yok)" if data.scope is None else ", ".join(data.scope[:5]) or "yok"
     rendered = data.render_path or f"üretilemedi ({data.render_error})"
     lines = [
-        f"Mimari doküman: {data.doc}",
-        f"Doğrulama (archdoc check): {'GEÇTİ' if data.passed else 'KALDI'}"
+        f"- Mimari doküman: {data.doc}",
+        f"- Doğrulama (archdoc check): {'GEÇTİ' if data.passed else 'KALDI'}"
         + (f" · {data.check_errors} hata" if data.check_errors else ""),
-        f"Kaynak etiketi oranı: %{data.tag_percent} · Açık soru: {data.open_count} · "
+        f"- Kaynak etiketi oranı: %{data.tag_percent} · Açık soru: {data.open_count} · "
         f"(kullanıcı) etiketi: {data.user_tags}",
-        f"Okuma: {data.packages} paket, {data.files_read} dosya · "
+        f"- Okuma: {data.packages} paket, {data.files_read} dosya · "
         f"{minutes(data.seconds)} · {data.model_calls} model çağrısı"
         + (f" · ~{data.tokens // 1000}k token" if data.tokens else ""),
-        f"Görüşme: {data.asked} soru soruldu, {data.answered} cevaplandı.",
+        *(
+            [f"- Yarım kaldı: {data.stop_reason}. `/design` ile kaldığı yerden devam edebilirsin."]
+            if data.stop_reason
+            else []
+        ),
+        f"- Görüşme: {data.asked} soru soruldu, {data.answered} cevaplandı.",
     ]
     if data.open_questions:
         lines.append(
-            "Açık sorular: " + " · ".join(f"{i}. {q}" for i, q in enumerate(data.open_questions, 1))
+            "- Açık sorular: "
+            + " · ".join(f"{i}. {q}" for i, q in enumerate(data.open_questions, 1))
         )
     lines += [
-        f"Rapor: {rendered}",
-        "Dürüstlük uyarıları: " + (" | ".join(data.warnings[:5]) or "yok"),
-        f"Kapsam ihlali: {scope}",
+        f"- Rapor: {rendered}",
+        "- Dürüstlük uyarıları: " + (" | ".join(data.warnings[:5]) or "yok"),
+        f"- Kapsam ihlali: {scope}",
     ]
     return "\n".join(lines)
 
@@ -1768,6 +1796,18 @@ def design_progress(index: int, total: int, name: str) -> str:
 
 
 DESIGN_OPEN_OPTIONS = ("Cevaplayayım", "Geç")
+DESIGN_BUDGET_OPTIONS = ("Devam", "Vazgeç")
+
+
+def design_budget(tokens: int, calls: int, sections: int) -> str:
+    return (
+        f"Tahmini maliyet: yaklaşık {tokens // 1000} bin token, {calls} model çağrısı "
+        f"(paket okuma, kart ve {sections} bölüm). Bağlı planın kotasını bilmiyorum, bu yüzden "
+        "yalnız token yazdım. Tahminin iki katı aşılırsa durur, o ana kadar yazılanı tutarlı "
+        "bırakır ve `/design` ile kaldığı yerden devam edersin. Başlayayım mı?"
+    )
+
+
 DESIGN_OPEN_WHY = "Neden soruluyor: bunu kod söylemiyor, cevabı yalnız sen biliyorsun."
 
 
@@ -1785,6 +1825,8 @@ DESIGN_TEXTS = GuideTexts(
     open_offer=design_open_offer,
     open_options=DESIGN_OPEN_OPTIONS,
     open_why=DESIGN_OPEN_WHY,
+    budget=design_budget,
+    budget_options=DESIGN_BUDGET_OPTIONS,
     progress=design_progress,
 )
 

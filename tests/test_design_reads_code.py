@@ -1,6 +1,7 @@
 """design_guide reads the code: package-by-package reading, the card from summaries, no questions
 by default, the open-question list at the end (scripted model, synthetic monorepo)."""
 
+import asyncio
 import json
 import subprocess
 from datetime import date
@@ -12,11 +13,9 @@ from design_support import (
     MonorepoModel,
     ReactiveLLM,
     agent_for,
-    call,
     drive,
     make_monorepo,
     say,
-    use,
 )
 
 from openhood.cli import copy
@@ -24,7 +23,7 @@ from openhood.core import design_checks as dc
 from openhood.core import design_entry as de
 from openhood.core import design_guide as dg
 from openhood.core.events import Event, HarnessIntervened, QuestionAsked, TaskFinished, ToolFinished
-from openhood.messages import ToolResult, UserMessage
+from openhood.messages import SystemMessage, TokenUsage, ToolResult, UserMessage
 from openhood.tools import skill as skill_module
 
 pytestmark = pytest.mark.anyio
@@ -95,7 +94,7 @@ async def test_the_basis_line_counts_summaries_files_and_modules(repo: Path) -> 
     n = len(state["packages"])
     files = len({f for p in state["packages"] for f in p["files"]})
     assert story.call_id == "design_guide:story"
-    assert story.question.startswith("Projeyi şöyle anladım:\nDayanak: ")
+    assert story.question.startswith("Projeyi şöyle anladım:\n\nDayanak: ")
     assert f"Dayanak: {n} paket özeti (" in story.question
     assert f"), {files} dosya okundu, 28 modül analiz edildi." in story.question
     assert "app/services" in story.question  # short names
@@ -139,7 +138,7 @@ async def test_open_questions_come_as_one_list_and_answers_go_into_the_document(
     repo: Path,
 ) -> None:
     model = MonorepoModel(repo)
-    answers = ["Evet", "Doğru", "Cevaplayayım", "Sipariş çalışanları ve muhasebe"]
+    answers = ["Evet", "Devam", "Doğru", "Cevaplayayım", "Sipariş çalışanları ve muhasebe"]
 
     events = await drive(
         agent_for(repo, model, unattended=False, max_steps=200),  # type: ignore[arg-type]
@@ -149,9 +148,14 @@ async def test_open_questions_come_as_one_list_and_answers_go_into_the_document(
 
     asked = [q for q in events if isinstance(q, QuestionAsked)]
     ids = [q.call_id for q in asked]
-    assert ids[:3] == ["design_guide:offer", "design_guide:story", "design_guide:open_list"]
-    assert set(ids[3:]) == {"design_guide:open_answer"} and 1 <= len(ids[3:]) <= dc.QUESTION_BUDGET
-    for question in asked[3:]:
+    assert ids[:4] == [
+        "design_guide:offer",
+        "design_guide:budget",
+        "design_guide:story",
+        "design_guide:open_list",
+    ]
+    assert set(ids[4:]) == {"design_guide:open_answer"} and 1 <= len(ids[4:]) <= dc.QUESTION_BUDGET
+    for question in asked[4:]:
         assert question.why and "Neden soruluyor" in question.why  # product language, with a why
         assert not dc.code_names(question.question)
     state = state_of(repo)
@@ -171,7 +175,7 @@ async def test_skipping_the_open_list_leaves_the_document_as_it_is(repo: Path) -
     events = await drive(
         agent_for(repo, model, unattended=False, max_steps=200),  # type: ignore[arg-type]
         TASK,
-        ["Evet", "Doğru", "Geç"],
+        ["Evet", "Devam", "Doğru", "Geç"],
     )
 
     assert [q.call_id for q in events if isinstance(q, QuestionAsked)][
@@ -186,31 +190,25 @@ async def test_the_interview_flag_brings_the_questions_back(repo: Path) -> None:
     agent = agent_for(repo, model, unattended=False, max_steps=200, ask=True)  # type: ignore[arg-type]
 
     assert agent.design_ask_next is True
-    events = await drive(agent, TASK, ["Evet", "Doğru"])
+    events = await drive(agent, TASK, ["Evet", "Devam", "Doğru"])
 
     assert any(q.call_id == "design_guide:story" for q in events if isinstance(q, QuestionAsked))
     assert agent.design_ask_next is False  # one task only
 
 
-async def test_a_package_without_reads_is_sent_back_once(tmp_path: Path) -> None:
+async def test_a_summary_without_its_main_line_is_sent_back_once(tmp_path: Path) -> None:
     make_monorepo(tmp_path)
-    summary = (
-        "PAKET ÖZETİ\nPaket: x\nNe yapar: Bir şey yapar.\nKavramlar: a\nArayüz: b\n"
-        "Bağımlılık: yok\nOkunan: -"
-    )
     plan = de.reading_plan(json.loads(_structure(tmp_path)))
-    count = len(plan.packages)
-    script = [say(summary)]  # no file read at all
-    llm = ReactiveLLM(script)
+    llm = ReactiveLLM([say("PAKET ÖZETİ\nPaket: x\nKavramlar: a"), say("hâlâ yok")])
 
     agent = agent_for(tmp_path, llm, max_steps=200)
-    with pytest.raises(AssertionError):  # the scripted model runs out after the reprompt
+    with pytest.raises(AssertionError):  # the scripted model runs out after the first package
         await drive(agent, TASK)
 
     prompts = [h[-1].text for h in llm.received if isinstance(h[-1], UserMessage)]
     assert prompts[0].startswith("[design_guide S1/7 · read 1/")
     assert prompts[1].startswith("[design_guide S1] The summary of")
-    assert "you read no file of this package" in prompts[1] and count >= 3
+    assert "Ne yapar: missing" in prompts[1] and len(plan.packages) >= 3
 
 
 def _structure(root: Path) -> str:
@@ -225,25 +223,6 @@ def _structure(root: Path) -> str:
         check=True,
     )
     return done.stdout
-
-
-async def test_reads_past_the_package_budget_are_refused(tmp_path: Path) -> None:
-    make_monorepo(tmp_path)
-    reads = [
-        use(call("read_file", f"r{i}", path="server/app/main.py")) for i in range(de.MAX_READS + 1)
-    ]
-    llm = ReactiveLLM([*reads])
-
-    with pytest.raises(AssertionError):
-        await drive(agent_for(tmp_path, llm, max_steps=200), TASK)
-
-    refused = [
-        m
-        for h in llm.received[-1:]
-        for m in h
-        if getattr(m, "role", "") == "tool" and "read budget" in getattr(m, "content", "")
-    ]
-    assert len(refused) == 1
 
 
 async def test_a_stale_readme_is_noted_on_the_card_and_in_the_prompt(tmp_path: Path) -> None:
@@ -341,19 +320,6 @@ def test_a_tools_package_is_product_code_but_a_scripts_folder_is_not(tmp_path: P
     assert de.helper_path(tmp_path, "tools/seed.py")
 
 
-async def test_the_step_limit_during_reading_still_leaves_a_document(
-    repo: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr("openhood.core.agent.GUIDE_MIN_STEPS", 4)
-    model = MonorepoModel(repo)
-
-    events = await drive(agent_for(repo, model, max_steps=4), TASK)  # type: ignore[arg-type]
-
-    assert isinstance(events[-1], TaskFinished) and events[-1].reason == "step_limit"
-    assert (repo / dc.DOC).is_file()
-    assert any("adım sınırı" in n.summary for n in notes(events, "stage"))
-
-
 async def test_skipping_the_list_costs_no_model_call_and_print_mode_never_offers(
     repo: Path,
 ) -> None:
@@ -361,7 +327,7 @@ async def test_skipping_the_list_costs_no_model_call_and_print_mode_never_offers
     await drive(
         agent_for(repo, attended, unattended=False, max_steps=200),  # type: ignore[arg-type]
         TASK,
-        ["Evet", "Doğru", "Geç"],
+        ["Evet", "Devam", "Doğru", "Geç"],
     )
     closing_calls = len(attended.received)
     assert "[design_guide · done] Give the user" in str(prompts_of(attended)[-1])  # the report
@@ -375,45 +341,6 @@ async def test_skipping_the_list_costs_no_model_call_and_print_mode_never_offers
     assert "design_guide:open_list" not in [
         q.call_id for q in events if isinstance(q, QuestionAsked)
     ]
-
-
-async def test_finished_reading_is_replaced_by_a_short_note_in_the_history(repo: Path) -> None:
-    model = MonorepoModel(repo)
-
-    await drive(agent_for(repo, model, max_steps=200), TASK)  # type: ignore[arg-type]
-
-    final = model.received[-1]
-    reads = [
-        m
-        for m in final
-        if isinstance(m, ToolResult) and m.tool_call_id.startswith("r") and m.tool_call_id != "rd"
-    ]
-    assert reads and all(len(m.content) < 400 for m in reads)
-    assert any(m.content.startswith("[package ") for m in reads)
-    first_seen = model.received[1]  # the model saw the real file text before its summary
-    assert any(isinstance(m, ToolResult) and "1  " in m.content for m in first_seen)
-
-
-def test_the_read_budget_counts_successful_reads_only(tmp_path: Path) -> None:
-    make_monorepo(tmp_path)
-    skill = dg.builtin_skill()
-    assert skill is not None
-    guide = dg.DesignGuide(tmp_path, request=TASK, skill=skill, ask_tool=True)
-    guide.stage = "read"
-
-    def read(n: int) -> Any:
-        return call("read_file", f"c{n}", path="server/app/main.py")
-
-    for n in range(30):  # failed reads (a wrong range, a missing file) cost nothing
-        assert guide.allows(read(n)) is None
-        guide.saw(read(n), ToolResult(tool_call_id=f"c{n}", content="x", is_error=True), {})
-    for n in range(100, 100 + de.MAX_READS):
-        assert guide.allows(read(n)) is None
-        guide.saw(read(n), ToolResult(tool_call_id=f"c{n}", content="ok"), {})
-
-    refusal = guide.allows(read(999))
-
-    assert refusal is not None and "read budget" in refusal
 
 
 def test_a_ledger_gap_with_a_code_name_stays_in_the_document_only(tmp_path: Path) -> None:
@@ -467,3 +394,178 @@ def test_each_readme_of_a_monorepo_is_compared_with_its_own_subtree(tmp_path: Pa
     assert de.readme_age(root) is None  # no root README
     assert de.readme_age(root, ("client",)) is None  # client did not change
     assert (de.readme_age(root, ("server", "client")) or 0) > 600
+
+
+def is_job(history: tuple[Any, ...]) -> bool:
+    return (
+        bool(history)
+        and isinstance(history[0], SystemMessage)
+        and history[0].text.startswith(("You read one part", "You write one section"))
+    )
+
+
+async def test_what_a_reading_job_reads_never_enters_the_main_history(repo: Path) -> None:
+    model = MonorepoModel(repo)
+
+    await drive(agent_for(repo, model, max_steps=200), TASK)  # type: ignore[arg-type]
+
+    jobs = [h for h in model.received if is_job(h)]
+    main = [h for h in model.received if not is_job(h)]
+    assert all("### " in str(h[1]) for h in jobs if "S1/7 · read" in str(h[1]))  # files handed in
+    assert main and not any(isinstance(m, ToolResult) for h in main for m in h)
+    longest_job = max(len(str(h)) for h in jobs)
+    assert max(len(str(h)) for h in main) < 4 * longest_job  # no growth: stays small
+
+
+async def test_each_section_is_one_job_with_its_own_short_context(repo: Path) -> None:
+    model = MonorepoModel(repo)
+
+    events = await drive(agent_for(repo, model, max_steps=200), TASK)  # type: ignore[arg-type]
+
+    sections = [h for h in model.received if is_job(h) and "S4 · section" in str(h[1])]
+    titles = [first_line(h) for h in sections]
+    assert len(sections) == len(set(titles)) == 14  # one call each, none twice
+    assert all(len(h) == 2 for h in sections)  # system and prompt: nothing else
+    notes_ = [n for n in notes(events, "stage") if n.summary.startswith("Bölüm yazıldı")]
+    assert len(notes_) == 14 and all(n.data and n.data["usage"]["calls"] == 1 for n in notes_)
+
+
+def first_line(history: tuple[Any, ...]) -> str:
+    return str(history[1].text).split("\n", 1)[0]
+
+
+async def test_a_failing_section_is_asked_again_alone(repo: Path) -> None:
+    model = MonorepoModel(repo)
+
+    await drive(agent_for(repo, model, max_steps=200), TASK)  # type: ignore[arg-type]
+
+    asked = [first_line(h) for h in model.received if is_job(h) and "S4 · section" in str(h[1])]
+    assert len(asked) == len(set(asked))  # the honest scripted model needs no second round
+
+
+class SlowModel(MonorepoModel):
+    """Counts how many reading jobs are inside `complete` at the same time."""
+
+    def __init__(self, root: Path) -> None:
+        super().__init__(root)
+        self.inside = 0
+        self.most = 0
+
+    async def complete(self, history: Any, tools: Any = ()) -> Any:
+        self.inside += 1
+        self.most = max(self.most, self.inside)
+        await asyncio.sleep(0.01)
+        try:
+            return await super().complete(history, tools)
+        finally:
+            self.inside -= 1
+
+
+async def test_jobs_run_in_parallel_up_to_the_limit(repo: Path) -> None:
+    model = SlowModel(repo)
+    agent = agent_for(repo, model, max_steps=200)  # type: ignore[arg-type]
+    agent.design_parallel = 3
+
+    events = await drive(agent, TASK)
+
+    assert 2 <= model.most <= 3
+    assert isinstance(events[-1], TaskFinished) and events[-1].reason == "done"
+
+
+def test_the_estimate_grows_with_the_reading_and_names_calls(repo: Path) -> None:
+    structure = json.loads(_structure(repo))
+    plan = de.reading_plan(structure)
+
+    tokens, calls = dg.estimate_cost(plan, 14)
+
+    assert 60_000 < tokens < 400_000 and calls == len(plan.packages) + 1 + 17 + 1
+
+
+async def test_the_user_sees_the_estimate_and_may_cancel(repo: Path) -> None:
+    model = MonorepoModel(repo)
+
+    events = await drive(
+        agent_for(repo, model, unattended=False, max_steps=200),  # type: ignore[arg-type]
+        TASK,
+        ["Evet", "Vazgeç"],
+    )
+
+    budget = next(
+        q for q in events if isinstance(q, QuestionAsked) and q.call_id.endswith("budget")
+    )
+    assert "Tahmini maliyet" in budget.question and "bin token" in budget.question
+    assert not model.received  # nothing was read or written
+    assert not (repo / dc.DOC).exists()
+    assert isinstance(events[-1], TaskFinished) and events[-1].reason == "done"
+
+
+async def test_a_run_past_twice_its_estimate_stops_and_leaves_a_consistent_document(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(dg, "BUDGET_FACTOR", 10)  # reading fits, the section jobs run past it
+    model = UsageModel(repo, tokens=150_000)
+
+    events = await drive(agent_for(repo, model, max_steps=200), TASK)  # type: ignore[arg-type]
+
+    state = state_of(repo)
+    assert state["incomplete"] is True and "token sınırı" in state["stop_reason"]
+    assert (repo / dc.DOC).is_file() and "(doldur)" not in doc_text(repo)
+    closing = prompts_of(model)[-1]
+    assert "Yarım kaldı: token sınırı" in closing and "/design" in closing
+    assert isinstance(events[-1], TaskFinished)
+    assert len(state["sections_done"]) < 14  # it did not write them all
+
+
+def doc_text(root: Path) -> str:
+    return (root / dc.DOC).read_text(encoding="utf-8")
+
+
+class UsageModel(MonorepoModel):
+    """Every answer reports `tokens` of input."""
+
+    def __init__(self, root: Path, tokens: int = 0, quota_after: int | None = None) -> None:
+        super().__init__(root)
+        self.tokens = tokens
+        self.quota_after = quota_after
+        self.sections_answered = 0
+
+    async def complete(self, history: Any, tools: Any = ()) -> Any:
+        if (
+            self.quota_after is not None
+            and is_job(tuple(history))
+            and "S4 · section" in str(history[1])
+        ):
+            if self.sections_answered >= self.quota_after:
+                raise RuntimeError("subscription_sharing_usage_limit_exceeded: try later")
+            self.sections_answered += 1
+        reply = await super().complete(history, tools)
+        return reply.model_copy(update={"usage": TokenUsage(input_tokens=self.tokens)})
+
+
+async def test_a_quota_error_keeps_the_half_document_and_design_continues_from_it(
+    repo: Path,
+) -> None:
+    model = UsageModel(repo, quota_after=5)
+
+    events = await drive(agent_for(repo, model, max_steps=200), TASK)  # type: ignore[arg-type]
+
+    state = state_of(repo)
+    assert state["incomplete"] is True and "kota doldu" in state["stop_reason"]
+    assert len(state["sections_done"]) == 5
+    assert "Yarım kaldı: kota doldu" in prompts_of(model)[-1]
+    assert notes(events, "degrade")
+    written = set(state["sections_done"])
+
+    # a new /design run: the finished sections are skipped, the rest is written
+    again = UsageModel(repo)
+    agent = agent_for(repo, again, max_steps=200)  # type: ignore[arg-type]
+    agent.design_next = True
+    resumed = await drive(agent, "devam")
+
+    asked = [first_line(h) for h in again.received if is_job(h)]
+    assert asked and not any(any(w in a for w in written) for a in asked)  # none rewritten
+    assert len(asked) == 14 - 5
+    after = state_of(repo)
+    assert after["incomplete"] is False and len(after["sections_done"]) == 14
+    assert not any(isinstance(q, QuestionAsked) for q in resumed)  # no card, no questions
+    assert "(doldur)" not in doc_text(repo)

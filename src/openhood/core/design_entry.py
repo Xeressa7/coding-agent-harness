@@ -191,6 +191,7 @@ class PackagePlan:
     jobs: int = 0
     samples: str = ""  # a few endpoint paths, model names and jobs, for the prompt
     outlines: tuple[tuple[str, tuple[str, ...]], ...] = ()  # (file, definitions with line numbers)
+    reading_lines: int = 0  # lines the start files add up to (about 220 each at most)
 
     @property
     def label(self) -> str:
@@ -311,6 +312,7 @@ def _plan_of(p: dict[str, Any]) -> PackagePlan:
         models=int(p["models"]),
         jobs=int(p["jobs"]),
         samples="; ".join(s for s in samples if s) or "none found",
+        reading_lines=sum(min(int(r["lines"]), 220) for r in reps),
         outlines=tuple(
             (str(r["file"]), tuple(r["outline"]))
             for r in reps
@@ -393,3 +395,50 @@ def readme_age(root: Path, folders: tuple[str, ...] = ()) -> int | None:
 
 def readme_is_stale(days: int | None) -> bool:
     return days is not None and days >= STALE_DAYS
+
+
+# --- what the harness hands a reading job: the start files, large ones skimmed ------------------
+
+SKIM_FULL_LINES = 220  # up to this a file is given whole
+SKIM_HEAD = 30
+SKIM_WINDOWS = 8
+SKIM_WINDOW_LINES = 12
+SKIM_FILE_CHARS = 9_000
+
+
+def _def_lines(outline: tuple[str, ...], total: int) -> list[int]:
+    found = [int(m.group(1)) for item in outline if (m := re.match(r"L(\d+)\b", item))]
+    return found or list(range(SKIM_HEAD, total, max(total // SKIM_WINDOWS, 1)))
+
+
+def skim(root: Path, rel: str, outline: tuple[str, ...] = ()) -> tuple[str, int]:
+    """(numbered text, line count) of a start file: whole when short, else the head and a few
+    windows at its definitions, so one call sees the shape of a 4000-line file."""
+    try:
+        lines = (root / rel).read_text(encoding="utf-8", errors="replace").split("\n")
+    except OSError:
+        return "", 0
+    total = len(lines)
+    if total <= SKIM_FULL_LINES:
+        keep = list(range(total))
+    else:
+        picks = _def_lines(outline, total)
+        step = max(len(picks) // SKIM_WINDOWS, 1)
+        keep = set(range(min(SKIM_HEAD, total)))
+        for number in picks[::step][:SKIM_WINDOWS]:
+            keep.update(range(max(number - 1, 0), min(number - 1 + SKIM_WINDOW_LINES, total)))
+        keep = sorted(keep)
+    out: list[str] = []
+    last = -1
+    size = 0
+    for index in keep:
+        if index != last + 1 and out:
+            out.append("   ...")
+        row = f"{index + 1:>5}  {lines[index][:200]}"
+        size += len(row) + 1
+        if size > SKIM_FILE_CHARS:
+            out.append("   ... (cut)")
+            break
+        out.append(row)
+        last = index
+    return "\n".join(out), total

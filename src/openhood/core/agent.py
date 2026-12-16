@@ -54,6 +54,7 @@ from openhood.core.design_guide import (
     doc_state,
 )
 from openhood.core.design_guide import LAYER as DESIGN_LAYER
+from openhood.core.design_jobs import Job, JobResult, run_job
 from openhood.core.environment import environment_text, git_snapshot, with_model
 from openhood.core.events import (
     CodeBlocksSaved,
@@ -253,6 +254,7 @@ class Agent:
         self.notes: list[str] = []
         # `/design`: the next task starts the guided document process without the trigger match.
         self.design_next = False
+        self.design_parallel = 3  # reading and section jobs of the guide that run at once
         self.design_ask_next = False  # `/design --ask`: the guide interviews before the document
         # Nobody can answer (-p, eval): the guide starts without the offer, questions go unanswered.
         self.unattended = False
@@ -421,8 +423,6 @@ class Agent:
 
     def _apply_guide_move(self, move: Move, *, add_prompt: bool = True) -> DesignGuide | None:
         """Prompt into the history; the guide steps aside when the move says so."""
-        if move.prune_ids:
-            self._prune_results(move.prune_ids, move.prune_note)
         if move.prompt and add_prompt:
             self.history.append(UserMessage(text=move.prompt))
         if move.declined:
@@ -431,14 +431,52 @@ class Agent:
             self._guide = None
         return self._guide
 
-    def _prune_results(self, ids: tuple[str, ...], note: str) -> None:
-        """Results of finished reading become a short note (the first one carries it)."""
-        wanted, first = set(ids), True
-        for index, message in enumerate(self.history):
-            if isinstance(message, ToolResult) and message.tool_call_id in wanted:
-                text = note if first else "(shortened: see the package note above)"
-                self.history[index] = message.model_copy(update={"content": text})
-                first = False
+    async def _run_guide_jobs(
+        self, guide: DesignGuide, jobs: list[Job], step: int
+    ) -> AsyncGenerator[HarnessIntervened]:
+        """The guide's jobs, a few at a time, each in a conversation of its own (nothing of it
+        enters the main history). The side role `subagent` answers when the model-roles layer
+        is on, else the main model. Each finished job is booked and reported at once."""
+        acquired = self._roles.acquire("subagent") if self._roles is not None else None
+        side = acquired.llm if acquired is not None else None
+        gate = asyncio.Semaphore(max(1, self.design_parallel))
+
+        async def one(job: Job) -> tuple[Job, JobResult]:
+            async with gate:
+                result = await run_job(
+                    side or self._llm, self._tools, job, guide.stop_check, guide.book_job_usage
+                )
+                if side is not None and result.error and not result.quota:  # the side model failed
+                    if acquired is not None and self._roles is not None:
+                        self._roles.failed(acquired, RuntimeError(result.error))
+                    result = await run_job(
+                        self._llm, self._tools, job, guide.stop_check, guide.book_job_usage
+                    )
+                return job, result
+
+        reset = OUTSIDE_ROOT_ALLOWED.set(self.permissions.bypass)
+        tasks = [asyncio.ensure_future(one(job)) for job in jobs]
+        try:
+            for finished in asyncio.as_completed(tasks):
+                job, result = await finished
+                usage = TokenUsage(
+                    input_tokens=result.input_tokens,
+                    output_tokens=result.output_tokens,
+                    cached_tokens=result.cached_tokens,
+                )
+                if side is not None and acquired is not None and self._roles is not None:
+                    self._roles.record(acquired, usage)
+                    target = acquired.route.model
+                    self._note_side_cost(usage, target.provider, target.model)
+                else:
+                    self._note_side_cost(usage, self._provider, self._model_label)
+                for item in await guide.job_finished(job, result):
+                    yield self._guide_event(step, item)
+        finally:
+            OUTSIDE_ROOT_ALLOWED.reset(reset)
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
 
     def _guide_question(self, step: int, ask: Ask) -> QuestionAsked:
         return QuestionAsked(
@@ -982,6 +1020,11 @@ class Agent:
                     for _ in range(MAX_GUIDE_QUESTIONS):  # a question may lead to the next one
                         for item in guide_move.notes:
                             yield self._guide_event(step, item)
+                        if guide_move.jobs:  # isolated reading and writing jobs, then the next move
+                            async for event in self._run_guide_jobs(guide, guide_move.jobs, step):
+                                yield event
+                            guide_move = await guide.jobs_done()
+                            continue
                         if guide_move.question is None:
                             break
                         answer = yield self._guide_question(step, guide_move.question)

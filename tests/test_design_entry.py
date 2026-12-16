@@ -278,3 +278,20 @@ def test_each_interview_question_carries_a_why_line(tmp_path: Path) -> None:
 
     assert "koddan çıkarılamaz" in why
     assert guide.question_why("Ne kadar hızlı olmalı?") == ""
+
+
+def test_a_long_file_is_skimmed_at_its_definitions_and_a_short_one_given_whole(
+    tmp_path: Path,
+) -> None:
+    body = "\n".join(f"def f{i}():\n    return {i}" for i in range(400))
+    (tmp_path / "big.py").write_text(body, encoding="utf-8")
+    (tmp_path / "small.py").write_text("a = 1\nb = 2\n", encoding="utf-8")
+    outline = tuple(f"L{1 + 2 * i} def f{i}" for i in range(400))
+
+    shown, total = de.skim(tmp_path, "big.py", outline)
+    whole, small_total = de.skim(tmp_path, "small.py")
+
+    assert total == 800 and shown.count("\n") < 140 and "   ..." in shown
+    assert "def f0" in shown and "def f399" in shown or "def f350" in shown  # spread over the file
+    assert whole.splitlines()[0].strip().endswith("a = 1") and small_total == 3
+    assert de.skim(tmp_path, "missing.py") == ("", 0)
