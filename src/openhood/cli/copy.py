@@ -1652,17 +1652,21 @@ def context_results(count: int) -> str:
 DESIGN_OFF = "Mimari rehber katmanı kapalı · aç: `/anatomy +design_guide`"
 DESIGN_TASK = "Bu projenin mimari dokümanını hazırla."
 DESIGN_OFFER = (
-    "Mimari doküman rehberini başlatayım mı? En çok 7 soru sorar, "
-    "`docs/architecture/README.md` yazar."
+    "Mimari doküman rehberini başlatayım mı? Projeyi paket paket okur, sana soru sormadan "
+    "`docs/architecture/README.md` yazar. Kodun cevaplayamadığı konular sonda tek listede çıkar."
 )
 DESIGN_OFFER_OPTIONS = ("Evet", "Hayır, normal devam")
-DESIGN_STORY_OPTIONS = ("Doğru", "Kısmen: düzelteceğim", "Yanlış: anlatayım")
+DESIGN_STORY_OPTIONS = ("Doğru", "Düzelt", "Geç")
 DESIGN_STORY_FIX = "Neyin düzelmesi gerekiyor? Kısaca yaz."
 DESIGN_STORY_ROW = "Hikâye kartı doğru mu?"
 DESIGN_SKIP_OPTION = "Bilmiyorum / atla"
 DESIGN_BLOCKED = "rehber engelledi"
 # Where the meaning of an action differs from the general list (see ACTIONS).
-GUIDE_ACTIONS = {"skip": "rehber devreden çıktı", "done": "rehber bitti"}
+GUIDE_ACTIONS = {
+    "skip": "rehber devreden çıktı",
+    "done": "rehber bitti",
+    "read": "paket özeti çıkarıldı",
+}
 
 
 def action_label(layer: str, action: str) -> str:
@@ -1672,17 +1676,27 @@ def action_label(layer: str, action: str) -> str:
 
 
 def design_story(view: StoryView) -> str:
+    names = ", ".join(view.packages[:5]) + (" ..." if len(view.packages) > 5 else "")
+    basis = (
+        f"Dayanak: {len(view.packages)} paket özeti ({names}), {view.files_read} dosya okundu, "
+        f"{view.modules} modül analiz edildi."
+    )
+    if view.unreadable:
+        basis += f" Özetlenemeyen: {', '.join(view.unreadable)}."
+    if view.skipped_packages:
+        basis += f" Okunmayan küçük paket: {view.skipped_packages}."
     lines = [
         "Projeyi şöyle anladım:",
+        basis,
         *(
             [
-                f"Dayanak: {view.files_read} dosya okundu; koddan çıkan olgular: "
-                f"{view.modules} modül, {view.packages} paket."
-                + (f" Okunmayan: {', '.join(view.unread)}." if view.unread else "")
+                f"Not: README koddan {view.readme_days} gün eski; yalnız ipucu olarak "
+                "kullandım, koda göre yazdım."
             ]
-            if view.modules or view.files_read
+            if view.readme_days is not None
             else []
         ),
+        *([f"Çelişki: {view.conflict}"] if view.conflict else []),
         f"{g.BULLET} Amaç: {view.purpose}",
         f"{g.BULLET} Kullanıcı: {view.user}",
         f"{g.BULLET} Ana akış: {view.flow}",
@@ -1691,7 +1705,7 @@ def design_story(view: StoryView) -> str:
     ]
     if view.proposed_type:
         lines.append(f'  (Betik "{view.type_name}" dedi, model "{view.proposed_type}" önerdi.)')
-    return "\n".join([*lines, "Doğru mu?"])
+    return "\n".join([*lines, "Doğru mu? Doğruysa devam ederim, değilse düzeltebilirsin."])
 
 
 DESIGN_WHY = {
@@ -1717,6 +1731,9 @@ def design_report(data: ReportData) -> str:
         + (f" · {data.check_errors} hata" if data.check_errors else ""),
         f"Kaynak etiketi oranı: %{data.tag_percent} · Açık soru: {data.open_count} · "
         f"(kullanıcı) etiketi: {data.user_tags}",
+        f"Okuma: {data.packages} paket, {data.files_read} dosya · "
+        f"{minutes(data.seconds)} · {data.model_calls} model çağrısı"
+        + (f" · ~{data.tokens // 1000}k token" if data.tokens else ""),
         f"Görüşme: {data.asked} soru soruldu, {data.answered} cevaplandı.",
     ]
     if data.open_questions:
@@ -1731,6 +1748,26 @@ def design_report(data: ReportData) -> str:
     return "\n".join(lines)
 
 
+def minutes(value: float) -> str:
+    """2 dk 05 sn / 37 sn."""
+    if value < 60:
+        return f"{value:.0f} {UNIT_SECONDS}"
+    whole, rest = divmod(int(value), 60)
+    return f"{whole} {UNIT_MINUTES} {rest:02d} {UNIT_SECONDS}"
+
+
+def design_open_offer(count: int) -> str:
+    return f"{count} soru cevapsız kaldı (yukarıdaki listede). Şimdi cevaplamak ister misin?"
+
+
+def design_progress(index: int, total: int, name: str) -> str:
+    return f"Paketler okunuyor {index}/{total}: {name} …"
+
+
+DESIGN_OPEN_OPTIONS = ("Cevaplayayım", "Geç")
+DESIGN_OPEN_WHY = "Neden soruluyor: bunu kod söylemiyor, cevabı yalnız sen biliyorsun."
+
+
 DESIGN_TEXTS = GuideTexts(
     offer=DESIGN_OFFER,
     offer_options=DESIGN_OFFER_OPTIONS,
@@ -1742,6 +1779,10 @@ DESIGN_TEXTS = GuideTexts(
     blocked_label=DESIGN_BLOCKED,
     report=design_report,
     why=design_why,
+    open_offer=design_open_offer,
+    open_options=DESIGN_OPEN_OPTIONS,
+    open_why=DESIGN_OPEN_WHY,
+    progress=design_progress,
 )
 
 # --- /skills ----------------------------------------

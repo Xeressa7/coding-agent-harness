@@ -1,6 +1,7 @@
 """Shared fixtures for the design_guide tests: a tiny project, a reactive fake model, a driver."""
 
 import json
+import re
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
@@ -10,7 +11,7 @@ from openhood.core.agent import Agent
 from openhood.core.anatomy import get_preset
 from openhood.core.events import Event, PermissionRequested, QuestionAsked
 from openhood.core.permissions import PermissionManager
-from openhood.messages import AssistantMessage, Message, ToolCall, ToolSpec
+from openhood.messages import AssistantMessage, Message, ToolCall, ToolSpec, UserMessage
 
 Step = AssistantMessage | Callable[[Sequence[Message]], AssistantMessage]
 
@@ -72,7 +73,7 @@ def make_project(root: Path) -> Path:
 CARD = """HİKÂYE KARTI
 Amaç: Ofiste tek dongle'ı sırayla açar (belge: README.md)
 Kullanıcı: Ofis çalışanları (çıkarım: app/core.py)
-Ana akış: `main` → `Service.open` → `Store.save` (çıkarım: app/core.py)
+Ana akış: Çalışan açma isteği verir, sistem sıradaki dongle'ı açar (çıkarım: app/core.py)
 Kısıt: Aynı anda tek dongle (çıkarım: docs/plan.md)
 Tür: web-service (çıkarım: pyproject.toml)
 Kararlar:
@@ -81,12 +82,23 @@ Terimler:
 - YDS — bilinmiyor
 """
 
+SUMMARY = """PAKET ÖZETİ
+Paket: app
+Ne yapar: Ofiste tek dongle'ı sırayla açar ve durumu saklar.
+Kavramlar: dongle; açma sırası; durum kaydı
+Arayüz: main giriş işlevi; Service.open
+Bağımlılık: yok
+Okunan: app/core.py, app/store.py"""
+
 READS = use(
-    call("read_file", "r1", path="README.md"),
-    call("read_file", "r2", path="docs/plan.md"),
-    call("read_file", "r3", path="pyproject.toml"),
-    call("read_file", "r4", path="app/core.py"),
+    call("read_file", "r1", path="app/core.py"),
+    call("read_file", "r2", path="app/store.py"),
 )
+
+
+def package_stage() -> list[Step]:
+    """The read stage of the one package of `make_project`, then the card (see `CARD`)."""
+    return [READS, say(SUMMARY), say(CARD)]
 
 
 def interview_questions() -> list[Step]:
@@ -168,6 +180,7 @@ def agent_for(
     *,
     unattended: bool = True,
     max_steps: int = 60,
+    ask: bool = False,
     **kwargs: object,
 ) -> Agent:
     preset = get_preset(anatomy)
@@ -184,6 +197,7 @@ def agent_for(
         **kwargs,  # type: ignore[arg-type]
     )
     agent.unattended = unattended
+    agent.design_ask_next = ask  # the interview before the document (`/design --ask`)
     return agent
 
 
@@ -279,3 +293,95 @@ def make_monorepo(root: Path, *, readme: str | None = None) -> Path:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
     return root
+
+
+MONOREPO_CARD = """HİKÂYE KARTI
+Amaç: Siparişleri alır, faturalar ve takip eder (çıkarım: server/app/api/orders.py)
+Kullanıcı: Sipariş çalışanları tarayıcıdan kullanır (çıkarım: client/src/main.tsx)
+Ana akış: Çalışan siparişi girer, sunucu kaydeder ve fatura oluşturur (çıkarım: server/app/main.py)
+Kısıt: Siparişler tek veritabanında tutulur (çıkarım: server/app/models.py)
+Tür: full-stack (kod)
+Kararlar:
+- Sunucu ve istemci ayrı tutulur — neden: bilinmiyor
+Terimler:
+- Fatura — bilinmiyor
+"""
+
+
+class MonorepoModel:
+    """A scripted model that answers each guide prompt by its stage; reads the start files."""
+
+    def __init__(
+        self,
+        root: Path,
+        *,
+        card: str = MONOREPO_CARD,
+        summary_does: str = "Sipariş işlerini yürütür.",
+    ) -> None:
+        self.root = root
+        self.card = card
+        self.summary_does = summary_does
+        self.received: list[tuple[Message, ...]] = []
+        self.summaries: list[str] = []
+
+    async def complete(
+        self, history: Sequence[Message], tools: Sequence[ToolSpec] = ()
+    ) -> AssistantMessage:
+        self.received.append(tuple(history))
+        last = history[-1]
+        prompt = next(
+            (
+                m.text
+                for m in reversed(history)
+                if isinstance(m, UserMessage) and "[design_guide" in m.text
+            ),
+            "",
+        )
+        if isinstance(last, UserMessage) and "[design_guide" in last.text:
+            return self._on_prompt(last.text)
+        if getattr(last, "tool_call_id", "") == "rd":  # the document was read: now write it
+            return self._write(prompt)
+        if prompt.startswith("[design_guide S1/7 · read"):
+            return self._summary(prompt)
+        if prompt.startswith(("[design_guide S4", "[design_guide S5")):
+            return say("DOLDURMA BİTTİ")
+        if prompt.startswith("[design_guide S7"):
+            return say("İŞLEME BİTTİ")
+        return say("tamam")
+
+    def _on_prompt(self, text: str) -> AssistantMessage:
+        if text.startswith("[design_guide S1/7 · read"):
+            start = re.search(r"most central first\.[^:]*: (.+)", text)
+            files = [
+                f.split(" (")[0].strip() for f in (start.group(1) if start else "").split("; ")
+            ]
+            return use(*(call("read_file", f"r{i}", path=f) for i, f in enumerate(files[:2])))
+        if text.startswith("[design_guide S1/7 · story]"):
+            return say(self.card)
+        if text.startswith(("[design_guide S4", "[design_guide S7")):
+            return use(call("read_file", "rd", path=dc.DOC))  # a write needs a read first
+        return say("Rapor iletildi.")
+
+    def _write(self, prompt: str) -> AssistantMessage:
+        if prompt.startswith("[design_guide S7"):
+            return self._fold(prompt)
+        path = self.root / dc.DOC
+        doc = complete(path.read_text("utf-8"))
+        return use(call("write_file", "w1", path=dc.DOC, content=doc))
+
+    def _summary(self, prompt: str) -> AssistantMessage:
+        name = re.search(r"Package \d+/\d+: (\S+) \(", prompt)
+        package = name.group(1) if name else "?"
+        self.summaries.append(package)
+        return say(
+            f"PAKET ÖZETİ\nPaket: {package}\nNe yapar: {self.summary_does}\n"
+            f"Kavramlar: sipariş; fatura\nArayüz: uçlar\nBağımlılık: yok\nOkunan: -"
+        )
+
+    def _fold(self, text: str) -> AssistantMessage:
+        path = self.root / dc.DOC
+        doc = path.read_text("utf-8")
+        rows = re.findall(r"answered «(.+?)» -> (\(kullanıcı #\d+, [\d-]+\))", text)
+        lines = "\n".join(f"{answer} {tag}" for answer, tag in rows)
+        doc = doc.replace("## 1. Giriş ve hedefler\n", f"## 1. Giriş ve hedefler\n\n{lines}\n", 1)
+        return use(call("write_file", "f1", path=dc.DOC, content=doc))

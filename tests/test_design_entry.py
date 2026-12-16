@@ -1,9 +1,10 @@
 """Entry file, sub-project documents, reading coverage and question language (modelless)."""
 
 from pathlib import Path
+from typing import Any
 
 import pytest
-from design_support import CARD, make_project
+from design_support import make_project
 
 from openhood.cli import copy
 from openhood.core import design_checks as dc
@@ -134,61 +135,76 @@ def test_technical_questions_are_rejected_and_product_ones_pass() -> None:
     assert not good.problems
 
 
-# --- reading coverage and the basis line --------------------------------------------------
+# --- reading plan ------------------------------------------------------------------------
 
 
-def test_coverage_groups_split_the_dominant_package() -> None:
-    lines = [f"- svc/app/{pkg}/m{i}.py (3)" for pkg in ("a", "b", "c") for i in range(10)]
-    facts = "## Modüller (satır, sınıflar)\n" + "\n".join(lines) + "\n\n## Giriş noktaları\n"
-
-    groups = de.coverage_groups(facts)
-
-    assert set(groups) == {"svc/app/a", "svc/app/b", "svc/app/c"}
-    assert de.uncovered(groups, {"svc/app/a/m1.py"}) == ["svc/app/b", "svc/app/c"]
-    assert de.coverage_groups("## Modüller\n- a.py (1)\n") == {}
-
-
-def coverage_guide(root: Path, read: set[str]) -> dg.DesignGuide:
-    make_project(root)
-    guide = new_guide(root)
-    guide.stage = "story"
-    lines = [f"- svc/app/{pkg}/m{i}.py (3)" for pkg in ("a", "b", "c") for i in range(10)]
-    guide.facts = "## Modüller (satır, sınıflar)\n" + "\n".join(lines) + "\n\n## Giriş noktaları\n"
-    guide.read_paths = set(read)
-    return guide
-
-
-async def test_a_card_is_refused_while_packages_are_unread(tmp_path: Path) -> None:
-    guide = coverage_guide(tmp_path, {"svc/app/a/m1.py"})
-
-    move = await guide._advance_story(CARD)
-
-    assert move.question is None and "svc/app/b, svc/app/c" in move.prompt
+def package(
+    name: str, project: str, files: int, fan_in: int = 0, **extra: object
+) -> dict[str, Any]:
+    return {
+        "id": name,
+        "project": project,
+        "lang": "python",
+        "files": files,
+        "lines": files * 50,
+        "fan_in": fan_in,
+        "uses": [],
+        "used_by": [],
+        "representatives": [{"file": f"{name}/m{i}.py", "why": "central"} for i in range(8)],
+        "endpoints": 0,
+        "models": 0,
+        "jobs": 0,
+        **extra,
+    }
 
 
-async def test_after_the_rounds_the_run_continues_and_says_what_was_not_read(
-    tmp_path: Path,
-) -> None:
-    guide = coverage_guide(tmp_path, {"svc/app/a/m1.py"})
+def test_the_plan_takes_the_biggest_central_packages_and_every_sub_project() -> None:
+    packages = [package(f"srv/p{i}", "srv", 40 - i, fan_in=i) for i in range(12)]
+    packages.append(package("cli/src", "cli", 5))  # small, but the only one of its project
+    packages.append(package("srv/tiny", "srv", 1))  # dropped: under the minimum
+    structure = {"packages": packages, "files": 400}
 
-    await guide._advance_story(CARD)
-    await guide._advance_story(CARD)
-    move = await guide._advance_story(CARD)
+    plan = de.reading_plan(structure)
 
-    assert move.question is not None
-    guide.texts = copy.DESIGN_TEXTS
-    shown = guide._story_ask().question
-    assert "Dayanak: 1 dosya okundu" in shown and "Okunmayan: svc/app/b, svc/app/c" in shown
+    ids = [p.id for p in plan.packages]
+    assert len(ids) == de.MAX_PACKAGES and "cli/src" in ids and "srv/tiny" not in ids
+    assert plan.skipped == 14 - 1 - de.MAX_PACKAGES  # the tiny one is no package at all
+    assert all(len(p.start_files) == de.MAX_START_FILES for p in plan.packages)
+    assert plan.packages[0].label == "srv/p11"  # central beats big and plan.files == 400
 
 
-async def test_full_coverage_is_accepted(tmp_path: Path) -> None:
-    guide = coverage_guide(tmp_path, {"svc/app/a/m1.py", "svc/app/b/m1.py", "svc/app/c/m1.py"})
+def test_a_project_without_packages_gets_the_usual_files_as_one_package(tmp_path: Path) -> None:
+    guide = new_guide(tmp_path)
+    make_project(tmp_path)
 
-    move = await guide._advance_story(CARD)
+    assert de.reading_plan({"packages": [], "files": 0}).packages == ()
+    assert "README.md" in guide._pick_reading()  # the fallback package is built from these
 
-    assert move.question is not None
-    guide.texts = copy.DESIGN_TEXTS
-    assert "Okunmayan" not in guide._story_ask().question
+
+def test_readme_age_needs_git_and_a_readme(tmp_path: Path) -> None:
+    assert de.readme_age(tmp_path) is None
+    (tmp_path / "README.md").write_text("# x\n", encoding="utf-8")
+    assert de.readme_age(tmp_path) is None  # no git history
+    assert not de.readme_is_stale(None) and de.readme_is_stale(120) and not de.readme_is_stale(10)
+
+
+def test_the_digest_names_entries_endpoints_models_and_dependencies() -> None:
+    structure = {
+        "entry_points": [{"file": "app/main.py", "kind": "web-app"}],
+        "counts": {"api_endpoints": 2, "data_models": 1, "background_jobs": 0},
+        "api_endpoints": [
+            {"file": "app/api.py", "path": "/a"},
+            {"file": "app/api.py", "path": "/b"},
+        ],
+        "data_models": [{"name": "Order", "kind": "sqlalchemy"}],
+        "background_jobs": [],
+        "projects": [{"path": "srv", "dependencies": ["fastapi", "celery"]}],
+    }
+
+    digest = de.structure_digest(structure)
+
+    assert "app/main.py (web-app)" in digest and "most in: app/api.py 2" in digest
+    assert "Order (sqlalchemy)" in digest and "Dependencies of srv: fastapi, celery" in digest
 
 
 def test_each_interview_question_carries_a_why_line(tmp_path: Path) -> None:

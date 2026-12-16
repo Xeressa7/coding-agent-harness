@@ -44,6 +44,7 @@ from openhood.core.design_guide import (
     DEFAULT_TEXTS,
     DOC_EXISTS_NOTICE,
     GUIDE_MIN_STEPS,
+    MAX_GUIDE_QUESTIONS,
     Ask,
     DesignGuide,
     GuideTexts,
@@ -252,10 +253,12 @@ class Agent:
         self.notes: list[str] = []
         # `/design`: the next task starts the guided document process without the trigger match.
         self.design_next = False
+        self.design_ask_next = False  # `/design --ask`: the guide interviews before the document
         # Nobody can answer (-p, eval): the guide starts without the offer, questions go unanswered.
         self.unattended = False
         self._design_texts = design_texts or DEFAULT_TEXTS
         self._design_forced_now = False
+        self._design_ask_now = False
         self._design_notice: str | None = None  # told once: a document exists, no guided update
         self._design_notice_given = False
         self._design_declined = False  # the user said no to the offer: not asked again
@@ -390,7 +393,8 @@ class Agent:
     def _new_guide(self, request: str) -> DesignGuide | None:
         """The guided document process for this task, or None (layer off, no match, no skill)."""
         self._design_forced_now = self.design_next
-        self.design_next = False
+        self._design_ask_now = self.design_ask_next
+        self.design_next = self.design_ask_next = False
         if not self._layers.design_guide or self._root is None:
             return None
         if not self._design_forced_now and (self._design_declined or not should_start(request)):
@@ -411,6 +415,8 @@ class Agent:
             ask_tool=self._tools.get("ask_user") is not None,
             agents_md_loaded=self._layers.agents_md,
             texts=self._design_texts,
+            ask=self._design_ask_now,
+            attended=not self.unattended,
         )
 
     def _apply_guide_move(self, move: Move, *, add_prompt: bool = True) -> DesignGuide | None:
@@ -962,7 +968,7 @@ class Agent:
                     yield steered
                 guide_move = guide_move or await self._guide_tick(guide, step)
                 if guide is not None and guide_move is not None:
-                    for _ in range(3):  # a question may lead to one follow-up question
+                    for _ in range(MAX_GUIDE_QUESTIONS):  # a question may lead to the next one
                         for item in guide_move.notes:
                             yield self._guide_event(step, item)
                         if guide_move.question is None:
@@ -1118,6 +1124,8 @@ class Agent:
                     timestamp=datetime.now(UTC),
                 )
                 self._book_main(reply.usage)
+                if guide is not None:
+                    guide.add_usage(reply.usage)
                 if recovered:
                     yield HarnessIntervened(
                         step=step,

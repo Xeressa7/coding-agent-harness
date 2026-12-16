@@ -42,7 +42,7 @@ def test_should_start_ignores_other_tasks(task: str) -> None:
 CARD = """HİKÂYE KARTI
 Amaç: Dongle'ları toplar (belge: README.md)
 Kullanıcı: Çalışanlar (çıkarım: app/core.py)
-Ana akış: `panel` → `Servis` → token (çıkarım: app/core.py)
+Ana akış: Çalışan panelden girer, sistem kimliğini doğrular (çıkarım: app/core.py)
 Kısıt: Aynı anda tek dongle (belge: README.md)
 Tür: device-agent (kod)
 Kararlar:
@@ -544,3 +544,38 @@ def test_option_texts_are_checked_for_code_names() -> None:
     asked = dc.parse_question("[kalite] Açılış kaç sn sürmeli?", ["30 sn", "`wait_open` ile 90 sn"])
 
     assert any("product language" in p for p in asked.problems)
+
+
+def test_a_package_summary_parses_and_is_judged() -> None:
+    text = (
+        "PAKET ÖZETİ\nPaket: app/services\nNe yapar: Siparişleri işler.\n"
+        "Kavramlar: sipariş; fatura\nArayüz: `open`, uçlar\nBağımlılık: app/models, yok\n"
+        "Okunan: app/services/a.py, app/services/b.py"
+    )
+
+    summary = dc.parse_package_summary(text)
+
+    assert summary.package == "app/services" and summary.known
+    assert summary.concepts == ("sipariş", "fatura") and summary.depends == ("app/models",)
+    assert summary.read == ("app/services/a.py", "app/services/b.py")
+    assert dc.summary_problems(summary, 2) == []
+    assert any("read no file" in p for p in dc.summary_problems(summary, 0))
+    assert dc.summary_problems(dc.parse_package_summary("merhaba"), 3)
+
+
+def test_the_card_may_name_a_conflict_and_keeps_product_language(tmp_path: Path) -> None:
+    (tmp_path / "README.md").write_text("x", encoding="utf-8")
+    card = dc.parse_card(
+        "HİKÂYE KARTI\nAmaç: Sipariş alır (bilinmiyor)\nKullanıcı: Çalışanlar (bilinmiyor)\n"
+        "Ana akış: Sipariş girilir (bilinmiyor)\nKısıt: Tek kasa (bilinmiyor)\nTür: t (kod)\n"
+        "Çelişki: README bir mobil uygulama diyor, kodda yok (belge: README.md)\n"
+    )
+
+    assert card.conflict.kind == "belge" and "mobil" in card.conflict.text
+    assert not dc.card_problems(card, tmp_path)
+    bad = dc.parse_card(
+        "HİKÂYE KARTI\nAmaç: `orders.py` sipariş alır (bilinmiyor)\nKullanıcı: x (bilinmiyor)\n"
+        "Ana akış: y (bilinmiyor)\nKısıt: z (bilinmiyor)\nTür: t (kod)\n"
+    )
+    assert any("product language" in p for p in dc.card_problems(bad, tmp_path))
+    assert dc.sanitize_card(bad, tmp_path).purpose == dc.NOT_FOUND

@@ -1,10 +1,15 @@
-"""Modelless picking of a project's entry file and sub-project documents (design_guide S0)."""
+"""Modelless picking of a project's entry file, reading plan and README age (design_guide S0)."""
 
 from __future__ import annotations
 
 import re
+import subprocess
 import tomllib
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
+
+from openhood.environments.git import git_environment, safe_git_args
 
 SKIP_DIRS = frozenset(
     {"node_modules", "venv", "env", "dist", "build", "target", "site-packages", "wt", "worktrees"}
@@ -14,8 +19,13 @@ WEB_APP = re.compile(
     r"\b(?:FastAPI|Flask|Quart|Starlette|Sanic)\(|\bcreate_app\b|execute_from_command_line"
 )
 HELPER_DIRS = frozenset({"scripts", "tools", "tests", "test", "examples", "demo", "bench"})
+SOURCE_DIRS = frozenset({"src", "lib", "app"})
+ENTRY_KIND_POINTS = {
+    "web-app": 100, "spring-boot": 100, "script": 90, "package-main": 85, "main": 60, "ui-root": 50,
+}  # fmt: skip
 MAX_SCAN_DEPTH = 5
 MARKERS = ("pyproject.toml", "package.json")
+MANIFESTS = (*MARKERS, "requirements.txt", "pom.xml", "build.gradle", "Cargo.toml", "go.mod")
 
 
 def _walk(root: Path, depth: int) -> list[Path]:
@@ -73,8 +83,25 @@ def _importers(facts: str) -> dict[str, int]:
     return counts
 
 
-def entry_candidates(root: Path, facts: str) -> list[Path]:
-    """Entry file candidates, best first: web apps, package mains, script targets, guards."""
+def helper_path(root: Path, rel: str) -> bool:
+    """A file under a tools folder of a sub-project root (never a Python package of that name:
+    `src/pkg/tools` is product code)."""
+    parts = rel.split("/")[:-1]
+    for index, part in enumerate(parts):
+        if part not in HELPER_DIRS or (root.joinpath(*parts[: index + 1], "__init__.py")).is_file():
+            continue
+        parent = root.joinpath(*parts[:index])
+        if index == 0 or any((parent / m).is_file() for m in MANIFESTS):
+            return True
+        if index == 1 and parts[0] not in SOURCE_DIRS:
+            return True
+    return False
+
+
+def entry_candidates(root: Path, facts: str, structure: dict[str, Any] | None = None) -> list[Path]:
+    """Entry file candidates, best first: web apps, package mains, script targets, guards. The
+    structure analysis adds JS/TS (package.json main/bin, index/main/server files) and Java
+    (main class, Spring Boot) entries."""
     scores: dict[str, int] = {}
 
     def bump(rel: str, points: int) -> None:
@@ -82,6 +109,10 @@ def entry_candidates(root: Path, facts: str) -> list[Path]:
 
     for rel in _script_targets(root):
         bump(rel, 90)
+    for entry in (structure or {}).get("entry_points", []):
+        rel, points = str(entry["file"]), ENTRY_KIND_POINTS.get(str(entry["kind"]), 30)
+        if (root / rel).is_file():
+            bump(rel, points)
     for match in re.finditer(r"^- \S+ → ([\w.]+):\w+", facts, re.M):
         module = match.group(1).replace(".", "/")
         for base in ("src/", ""):
@@ -107,8 +138,8 @@ def entry_candidates(root: Path, facts: str) -> list[Path]:
 
     def final(rel: str) -> int:
         parts = rel.split("/")
-        score = scores[rel] - 4 * (len(parts) - 1)
-        if HELPER_DIRS & set(parts[:-1]):
+        score = scores[rel] - min(4 * (len(parts) - 1), 12)
+        if helper_path(root, rel):
             score -= 40
         stem = ".".join(Path(rel).with_suffix("").parts)
         for name, count in counts.items():  # facts name modules relative to a package root
@@ -133,45 +164,173 @@ def project_documents(root: Path, limit: int) -> list[Path]:
     return found[:limit]
 
 
-MAX_GROUPS = 6
+# --- reading plan: the project cut into packages the model reads one by one ---------------------
+
+MAX_PACKAGES = 8
+MAX_START_FILES = 5  # named in the package prompt; the model may read more up to the read cap
+MAX_READS = 10  # read_file calls per package
+MIN_PACKAGE_FILES = 3
+STALE_DAYS = 90
 
 
-def module_paths(facts: str) -> list[str]:
-    section = facts.split("## Modüller", 1)[-1].split("\n## ", 1)[0]
-    return re.findall(r"^- (\S+?\.py) \(\d+\)", section, re.M)
+@dataclass(frozen=True)
+class PackagePlan:
+    id: str  # folder path, e.g. "server/app/services"
+    project: str
+    lang: str
+    files: int
+    lines: int
+    uses: tuple[str, ...]
+    used_by: tuple[str, ...]
+    start_files: tuple[tuple[str, str], ...]  # (path, why) most central first
+    endpoints: int = 0
+    models: int = 0
+    jobs: int = 0
+
+    @property
+    def label(self) -> str:
+        """A short name for the user: the last two folders."""
+        return "/".join(self.id.split("/")[-2:])
 
 
-def coverage_groups(facts: str) -> dict[str, int]:
-    """Package folders a story card should have touched: folder -> module count.
+@dataclass(frozen=True)
+class Plan:
+    packages: tuple[PackagePlan, ...]
+    files: int  # source files analysed (tests and tool folders left out)
+    skipped: int = 0  # packages beyond the cap
+    facts: dict[str, Any] = field(default_factory=lambda: {})  # the structure analysis
 
-    The largest folder is split while it holds most of the modules (a single-package monorepo
-    would otherwise be one group); tiny folders are ignored."""
-    paths = module_paths(facts)
-    total = len(paths)
-    if total < 20:
-        return {}
-    groups: dict[str, list[str]] = {"": paths}
-    for _ in range(6):
-        big = max(groups, key=lambda g: len(groups[g]))
-        if len(groups[big]) <= total * 0.6 and big:
+
+def _score(pkg: dict[str, Any]) -> float:
+    return float(pkg["files"]) ** 0.5 * (1 + float(pkg["fan_in"]) ** 0.5 / 4)
+
+
+def reading_plan(structure: dict[str, Any], limit: int = MAX_PACKAGES) -> Plan:
+    """The most important packages (size and import centrality), every sub-project represented,
+    at most `limit`; tool, test and tiny folders are left out unless nothing else is there."""
+    packages = [p for p in structure.get("packages", []) if int(p["files"]) >= MIN_PACKAGE_FILES]
+    packages = packages or list(structure.get("packages", []))
+    ranked = sorted(packages, key=lambda p: (-_score(p), str(p["id"])))
+    chosen: list[dict[str, Any]] = []
+    for project in dict.fromkeys(str(p["project"]) for p in ranked):  # one per sub-project
+        chosen.append(next(p for p in ranked if str(p["project"]) == project))
+    for pkg in ranked:
+        if len(chosen) >= limit:
             break
-        members = groups.pop(big)
-        base = f"{big}/" if big else ""
-        for path in members:
-            rest = path[len(base) :]
-            head = rest.split("/", 1)[0]
-            key = f"{base}{head}" if "/" in rest else big or "."
-            groups.setdefault(key, []).append(path)
-    floor = max(3, total // 20)
-    sized = {
-        g: len(m)
-        for g, m in groups.items()
-        if len(m) >= floor and not HELPER_DIRS & set(g.split("/"))
-    }
-    top = sorted(sized, key=lambda g: (-sized[g], g))[:MAX_GROUPS]
-    return {g: sized[g] for g in top}
+        if pkg not in chosen:
+            chosen.append(pkg)
+    chosen = sorted(chosen[:limit], key=lambda p: (-_score(p), str(p["id"])))
+    plans = tuple(
+        PackagePlan(
+            id=str(p["id"]),
+            project=str(p["project"]),
+            lang=str(p["lang"]),
+            files=int(p["files"]),
+            lines=int(p["lines"]),
+            uses=tuple(p["uses"]),
+            used_by=tuple(p["used_by"]),
+            start_files=tuple(
+                (str(r["file"]), str(r["why"])) for r in p["representatives"][:MAX_START_FILES]
+            ),
+            endpoints=int(p["endpoints"]),
+            models=int(p["models"]),
+            jobs=int(p["jobs"]),
+        )
+        for p in chosen
+    )
+    return Plan(
+        plans, int(structure.get("files", 0)), max(len(packages) - len(plans), 0), structure
+    )
 
 
-def uncovered(groups: dict[str, int], read: set[str]) -> list[str]:
-    """Group folders none of whose files was read."""
-    return [g for g in groups if g != "." and not any(r.startswith(f"{g}/") for r in read)]
+def structure_digest(structure: dict[str, Any], limit: int = 12) -> str:
+    """Endpoints, models, jobs, entries and dependencies in a few lines, for the card prompt."""
+    lines: list[str] = []
+    counts = structure.get("counts", {})
+    entries = [f"{e['file']} ({e['kind']})" for e in structure.get("entry_points", [])[:limit]]
+    lines.append("Entry points: " + (", ".join(entries) or "none found"))
+    by_file: dict[str, int] = {}
+    for e in structure.get("api_endpoints", []):
+        by_file[str(e["file"])] = by_file.get(str(e["file"]), 0) + 1
+    top = sorted(by_file.items(), key=lambda kv: (-kv[1], kv[0]))[:limit]
+    lines.append(
+        f"API endpoints: {counts.get('api_endpoints', 0)}"
+        + (" (most in: " + ", ".join(f"{f} {n}" for f, n in top) + ")" if top else "")
+    )
+    models = [f"{m['name']} ({m['kind']})" for m in structure.get("data_models", [])[: limit * 2]]
+    lines.append(
+        f"Data models: {counts.get('data_models', 0)}"
+        + (": " + ", ".join(models) if models else "")
+    )
+    jobs = [f"{j['name']} ({j['kind']})" for j in structure.get("background_jobs", [])[:limit]]
+    lines.append(
+        f"Background jobs: {counts.get('background_jobs', 0)}"
+        + (": " + ", ".join(jobs) if jobs else "")
+    )
+    for project in structure.get("projects", []):
+        deps = ", ".join(project.get("dependencies", [])[:15])
+        lines.append(f"Dependencies of {project['path']}: {deps or 'none listed'}")
+    return "\n".join(lines)
+
+
+def package_facts(pkg: PackagePlan, structure: dict[str, Any], limit: int = 8) -> str:
+    """What the analysis knows about one package: its endpoints, models, jobs."""
+    prefix = pkg.id + "/"
+    nested = [
+        str(p["id"]) for p in structure.get("packages", []) if str(p["id"]).startswith(prefix)
+    ]
+
+    def inside(item: dict[str, Any]) -> bool:
+        path = str(item["file"])
+        if not path.startswith(prefix):
+            return False
+        return not any(path.startswith(n + "/") for n in nested)  # a sub-package has its own
+
+    found: list[str] = []
+    for key, label in (
+        ("api_endpoints", "endpoints"),
+        ("data_models", "data models"),
+        ("background_jobs", "jobs"),
+    ):
+        items = [i for i in structure.get(key, []) if inside(i)]
+        if items:
+            names = [str(i.get("path") or i.get("name")) for i in items[:limit]]
+            found.append(f"{len(items)} {label}: {', '.join(names)}")
+    return "; ".join(found) or "none found"
+
+
+# --- how old the README is against the code ------------------------------------------------------
+
+
+def _git_time(root: Path, *spec: str) -> int | None:
+    try:
+        done = subprocess.run(
+            ["git", *safe_git_args(root), "log", "-1", "--format=%ct", "--", *spec],
+            cwd=root,
+            env=git_environment(),
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=30,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    text = done.stdout.decode("utf-8", "replace").strip()
+    return int(text) if done.returncode == 0 and text.isdigit() else None
+
+
+def readme_age(root: Path) -> int | None:
+    """Days the newest code change is ahead of the README's last change (git); None when there
+    is no README, no git history, or the README is not behind."""
+    readmes = sorted(p for p in root.glob("README*") if p.is_file())
+    if not readmes:
+        return None
+    doc = _git_time(root, readmes[0].name)
+    code = _git_time(root, ".", ":(exclude)*.md", ":(exclude)docs")
+    if doc is None or code is None or code <= doc:
+        return None
+    return (code - doc) // 86400
+
+
+def readme_is_stale(days: int | None) -> bool:
+    return days is not None and days >= STALE_DAYS

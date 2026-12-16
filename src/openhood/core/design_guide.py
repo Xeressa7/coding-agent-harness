@@ -1,9 +1,11 @@
 """`design_guide` katmanı: mimari dokümanı harness yürütür (model yalnız aşamanın işini yapar).
 
 Açıkken mimari/tasarım dokümanı isteği `architecture-docs` skill'inin betiğiyle aşamalara
-bölünür: S0 olgular (harness) → S1 hikâye kartı (model okur) → S2 görüşme (harness + model) →
-S3 iskelet (harness) → S4 doldurma (model) → S5 doğrulama döngüsü (harness + model) → S6 rapor
-(harness). Komutları harness çalıştırır, her aşamanın çıkışını modelsiz denetler (core/
+bölünür: S0 olgular ve yapı analizi (harness) → S1 paket paket okuma (model, her paket ayrı bir
+istem) → hikâye kartı (model, paket özetlerinden) → kartı kullanıcıya göster (soru yok; `--ask`
+ile S2 görüşme) → S3 iskelet (harness) → S4 doldurma (model) → S5 doğrulama döngüsü (harness +
+model) → S6 rapor (harness) → sondaki açık sorular listesi (kullanıcı isterse cevaplar, model
+işler). Komutları harness çalıştırır, her aşamanın çıkışını modelsiz denetler (core/
 design_checks.py), araçları aşamaya göre kısar. Bu modül model çağırmaz; `Agent` üç yerde
 çağırır: görev başı (`start`/`receive`), araç çalışmadan önce (`allows`), "bitti" noktası
 (`advance`). Her geçiş `HarnessIntervened(layer="design_guide")` olur.
@@ -38,11 +40,16 @@ from openhood.core.design_checks import (
     Violation,
 )
 from openhood.core.design_entry import (
-    coverage_groups,
+    MAX_READS,
+    PackagePlan,
+    Plan,
     entry_candidates,
-    module_paths,
+    package_facts,
     project_documents,
-    uncovered,
+    reading_plan,
+    readme_age,
+    readme_is_stale,
+    structure_digest,
 )
 from openhood.environments.git import git_environment, safe_git_args
 from openhood.environments.local import command_environment
@@ -54,13 +61,16 @@ from openhood.tools.skill import Skill, parse_skill, render_skill
 
 LAYER = "design_guide"
 SKILL_NAME = "architecture-docs"
-Stage = Literal["facts", "story", "interview", "skeleton", "fill", "check", "render", "done"]
+Stage = Literal[
+    "facts", "read", "story", "interview", "skeleton", "fill", "check", "render", "fold", "done"
+]
 MAX_FACTS_CHARS = 12_000
 MAX_LISTED = 20
 SCRIPT_TIMEOUT = 180
 DOC_EXISTS_NOTICE = (
     f"{DOC} already exists; the guided update path is not implemented, so the guide did not start"
 )
+MAX_GUIDE_QUESTIONS = 12  # questions one guide move may chain (offer, card, open answers)
 GUIDE_MIN_STEPS = 250  # a guided run needs far more steps than the usual task limit
 FILL_STEP_SHARE = 0.6  # of the steps left when S4 starts; then S5 and S6 run with room to spare
 # The guide's own state lives outside the project; `.openhood/` is the harness's (tool output).
@@ -81,12 +91,16 @@ def state_dir_for(root: Path) -> Path:
 _READ_TOOLS = frozenset({"read_file", "list_dir", "search", "glob"})
 # Tools the model may call per stage; everything else is refused before the permission layer.
 ALLOWED: dict[str, frozenset[str]] = {
+    "read": _READ_TOOLS | {"update_plan"},
     "story": _READ_TOOLS | {"skill", "update_plan"},
     "interview": _READ_TOOLS | {"ask_user", "update_plan"},
     "fill": _READ_TOOLS | {"skill", "write_file", "edit_file", "update_plan"},
     "check": _READ_TOOLS | {"skill", "write_file", "edit_file", "update_plan"},
+    "fold": _READ_TOOLS | {"write_file", "edit_file", "update_plan"},
 }
 STAGE_LABELS: dict[str, str] = {
+    "read": "S1 okuma",
+    "fold": "S7 cevapları işleme",
     "story": "S1 hikâye",
     "interview": "S2 görüşme",
     "fill": "S4 doldurma",
@@ -110,10 +124,13 @@ class StoryView:
     constraint: str
     type_name: str
     proposed_type: str | None  # the model's own type, when it differs from the script's
+    packages: tuple[str, ...] = ()  # short names of the packages that were summarised
+    unreadable: tuple[str, ...] = ()  # packages whose summary stayed empty
+    skipped_packages: int = 0  # packages beyond the cap
     files_read: int = 0  # what the card rests on
     modules: int = 0
-    packages: int = 0
-    unread: tuple[str, ...] = ()  # packages nobody read
+    readme_days: int | None = None  # how far the code is ahead of the README; None: not stale
+    conflict: str = ""  # where a document contradicts the code
 
 
 @dataclass(frozen=True)
@@ -131,20 +148,26 @@ class ReportData:
     render_error: str
     warnings: tuple[str, ...]
     scope: tuple[str, ...] | None  # None: could not be checked (no git)
+    packages: int = 0  # package summaries the card rests on
+    files_read: int = 0
+    seconds: float = 0.0
+    model_calls: int = 0
+    tokens: int | None = None
 
 
 def _story_text(view: StoryView) -> str:
+    names = ", ".join(view.packages[:5]) + ("..." if len(view.packages) > 5 else "")
     lines = [
         "This is how I understood the project:",
+        f"Basis: {len(view.packages)} package summaries ({names}), {view.files_read} files read, "
+        f"{view.modules} modules analysed."
+        + (f" Not summarised: {', '.join(view.unreadable)}." if view.unreadable else ""),
         *(
-            [
-                f"Basis: {view.files_read} files read; code facts: {view.modules} modules, "
-                f"{view.packages} packages."
-                + (f" Not read: {', '.join(view.unread)}." if view.unread else "")
-            ]
-            if view.modules or view.files_read
+            [f"Note: the README is {view.readme_days} days behind the code; used as a hint."]
+            if view.readme_days is not None
             else []
         ),
+        *([f"Conflict: {view.conflict}"] if view.conflict else []),
         f"- Purpose: {view.purpose}",
         f"- Users: {view.user}",
         f"- Main flow: {view.flow}",
@@ -166,6 +189,9 @@ def _report_text(data: ReportData) -> str:
             f"Check: {'PASSED' if data.passed else 'FAILED'} ({data.check_errors} errors)",
             f"Source-tag ratio: {data.tag_percent}% - open questions: {data.open_count} - "
             f"user tags: {data.user_tags}",
+            f"Reading: {data.packages} packages, {data.files_read} files - "
+            f"{data.seconds:.0f} s, {data.model_calls} model calls"
+            + (f", {data.tokens} tokens" if data.tokens is not None else ""),
             f"Interview: {data.asked} asked, {data.answered} answered.",
             *(
                 ["Open questions: " + " | ".join(data.open_questions)]
@@ -188,17 +214,21 @@ class GuideTexts:
     )
     offer_options: tuple[str, str] = ("Yes", "No, continue normally")
     story: Callable[[StoryView], str] = _story_text
-    story_options: tuple[str, str, str] = (
-        "Correct",
-        "Partly: I will correct it",
-        "Wrong: let me explain",
-    )
+    story_options: tuple[str, str, str] = ("Correct", "Correct it", "Skip")
     story_fix: str = "What should be corrected? Write it briefly."
     story_row: str = "Is the story card right?"  # the question as the interview table shows it
     skip_option: str = "I don't know / skip"
     blocked_label: str = "blocked by the guide"
     report: Callable[[ReportData], str] = _report_text
     why: Callable[[str], str] = lambda slot: ""  # one dim line under a question: why it is asked
+    open_offer: Callable[[int], str] = lambda n: (
+        f"{n} open questions remain (listed above). Answer them now?"
+    )
+    open_options: tuple[str, str] = ("Answer now", "Skip")
+    open_why: str = "The code cannot answer this."
+    progress: Callable[[int, int, str], str] = lambda i, n, name: (
+        f"Reading packages {i}/{n}: {name}"
+    )
 
 
 DEFAULT_TEXTS = GuideTexts()
@@ -220,7 +250,7 @@ class Note:
 class Ask:
     """A question the harness itself puts to the user (the agent yields `QuestionAsked`)."""
 
-    kind: Literal["offer", "story", "story_fix"]
+    kind: Literal["offer", "story", "story_fix", "open_list", "open_answer"]
     question: str
     options: tuple[str, ...]
     why: str = ""
@@ -247,6 +277,20 @@ class LedgerEntry:
     day: str
 
 
+@dataclass(frozen=True)
+class PackageRead:
+    plan: PackagePlan
+    summary: checks.PackageSummary
+    files: tuple[str, ...]  # what the harness saw read while this package was open
+
+
+@dataclass
+class OpenItem:
+    question: str
+    why: str
+    row: int | None  # ledger index; None: the question only lives in the document
+
+
 class ScriptFailed(Exception):
     pass
 
@@ -264,36 +308,75 @@ TAG_RULES = (
     "with that row's number and date; "
     "(kod) is reserved for generated gen blocks: never write it."
 )
-S1_PROMPT = """[design_guide S1/6 · story] Request: {request}
-A harness-driven process builds the architecture document in stages; this is the first one,
-read-only. Facts from the analyzer script (code, trustworthy):
-{facts}
+R_PROMPT = """[design_guide S1/7 · read {index}/{total}] Request: {request}
+A harness-driven process builds the architecture document in stages. In this stage you read \
+the project package by package, so the document rests on the code and not on a README (a \
+README may be missing or stale). Read-only: write nothing and run no commands (no shell).
+Package {index}/{total}: {name} ({lang}, {files} files, {lines} lines).
+Uses: {uses}. Used by: {used_by}.
+Structure analysis of this package (code, trustworthy): {facts}.
+Start with these files, most central first. Read them in one step as parallel read_file calls, \
+about 200 lines each (use `limit`; more only when a file is clearly the core): {start}
+Read other files of this package only when needed; at most {cap} read_file calls for it.{docs}
+Then reply with ONLY this block:
+
+PAKET ÖZETİ
+Paket: {name}
+Ne yapar: <what it does for the business, 1-2 sentences, no file or function names>
+Kavramlar: <up to 5 main concepts, separated by ;>
+Arayüz: <what it exposes: endpoints, exported functions or classes, events; code names allowed>
+Bağımlılık: <packages it depends on, from: {all}>
+Okunan: <the files you read, separated by ,>
+{language}"""
+R_REPROMPT = (
+    "[design_guide S1] The summary of {name} was not accepted: {violations}. Read the files "
+    "first when you did not, then reply with the block starting at 'PAKET ÖZETİ'."
+)
+C_PROMPT = """[design_guide S1/7 · story] Request: {request}
+You read the project package by package. Your summaries, with the files each rests on:
+{summaries}
+Structure analysis (code, trustworthy):
+{digest}
 Detected project type: {type} (signals: {signals}).
-Read these files first: {must_read}. They are only a start: the card must describe the whole \
-project, never make one helper module's constraint the project's main constraint. You may read \
-more; write nothing and run no commands (no shell is available).
-Then reply with ONLY this story card and nothing else:
+{readme}Project documents are only hints; the code is the truth. You may read a document or a \
+file now if the summaries leave a gap; write nothing, run no commands, and do not ask the user.
+Reply with ONLY this story card and nothing else:
 
 HİKÂYE KARTI
 Amaç: <what the system is for, one sentence> (tag)
 Kullanıcı: <who uses it, for whom> (tag)
-Ana akış: <the path from the user to the result, one sentence, with code names> (tag)
+Ana akış: <the path from the user to the result, one sentence> (tag)
 Kısıt: <the one constraint that shapes the design most> (tag)
 Tür: {type} (kod)
+Çelişki: <only when a document contradicts the code: what> (belge: path)
 Kararlar:
 - <decision> — neden: <reason (belge: path) | bilinmiyor>
 Terimler:
 - <term> — <meaning (tag) | bilinmiyor>
 
-Tags: (belge: path) a project document states it · (çıkarım: path) you read that file and inferred \
-it · (bilinmiyor) not found. Every path in a tag must exist. The first four lines are at most \
-200 characters. At most 3 Kararlar and 3 Terimler. A reason ("neden") and "who for" do not come \
-from code: unless a document states them write bilinmiyor. If you disagree with the type, write \
-"Tür: X (çıkarım: path)".
+The first four lines are read by a product owner who is not a developer: business language only, \
+no file, function, class or library names, no backticks. Tags: (belge: path) a project document \
+states it · (çıkarım: path[, path]) you inferred it from files you read (paths from the lists \
+above) · (bilinmiyor) not found. Every path in a tag must exist. The first four lines are at most \
+200 characters. At most 3 Kararlar and 3 Terimler. A reason ("neden"), the purpose and "who for" \
+do not come from code alone: unless a document states them, infer carefully and tag (çıkarım) or \
+write bilinmiyor. Leave the Çelişki line out when nothing contradicts. If you disagree with the \
+type, write "Tür: X (çıkarım: path)".
 {language}"""
-S1_REPROMPT = (
-    "[design_guide S1] The card was not accepted: {violations}. Rewrite only the card, in the "
-    "same format."
+C_REPROMPT = (
+    "[design_guide S1] The card was not accepted: {violations}. Read the files first if a path "
+    "or a claim needs checking, then rewrite the whole card in the same format."
+)
+S7_PROMPT = """[design_guide S7 · answers] After the document was written the user answered some \
+open questions. Ledger rows (use as is):
+{rows}
+Edit only {doc}: replace the matching "Açık soru: …" text (find it by meaning) with the answer \
+and end the sentence with (kullanıcı #N, date) of its row. Leave other lines, gen blocks and \
+every unanswered question alone. When done reply "İŞLEME BİTTİ".
+{language}"""
+END_PROMPT = (
+    "[design_guide · done] The user chose not to answer the open questions now. Say in one "
+    "sentence, in the user's language, that the document stays as it is. Add nothing else."
 )
 S2_PROMPT = """[design_guide S2/6 · interview] The user's answer to the story card: {story}
 Open topics, in this order (at most {budget} more questions): {gaps}
@@ -405,6 +488,10 @@ def _inside(path: str | Path, root: str | Path) -> bool:
     return os.path.commonpath([a, b]) == b
 
 
+def _words(text: str) -> set[str]:
+    return {w for w in re.findall(r"\w+", checks.fold(text)) if len(w) > 2}
+
+
 def _clip(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 20] + "\n… (kısaltıldı)"
 
@@ -424,8 +511,12 @@ class DesignGuide:
         python: str | None = None,
         pdf: bool = False,
         texts: GuideTexts | None = None,
+        ask: bool = False,
+        attended: bool = True,
     ) -> None:
         self.texts = texts or DEFAULT_TEXTS
+        self.ask_mode = ask  # `/design --ask`: the old interview before the document
+        self.attended = attended  # somebody can answer (not -p, not eval)
         self.root = root.resolve()
         self.state_dir = state_dir_for(self.root)
         self.request = request
@@ -444,6 +535,21 @@ class DesignGuide:
         self.type_info: dict[str, Any] = {"type": "unknown", "secondary": [], "signals": []}
         self.must_read: list[str] = []
         self.read_paths: set[str] = set()
+        self.structure: dict[str, Any] = {}
+        self.plan = Plan((), 0)
+        self.summaries: list[PackageRead] = []
+        self.readme_days: int | None = None
+        self.model_calls = 0
+        self.tokens: int | None = None
+        self._pkg_index = 0
+        self._pkg_files: list[str] = []
+        self._pkg_calls = 0  # read_file calls accepted for the open package
+        self._pkg_reprompt = 0
+        self._open_items: list[OpenItem] = []
+        self._open_pos = 0
+        self._open_offered = False
+        self._folded: list[str] = []
+        self._basis_files = 0  # files read when the card was accepted
         self.card = Card()
         self.story_status = "unanswered"
         self.story_text: str | None = None
@@ -470,6 +576,7 @@ class DesignGuide:
         self._gen_snapshot: dict[str, str] = {}
         self._views = checks.required_views(self.type_name)
         self._stage_started = time.perf_counter()
+        self._started = self._stage_started
         self._stage_seconds: dict[str, float] = {}
         self._events: list[dict[str, str]] = []
         self._template_text: str | None = None
@@ -535,6 +642,16 @@ class DesignGuide:
             "stage": self.stage,
             "type": self.type_info,
             "must_read": self.must_read,
+            "packages": [
+                {
+                    "id": r.plan.id,
+                    "files": list(r.files),
+                    "summary": r.summary.does,
+                    "known": r.summary.known,
+                }
+                for r in self.summaries
+            ],
+            "readme_days": self.readme_days,
             "story": {"status": self.story_status, "text": self.story_text},
             "ledger": [e.__dict__ for e in self.ledger],
             "asked": self.asked_total,
@@ -692,7 +809,23 @@ class DesignGuide:
         self.facts = facts
         self.type_name = str(self.type_info.get("type", "unknown"))
         self._views = checks.required_views(self.type_name)
+        try:  # the structure analysis is a bonus: without it the guide reads the usual files
+            code, found = await self._run("structure", ".")
+            self.structure = json.loads(found.strip().splitlines()[-1]) if code == 0 else {}
+        except (ScriptFailed, ValueError, IndexError):
+            self.structure = {}
+        self.plan = reading_plan(self.structure)
         self.must_read = self._pick_reading()
+        if not self.plan.packages:  # nothing analysable: one package made of the usual files
+            start = tuple((rel, "document or entry") for rel in self.must_read)
+            self.plan = Plan(
+                (PackagePlan(".", "", "-", 0, 0, (), (), start),),
+                self.plan.files,
+                0,
+                self.structure,
+            )
+        days = await asyncio.to_thread(readme_age, self.root)
+        self.readme_days = days if readme_is_stale(days) else None
         self._git_before = await self._git_snapshot()
         folder = self.state_dir
         try:
@@ -701,25 +834,53 @@ class DesignGuide:
             (folder / "type.json").write_text(
                 json.dumps(self.type_info, ensure_ascii=False), encoding="utf-8", newline="\n"
             )
+            (folder / "structure.json").write_text(
+                json.dumps(self.structure, ensure_ascii=False), encoding="utf-8", newline="\n"
+            )
         except OSError:
             pass
-        empty = "Python modülü bulunamadı" in facts
         note = self._goto(
-            "story",
-            f"S0 olgular tamam ({self.type_name}) → S1 hikâye",
+            "read",
+            f"S0 olgular ve yapı analizi tamam ({self.type_name}, {self.plan.files} dosya) "
+            f"→ S1 {len(self.plan.packages)} paket okunacak",
             type=self.type_name,
-            facts_empty=empty,
-            must_read=self.must_read,
+            packages=[p.id for p in self.plan.packages],
+            skipped=self.plan.skipped,
         )
-        prompt = S1_PROMPT.format(
+        return self._begin_package(0, [note])
+
+    def _begin_package(self, index: int, notes: list[Note]) -> Move:
+        """The prompt that sends the model into package `index`."""
+        self._pkg_index, self._pkg_files, self._pkg_calls, self._pkg_reprompt = index, [], 0, 0
+        pkg, total = self.plan.packages[index], len(self.plan.packages)
+        notes.append(
+            Note(
+                "stage",
+                self.texts.progress(index + 1, total, pkg.label),
+                {"package": pkg.id, "index": index + 1, "total": total},
+            )
+        )
+        docs = ""
+        if pkg.id == ".":
+            docs = " These are documents and entry files: read them, then summarise the project."
+        prompt = R_PROMPT.format(
             request=self.request,
-            facts=_clip(facts, MAX_FACTS_CHARS),
-            type=self.type_name,
-            signals=", ".join(str(s) for s in self.type_info.get("signals", [])) or "none",
-            must_read=", ".join(self.must_read) or "(none found)",
+            index=index + 1,
+            total=total,
+            name=pkg.id,
+            lang=pkg.lang,
+            files=pkg.files,
+            lines=pkg.lines,
+            uses=", ".join(pkg.uses) or "none",
+            used_by=", ".join(pkg.used_by) or "none",
+            facts=package_facts(pkg, self.structure),
+            start="; ".join(f"{f} ({why})" for f, why in pkg.start_files) or "(choose yourself)",
+            cap=MAX_READS,
+            docs=docs,
+            all=", ".join(p.id for p in self.plan.packages),
             language=LANGUAGE_LINE,
         )
-        return self._move([note], prompt)
+        return self._move(notes, prompt)
 
     def _skip(self, reason: str) -> Move:
         self.stage = "done"
@@ -780,6 +941,13 @@ class DesignGuide:
                 f"({STAGE_LABELS.get(self.stage, self.stage)}). Available now: {names}."
             )
         args = _arguments(call)
+        if self.stage == "read" and call.name == "read_file":
+            if self._pkg_calls >= MAX_READS:
+                return (
+                    f"[design_guide] This package's read budget ({MAX_READS} files) is used: "
+                    "write the PAKET ÖZETİ block now."
+                )
+            self._pkg_calls += 1
         if call.name in {"write_file", "edit_file"} and not self._is_doc(args.get("path")):
             return f"[design_guide] Only {DOC} may be written; {args.get('path')!r} is refused."
         if call.name == "skill" and (args.get("name") != SKILL_NAME or not args.get("file")):
@@ -937,7 +1105,10 @@ class DesignGuide:
         if call.name == "read_file":
             path = _arguments(call).get("path")
             if isinstance(path, str):
-                self.read_paths.add(self._norm(path))
+                rel = self._norm(path)
+                self.read_paths.add(rel)
+                if self.stage == "read" and rel not in self._pkg_files:
+                    self._pkg_files.append(rel)
 
     def _norm(self, path: str) -> str:
         raw = Path(path)
@@ -960,6 +1131,10 @@ class DesignGuide:
                 return Move(notes=[note], abort=True, declined=True)
             if kind == "story_fix":
                 return await self._story_continue("corrected", checks.classify_answer(reply))
+            if kind == "open_list":
+                return self._open_list_answered(reply)
+            if kind == "open_answer":
+                return await self._open_answered(reply)
             return await self._story_received(reply)
         except Exception as exc:
             return self._crash(exc)
@@ -967,6 +1142,7 @@ class DesignGuide:
     async def tick(self, step: int, cap: int) -> Move | None:
         """Called before each model step: S4 gets a share of the steps left when it started. When
         it is spent the guide moves on with whatever is written (check, repair, report)."""
+        self.model_calls += 1
         if self.stage != "fill":
             return None
         if self._fill_start is None:
@@ -983,11 +1159,23 @@ class DesignGuide:
         except Exception as exc:
             return self._crash(exc)
 
+    def add_usage(self, usage: Any) -> None:
+        """Tokens of one model reply (input plus output), for the closing report."""
+        total = (getattr(usage, "input_tokens", None) or 0) + (
+            getattr(usage, "output_tokens", None) or 0
+        )
+        if total:
+            self.tokens = (self.tokens or 0) + total
+
     async def advance(self, final_text: str) -> Move:
         """The model stopped calling tools: judge the stage, move on, or ask once more."""
         try:
+            if self.stage == "read":
+                return await self._advance_read(final_text)
             if self.stage == "story":
                 return await self._advance_story(final_text)
+            if self.stage == "fold":
+                return await self._advance_fill()
             if self.stage == "interview":
                 return await self._leave_interview()
             if self.stage == "fill":
@@ -995,6 +1183,9 @@ class DesignGuide:
             if self.stage == "check":
                 return await self._advance_check()
             self._save()
+            offer = self._offer_open_list()
+            if offer is not None:
+                return offer
             return Move(
                 notes=[Note("done", "rehber bitti", {"check": self.check_status})], done=True
             )
@@ -1009,37 +1200,106 @@ class DesignGuide:
 
     # S1 -------------------------------------------------------------------------------------
 
+    async def _advance_read(self, text: str) -> Move:
+        pkg = self.plan.packages[self._pkg_index]
+        summary = checks.parse_package_summary(text)
+        problems = checks.summary_problems(summary, len(self._pkg_files))
+        if problems and self._pkg_reprompt < REPROMPTS:
+            self._pkg_reprompt += 1
+            note = Note(
+                "reprompt",
+                f"S1 paket özeti kabul edilmedi ({pkg.label}): {len(problems)} sorun",
+                {"problems": problems},
+            )
+            return self._move(
+                [note], R_REPROMPT.format(name=pkg.id, violations="; ".join(problems))
+            )
+        notes: list[Note] = []
+        if problems:
+            summary = checks.PackageSummary(package=pkg.id, found=summary.found)
+            notes.append(
+                Note("degrade", f"S1 {pkg.label} özetlenemedi: paket 'bilinmiyor' sayıldı")
+            )
+        done = PackageRead(pkg, summary, tuple(self._pkg_files))
+        self.summaries.append(done)
+        total = len(self.plan.packages)
+        notes.append(
+            Note(
+                "read",
+                f"Paket özeti {self._pkg_index + 1}/{total}: {pkg.label} "
+                f"← {len(done.files)} dosyadan",
+                {
+                    "package": pkg.id,
+                    "files": list(done.files),
+                    "does": summary.does,
+                    "concepts": list(summary.concepts),
+                    "surface": summary.surface,
+                    "depends": list(summary.depends),
+                },
+            )
+        )
+        if self._pkg_index + 1 < total:
+            return self._begin_package(self._pkg_index + 1, notes)
+        return self._begin_story(notes)
+
+    def _summaries_text(self) -> str:
+        blocks: list[str] = []
+        for read in self.summaries:
+            s = read.summary
+            if not s.known:
+                blocks.append(f"- {read.plan.id}: not summarised")
+                continue
+            blocks.append(
+                f"- {read.plan.id}: {s.does} Concepts: {'; '.join(s.concepts) or '-'}. "
+                f"Surface: {s.surface or '-'}. Depends on: {', '.join(s.depends) or '-'}. "
+                f"Read: {', '.join(read.files) or '-'}"
+            )
+        return "\n".join(blocks)
+
+    def _begin_story(self, notes: list[Note]) -> Move:
+        notes.append(
+            self._goto(
+                "story",
+                f"S1 {len(self.summaries)} paket özeti tamam → hikâye kartı",
+                files=len(self.read_paths),
+            )
+        )
+        readme = ""
+        if self.readme_days is not None:
+            readme = (
+                f"The README is {self.readme_days} days older than the latest code change: "
+                "treat it as a weak hint and say so on the Çelişki line when it is wrong.\n"
+            )
+        prompt = C_PROMPT.format(
+            request=self.request,
+            summaries=self._summaries_text(),
+            digest=_clip(structure_digest(self.structure), MAX_FACTS_CHARS),
+            type=self.type_name,
+            signals=", ".join(str(s) for s in self.type_info.get("signals", [])) or "none",
+            readme=readme,
+            language=LANGUAGE_LINE,
+        )
+        return self._move(notes, prompt)
+
     async def _advance_story(self, text: str) -> Move:
         card = checks.parse_card(text)
         problems = checks.card_problems(card, self.root)
-        unread = [p for p in self.must_read if p not in self.read_paths]
-        if unread:
-            problems.append(f"you did not read: {', '.join(unread)}")
-        gaps = uncovered(coverage_groups(self.facts), self.read_paths)
-        if gaps:
-            problems.append(
-                f"you read {len(self.read_paths)} files, but nothing from these packages: "
-                f"{', '.join(gaps)}. Read one representative file of each (its entry, router or "
-                "service root, or README) and describe the whole project"
-            )
-        limit = REPROMPTS + (1 if gaps else 0)
-        if problems and self._reprompts["story"] < limit:
+        if problems and self._reprompts["story"] < REPROMPTS:
             self._reprompts["story"] += 1
             note = Note(
                 "reprompt", f"S1 kart kabul edilmedi: {len(problems)} sorun", {"problems": problems}
             )
-            return self._move([note], S1_REPROMPT.format(violations="; ".join(problems)))
+            return self._move([note], C_REPROMPT.format(violations="; ".join(problems)))
         notes: list[Note] = []
-        if problems and not gaps:
+        if problems:
             notes.append(Note("degrade", "S1 kartın bozuk alanları (bilinmiyor) sayıldı"))
-        if gaps:
-            notes.append(Note("degrade", f"S1 okuma kapsamı eksik, devam: {', '.join(gaps)}"))
         self.card = checks.sanitize_card(card, self.root)
+        self._basis_files = len(self.read_paths)
         if not self.ask_tool:
             self._open_all(self.card)
             return await self._build_skeleton(notes)
         self._asking = "story"
-        notes.append(self._goto("interview", "S1 kart tamam → S2 görüşme (hikâye onayı)"))
+        notes.append(self._goto("interview", "S1 kart tamam → kullanıcıya gösteriliyor"))
         return Move(notes=notes, question=self._story_ask())
 
     def _story_ask(self) -> Ask:
@@ -1048,11 +1308,11 @@ class DesignGuide:
         def show(tagged: checks.Tagged) -> str:
             return tagged.text if tagged.kind not in {"bilinmiyor", ""} else "?"
 
-        groups = coverage_groups(self.facts)
         said = card.type.text
         proposed = (
             said if card.type.kind not in {"kod", "bilinmiyor"} and said != self.type_name else None
         )
+        conflict = card.conflict.text if card.conflict.kind not in {"bilinmiyor", ""} else ""
         view = StoryView(
             show(card.purpose),
             show(card.user),
@@ -1060,10 +1320,13 @@ class DesignGuide:
             show(card.constraint),
             self.type_name,
             proposed or None,
-            files_read=len(self.read_paths),
-            modules=len(module_paths(self.facts)),
-            packages=len(groups),
-            unread=tuple(uncovered(groups, self.read_paths)),
+            packages=tuple(r.plan.label for r in self.summaries if r.summary.known),
+            unreadable=tuple(r.plan.label for r in self.summaries if not r.summary.known),
+            skipped_packages=self.plan.skipped,
+            files_read=self._basis_files,
+            modules=self.plan.files,
+            readme_days=self.readme_days,
+            conflict=conflict,
         )
         return Ask("story", self.texts.story(view), self.texts.story_options)
 
@@ -1075,7 +1338,7 @@ class DesignGuide:
     # S2 -------------------------------------------------------------------------------------
 
     async def _story_received(self, reply: str | None) -> Move:
-        partial = self.texts.story_options[1:]
+        partial = self.texts.story_options[1:2]  # "correct it"; the last option skips
         verdict, text = checks.story_verdict(reply, partial)
         if verdict == "corrected" and text is None:  # "partly / wrong" picked, nothing written
             self._asking = "story_fix"
@@ -1097,6 +1360,13 @@ class DesignGuide:
             if not gap.ask:  # same source as an asked topic: never asked, never lost
                 self.ledger.append(LedgerEntry(gap.slot, gap.question, None, "open", self.day))
         gaps = [g for g in every if g.ask]
+        if not self.ask_mode:  # the default: no interview; what the code cannot say stays open
+            for gap in gaps:
+                self.ledger.append(LedgerEntry(gap.slot, gap.question, None, "open", self.day))
+            self._save()
+            return await self._build_skeleton(
+                [Note("stage", f"hikâye onayı: {verdict}", {"story": verdict, "gaps": 0})]
+            )
         room = max(QUESTION_BUDGET - self.asked_total, 0)
         self.queue, cut = gaps[:room], gaps[room:]
         for gap in cut:
@@ -1144,7 +1414,8 @@ class DesignGuide:
         return rows
 
     async def _build_skeleton(self, notes: list[Note], *, prompt: bool = True) -> Move:
-        notes.append(self._goto("skeleton", "S2 görüşme bitti → S3 iskelet"))
+        label = "S2 görüşme bitti" if self.ask_mode else "kart onaylandı"
+        notes.append(self._goto("skeleton", f"{label} → S3 iskelet"))
         try:
             code, out = await self._run("write", DOC, ".")
         except ScriptFailed as exc:
@@ -1348,8 +1619,10 @@ class DesignGuide:
             notes = [Note("stage", "adım sınırı: rehber kalan aşamaları modelsiz tamamlıyor")]
             if self.stage in {"facts", "render"}:
                 return self._stop(notes, "the step limit was reached before the guide could write")
-            if self.stage in {"story", "interview"}:
-                if self.stage == "story":
+            if self.stage == "fold":
+                return await self._settle(notes)
+            if self.stage in {"read", "story", "interview"}:
+                if self.stage in {"read", "story"}:
                     self._open_all(self.card)
                 for gap in self.queue:
                     self.ledger.append(LedgerEntry(gap.slot, gap.question, None, "open", self.day))
@@ -1364,6 +1637,92 @@ class DesignGuide:
 
     async def _advance_check(self) -> Move:
         return await self._check_round([])
+
+    # open questions after the report -------------------------------------------------------
+
+    def _collect_open_items(self) -> list[OpenItem]:
+        """Product-language questions the document still has: ledger gaps first, then the
+        model's own open lines (code names left out), at most the interview budget."""
+        items = [
+            OpenItem(e.question, self.texts.why(e.slot) or self.texts.open_why, row)
+            for row, e in enumerate(self.ledger)
+            if e.status == "open"
+        ]
+        known = [_words(i.question) for i in items]
+        doc = self._read_doc() if self.doc_path.is_file() else ""
+        for question in checks.open_questions(doc, self.template, limit=30):
+            if checks.code_names(question) or len(question) > checks.MAX_QUESTION_CHARS:
+                continue
+            words = _words(question)
+            if any(len(words & k) >= 0.6 * min(len(words), len(k) or 1) for k in known):
+                continue
+            known.append(words)
+            items.append(OpenItem(question, self.texts.open_why, None))
+        return items[:QUESTION_BUDGET]
+
+    def _offer_open_list(self) -> Move | None:
+        if self._open_offered or not (self.ask_tool and self.attended):
+            return None
+        self._open_offered = True
+        self._open_items = self._collect_open_items()
+        if not self._open_items:
+            return None
+        self._asking = "open_list"
+        note = Note("stage", f"{len(self._open_items)} açık soru kullanıcıya sunuluyor")
+        ask = Ask(
+            "open_list", self.texts.open_offer(len(self._open_items)), self.texts.open_options
+        )
+        return Move(notes=[note], question=ask)
+
+    def _next_open_question(self) -> Move:
+        item = self._open_items[self._open_pos]
+        self._asking = "open_answer"
+        return Move(question=Ask("open_answer", item.question, (), why=item.why))
+
+    def _open_list_answered(self, reply: str | None) -> Move:
+        yes = reply is not None and checks.fold(reply).strip() == checks.fold(
+            self.texts.open_options[0]
+        )
+        if not yes:
+            return self._move([Note("skip", "kullanıcı açık soruları geçti")], END_PROMPT)
+        self._open_pos = 0
+        return self._next_open_question()
+
+    async def _open_answered(self, reply: str | None) -> Move:
+        item = self._open_items[self._open_pos]
+        stop = checks.wants_stop(reply)
+        answer = None if stop else checks.classify_answer(reply)
+        self._open_pos += 1
+        if answer:
+            self.asked_total += 1
+            if item.row is not None:
+                entry = self.ledger[item.row]
+                entry.answer, entry.status, entry.day = answer, "answered", self.day
+                number = item.row + 1
+            else:
+                self.ledger.append(LedgerEntry("açık", item.question, answer, "answered", self.day))
+                number = len(self.ledger)
+            self._folded.append(
+                f"{number}. «{item.question}» answered «{answer}» "
+                f"-> (kullanıcı #{number}, {self.day})"
+            )
+        if not stop and self._open_pos < len(self._open_items):
+            return self._next_open_question()
+        if not self._folded:
+            return self._move([Note("skip", "açık sorulardan cevaplanan yok")], END_PROMPT)
+        return self._fold_answers()
+
+    def _fold_answers(self) -> Move:
+        """Answers into the document: the table by the harness, the sentences by the model."""
+        doc = checks.set_interview_block(self._read_doc(), self._interview_rows())
+        self._write_doc(doc)
+        self._gen_snapshot = checks.gen_bodies(doc)
+        self._reprompts["fill"] = 0
+        self._fill_start = None
+        self.round = 0
+        note = self._goto("fold", f"{len(self._folded)} cevap dokümana işleniyor")
+        prompt = S7_PROMPT.format(rows="\n".join(self._folded), doc=DOC, language=LANGUAGE_LINE)
+        return self._move([note], prompt)
 
     # S6 -------------------------------------------------------------------------------------
 
@@ -1412,11 +1771,16 @@ class DesignGuide:
                 user_tags=len(checks.USER_TAG.findall(checks.strip_generated(doc))),
                 asked=len(asked),
                 answered=len(answered),
-                open_questions=tuple(checks.open_questions(doc, self.template)),
+                open_questions=tuple(checks.open_questions(doc, self.template, limit=12)),
                 render_path=self.render_path,
                 render_error=self.render_error,
                 warnings=tuple(self.remaining),
                 scope=None if self.scope_violations is None else tuple(self.scope_violations),
+                packages=sum(1 for r in self.summaries if r.summary.known),
+                files_read=self._basis_files or len(self.read_paths),
+                seconds=time.perf_counter() - self._started,
+                model_calls=self.model_calls,
+                tokens=self.tokens,
             )
         )
 

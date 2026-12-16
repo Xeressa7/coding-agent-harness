@@ -266,7 +266,11 @@ def analyze_python(src: Source, text: str, module: str, modules: dict[str, str])
                 up = package.split(".")
                 up = up[: len(up) - (node.level - 1)] if node.level > 1 else up
                 base = ".".join([*up, *([base] if base else [])])
-            names = [base] + [f"{base}.{a.name}" for a in node.names]
+            members = [f"{base}.{a.name}" for a in node.names]
+            deeper = any(
+                (r := _py_resolve(m, modules)) and r != _py_resolve(base, modules) for m in members
+            )
+            names = members if deeper else [base, *members]  # `from pkg import mod` is not pkg
         for name in names:
             target = _py_resolve(name, modules)
             if target and target != src.path:
@@ -430,6 +434,8 @@ def _endpoint(text: str, match: re.Match[str], kind: str) -> dict[str, object]:
 
 
 def _scan_jobs(src: Source, text: str) -> None:
+    if "re.compile(" in text:  # a tool that matches these patterns is not a job itself
+        return
     seen: set[str] = set()
     for pattern, kind in JOB_PATTERNS:
         if kind not in seen and pattern.search(text):

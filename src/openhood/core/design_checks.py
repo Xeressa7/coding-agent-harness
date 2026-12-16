@@ -632,6 +632,81 @@ def set_warning(doc: str, errors: int, day: str) -> str:
     return doc[:at] + f"\n\n{line}" + doc[at:]
 
 
+# --- package summary ------------------------------------------------------------------------------
+
+MAX_SUMMARY_CHARS = 400
+_SUMMARY_FIELDS = (
+    ("does", "Ne yapar"),
+    ("concepts", "Kavramlar"),
+    ("surface", "Arayüz"),
+    ("depends", "Bağımlılık"),
+    ("read", "Okunan"),
+)
+
+
+@dataclass(frozen=True)
+class PackageSummary:
+    package: str = ""
+    does: str = ""
+    concepts: tuple[str, ...] = ()
+    surface: str = ""
+    depends: tuple[str, ...] = ()
+    read: tuple[str, ...] = ()  # what the model says it read (the harness keeps its own list)
+    found: bool = False
+
+    @property
+    def known(self) -> bool:
+        return bool(self.does) and fold(self.does).strip(" .") != "bilinmiyor"
+
+
+def _items(raw: str) -> tuple[str, ...]:
+    parts = re.split(r"\s*[;,]\s*", raw.strip())
+    return tuple(p.strip(" `.") for p in parts if p.strip(" `.") and fold(p) != "yok")
+
+
+def parse_package_summary(text: str) -> PackageSummary:
+    """The `PAKET ÖZETİ` block of a reply; no block gives `PackageSummary(found=False)`."""
+    lines = [ln.rstrip() for ln in text.replace("```", "").split("\n")]
+    start = next((i for i, ln in enumerate(lines) if fold(ln).strip(" *#") == "paket ozeti"), None)
+    if start is None:
+        return PackageSummary()
+    values: dict[str, str] = {}
+    package = ""
+    for line in lines[start + 1 :]:
+        head, sep, rest = line.partition(":")
+        if not sep:
+            continue
+        label = fold(head.strip().strip("*-• "))
+        if label == "paket":
+            package = rest.strip(" `*")
+        for key, name in _SUMMARY_FIELDS:
+            if label == fold(name):
+                values[key] = rest.strip()
+    return PackageSummary(
+        package=package,
+        does=values.get("does", ""),
+        concepts=_items(values.get("concepts", "")),
+        surface=values.get("surface", ""),
+        depends=_items(values.get("depends", "")),
+        read=_items(values.get("read", "")),
+        found=True,
+    )
+
+
+def summary_problems(summary: PackageSummary, read_count: int) -> list[str]:
+    """Why a package summary is not acceptable (empty list: accepted)."""
+    if not summary.found:
+        return ["no summary: reply with the block starting at the line 'PAKET ÖZETİ'"]
+    problems: list[str] = []
+    if not summary.does:
+        problems.append("Ne yapar: missing")
+    elif len(summary.does) > MAX_SUMMARY_CHARS:
+        problems.append(f"Ne yapar: longer than {MAX_SUMMARY_CHARS} characters")
+    if read_count == 0:
+        problems.append("you read no file of this package: read its start files first")
+    return problems
+
+
 # --- story card --------------------------------------------------------------------------------
 
 UNKNOWN = "(bilinmiyor)"
@@ -645,6 +720,7 @@ _CARD_FIELDS = (
     ("constraint", "Kısıt"),
     ("type", "Tür"),
 )
+_PRODUCT_FIELDS = frozenset({"purpose", "user", "flow", "constraint"})  # the user reads these
 
 
 @dataclass(frozen=True)
@@ -693,6 +769,7 @@ class Card:
     flow: Tagged = NOT_FOUND
     constraint: Tagged = NOT_FOUND
     type: Tagged = NOT_FOUND
+    conflict: Tagged = NOT_FOUND  # where a document contradicts the code, when it does
     decisions: tuple[Decision, ...] = ()
     terms: tuple[Term, ...] = ()
     present: frozenset[str] = frozenset()  # field keys the reply had
@@ -745,7 +822,9 @@ def parse_card(text: str) -> Card:
                 section = ""
                 break
         else:
-            if label == "kararlar":
+            if label == "celiski":
+                values["conflict"] = parse_tagged(rest)
+            elif label == "kararlar":
                 section = "decisions"
             elif label == "terimler":
                 section = "terms"
@@ -758,7 +837,11 @@ def parse_card(text: str) -> Card:
     )
 
 
-def _tag_problem(name: str, value: Tagged, root: Path, *, allow_code: bool = False) -> str | None:
+def _tag_problem(
+    name: str, value: Tagged, root: Path, *, allow_code: bool = False, product: bool = False
+) -> str | None:
+    if product and (names := code_names(value.text)):
+        return f"{name}: product language only, no code names ({', '.join(names[:3])})"
     if value.kind == "":
         return f"{name}: ends without a tag; use (belge: path), (çıkarım: path) or (bilinmiyor)"
     if value.kind == "kod" and not allow_code:
@@ -780,7 +863,13 @@ def card_problems(card: Card, root: Path) -> list[str]:
     problems = [f"{name}: missing" for key, name in _CARD_FIELDS if key not in card.present]
     for key, name in _CARD_FIELDS:
         if key in card.present:
-            problem = _tag_problem(name, getattr(card, key), root, allow_code=key == "type")
+            problem = _tag_problem(
+                name,
+                getattr(card, key),
+                root,
+                allow_code=key == "type",
+                product=key in _PRODUCT_FIELDS,
+            )
             if problem:
                 problems.append(problem)
     if len(card.decisions) > MAX_LIST:
@@ -803,15 +892,17 @@ def card_problems(card: Card, root: Path) -> list[str]:
 def sanitize_card(card: Card, root: Path) -> Card:
     """Fields that fail validation become (bilinmiyor): the model's claim is dropped, not fixed."""
 
-    def clean(name: str, value: Tagged, allow_code: bool = False) -> Tagged:
-        return NOT_FOUND if _tag_problem(name, value, root, allow_code=allow_code) else value
+    def clean(name: str, value: Tagged, allow_code: bool = False, product: bool = False) -> Tagged:
+        problem = _tag_problem(name, value, root, allow_code=allow_code, product=product)
+        return NOT_FOUND if problem else value
 
     return Card(
-        purpose=clean("Amaç", card.purpose),
-        user=clean("Kullanıcı", card.user),
-        flow=clean("Ana akış", card.flow),
-        constraint=clean("Kısıt", card.constraint),
+        purpose=clean("Amaç", card.purpose, product=True),
+        user=clean("Kullanıcı", card.user, product=True),
+        flow=clean("Ana akış", card.flow, product=True),
+        constraint=clean("Kısıt", card.constraint, product=True),
         type=clean("Tür", card.type, allow_code=True),
+        conflict=clean("Çelişki", card.conflict),
         decisions=tuple(Decision(d.text, clean("neden", d.why)) for d in card.decisions[:MAX_LIST]),
         terms=tuple(Term(t.name, clean("terim", t.meaning)) for t in card.terms[:MAX_LIST]),
         present=card.present,
