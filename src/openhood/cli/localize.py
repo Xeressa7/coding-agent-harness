@@ -3,18 +3,14 @@
 Typer's own messages go through gettext, so their `_` is pointed at a lookup into
 `copy.CLI_FRAMEWORK_TEXTS`. The Click copy bundled in Typer has fixed English messages instead:
 those are rewritten where they are shown (help option, usage line, error panel). A text that is
-not in the tables stays as the library wrote it.
+not in the tables stays as the library wrote it. Typer's bundled Click and `rich_utils` are
+internals: when a Typer release moves them, `install` gives up and the English texts stay.
 """
 
 import re
 import sys
 from collections.abc import Callable
 from typing import Any
-
-import typer.main
-import typer.rich_utils as rich_utils
-from typer._click import core as click_core
-from typer._click import formatting as click_formatting
 
 from openhood.cli import copy
 
@@ -105,11 +101,23 @@ def _with_completion_help(
 
 
 def install() -> None:
-    """Idempotent; call once before the Typer app runs."""
+    """Idempotent; call once before the Typer app runs. Never raises: no Turkish beats a crash."""
     global _installed
     if _installed:
         return
     _installed = True
+    try:
+        _install()
+    except (ImportError, AttributeError):
+        return
+
+
+def _install() -> None:
+    import typer.main
+    import typer.rich_utils as rich_utils
+    from typer._click import core as click_core
+    from typer._click import formatting as click_formatting
+
     _point_gettext_at_table()
     for name in _RICH_CONSTANTS:
         setattr(rich_utils, name, translate(getattr(rich_utils, name)))

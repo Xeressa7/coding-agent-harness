@@ -1,6 +1,8 @@
 """Typer's own help and error texts are Turkish (cli/localize.py)."""
 
 import re
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -108,3 +110,16 @@ def test_replay_and_inspect_say_what_is_wrong_with_the_file(tmp_path: Path) -> N
     text = run("inspect", str(tmp_path / "yok.jsonl"))
     assert "Dosya bulunamadı" in text and "No such file" not in text
     assert "Dosya bulunamadı" in run("ev" + "al", "--report", str(tmp_path / "yok"))
+
+
+def test_cli_still_opens_in_english_when_typer_internals_move() -> None:
+    code = (
+        "import typer.rich_utils as r\n"
+        "del r.OptionHighlighter\n"
+        "from typer.testing import CliRunner\n"
+        "from openhood.cli.app import app\n"
+        "out = CliRunner().invoke(app, ['--help']).output\n"
+        "print('Usage' in out and 'Kullanım' not in out)\n"
+    )
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert result.stdout.strip() == "True", result.stderr
