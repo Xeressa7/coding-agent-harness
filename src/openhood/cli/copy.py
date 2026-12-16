@@ -1902,6 +1902,13 @@ def serve_open(url: str) -> str:
     return f"Tarayıcıda aç: {url}"
 
 
+def serve_open_network(host: str) -> str:
+    return (
+        f"Uyarı: {host} yerel makine dışına açık. Adresi bilen herkes bu makinede komut "
+        "çalıştırabilir; yalnız güvendiğin bir ağda kullan."
+    )
+
+
 # ======== Dependencies, eval, desktop window, attachments, live channel ========
 
 # --- /deps ---------------------------------------------------------------------------------------
@@ -2196,6 +2203,8 @@ DESKTOP_TREE_TAB_TREE = "Dosyalar"
 DESKTOP_TREE_TAB_LOG = "Git geçmişi"
 DESKTOP_TREE_PICK = "Soldan bir dosya seç."
 DESKTOP_TREE_BINARY = "Bu dosya metin değil, gösterilmiyor."
+DESKTOP_TOKEN_MISSING = "Jeton gerekli: OPENHOOD_SIDECAR_TOKEN ortam değişkenini ver."
+DESKTOP_TREE_SECRET = "Bu dosya gizli bilgi taşıyabilir, gösterilmiyor."
 DESKTOP_TREE_NO_GIT = "Bu klasör bir git deposu değil, geçmiş yok."
 DESKTOP_TREE_NO_COMMITS = "Henüz commit yok."
 DESKTOP_NAV_PROJECTS = "Projeler"

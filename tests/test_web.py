@@ -63,7 +63,7 @@ def recv(ws: WebSocketTestSession) -> dict[str, Any]:
 
 def test_index_page_is_served(tmp_path: Path) -> None:
     app = create_app(get_preset("raw"), tmp_path, "kural", lambda: ScriptedLLM([]))
-    client = TestClient(app)
+    client = TestClient(app, base_url="http://127.0.0.1")
 
     # starlette.testclient bu httpx sürümüyle tip ipucu veremiyor (bilinen uyumluluk boşluğu).
     response: httpx.Response = client.get("/")  # type: ignore[reportUnknownVariableType]
@@ -76,9 +76,9 @@ def test_index_page_is_served(tmp_path: Path) -> None:
 def test_events_stream_and_task_finishes(tmp_path: Path) -> None:
     model = ScriptedLLM([AssistantMessage(text="merhaba")])
     app = create_app(get_preset("raw"), tmp_path, "kural", lambda: model)
-    client = TestClient(app)
+    client = TestClient(app, base_url="http://127.0.0.1")
 
-    with client.websocket_connect("/ws") as ws:
+    with client.websocket_connect("ws://127.0.0.1/ws") as ws:
         ws.send_json({"task": "selam"})
         kinds: list[str] = []
         while True:
@@ -94,9 +94,9 @@ def test_events_stream_and_task_finishes(tmp_path: Path) -> None:
 
 def test_streaming_text_and_reasoning_arrive_as_separate_events(tmp_path: Path) -> None:
     app = create_app(get_preset("raw"), tmp_path, "kural", StreamingModel)
-    client = TestClient(app)
+    client = TestClient(app, base_url="http://127.0.0.1")
 
-    with client.websocket_connect("/ws") as ws:
+    with client.websocket_connect("ws://127.0.0.1/ws") as ws:
         ws.send_json({"task": "selam"})
         text_deltas: list[str] = []
         reasoning_deltas: list[str] = []
@@ -116,9 +116,9 @@ def test_streaming_text_and_reasoning_arrive_as_separate_events(tmp_path: Path) 
 def test_browser_answer_to_ask_user_reaches_the_tool(tmp_path: Path) -> None:
     model = ScriptedLLM([ask_call("c1", "Hangi dosya?"), AssistantMessage(text="tamam")])
     app = create_app(get_preset("bash"), tmp_path, "kural", lambda: model)
-    client = TestClient(app)
+    client = TestClient(app, base_url="http://127.0.0.1")
 
-    with client.websocket_connect("/ws") as ws:
+    with client.websocket_connect("ws://127.0.0.1/ws") as ws:
         ws.send_json({"task": "sor"})
         tool_content = None
         while True:
@@ -137,9 +137,9 @@ def test_browser_answer_to_ask_user_reaches_the_tool(tmp_path: Path) -> None:
 def test_no_answer_to_ask_user_falls_back_to_the_assumption_note(tmp_path: Path) -> None:
     model = ScriptedLLM([ask_call("c1", "Hangi dosya?"), AssistantMessage(text="tamam")])
     app = create_app(get_preset("bash"), tmp_path, "kural", lambda: model)
-    client = TestClient(app)
+    client = TestClient(app, base_url="http://127.0.0.1")
 
-    with client.websocket_connect("/ws") as ws:
+    with client.websocket_connect("ws://127.0.0.1/ws") as ws:
         ws.send_json({"task": "sor"})
         tool_content = None
         while True:
@@ -157,9 +157,9 @@ def test_no_answer_to_ask_user_falls_back_to_the_assumption_note(tmp_path: Path)
 def test_allow_choice_lets_the_tool_run(tmp_path: Path) -> None:
     model = ScriptedLLM([write_call("c1", "a.txt", "merhaba"), AssistantMessage(text="tamam")])
     app = create_app(get_preset("files"), tmp_path, "kural", lambda: model)
-    client = TestClient(app)
+    client = TestClient(app, base_url="http://127.0.0.1")
 
-    with client.websocket_connect("/ws") as ws:
+    with client.websocket_connect("ws://127.0.0.1/ws") as ws:
         ws.send_json({"task": "yaz"})
         while True:
             event = recv(ws)
@@ -174,9 +174,9 @@ def test_allow_choice_lets_the_tool_run(tmp_path: Path) -> None:
 def test_deny_choice_skips_the_tool(tmp_path: Path) -> None:
     model = ScriptedLLM([write_call("c1", "a.txt", "x"), AssistantMessage(text="tamam")])
     app = create_app(get_preset("files"), tmp_path, "kural", lambda: model)
-    client = TestClient(app)
+    client = TestClient(app, base_url="http://127.0.0.1")
 
-    with client.websocket_connect("/ws") as ws:
+    with client.websocket_connect("ws://127.0.0.1/ws") as ws:
         ws.send_json({"task": "yaz"})
         while True:
             event = recv(ws)
@@ -198,9 +198,9 @@ def test_always_choice_grants_for_the_rest_of_the_connection(tmp_path: Path) -> 
         ]
     )
     app = create_app(get_preset("files"), tmp_path, "kural", lambda: model)
-    client = TestClient(app)
+    client = TestClient(app, base_url="http://127.0.0.1")
 
-    with client.websocket_connect("/ws") as ws:
+    with client.websocket_connect("ws://127.0.0.1/ws") as ws:
         ws.send_json({"task": "ilk görev"})
         permission_requests = 0
         while True:
@@ -230,7 +230,7 @@ def test_each_connection_gets_its_own_agent_and_history(tmp_path: Path) -> None:
     model_b = ScriptedLLM([AssistantMessage(text="ikinci bağlantı")])
     calls = iter([model_a, model_b])
     app = create_app(get_preset("raw"), tmp_path, "kural", lambda: next(calls))
-    client = TestClient(app)
+    client = TestClient(app, base_url="http://127.0.0.1")
 
     def last_reply_text(ws: WebSocketTestSession) -> str:
         text = ""
@@ -241,11 +241,11 @@ def test_each_connection_gets_its_own_agent_and_history(tmp_path: Path) -> None:
             if event["kind"] == "task_finished":
                 return text
 
-    with client.websocket_connect("/ws") as ws1:
+    with client.websocket_connect("ws://127.0.0.1/ws") as ws1:
         ws1.send_json({"task": "x"})
         assert last_reply_text(ws1) == "birinci bağlantı"
 
-    with client.websocket_connect("/ws") as ws2:
+    with client.websocket_connect("ws://127.0.0.1/ws") as ws2:
         ws2.send_json({"task": "x"})
         assert last_reply_text(ws2) == "ikinci bağlantı"
 
@@ -263,9 +263,9 @@ def test_each_connection_writes_its_own_session_log(tmp_path: Path) -> None:
         provider="opencode-go",
         model="glm-5.3",
     )
-    client = TestClient(app)
+    client = TestClient(app, base_url="http://127.0.0.1")
     for _ in range(2):
-        with client.websocket_connect("/ws") as ws:
+        with client.websocket_connect("ws://127.0.0.1/ws") as ws:
             ws.send_json({"task": "selam"})
             while recv(ws)["kind"] != "task_finished":
                 pass
@@ -286,28 +286,65 @@ def test_with_a_token_only_the_holder_can_reach_the_page_the_health_check_and_th
     from starlette.websockets import WebSocketDisconnect
 
     app = create_app(get_preset("raw"), tmp_path, "kural", lambda: ScriptedLLM([]), token="gizli")
-    client = TestClient(app)
+    client = TestClient(app, base_url="http://127.0.0.1")
 
     assert client.get("/health").status_code == 403
-    assert client.get("/").status_code == 403
+    assert client.get("/").status_code == 200  # the page is static: it reads the token itself
     assert client.get("/health", params={"token": "yanlis"}).status_code == 403
     assert client.get("/health", params={"token": "gizli"}).json() == {"status": "ok"}
     assert client.get("/", params={"token": "gizli"}).status_code == 200
+    assert client.get("/api/yok").status_code == 403
 
-    with pytest.raises(WebSocketDisconnect), client.websocket_connect("/ws") as ws:
+    with pytest.raises(WebSocketDisconnect), client.websocket_connect("ws://127.0.0.1/ws") as ws:
         ws.send_json({"task": "selam"})
         ws.receive_json()
-    with client.websocket_connect("/ws?token=gizli") as ws:  # the holder gets through
+    with client.websocket_connect("ws://127.0.0.1/ws?token=gizli") as ws:  # the holder gets through
         ws.send_json({"task": "  "})  # an empty task is ignored, the socket stays open
 
 
 def test_without_a_token_the_server_stays_open_as_before(tmp_path: Path) -> None:
     app = create_app(get_preset("raw"), tmp_path, "kural", lambda: ScriptedLLM([]))
-    assert TestClient(app).get("/health").status_code == 200
+    assert TestClient(app, base_url="http://127.0.0.1").get("/health").status_code == 200
 
 
 def test_theme_css_serves_the_palette_variables(tmp_path: Path) -> None:
     app = create_app(get_preset("raw"), tmp_path, "kural", lambda: ScriptedLLM([]), token="t")
-    reply = TestClient(app).get("/theme.css", params={"token": "t"})
+    reply = TestClient(app, base_url="http://127.0.0.1").get("/theme.css", params={"token": "t"})
     assert reply.status_code == 200 and reply.headers["content-type"].startswith("text/css")
     assert "--accent" in reply.text and "--bg" in reply.text
+
+
+def test_a_foreign_origin_or_rebound_host_never_reaches_the_agent(tmp_path: Path) -> None:
+    import pytest
+    from starlette.websockets import WebSocketDisconnect
+
+    app = create_app(
+        get_preset("raw"), tmp_path, "kural", lambda: ScriptedLLM([]), token="t", port=8765
+    )
+    client = TestClient(app, base_url="http://127.0.0.1:8765")
+    good = {"origin": "http://127.0.0.1:8765"}
+
+    assert client.get("/health", params={"token": "t"}, headers=good).status_code == 200
+    for host in ("attacker.example", "attacker.example:8765", "127.0.0.1:9999"):
+        reply = client.get("/health", params={"token": "t"}, headers={"host": host})
+        assert reply.status_code == 403
+    reply = client.get("/", headers={"origin": "http://evil.example"})
+    assert reply.status_code == 403
+    assert client.get("/", headers={"host": "localhost:8765"}).status_code == 200
+    assert client.get("/", headers={"host": "[::1]:8765"}).status_code == 200
+
+    for headers in ({"origin": "https://evil.example"}, {"origin": "null"}):
+        with (
+            pytest.raises(WebSocketDisconnect),
+            client.websocket_connect("ws://127.0.0.1:8765/ws?token=t", headers=headers),
+        ):
+            pass
+    with client.websocket_connect("ws://127.0.0.1:8765/ws?token=t", headers=good) as ws:
+        ws.send_json({"task": "  "})
+
+
+def test_the_page_passes_the_fragment_token_to_the_socket() -> None:
+    page = (Path(__file__).parents[1] / "src/openhood/cli/web_static/index.html").read_text(
+        encoding="utf-8"
+    )
+    assert 'location.hash.slice(1)).get("token")' in page and "/ws" in page
