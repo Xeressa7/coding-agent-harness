@@ -13,9 +13,49 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 from typing import Any
 
 _CREATE_SUSPENDED = 0x00000004
+
+# Every command the harness starts carries `OPENHOOD_RUN=<environment id>.<command id>`.
+# A child that escapes the process group (`setsid`, double fork) keeps the variable, so
+# the sweep below still finds and stops it. Linux only; Windows has the Job Object.
+RUN_MARKER_ENV = "OPENHOOD_RUN"
+_MARKER_KEY = (RUN_MARKER_ENV + "=").encode()
+
+
+def marked_pids(marker: str) -> list[int]:
+    """Live processes whose marker is `marker` or starts with `marker + "."` (Linux)."""
+    if not sys.platform.startswith("linux"):
+        return []
+    found: list[int] = []
+    me = os.getpid()
+    try:
+        entries = os.listdir("/proc")
+    except OSError:
+        return found
+    for entry in entries:
+        if not entry.isdigit() or int(entry) == me:
+            continue
+        try:
+            with open(f"/proc/{entry}/environ", "rb") as handle:
+                data = handle.read()
+        except OSError:  # gone, or not ours
+            continue
+        for item in data.split(b"\0"):
+            if item.startswith(_MARKER_KEY):
+                value = item[len(_MARKER_KEY) :].decode("utf-8", "replace")
+                if value == marker or value.startswith(marker + "."):
+                    found.append(int(entry))
+                break
+    return found
+
+
+def kill_marked(marker: str) -> None:
+    for pid in marked_pids(marker):
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.kill(pid, signal.SIGKILL)
 
 
 def spawn_options() -> dict[str, Any]:
@@ -28,8 +68,9 @@ def spawn_options() -> dict[str, Any]:
 class ProcessTree:
     """`spawn_options` ile başlatılmış bir sürecin ağacı; Windows'ta süreci uyandırır."""
 
-    def __init__(self, pid: int) -> None:
+    def __init__(self, pid: int, marker: str | None = None) -> None:
         self.pid = pid
+        self._marker = marker
         self._job = _WindowsJob(pid) if sys.platform == "win32" else None
         self._lock = threading.Lock()  # the UI thread may stop a job while the agent polls it
 
@@ -41,7 +82,7 @@ class ProcessTree:
         try:
             os.killpg(self.pid, 0)
         except (ProcessLookupError, PermissionError):
-            return 0
+            return 1 if self._marker and marked_pids(self._marker) else 0
         return 1
 
     def kill(self) -> None:
@@ -52,6 +93,18 @@ class ProcessTree:
         else:
             with contextlib.suppress(ProcessLookupError, PermissionError):
                 os.killpg(self.pid, signal.SIGKILL)
+            if self._marker:
+                kill_marked(self._marker)
+
+    def stop(self, wait_seconds: float = 1.0) -> bool:
+        """Kills the tree and waits until nothing of it is left; False when something survived."""
+        self.kill()
+        deadline = time.monotonic() + wait_seconds
+        while self.alive():
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.02)
+        return True
 
     def close(self) -> None:
         """Windows'ta tutamacı bırakır; işte hâlâ süreç varsa onlar da ölür."""

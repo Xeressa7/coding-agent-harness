@@ -27,6 +27,7 @@ import shutil
 import signal
 import sys
 import threading
+import uuid
 import weakref
 from pathlib import Path
 from types import FrameType
@@ -35,7 +36,12 @@ from typing import Any
 from openhood.environments.base import CommandResult
 from openhood.environments.capture import HeadTail
 from openhood.environments.jobs import BackgroundJob, JobTable
-from openhood.environments.processes import ProcessTree, spawn_options
+from openhood.environments.processes import (
+    RUN_MARKER_ENV,
+    ProcessTree,
+    kill_marked,
+    spawn_options,
+)
 from openhood.environments.subagents import SubagentTable
 
 ORPHAN_GRACE_SECONDS = 1.0  # komut bittikten sonra çıktı borularının kapanması için süre
@@ -54,8 +60,10 @@ def find_bash() -> Path | None:
     return next((path for path in candidates if path.is_file()), None)
 
 
-# Model commands must not read the harness's provider keys or session tokens.
-_SECRET_NAME = re.compile(r"(_API_KEY|_TOKEN|_SECRET)$", re.IGNORECASE)
+# Model commands must not read the harness's provider keys, session tokens or passwords.
+_SECRET_NAME = re.compile(
+    r"((^|_)(KEY|TOKEN|SECRET|PASSWORD|PASSWD|PASS|CREDENTIALS?)|^DATABASE_URL)$", re.IGNORECASE
+)
 # Forge tokens stay: `gh` and `git` need them to work (the only exceptions to the pattern).
 KEPT_TOKENS = frozenset(
     {"GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"}
@@ -74,6 +82,8 @@ class LocalEnvironment:
         self._bash = bash or find_bash()
         self.jobs = JobTable()
         self.subagents = SubagentTable()
+        self._run_id = uuid.uuid4().hex[:12]  # marker prefix of every command of this environment
+        self._commands = 0
         # `&` ile çıktısı yönlendirilmiş, boruyu bırakmış süreçler harness yaşadıkça yaşar.
         self._kept: list[ProcessTree] = []
         self._active: set[ProcessTree] = set()  # running foreground commands
@@ -81,28 +91,36 @@ class LocalEnvironment:
         _install_exit_hooks()
 
     def shutdown(self) -> None:
-        """Kills running foreground commands and background jobs; safe to call twice."""
-        for tree in list(self._active):
+        """Kills running foreground commands, kept `&` trees and background jobs, then sweeps
+        anything of this environment that escaped its process group; safe to call twice."""
+        for tree in [*self._active, *self._kept]:
             tree.kill()
         self.jobs.stop_all()
+        kill_marked(self._run_id)
+
+    def _marked_environment(self) -> tuple[dict[str, str], str]:
+        self._commands += 1
+        marker = f"{self._run_id}.{self._commands}"
+        return {**command_environment(), RUN_MARKER_ENV: marker}, marker
 
     async def run(self, command: str, timeout_seconds: float) -> CommandResult:
         if self._bash is None:
             raise FileNotFoundError(
                 "bash not found; on Windows, Git for Windows must be installed."
             )
+        env, marker = self._marked_environment()
         process = await asyncio.create_subprocess_exec(
             str(self._bash),
             "-c",
             command,
             cwd=self._root,
-            env=command_environment(),
+            env=env,
             stdin=asyncio.subprocess.DEVNULL,  # etkileşimli komut girdi bekleyip asılı kalmasın
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             **spawn_options(),  # süreç ağacı birlikte izlenir ve öldürülür
         )
-        tree = ProcessTree(process.pid)
+        tree = ProcessTree(process.pid, marker)
         self._active.add(tree)
         assert process.stdout is not None and process.stderr is not None
         # Çıktı tampona biz okuruz: zaman aşımında o ana kadar basılan kısım kaybolmasın.
@@ -110,20 +128,20 @@ class LocalEnvironment:
         pumps = asyncio.ensure_future(
             asyncio.gather(_pump(process.stdout, out), _pump(process.stderr, err))
         )
-        timed_out = left_behind = False
+        timed_out = left_behind = survivors = False
         try:
             try:
                 await asyncio.wait_for(_exited(process), timeout_seconds)
             except TimeoutError:
                 timed_out = True
-                tree.kill()
+                survivors = not await asyncio.to_thread(tree.stop)
                 await _exited(process)
             else:
                 try:
                     await asyncio.wait_for(asyncio.shield(pumps), ORPHAN_GRACE_SECONDS)
                 except TimeoutError:  # bash bitti, bıraktığı süreç boruyu tutuyor
                     left_behind = True
-                    tree.kill()
+                    survivors = not await asyncio.to_thread(tree.stop)
             await _drain(pumps)
         except asyncio.CancelledError:
             tree.kill()
@@ -140,6 +158,7 @@ class LocalEnvironment:
             exit_code=None if timed_out else process.returncode,
             timed_out=timed_out,
             left_behind=left_behind,
+            survivors=survivors,
             dropped_bytes=out.parts()[2] + err.parts()[2],
         )
 
@@ -150,7 +169,8 @@ class LocalEnvironment:
                 "bash not found; on Windows, Git for Windows must be installed."
             )
         argv = [str(self._bash), "-c", command]
-        return self.jobs.start(command, argv, self._root, command_environment())
+        env, _ = self._marked_environment()
+        return self.jobs.start(command, argv, self._root, env)
 
     def _keep_or_close(self, tree: ProcessTree) -> None:
         """Ağaçta hâlâ süreç varsa (çıktısı dosyaya yönlendirilmiş `&` işi) tutamaç saklanır;

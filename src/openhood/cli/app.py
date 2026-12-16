@@ -134,6 +134,7 @@ from openhood.core.permissions import PermissionMode
 from openhood.core.private_files import private_dir
 from openhood.core.roles import RoleRouter, Target, parse_config
 from openhood.core.session_log import SessionLogger, list_sessions, read_session
+from openhood.environments.hardening import make_undumpable
 from openhood.environments.live_client import (
     LiveError,
     LiveReply,
@@ -1975,6 +1976,7 @@ def inspect_session(
 
 
 def main() -> None:
+    make_undumpable()  # child commands must not read this process's environment via /proc
     # On Windows, keep Turkish letters intact when output goes to a pipe or file.
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):

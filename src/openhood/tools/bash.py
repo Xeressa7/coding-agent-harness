@@ -131,11 +131,18 @@ class Bash(Tool[BashParams]):
             details["dropped_bytes"] = result.dropped_bytes
         if result.left_behind:
             details["left_behind"] = True
-            text += (
-                "\n[harness] The command finished but a process it left behind with `&` was "
-                "holding the output; that process was stopped. Use background: true for "
-                "commands that do not exit."
-            )
+            if result.survivors:
+                text += (
+                    "\n[harness] The command finished but a process it left behind was holding "
+                    "the output; it could NOT be stopped and may still be running. Use "
+                    "background: true for commands that do not exit."
+                )
+            else:
+                text += (
+                    "\n[harness] The command finished but a process it left behind with `&` was "
+                    "holding the output; that process was stopped. Use background: true for "
+                    "commands that do not exit."
+                )
         if note:
             text += f"\n{note}"
         return ToolOutput(
