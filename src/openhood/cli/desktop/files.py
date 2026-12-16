@@ -13,6 +13,7 @@ from pathlib import Path
 
 from openhood.cli.desktop.overview import GIT_TIMEOUT_SECONDS
 from openhood.cli.desktop.tasks import when_text
+from openhood.tools.base import credential_files
 
 SKIP_DIRS = frozenset(
     {".git", "node_modules", "__pycache__", ".venv", "venv", ".mypy_cache", ".pytest_cache"}
@@ -22,6 +23,32 @@ MAX_ENTRIES = 300  # entries listed for one folder; the rest is counted, not dra
 LOG_LIMIT = 40
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 _SEP = "\x1f"
+
+
+_SECRET_DIRS = frozenset({".ssh", ".gnupg", ".aws", ".kube", ".docker"})
+_SECRET_NAMES = frozenset({".env", ".netrc", ".npmrc", ".pypirc", "auth.json", "chatgpt.json"})
+_SECRET_SUFFIXES = (".pem", ".key", ".p12", ".pfx")
+_SECRET_PREFIXES = ("id_rsa", "id_ed25519", "id_ecdsa", "id_dsa", ".env.")
+
+
+def is_secret(path: Path) -> bool:
+    """Files the preview never shows: keys, tokens and environment files (the file tools refuse
+    the same kind of file)."""
+    name = path.name.casefold()
+    return (
+        path.resolve() in credential_files()
+        or any(part.casefold() in _SECRET_DIRS for part in path.parts)
+        or name in _SECRET_NAMES
+        or name.endswith(_SECRET_SUFFIXES)
+        or name.startswith(_SECRET_PREFIXES)
+    ) and not name.endswith((".pub", ".example", ".sample", ".template"))
+
+
+def too_broad(folder: Path) -> bool:
+    """The file system root and the home folder are no project: everything under them would be
+    read, checkpointed and listed."""
+    resolved = folder.resolve()
+    return resolved == resolved.parent or resolved == Path.home().resolve()
 
 
 @dataclass(frozen=True)

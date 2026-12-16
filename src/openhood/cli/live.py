@@ -12,6 +12,7 @@ import contextlib
 import hmac
 import json
 import os
+import re
 import secrets
 import threading
 import time
@@ -24,7 +25,6 @@ from openhood.cli import copy
 from openhood.cli.headless import result_object
 from openhood.core.events import Event, TaskFinished
 from openhood.environments.live_client import (
-    LINE_LIMIT,
     LiveEntry,
     new_live_id,
     remove_entry,
@@ -36,6 +36,15 @@ REQUEST_SECONDS = 10.0  # a connection must send its request line within this ti
 REFRESH_SECONDS = 1.0  # registry file follows /new and /resume
 FLUSH_SECONDS = 0.15  # last replies leave before the loop stops
 SENDER_LIMIT = 40
+REQUEST_LIMIT = 64 * 1024  # the request line is read before the token is checked
+MAX_CONNECTIONS = 32
+_SENDER_JUNK = re.compile(r"[^\w .-]")
+
+
+def clean_sender(raw: object) -> str:
+    """A name safe to show and to put in a header line: no line breaks, brackets or markup."""
+    name = _SENDER_JUNK.sub("", str(raw or "")).strip()[:SENDER_LIMIT].strip()
+    return name or copy.LIVE_UNKNOWN_SENDER
 
 
 class Incoming:
@@ -106,6 +115,7 @@ class LiveServer:
         self._ready = threading.Event()
         self._thread: threading.Thread | None = None
         self._failure: BaseException | None = None
+        self._connections = 0
 
     def _make_entry(self, port: int) -> LiveEntry:
         return LiveEntry(
@@ -151,7 +161,7 @@ class LiveServer:
     async def _serve(self) -> None:
         self._loop = asyncio.get_running_loop()
         self._stop = asyncio.Event()
-        server = await asyncio.start_server(self._handle, "127.0.0.1", 0, limit=LINE_LIMIT)
+        server = await asyncio.start_server(self._handle, "127.0.0.1", 0, limit=REQUEST_LIMIT)
         port = server.sockets[0].getsockname()[1]
         self._entry = self._make_entry(port)
         write_entry(self._entry, self._folder)
@@ -181,6 +191,10 @@ class LiveServer:
             writer.write(json.dumps(payload, ensure_ascii=False).encode("utf-8") + b"\n")
             await writer.drain()
 
+        if self._connections >= MAX_CONNECTIONS:
+            writer.close()
+            return
+        self._connections += 1
         try:
             raw = await asyncio.wait_for(reader.readline(), REQUEST_SECONDS)
             request: object = json.loads(raw)
@@ -212,6 +226,7 @@ class LiveServer:
             with contextlib.suppress(OSError):
                 await reply({"type": "error", "error": copy.LIVE_BAD_REQUEST})
         finally:
+            self._connections -= 1
             writer.close()
             with contextlib.suppress(OSError):
                 await writer.wait_closed()
@@ -226,7 +241,7 @@ class LiveServer:
         if not isinstance(text, str) or not text.strip():
             await reply({"type": "error", "error": copy.LIVE_EMPTY_MESSAGE})
             return
-        sender = str(fields.get("from") or copy.LIVE_UNKNOWN_SENDER).strip()[:SENDER_LIMIT]
+        sender = clean_sender(fields.get("from"))
         wait = fields.get("wait", True) is not False
         assert self._loop is not None
         incoming = Incoming(text, sender, wait, self._loop)
