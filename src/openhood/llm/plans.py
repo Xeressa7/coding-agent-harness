@@ -11,7 +11,6 @@ Sources (accessed 2026-12-15):
 """
 
 import re
-import statistics
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date
@@ -49,13 +48,9 @@ DEFAULT_GATE_PCT = 20.0  # keep in step with PlanConfig.gate_window_pct
 
 
 def allowance(provider: str | None, model: str | None) -> float | None:
-    """Monthly dollar allowance of a model on its plan. A model the plan table does not list
-    (new in the catalog) is assumed to hold the median allowance of its provider: an estimate."""
-    table = ALLOWANCE_USD.get(provider or "")
-    if not table:
-        return None
-    found = table.get(pricing.base_id(model))
-    return found if found is not None else statistics.median(table.values())
+    """Monthly dollar allowance of a model on its plan; None when the table does not list it
+    (a share is never estimated)."""
+    return ALLOWANCE_USD.get(provider or "", {}).get(pricing.base_id(model))
 
 
 def has_allowances(provider: str | None) -> bool:
@@ -172,60 +167,107 @@ def served_id(model: str, served: Sequence[str]) -> str:
 
 
 MIN_CONTEXT = 100_000  # a coding agent needs room: smaller known windows are not tier material
+RECENT_DAYS = 180  # older than this against the provider's newest candidate: last generation
+# Words in a model id that mark a specialised, experimental or non-text variant (read off the
+# models.dev and provider lists; locked by tests/test_plan_data.py). Never a tier candidate.
+SPECIAL_WORDS = frozenset(
+    {
+        "healthcare", "cyber", "contributor", "preview", "tts", "audio", "realtime", "search",
+        "codex", "embed", "embedding", "transcribe", "image", "imagine", "video", "vision",
+        "live", "free", "decision", "fast", "ultra", "omni", "voice", "whisper", "exp",
+        "experimental", "rerank", "speech", "sonic", "veo", "seedance", "seedream", "kokoro",
+        "bge", "voyage", "moderation", "guard", "savant", "ember", "wonder",
+    }
+)  # fmt: skip
 
 
-RECENT_DAYS = 180  # a model older than this against the provider's newest is last generation
-PRICE_FLOOR = 0.02  # below this share of the median task price: a free or experimental entry
+def is_specialized(model: str | None) -> bool:
+    words = pricing.base_id(model).replace("/", "-").replace("_", "-").split("-")
+    return bool(SPECIAL_WORDS.intersection(words)) or "embed" in (model or "")
 
 
-def _current(
-    provider: str, ranked: list[tuple[float, str]], keep: Sequence[str] = ()
-) -> list[tuple[float, str]]:
-    """Of scored models, those of the current generation: a production status (no alpha, beta,
-    deprecated), released within `RECENT_DAYS` of the provider's newest model, and not priced
-    far below the rest. `keep` (documented models) is never dropped by recency or price."""
-    ranked = [r for r in ranked if pricing.status(provider, r[1]) is None]
+def usable(provider: str, model: str) -> bool:
+    """A model a coding agent could be given: priced, a general text model, in production, able
+    to call tools (when the catalog says), with room, and not replaced by a newer cheaper one."""
+    if not base_cost(provider, model) or is_specialized(model):
+        return False
+    if pricing.is_deprecated(provider, model) or pricing.status(provider, model) is not None:
+        return False
+    if pricing.tool_call(provider, model) is False:
+        return False
+    window = pricing.context_window(provider, model)
+    return (window is None or window >= MIN_CONTEXT) and superseded(provider, model) is None
+
+
+def _newest(provider: str, models: Sequence[str]) -> str:
+    return max(models, key=lambda m: (parse_id(m)[1], pricing.release_date(provider, m) or ""))
+
+
+def latest_per_family(provider: str, models: Sequence[str]) -> list[str]:
+    """Of each family line (gpt-sol, glm, claude-haiku...) only its newest version."""
+    lines: dict[str, list[str]] = {}
+    for model in dict.fromkeys(models):
+        lines.setdefault(parse_id(model)[0], []).append(model)
+    return [_newest(provider, group) for group in lines.values()]
+
+
+def _recent(provider: str, models: Sequence[str]) -> list[str]:
     born: dict[str, date] = {}
-    for _, model in ranked:
+    for model in models:
         try:
             born[model] = date.fromisoformat(pricing.release_date(provider, model) or "")
         except ValueError:
             continue
     newest = max(born.values(), default=None)
-    scores = sorted(score for score, _ in ranked)
-    median = scores[len(scores) // 2] if scores else 0.0
-    out: list[tuple[float, str]] = []
-    for score, model in ranked:
-        if model not in keep:
-            if newest and model in born and (newest - born[model]).days > RECENT_DAYS:
-                continue
-            if score < PRICE_FLOOR * median:
-                continue
-        out.append((score, model))
-    return out
+    return [
+        m
+        for m in models
+        if newest is None or m not in born or (newest - born[m]).days <= RECENT_DAYS
+    ]
 
 
-def derive_tiers_from_prices(provider: str, served: Sequence[str] = ()) -> dict[str, str] | None:
-    """strong/balanced/cheap from the catalog, no model names involved: among the models the
-    provider serves (all its catalog models when the list is unknown) that are priced, current,
-    not superseded and have room (known context at least `MIN_CONTEXT`), the dearest reference
-    task is strong, the cheapest cheap, the lower middle balanced. None without such a model."""
+def candidates(provider: str, served: Sequence[str]) -> list[str]:
+    """The current general models of the generation a provider's own list offers."""
+    return _recent(
+        provider, latest_per_family(provider, [m for m in served if usable(provider, m)])
+    )
+
+
+def current_of(provider: str, model: str, served: Sequence[str] = ()) -> str:
+    """A tier model from the table, or its newest family member when it is gone: deprecated in
+    the catalog, or missing from the provider's own list."""
+    gone = pricing.is_deprecated(provider, model) or (
+        bool(served) and served_id(model, served) not in served
+    )
+    if not gone:
+        return model
     owner = pricing.price_provider(provider)
-    names = list(dict.fromkeys(served)) or [m for p, m in pricing.PRICES if p == owner]
-    ranked: list[tuple[float, str]] = []
-    for model in names:
-        cost = base_cost(provider, model)
-        window = pricing.context_window(provider, model)
-        if not cost or pricing.is_deprecated(provider, model):
-            continue
-        if (window is not None and window < MIN_CONTEXT) or superseded(provider, model):
-            continue
-        ranked.append((cost, model))
-    ranked = sorted(_current(provider, ranked))
+    pool = list(served) or [m for p, m in pricing.PRICES if p == owner]
+    same = [
+        m
+        for m in pool
+        if parse_id(m)[0] == parse_id(model)[0] and m != model and usable(provider, m)
+    ]
+    return _newest(provider, same) if same else model
+
+
+def derive_tiers_from_prices(provider: str, served: Sequence[str]) -> dict[str, str] | None:
+    """cheap and balanced of a provider the tier table does not know, from the models its own
+    list offers: the cheapest candidate and the lower middle one. No strong tier: nothing here
+    says the dearest model fits the user's quota, so it is never chosen automatically. None
+    without a list (the provider is then reported as unknown) or without a candidate."""
+    ranked = sorted((base_cost(provider, m) or 0.0, m) for m in candidates(provider, served))
     if not ranked:
         return None
     found = [m for _, m in ranked]
-    return {"cheap": found[0], "balanced": found[(len(found) - 1) // 2], "strong": found[-1]}
+    return {"cheap": found[0], "balanced": found[(len(found) - 1) // 2]}
+
+
+def unverified(provider: str, served: Sequence[str]) -> list[str]:
+    """Current models a plan with allowances serves but whose quota share is not documented:
+    listed for the user to pick by hand, never recommended."""
+    known = ALLOWANCE_USD.get(provider, {})
+    return [m for m in candidates(provider, served) if m not in known]
 
 
 def derive_tiers(
@@ -233,39 +275,28 @@ def derive_tiers(
 ) -> dict[str, str] | None:
     """strong/balanced/cheap of a plan with allowances, from quota share of the reference task.
 
-    Models that are deprecated, superseded by a newer cheaper one, or whose task would fill
-    more than `gate_pct` of the 5-hour window are not eligible. Of the rest, ordered by share:
-    cheap = lowest, strong = highest, balanced = the lower middle (side jobs should not spend
-    the quota the strong model needs). On Go: strong glm-5.3, balanced and cheap
-    deepseek-v4.1-flash; deepseek-v4-pro takes ~25x flash's share and is superseded by it."""
+    Only models with a documented allowance take part (a share is never estimated), and with a
+    provider list only those it serves. Models that are deprecated, specialised, superseded by a
+    newer cheaper one, or whose task would fill more than `gate_pct` of the 5-hour window are not
+    eligible. Of the rest, ordered by share: cheap = lowest, strong = highest, balanced = the lower
+    middle (side jobs should not spend the quota the strong model needs). On Go: strong glm-5.3,
+    balanced and cheap deepseek-v4.1-flash; deepseek-v4-pro takes ~25x flash's share."""
     listed = ALLOWANCE_USD.get(provider)
     if not listed:
         return None
-    # Table models plus whatever the catalog (or the provider's own list) has: new models count.
-    owner = pricing.price_provider(provider)
-    models = dict.fromkeys([*listed, *(served or (m for p, m in pricing.PRICES if p == owner))])
     fraction = WINDOW_FRACTION["5 saat"]
     ranked: list[tuple[float, str]] = []
-    for model in models:
+    for model in listed:
+        if served and served_id(model, served) not in served:
+            continue
         cost = reference_cost(provider, model)
-        if cost is None or pricing.is_deprecated(provider, model):
+        if cost is None or not usable(provider, model):
             continue
         share = month_share_pct(provider, model, cost) or 0.0
-        window = pricing.context_window(provider, model)
-        if share / fraction > gate_pct or superseded(provider, model) is not None:
-            continue
-        if window is not None and window < MIN_CONTEXT:
-            continue
-        ranked.append((share, model))
-    ranked = sorted(_current(provider, ranked, keep=tuple(listed)))
+        if share / fraction <= gate_pct:
+            ranked.append((share, model))
+    ranked.sort()
     if not ranked:
         return None
     names = [m for _, m in ranked]
-    # An estimated allowance (model not in the plan table) may fill the cheaper tiers but never
-    # strong: that tier rests on documented quota only, when any model has it.
-    documented = [m for m in names if m in listed]
-    return {
-        "cheap": names[0],
-        "balanced": names[(len(names) - 1) // 2],
-        "strong": (documented or names)[-1],
-    }
+    return {"cheap": names[0], "balanced": names[(len(names) - 1) // 2], "strong": names[-1]}

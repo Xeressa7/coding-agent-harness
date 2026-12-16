@@ -14,10 +14,10 @@ in `plans.toml` (`llm/plan_table.py`); window budgets are learned from usage.
 import json
 import os
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 import httpx
 
@@ -48,6 +48,7 @@ class Snapshot:
     prices: dict[Key, Entry]
     meta: dict[Key, tuple[str, str | None]]
     context: dict[Key, int]
+    tools: dict[Key, bool] = field(default_factory=lambda: {})
 
 
 @dataclass(frozen=True)
@@ -63,13 +64,23 @@ def _num(value: Any) -> float | None:
     return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
 
 
+def _obj(value: Any) -> dict[str, Any]:
+    """A JSON object, or an empty one."""
+    return cast(dict[str, Any], value) if isinstance(value, dict) else {}
+
+
+def _rows(value: Any) -> list[dict[str, Any]]:
+    items = cast(list[Any], value) if isinstance(value, list) else []
+    return [_obj(item) for item in items]
+
+
 def _price(cost: dict[str, Any]) -> Entry | None:
     base_in, base_out = _num(cost.get("input")), _num(cost.get("output"))
     if base_in is None or base_out is None:
         return None
     base = Price(base_in, _num(cost.get("cache_read")) or base_in, base_out)
-    for tier in cost.get("tiers") or ():
-        size = (tier.get("tier") or {}).get("size")
+    for tier in _rows(cost.get("tiers")):
+        size = _num(_obj(tier.get("tier")).get("size"))
         t_in, t_out = _num(tier.get("input")), _num(tier.get("output"))
         if size and t_in is not None and t_out is not None:
             return Tiered(base, int(size), Price(t_in, _num(tier.get("cache_read")) or t_in, t_out))
@@ -77,19 +88,23 @@ def _price(cost: dict[str, Any]) -> Entry | None:
 
 
 def parse_models_dev(payload: dict[str, Any]) -> Snapshot:
-    snap = Snapshot({}, {}, {})
+    snap = Snapshot({}, {}, {}, {})
     for name in PROVIDERS:
-        models: dict[str, Any] = (payload.get(name) or {}).get("models") or {}
-        for model, entry in models.items():
+        models = _obj(_obj(payload.get(name)).get("models"))
+        for model, raw in models.items():
+            entry = _obj(raw)
             key = (name, model.lower())
-            price = _price(entry.get("cost") or {})
+            price = _price(_obj(entry.get("cost")))
             if price is None:
                 continue
             snap.prices[key] = price
-            limit = entry.get("limit") or {}
+            limit = _obj(entry.get("limit"))
             window = _num(limit.get("input")) or _num(limit.get("context"))
             if window:
                 snap.context[key] = int(window)
+            tools = entry.get("tool_call")
+            if isinstance(tools, bool):
+                snap.tools[key] = tools
             status = entry.get("status")
             snap.meta[key] = (
                 str(entry.get("release_date") or ""),
@@ -98,15 +113,23 @@ def parse_models_dev(payload: dict[str, Any]) -> Snapshot:
     return snap
 
 
+def _without_openrouter[T](table: dict[Key, T]) -> dict[Key, T]:
+    return {k: v for k, v in table.items() if k[0] != "openrouter"}
+
+
 def parse_openrouter(payload: dict[str, Any], into: Snapshot) -> Snapshot:
     """OpenRouter's own list (USD per token) replaces models.dev's entries for `openrouter`."""
-    rows: list[dict[str, Any]] = payload.get("data") or []
+    rows = _rows(payload.get("data"))
     if not rows:
         return into
-    keep = lambda d: {k: v for k, v in d.items() if k[0] != "openrouter"}  # noqa: E731
-    out = Snapshot(keep(into.prices), keep(into.meta), keep(into.context))
+    out = Snapshot(
+        _without_openrouter(into.prices),
+        _without_openrouter(into.meta),
+        _without_openrouter(into.context),
+        _without_openrouter(into.tools),
+    )
     for row in rows:
-        pricing_row = row.get("pricing") or {}
+        pricing_row = _obj(row.get("pricing"))
         try:
             p_in, p_out = float(pricing_row["prompt"]), float(pricing_row["completion"])
         except (KeyError, TypeError, ValueError):
@@ -121,6 +144,9 @@ def parse_openrouter(payload: dict[str, Any], into: Snapshot) -> Snapshot:
         window = _num(row.get("context_length"))
         if window:
             out.context[key] = int(window)
+        params = row.get("supported_parameters")
+        if isinstance(params, list):
+            out.tools[key] = "tools" in cast(list[Any], params)
         created = _num(row.get("created"))
         released = datetime.fromtimestamp(created, UTC).date().isoformat() if created else ""
         out.meta[key] = (released, "deprecated" if row.get("expiration_date") else None)
@@ -140,12 +166,14 @@ def _dump(snap: Snapshot) -> dict[str, Any]:
         if key in snap.context:
             row["c"] = snap.context[key]
         row["m"] = list(snap.meta.get(key, ("", None)))
+        if key in snap.tools:
+            row["k"] = snap.tools[key]
         out.setdefault(key[0], {})[key[1]] = row
     return out
 
 
 def _load(data: dict[str, Any]) -> Snapshot:
-    snap = Snapshot({}, {}, {})
+    snap = Snapshot({}, {}, {}, {})
     for provider, models in data.items():
         for model, row in models.items():
             key = (provider, model)
@@ -158,6 +186,8 @@ def _load(data: dict[str, Any]) -> Snapshot:
                 snap.prices[key] = base
             if "c" in row:
                 snap.context[key] = int(row["c"])
+            if "k" in row:
+                snap.tools[key] = bool(row["k"])
             released, status = row["m"]
             snap.meta[key] = (str(released), status)
     return snap
@@ -197,7 +227,7 @@ def state() -> State:
 
 def _apply(snap: Snapshot, new: State) -> State:
     global _state
-    pricing.use_catalog(snap.prices, snap.meta, snap.context)
+    pricing.use_catalog(snap.prices, snap.meta, snap.context, snap.tools)
     _state = new
     return new
 

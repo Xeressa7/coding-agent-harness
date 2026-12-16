@@ -26,7 +26,7 @@ from openhood.cli import glyphs as g
 from openhood.cli.safe_text import safe_display
 from openhood.core import capacity as gate
 from openhood.core.design_guide import GuideTexts, ReportData, StoryView
-from openhood.core.roles import ROLE_NAMES, ROLES
+from openhood.core.roles import ROLES
 from openhood.llm import pricing
 from openhood.llm.base import CUT_OFF_PREFIX
 
@@ -1290,7 +1290,13 @@ def connection_text(ready: bool, how: str) -> str:
 
 STATUS_STYLE = "Üslup"
 STATUS_ROLES = "Roller"
-ROLE_LABELS = {role: ROLE_NAMES[role] for role in ROLES}
+_ROLE_NAMES = {
+    "main": "Lider",
+    "compact": "Bağlam özeti",
+    "refine": "İstek netleştirme",
+    "subagent": "Alt ajan",
+}
+ROLE_LABELS = {role: _ROLE_NAMES[role] for role in ROLES}
 TIER_LABELS = {"strong": "güçlü", "balanced": "dengeli", "cheap": "ucuz"}
 QUOTA_SOURCES = {"provider": "sağlayıcı bildirdi", "ledger": "yerel defter, oturum içi"}
 PRICE_UNKNOWN = "fiyat bilinmiyor"
@@ -3115,7 +3121,7 @@ ADVISE_HOW = (
     "Uygula: `/model advise apply` (roller) · `/model advise apply main` (ana model dahil)."
 )
 ADVISE_LAYER_OFF = "Model rolleri katmanı kapalı. `/anatomy` ile aç, yoksa roller çalışmaz."
-ADVISE_ROLE_LABELS = {"main": ROLE_NAMES["main"], **ROLE_LABELS}
+ADVISE_ROLE_LABELS = {"main": _ROLE_NAMES["main"], **ROLE_LABELS}
 ADVISE_HEAD_UNPLANNED = "Planı bilinmeyen sağlayıcılar"
 ADVISE_ORDER_SOURCES = {
     "settings": "senin ayarın",
@@ -3124,6 +3130,8 @@ ADVISE_ORDER_SOURCES = {
 }
 ADVISE_LOCAL_NOTE = "yerel model: maliyetsiz, kota yok"
 ADVISE_PROBLEMS_HEAD = "Ayar sorunları (yok sayıldı)"
+ADVISE_HEAD_UNVERIFIED = "Kotası bilinmiyor, önerilmedi"
+ADVISE_UNVERIFIED_NOTE = "kota payı bilinmiyor, istersen elle seç"
 
 
 def advise_order_note(order: tuple[str, ...], source: str) -> str:
@@ -3133,8 +3141,8 @@ def advise_order_note(order: tuple[str, ...], source: str) -> str:
 
 def advise_unplanned(item: "Unplanned") -> str:
     how = {
-        "no_models": (
-            f"model listesi ve fiyatı alınamadı, kademeleri `plans.toml` içinde "
+        "no_list": (
+            f"kademe bilinmiyor · liste alınamadı, kademeleri `plans.toml` içinde "
             f"`{item.key}` ile tanımla"
         ),
         "no_prices": (
@@ -3324,6 +3332,11 @@ def advise_panel(advice: "Advice", when: datetime, layer_on: bool) -> str:
     if advice.unplanned:
         lines += ["", f"**{ADVISE_HEAD_UNPLANNED}**"]
         lines += [advise_unplanned(u) for u in advice.unplanned]
+    if advice.unverified:
+        lines += ["", f"**{ADVISE_HEAD_UNVERIFIED}**"]
+        lines += [
+            f"- `{u.provider}/{u.model}` · {ADVISE_UNVERIFIED_NOTE}" for u in advice.unverified
+        ]
     if advice.table_problems:
         lines += ["", f"**{ADVISE_PROBLEMS_HEAD}**"]
         lines += [f"- {p}" for p in advice.table_problems]

@@ -41,24 +41,22 @@ LAYER = "model_roles"
 
 @dataclass(frozen=True)
 class RoleSpec:
-    """One role, defined once: the internal id, the name shown to the user, whether it runs in
-    the background (a side job the router may remap) and the tier it uses without user config.
-    `main` is the conversation model: never remapped."""
+    """One role, defined once: the internal id, whether it runs in the background (a side job
+    the router may remap) and the tier it uses without user config. The name shown to the user is
+    in cli/copy.py. `main` is the conversation model: never remapped."""
 
     id: str
-    name: str
     background: bool
     tier: str | None = None
 
 
 ROLE_SPECS = (
-    RoleSpec("main", "Lider", False),
-    RoleSpec("compact", "Bağlam özeti", True, "cheap"),
-    RoleSpec("refine", "İstek netleştirme", True, "cheap"),
-    RoleSpec("subagent", "Alt ajan", True, "balanced"),
+    RoleSpec("main", False),
+    RoleSpec("compact", True, "cheap"),
+    RoleSpec("refine", True, "cheap"),
+    RoleSpec("subagent", True, "balanced"),
 )
 ROLES = tuple(r.id for r in ROLE_SPECS if r.background)
-ROLE_NAMES: dict[str, str] = {r.id: r.name for r in ROLE_SPECS}
 TIERS = ("strong", "balanced", "cheap")
 # Without user config the layer still follows this policy (the layer itself is off by default).
 DEFAULT_TIERS: dict[str, str] = {r.id: r.tier for r in ROLE_SPECS if r.background and r.tier}
@@ -70,15 +68,18 @@ PROFILES: dict[str, dict[str, str]] = {}
 
 
 def build_profiles(table: plan_table.PlanTable) -> dict[str, dict[str, str]]:
+    """Tiers of the table (a missing model replaced by its family's newest), else, for a plan with
+    allowances, from documented quota share. Other providers get tiers from their own model list
+    at advice time (core/advisor.py), never from here."""
     out: dict[str, dict[str, str]] = {}
     for name in dict.fromkeys([*table.providers, *PROVIDERS]):
         plan = table.providers.get(name)
         if (plan and plan.kind == "local") or (not plan and PROVIDERS[name].local):
             continue
-        if plan and plan.tiers:  # the user's correction
-            tiers = plan.tiers.as_dict()
-        else:  # from quota share where the plan has allowances, else from the catalog prices
-            tiers = plans.derive_tiers(name) or plans.derive_tiers_from_prices(name)
+        if plan and plan.tiers:
+            tiers = {t: plans.current_of(name, m) for t, m in plan.tiers.as_dict().items()}
+        else:
+            tiers = plans.derive_tiers(name)
         if tiers:
             out[name] = tiers
     return out

@@ -31,28 +31,44 @@ NOON = datetime(2026, 12, 15, 12, 0, tzinfo=UTC)
 
 
 def model(
-    cost_in: float, cost_out: float, released: str, context: int = 1_000_000
+    cost_in: float,
+    cost_out: float,
+    released: str,
+    context: int = 1_000_000,
+    tools: bool = True,
+    status: str | None = None,
 ) -> dict[str, Any]:
     return {
         "cost": {"input": cost_in, "output": cost_out, "cache_read": cost_in / 10},
         "limit": {"context": context, "output": 8000},
         "release_date": released,
-        "status": None,
+        "status": status,
+        "tool_call": tools,
     }
 
 
 def payload(**models: dict[str, Any]) -> dict[str, Any]:
-    return {"deepseek": {"models": models}}
+    return {"opencode": {"models": models}}
 
 
+# Zen has no tier table entry: its tiers come from its own list. The list holds, besides three
+# good models, every kind of model that must never be recommended.
 WORLD = payload(
     **{
-        "deepseek-big": model(2.0, 8.0, "2026-09-01"),
-        "deepseek-mid": model(0.5, 2.0, "2026-10-01"),
-        "deepseek-tiny": model(0.1, 0.2, "2026-10-01", context=32_000),  # too small a window
-        "deepseek-old": {**model(0.01, 0.02, "2025-01-01"), "status": "deprecated"},
+        "acme-lite-1": model(0.1, 0.2, "2026-10-01"),
+        "acme-lite-0.9": model(0.1, 0.2, "2026-08-01"),  # an older version of the same family
+        "acme-mid-1": model(0.5, 2.0, "2026-10-01"),
+        "acme-max-1": model(2.0, 8.0, "2026-09-01"),
+        "acme-healthcare-1": model(0.3, 1.0, "2026-10-01"),  # specialised
+        "acme-nocalls-1": model(0.2, 0.4, "2026-10-01", tools=False),
+        "acme-tiny-1": model(0.1, 0.2, "2026-10-01", context=32_000),
+        "acme-old-1": model(0.01, 0.02, "2025-01-01", status="deprecated"),
+        "acme-beta-1": model(0.05, 0.1, "2026-10-01", status="beta"),
+        "acme-ancient-1": model(0.3, 0.6, "2025-02-01"),  # a generation behind
     }
 )
+SERVED = tuple(WORLD["opencode"]["models"]) + ("acme-unpriced-1",)
+PROV = "opencode"
 
 
 def transport(data: dict[str, Any], calls: list[str] | None = None) -> httpx.AsyncClient:
@@ -79,57 +95,192 @@ async def load(data: dict[str, Any], tmp_path: Path, now: float = 1_000_000.0) -
     return state
 
 
-# --- the catalog feeds prices and tiers -------------------------------------------------------
+def ask(served: tuple[str, ...] = SERVED, **kw: Any) -> Any:
+    return advise(AdvisorInputs((PROV,), now=NOON, served={PROV: served}, **kw))
 
 
-async def test_tiers_come_from_the_catalog_not_from_names(tmp_path: Path) -> None:
+# --- tiers come from the provider's own list, the catalog only prices and filters -------------
+
+
+async def test_tiers_come_from_the_providers_list_and_skip_every_odd_model(tmp_path: Path) -> None:
     state = await load(WORLD, tmp_path)
     assert state.source == "live"
-    # deprecated and too-small models are out; of the rest: cheapest, lower middle, dearest
-    assert plans.derive_tiers_from_prices("deepseek") == {
-        "cheap": "deepseek-mid",
-        "balanced": "deepseek-mid",
-        "strong": "deepseek-big",
-    }
-    assert PROFILES["deepseek"]["strong"] == "deepseek-big"
-    advice = advise(AdvisorInputs(("deepseek",), now=NOON))
-    assert advice.role_map()["compact"] == "deepseek/deepseek-mid"
-    assert advice.providers[0].tiers_source == "price"
+    advice = ask()
+    info = advice.providers[0]
+    # one family once (newest), no specialised, no tool-less, no tiny window, no deprecated or
+    # beta, no old generation, no unpriced model; and no strong tier at all
+    assert info.tiers == {"cheap": "acme-lite-1", "balanced": "acme-mid-1"}
+    assert info.tiers_source == "price"
+    assert advice.role_map()["compact"] == "opencode/acme-lite-1"
+    assert advice.leader is None  # not in the leader order, and no quota to judge it by
+    assert not advice.hard  # nothing is a strong pick without a known quota
     assert advice.stale is None
 
 
 async def test_a_new_catalog_model_enters_the_advice_without_touching_code(tmp_path: Path) -> None:
     await load(WORLD, tmp_path)
-    before = advise(AdvisorInputs(("deepseek",), now=NOON))
-    assert "deepseek-new" not in before.role_map()["compact"]
+    assert "acme-new-1" not in str(ask().providers[0].tiers)
     newer = _copy.deepcopy(WORLD)
-    newer["deepseek"]["models"]["deepseek-new"] = model(0.05, 0.1, "2026-12-10")
+    newer[PROV]["models"]["acme-new-1"] = model(0.05, 0.1, "2026-12-10")
     await catalog.refresh(transport(newer), tmp_path / "catalog.json", 1_000_000.0 + 86_400 * 2)
     activate_plan_table(plan_table.active())
-    after = advise(AdvisorInputs(("deepseek",), now=NOON))
-    assert after.role_map()["compact"] == "deepseek/deepseek-new"
-    assert PROFILES["deepseek"]["cheap"] == "deepseek-new"
+    after = ask((*SERVED, "acme-new-1"))
+    assert after.role_map()["compact"] == "opencode/acme-new-1"
+    assert ask().role_map()["compact"] == "opencode/acme-lite-1"  # but only if the list has it
 
 
 async def test_a_price_drop_reorders_the_tiers(tmp_path: Path) -> None:
     await load(WORLD, tmp_path)
-    assert plans.derive_tiers_from_prices("deepseek")["strong"] == "deepseek-big"  # type: ignore[index]
+    assert ask().providers[0].tiers == {"cheap": "acme-lite-1", "balanced": "acme-mid-1"}
     cheaper = _copy.deepcopy(WORLD)
-    cheaper["deepseek"]["models"]["deepseek-big"] = model(0.2, 0.4, "2026-09-01")  # a price cut
+    cheaper[PROV]["models"]["acme-max-1"] = model(0.02, 0.04, "2026-09-01")  # a price cut
     await catalog.refresh(transport(cheaper), tmp_path / "catalog.json", 1_000_000.0 + 86_400 * 2)
-    tiers = plans.derive_tiers_from_prices("deepseek")
-    assert tiers is not None and tiers["strong"] == "deepseek-mid"
-    assert tiers["cheap"] == "deepseek-big"
+    activate_plan_table(plan_table.active())
+    assert ask().providers[0].tiers == {"cheap": "acme-max-1", "balanced": "acme-lite-1"}
 
 
-async def test_served_models_limit_what_the_tiers_can_name(tmp_path: Path) -> None:
+async def test_only_what_the_provider_serves_can_be_named(tmp_path: Path) -> None:
     await load(WORLD, tmp_path)
-    advice = advise(AdvisorInputs(("deepseek",), now=NOON, served={"deepseek": ("deepseek-big",)}))
+    tiers = ask(("acme-mid-1", "acme-max-1")).providers[0].tiers
+    assert tiers == {"cheap": "acme-mid-1", "balanced": "acme-mid-1"}
+
+
+async def test_no_model_list_means_unknown_tiers_not_guessed_ones(tmp_path: Path) -> None:
+    await load(WORLD, tmp_path)
+    advice = advise(AdvisorInputs((PROV,), now=NOON))
+    assert advice.providers == () and advice.role_map() == {}
+    assert advice.unplanned[0].reason == "no_list"
+    text = copy.advise_unplanned(advice.unplanned[0])
+    assert "kademe bilinmiyor" in text and "liste alınamadı" in text
+
+
+def test_specialised_ids_are_never_candidates() -> None:
+    # real ids from models.dev, OpenCode Zen/Go and OpenRouter lists
+    for odd in (
+        "gpt-6.2-sol-healthcare",
+        "gpt-6.3-astra-cyber",
+        "muse-spark-1.2-contributor",
+        "gpt-live-1",
+        "gpt-image-2.5-sunburst",
+        "gpt-transcribe",
+        "text-embedding-3-small",
+        "qwen3-embedding-8b",
+        "deepseek-v4.1-flash-fast",
+        "deepseek-v4.1-flash-free",
+        "deepseek-v4.1-flash-ultra-fast",
+        "gpt-6-luna-decision",
+        "whisper-large-v3",
+        "grok-voice-tts-1.0",
+        "veo-3.1",
+        "seedance-2.5",
+        "voyage-code-4",
+        "qwen3.8-omni-flash",
+        "iceman-contributor-free",
+        "subq-savant-1.4-free",
+    ):
+        assert plans.is_specialized(odd), odd
+    for fine in (
+        "glm-5.3",
+        "glm-5.3-flash",
+        "deepseek-v4.1-flash",
+        "deepseek-v4-pro",
+        "kimi-k3.1-pro",
+        "claude-opus-5-5",
+        "claude-sonnet-5-5",
+        "gpt-6.2-sol",
+        "gpt-6-luna",
+        "minimax-m4",
+        "qwen4-max",
+        "mistral-large-4",
+    ):
+        assert not plans.is_specialized(fine), fine
+
+
+def test_one_family_is_listed_once_by_its_newest_version() -> None:
+    chosen = plans.latest_per_family(
+        "opencode-go",
+        ["glm-5.3", "glm-5.4", "glm-5.3-flash", "deepseek-v4.1-flash", "deepseek-v4-pro"],
+    )
+    assert sorted(chosen) == ["deepseek-v4-pro", "deepseek-v4.1-flash", "glm-5.3-flash", "glm-5.4"]
+
+
+# --- a plan with allowances: documented quota decides, unknown share is only listed ------------
+
+GO = "opencode-go"
+GO_SERVED = (
+    "glm-5.3", "glm-5.4", "deepseek-v4.1-flash", "deepseek-v4-pro", "kimi-k3.1-pro",
+    "muse-spark-1.2-contributor", "gpt-6-luna", "hy4-flash", "qwen4-max",
+    "text-embedding-3-small", "deepseek-v4.1-flash-fast",
+)  # fmt: skip
+
+
+def test_go_recommends_only_documented_models_that_pass_the_gate() -> None:
+    advice = advise(AdvisorInputs((GO,), now=NOON, served={GO: GO_SERVED}))
     assert advice.providers[0].tiers == {
-        "cheap": "deepseek-big",
-        "balanced": "deepseek-big",
-        "strong": "deepseek-big",
+        "cheap": "deepseek-v4.1-flash",
+        "balanced": "deepseek-v4.1-flash",
+        "strong": "glm-5.3",
     }
+    assert advice.providers[0].tiers_source == "quota"
+    recommended = {
+        i.target.model for i in (advice.leader, *advice.roles.values(), *advice.hard) if i
+    }
+    # documented but too big a share of a 5-hour window: not recommended
+    assert not recommended & {"kimi-k3.1-pro", "deepseek-v4-pro", "glm-5.4"}
+    # no documented share: listed as unverified, never recommended, no share invented
+    listed = {u.model for u in advice.unverified}
+    assert {"gpt-6-luna", "hy4-flash", "qwen4-max"} <= listed
+    assert not recommended & listed
+    assert listed.isdisjoint({"muse-spark-1.2-contributor", "text-embedding-3-small"})
+    assert plans.allowance(GO, "hy4-flash") is None
+    assert "kota payı bilinmiyor" in copy.advise_panel(advice, NOON, layer_on=True)
+
+
+def test_go_models_the_provider_does_not_serve_are_not_recommended() -> None:
+    advice = advise(AdvisorInputs((GO,), now=NOON, served={GO: ("deepseek-v4.1-flash",)}))
+    assert advice.providers[0].tiers == {
+        "cheap": "deepseek-v4.1-flash",
+        "balanced": "deepseek-v4.1-flash",
+        "strong": "deepseek-v4.1-flash",
+    }
+    assert {i.target.model for i in advice.roles.values()} == {"deepseek-v4.1-flash"}
+
+
+# --- tier table: a retired model gives way to its family's newest ------------------------------
+
+
+def test_a_table_model_that_is_gone_moves_to_its_family_newest(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setitem(
+        pricing.PRICES, ("anthropic", "claude-sonnet-5-6"), pricing.Price(2, 0.1, 10)
+    )
+    monkeypatch.setitem(pricing.META, ("anthropic", "claude-sonnet-5-6"), ("2026-12-01", None))
+    monkeypatch.setitem(
+        pricing.META, ("anthropic", "claude-sonnet-5-5"), ("2026-09-28", "deprecated")
+    )
+    assert plans.current_of("anthropic", "claude-sonnet-5-5") == "claude-sonnet-5-6"
+    assert plans.current_of("anthropic", "claude-opus-5-5") == "claude-opus-5-5"  # still current
+    served = ("claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-5")
+    tiers = advise(AdvisorInputs(("anthropic",), now=NOON, served={"anthropic": served})).providers[
+        0
+    ]
+    assert tiers.tiers is not None and tiers.tiers["balanced"] == "claude-sonnet-5-6"
+    assert tiers.tiers["strong"] == "claude-opus-5-5" and tiers.tiers_source == "table"
+
+
+def test_the_frontier_providers_keep_their_table_tiers_whatever_the_prices() -> None:
+    assert PROFILES["anthropic"] == {
+        "strong": "claude-opus-5-5",
+        "balanced": "claude-sonnet-5-5",
+        "cheap": "claude-haiku-5-5",
+    }
+    for name in ("chatgpt", "openai"):
+        assert PROFILES[name] == {
+            "strong": "gpt-6.3-astra",
+            "balanced": "gpt-6.2-sol",
+            "cheap": "gpt-6-luna",
+        }
 
 
 async def test_a_fresh_cache_needs_no_network(tmp_path: Path) -> None:
@@ -145,11 +296,13 @@ async def test_offline_with_a_cache_uses_it_and_says_it_is_old(tmp_path: Path) -
     week = 1_000_000.0 + 7 * 86_400
     state = await catalog.refresh(offline(), path, week)
     assert state.source == "cache" and state.age_days(week) == 7
-    advice = advise(AdvisorInputs(("deepseek",), now=datetime.fromtimestamp(week, UTC)))
+    advice = advise(
+        AdvisorInputs((PROV,), now=datetime.fromtimestamp(week, UTC), served={PROV: SERVED})
+    )
     assert advice.stale is not None and advice.stale.source == "cache"
     assert advice.stale.age_days == 7
     assert "7 gün eski" in copy.advise_stale(advice.stale)
-    assert advice.role_map()["compact"] == "deepseek/deepseek-mid"  # still the catalog's data
+    assert advice.role_map()["compact"] == "opencode/acme-lite-1"  # still the catalog's data
 
 
 async def test_offline_with_no_cache_runs_on_the_backup_table_and_says_so(tmp_path: Path) -> None:
@@ -167,7 +320,7 @@ async def test_the_cache_file_is_private_and_dated(tmp_path: Path) -> None:
     if os.name != "nt":
         assert stat.S_IMODE(path.stat().st_mode) == 0o600
     raw = json.loads(path.read_text())
-    assert raw["fetched"] == 1_000_000.0 and "deepseek" in raw["data"]
+    assert raw["fetched"] == 1_000_000.0 and "opencode" in raw["data"]
 
 
 async def test_a_corrupt_cache_is_ignored(tmp_path: Path) -> None:
@@ -201,13 +354,13 @@ async def test_openrouter_prices_come_from_its_own_list(tmp_path: Path) -> None:
 def test_a_connected_provider_without_prices_is_listed_as_unplanned() -> None:
     advice = advise(AdvisorInputs(("openrouter", "deepseek"), now=NOON))
     names = {u.provider: u for u in advice.unplanned}
-    assert names["openrouter"].reason == "no_models"
+    assert names["openrouter"].reason == "no_list"
     assert names["openrouter"].key == "providers.openrouter.tiers"
     assert "openrouter" not in advice.inputs["connected"]
     served = advise(
         AdvisorInputs(("openrouter",), now=NOON, served={"openrouter": ("x/unpriced",)})
     )
-    assert served.unplanned[0].reason == "no_prices"
+    assert served.unplanned[0].reason == "no_prices"  # served, but nothing priced
     assert "plans.toml" in copy.advise_unplanned(served.unplanned[0])
     panel = copy.advise_panel(served, NOON, layer_on=True)
     assert copy.ADVISE_HEAD_UNPLANNED in panel

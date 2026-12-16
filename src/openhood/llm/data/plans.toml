@@ -6,10 +6,12 @@
 # windows: quota windows of the plan; `share` is the fraction of the monthly allowance a window
 #       holds (label must match what the provider's usage endpoint reports).
 # models: per-model monthly allowance, `usd` (list-price dollars) or `pct` (percent of `monthly_usd`).
-# tiers: optional correction; left out (the rule), tiers are derived from the live catalog
-#       (llm/catalog.py) and, where allowances exist, quota share (llm/plans.py).
-# This table holds only what no API gives: kind, windows, allowances, the leader order.
-# Prices, context windows and model lists come from the catalog and the provider itself.
+# tiers: the model of each tier. A model that is deprecated in the catalog or no longer in the
+#       provider's own list is replaced by the newest of its family (llm/plans.py current_of).
+#       Left out: plans with allowances derive tiers from documented quota share; other
+#       providers get cheap and balanced from their own model list, and no strong tier.
+# Prices, context windows and status come from the live catalog (llm/catalog.py), the model list
+# from the provider itself; this table holds only what no API gives.
 
 updated = "2026-12-15"  # date of the built-in backup tables (here and llm/pricing.py)
 
@@ -19,6 +21,10 @@ leader_order = ["chatgpt", "anthropic", "openai", "opencode-go", "deepseek"]
 [providers.chatgpt]
 kind = "subscription"
 notes = "ChatGPT plan; the budget of a window is learned from usage"
+[providers.chatgpt.tiers]
+strong = "gpt-6.3-astra"
+balanced = "gpt-6.2-sol"
+cheap = "gpt-6-luna"
 
 [providers.opencode-go]
 kind = "subscription"
@@ -37,21 +43,33 @@ windows = [
 
 [providers.openai]
 kind = "metered"
+[providers.openai.tiers]
+strong = "gpt-6.3-astra"
+balanced = "gpt-6.2-sol"
+cheap = "gpt-6-luna"
 
 [providers.anthropic]
 kind = "metered"
+[providers.anthropic.tiers]
+strong = "claude-opus-5-5"
+balanced = "claude-sonnet-5-5"
+cheap = "claude-haiku-5-5"
 
 [providers.deepseek]
 kind = "metered"
 notes = "peak-hour multiplier lives in the price table"
+[providers.deepseek.tiers]
+strong = "deepseek-v4-pro"
+balanced = "deepseek-flash"
+cheap = "deepseek-flash"
 
 [providers.opencode]
 kind = "metered"
-notes = "OpenCode Zen; tiers derived from served models and the price table"
+notes = "OpenCode Zen; cheap and balanced from its own model list"
 
 [providers.openrouter]
 kind = "metered"
-notes = "many upstream providers; no price table, define tiers in plans.toml"
+notes = "many upstream providers; define tiers in plans.toml"
 
 [providers.ollama]
 kind = "local"

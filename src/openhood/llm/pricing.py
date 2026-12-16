@@ -190,36 +190,46 @@ def peak_factor(provider: str | None, at: datetime | None) -> float:
 
 # Context window (tokens) per priced pair; only the live catalog fills it (llm/catalog.py).
 CONTEXT: dict[tuple[str, str], int] = {}
+# Whether the catalog says a model can call tools; a missing pair means unknown (not "no").
+TOOL_CALL: dict[tuple[str, str], bool] = {}
 _FALLBACK = (dict(PRICES), dict(META))  # the built-in backup table, for when there is no catalog
-_PRICED_IDS = frozenset(model for _, model in PRICES)
+_priced_ids = frozenset(model for _, model in PRICES)
 
 
 def use_catalog(
     prices: dict[tuple[str, str], Entry],
     meta: dict[tuple[str, str], tuple[str, str | None]],
     context: dict[tuple[str, str], int],
+    tools: dict[tuple[str, str], bool] | None = None,
 ) -> None:
     """Replaces the tables of every provider the catalog covers; others keep the backup table."""
-    global _PRICED_IDS
+    global _priced_ids
     covered = {p for p, _ in prices}
-    for table in (PRICES, META, CONTEXT):
+    for table in (PRICES, META, CONTEXT, TOOL_CALL):
         for key in [k for k in table if k[0] in covered]:
             del table[key]
     PRICES.update(prices)
     META.update(meta)
     CONTEXT.update(context)
-    _PRICED_IDS = frozenset(model for _, model in PRICES)
+    TOOL_CALL.update(tools or {})
+    _priced_ids = frozenset(model for _, model in PRICES)
 
 
 def use_fallback() -> None:
     """Back to the built-in backup table."""
-    global _PRICED_IDS
+    global _priced_ids
     PRICES.clear()
     PRICES.update(_FALLBACK[0])
     META.clear()
     META.update(_FALLBACK[1])
     CONTEXT.clear()
-    _PRICED_IDS = frozenset(model for _, model in PRICES)
+    TOOL_CALL.clear()
+    _priced_ids = frozenset(model for _, model in PRICES)
+
+
+def tool_call(provider: str | None, model: str | None) -> bool | None:
+    """True/False when the catalog says whether the model can call tools; None: unknown."""
+    return TOOL_CALL.get((price_provider(provider) or "", base_id(model)))
 
 
 def context_window(provider: str | None, model: str | None) -> int | None:
@@ -239,7 +249,7 @@ def base_id(model: str | None) -> str:
     a model this table prices: `glm-4-0520` and other unknown ids stay as they are."""
     text = (model or "").lower()
     found = _DATED.match(text)
-    if found and _date_like(found.group(2)) and found.group(1) in _PRICED_IDS:
+    if found and _date_like(found.group(2)) and found.group(1) in _priced_ids:
         return found.group(1)
     return text
 

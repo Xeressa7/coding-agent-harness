@@ -66,8 +66,9 @@ def parse_advisor_config(raw: Any) -> AdvisorConfig:
     local = False
     for key, value in cast(dict[str, Any], raw).items():
         if key == "leader_order":
-            if isinstance(value, list) and all(isinstance(v, str) and v for v in value):
-                order = tuple(dict.fromkeys(cast(list[str], value)))
+            items = cast(list[Any], value) if isinstance(value, list) else None
+            if items is not None and all(isinstance(v, str) and v for v in items):
+                order = tuple(dict.fromkeys(cast(list[str], items)))
             else:
                 problems.append("advisor.leader_order: expected a list of provider names")
         elif key == "local_side":
@@ -125,10 +126,19 @@ class Unplanned:
     """A connected provider the advisor could not place, and how the user can define it."""
 
     provider: str
-    # no_models: tiers unknown and nothing served to derive them from; no_prices: models are
-    # served but none has a known price; local_off: a local provider, `advisor.local_side` off
-    reason: Literal["no_models", "no_prices", "local_off"]
+    # no_list: no tiers in the table and the model list could not be read; no_prices: models
+    # are served but none is a priced candidate; local_off: a local provider, setting off
+    reason: Literal["no_list", "no_prices", "local_off"]
     key: str  # where to define it: a plans.toml key, or the `advisor` setting for local_off
+
+
+@dataclass(frozen=True)
+class Unverified:
+    """A current model of a plan with allowances whose quota share is not documented: the user
+    may pick it by hand, the advisor never recommends it."""
+
+    provider: str
+    model: str
 
 
 @dataclass(frozen=True)
@@ -160,6 +170,7 @@ class Advice:
     chatgpt_plan: tuple[str, str] | None = None
     providers: tuple[ProviderInfo, ...] = ()  # every connected provider the advice covers
     unplanned: tuple[Unplanned, ...] = ()
+    unverified: tuple[Unverified, ...] = ()
     leader_order: tuple[str, ...] = ()
     leader_order_source: LeaderSource = "default"
     stale: StaleNote | None = None
@@ -190,16 +201,17 @@ def _used(windows: Sequence[LimitWindow]) -> tuple[float | None, str]:
     return top.percent, top.label
 
 
-def _pool(provider: str, tiers: Mapping[str, str] | None) -> list[str]:
-    """Models worth judging on a provider: its tiers and its plan allowances."""
+def _pool(provider: str, tiers: Mapping[str, str] | None, listed: Sequence[str]) -> list[str]:
+    """Models worth judging on a provider: its tiers and its plan allowances, and, when the
+    provider's own list is known, only what it serves."""
     names = list(dict.fromkeys((tiers or {}).values()))
     names += [m for m in plans.ALLOWANCE_USD.get(provider, {}) if m not in names]
     names += [
         m
         for p, m in pricing.PRICES
-        if p == provider and pricing.is_deprecated(p, m) and m not in names
+        if p == provider and pricing.is_deprecated(p, m) and m not in names and m in listed
     ]
-    return names
+    return [m for m in names if not listed or plans.served_id(m, listed) in listed]
 
 
 def _stale(table_date: str, now: datetime) -> StaleNote | None:
@@ -226,28 +238,27 @@ def advise(inputs: AdvisorInputs) -> Advice:
     tiers_of: dict[str, Mapping[str, str]] = {}
     infos: list[ProviderInfo] = []
     unplanned: list[Unplanned] = []
+    unverified: list[Unverified] = []
     connected: list[str] = []
     for provider in inputs.connected:
         entry = table.providers.get(provider)
         listed = inputs.served.get(provider, ())
         source: Literal["table", "quota", "price"] | None = None
-        if entry and entry.tiers:  # the user's correction
-            tiers, source = entry.tiers.as_dict(), "table"
-        elif plans.has_allowances(provider):
-            tiers = plans.derive_tiers(provider, served=listed) or PROFILES.get(provider)
+        if entry and entry.tiers:  # the tier table (built-in or the user's correction)
+            tiers = {
+                t: plans.current_of(provider, m, listed) for t, m in entry.tiers.as_dict().items()
+            }
+            source = "table"
+        elif plans.has_allowances(provider):  # documented quota share only
+            tiers = plans.derive_tiers(provider, served=listed)
             source = "quota" if tiers else None
-        else:
-            tiers = plans.derive_tiers_from_prices(provider, listed)
+            unverified += [Unverified(provider, m) for m in plans.unverified(provider, listed)]
+        else:  # from the provider's own list; no list, no tiers
+            tiers = plans.derive_tiers_from_prices(provider, listed) if listed else None
             source = "price" if tiers else None
             if tiers is None:
-                served = bool(inputs.served.get(provider))
-                unplanned.append(
-                    Unplanned(
-                        provider,
-                        "no_prices" if served else "no_models",
-                        f"providers.{provider}.tiers",
-                    )
-                )
+                reason = "no_prices" if listed else "no_list"
+                unplanned.append(Unplanned(provider, reason, f"providers.{provider}.tiers"))
                 continue
         connected.append(provider)
         if tiers:
@@ -313,6 +324,9 @@ def advise(inputs: AdvisorInputs) -> Advice:
         tiers = tiers_of.get(provider)
         if not tiers or provider not in order:
             continue
+        want = "strong" if plans.has_allowances(provider) else "balanced"
+        if want not in tiers:
+            continue
         model = tiers["strong" if plans.has_allowances(provider) else "balanced"]
         found = verdict(provider, model, leader=True)
         used, _ = _used(live.get(provider, ()))
@@ -336,7 +350,7 @@ def advise(inputs: AdvisorInputs) -> Advice:
                            None, "", 0.0, False, True)  # fmt: skip
         options.append(((-1, 0, 0.0), local))
     for provider in connected:
-        for model in _pool(provider, tiers_of.get(provider)):
+        for model in _pool(provider, tiers_of.get(provider), inputs.served.get(provider, ())):
             found = verdict(provider, model)
             if not found.ok:
                 excluded.append(found)
@@ -364,7 +378,7 @@ def advise(inputs: AdvisorInputs) -> Advice:
     hard: list[RoleAdvice] = []
     for provider in connected:
         tiers = tiers_of.get(provider)
-        if not tiers:
+        if not tiers or "strong" not in tiers:
             continue
         model = tiers["strong"]
         found = verdict(provider, model)
@@ -405,6 +419,7 @@ def advise(inputs: AdvisorInputs) -> Advice:
         inputs.chatgpt_plan,
         tuple(infos),
         tuple(unplanned),
+        tuple(unverified),
         tuple(order),
         order_source,  # pyright: ignore[reportArgumentType]
         stale,

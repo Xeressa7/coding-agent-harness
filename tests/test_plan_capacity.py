@@ -171,7 +171,7 @@ def test_other_variants_never_supersede_whatever_their_date() -> None:
     assert plans.superseded(GO, "deepseek-v4-pro") is None
     assert plans.superseded("deepseek", "deepseek-v4-pro") is None
     # qwen3.8-flash is newer and cheaper than qwen3.8-max; glm-5.3-flash than glm-5.3
-    assert plans.superseded(GO, "qwen3.8-flash") is None  # another variant than qwen4-max
+    assert plans.superseded(GO, "qwen3.8-max") is None
     assert plans.superseded(GO, "glm-5.3") is None
     assert plans.superseded(GO, "deepseek-v4.1-flash") is None
 

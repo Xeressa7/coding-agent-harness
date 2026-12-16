@@ -10,7 +10,7 @@ import tomllib
 from copy import deepcopy
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
@@ -128,18 +128,22 @@ def load_builtin() -> PlanTable:
     return PlanTable.model_validate(_builtin_raw())
 
 
+def _table(value: Any) -> dict[str, Any]:
+    return cast(dict[str, Any], value) if isinstance(value, dict) else {}
+
+
 def _merge(base: dict[str, Any], user: dict[str, Any]) -> dict[str, Any]:
     """User fields win per provider; `models` and `tiers` merge entry by entry."""
     merged = deepcopy(base)
     if "leader_order" in user:
         merged["leader_order"] = user["leader_order"]
-    given: Any = user.get("providers") or {}
-    for name, raw in given.items() if isinstance(given, dict) else ():
+    given = _table(user.get("providers"))
+    for name, raw in given.items():
         mine: dict[str, Any] = merged.setdefault("providers", {}).setdefault(name, {})
         if not isinstance(raw, dict):
             mine["kind"] = raw  # fails validation with a clear message
             continue
-        for key, value in raw.items():  # pyright: ignore[reportUnknownVariableType]
+        for key, value in _table(raw).items():
             if key in ("models", "tiers") and isinstance(value, dict):
                 mine[key] = {**mine.get(key, {}), **value}
             else:
@@ -166,8 +170,7 @@ def load(user_path: Path | None = None) -> Loaded:
         table = PlanTable.model_validate(_merge(_builtin_raw(), user))
     except ValidationError as exc:
         return Loaded(builtin, tuple(f"{user_path.name} {line}" for line in _where(exc)))
-    given: Any = user.get("providers")
-    names = frozenset(str(k) for k in given) if isinstance(given, dict) else frozenset[str]()
+    names = frozenset(_table(user.get("providers")))
     return Loaded(table, (), "leader_order" in user, names)
 
 
