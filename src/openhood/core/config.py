@@ -20,6 +20,9 @@ OPENHOOD_HOME = Path.home() / ".openhood"
 # Ürünün eski adı harness'tı; ayarlar, anahtarlar ve oturumlar ilk açılışta buradan taşınır.
 LEGACY_HOME = Path.home() / ".harness"
 DEFAULT_SETTINGS_PATH = OPENHOOD_HOME / "settings.json"
+PLANS_FILE = OPENHOOD_HOME / "plans.toml"  # the user's corrections to the plan table
+CATALOG_FILE = OPENHOOD_HOME / "catalog.json"  # cached price/context catalog (0600)
+LEARNED_BUDGETS_FILE = OPENHOOD_HOME / "learned_budgets.json"  # window budgets learned (0600)
 # Oturum kayıtları ajanın çalıştığı projeye değil buraya yazılır: harness misafirdir.
 DEFAULT_SESSIONS_HOME = OPENHOOD_HOME / "sessions"
 # Settings written before this revision may hold a former product default as `anatomy`; it is
@@ -103,6 +106,9 @@ class Settings(BaseModel):
     roles: Any = {}
     role_budgets: Any = {}
     plan: Any = {}
+    # `/model advise` (core/advisor.py): {"leader_order": [...], "local_side": bool}. Checked by
+    # `parse_advisor_config`; typed `Any` so a wrong entry cannot make the file unreadable.
+    advisor: Any = {}
 
 
 def load_settings(path: Path = DEFAULT_SETTINGS_PATH) -> Settings:
