@@ -223,12 +223,17 @@ async def test_the_card_and_reading_list_reach_the_model_prompts(project: Path) 
     prompts = [h[-1].text for h in llm.received if isinstance(h[-1], UserMessage)]
     assert prompts[0].startswith("[design_guide S1/7 · read 1/1]")
     assert "Package 1/1: app (python, 3 files" in prompts[0] and "app/core.py" in prompts[0]
-    assert "at most 10 files" in prompts[0]
+    assert "at most one round of 3 files" in prompts[0]
     card_prompt = next(p for p in prompts if p.startswith("[design_guide S1/7 · story]"))
     assert "Ne yapar" not in card_prompt and "app: Ofiste tek dongle" in card_prompt
     assert "Read: app/core.py, app/store.py" in card_prompt
     assert "do not ask the user" in card_prompt
-    s4 = next(p for p in prompts if p.startswith("[design_guide S4 · section 1. "))
+    s4 = next(
+        p
+        for p in prompts
+        if p.startswith("[design_guide S4 · section ")
+        and "1. Giriş ve hedefler" in p.split("\n")[0]
+    )
     assert "Amaç: Ofiste tek dongle'ı sırayla açar (belge: README.md)" in s4
     assert "[kalite]" in s4 and 'as "Açık soru:' in s4
     assert "app: Ofiste tek dongle" in s4 and "<<<SECTION" in s4  # summaries and the skeleton
@@ -278,13 +283,13 @@ def first_prompt(history: Any) -> str:
 def answered_section(history: Any) -> AssistantMessage:
     prompt = first_prompt(history)
     text = section_reply(prompt)
-    if "section 1. " in prompt.split("\n", 1)[0]:
-        lines = (
-            f"Hedef giriş süresi 30 sn. (kullanıcı #2, {today()})\n\n"
-            f"Durum dosyada tutuluyor. (kullanıcı #4, {today()})\n\n"
-        )
-        text = lines + text
-    return say(text)
+    lines = (
+        f"Hedef giriş süresi 30 sn. (kullanıcı #2, {today()})\n\n"
+        f"Durum dosyada tutuluyor. (kullanıcı #4, {today()})\n\n"
+    )
+    return say(
+        text.replace("## 1. Giriş ve hedefler\n\n", f"## 1. Giriş ve hedefler\n\n{lines}", 1)
+    )
 
 
 def job_prompts(llm: ReactiveLLM, marker: str) -> list[str]:
@@ -532,7 +537,7 @@ LIE = (
 def lying_section(history: Any) -> AssistantMessage:
     prompt = first_prompt(history)
     text = section_reply(prompt)
-    return say(LIE + text if "section 1. " in prompt.split("\n", 1)[0] else text)
+    return say(text.replace("## 1. Giriş ve hedefler\n\n", f"## 1. Giriş ve hedefler\n\n{LIE}", 1))
 
 
 async def test_dishonest_text_is_sent_back_once_then_repaired_not_extended(project: Path) -> None:
@@ -544,8 +549,6 @@ async def test_dishonest_text_is_sent_back_once_then_repaired_not_extended(proje
             say(CARD),
             *[lying_section] * n,
             lying_section,  # the same lies after the reprompt: only this section is asked
-            lying_section,  # Y1 stays: the S5 rounds give the model two more tries
-            lying_section,
             say("Rapor iletildi."),
         ]
     )
@@ -554,8 +557,12 @@ async def test_dishonest_text_is_sent_back_once_then_repaired_not_extended(proje
 
     note = next(n for n in guide_notes(events) if n.action == "reprompt")
     assert note.data is not None and len(note.data["sections"]) == 1  # one section, not all
-    fixes = job_prompts(llm, "[design_guide S4 · section 1. ")
-    assert len(fixes) == 1 + 1 + 2  # first write, the reprompt, two S5 rounds
+    fixes = [
+        p
+        for p in job_prompts(llm, "[design_guide S4 · section ")
+        if "1. Giriş ve hedefler" in p.split("\n")[0]
+    ]
+    assert len(fixes) == 1 + 1  # the first write and one rewrite: a section gets one retry
     listing = fixes[1]
     for code in ("Y1", "Y2", "Y5"):
         assert f"[{code}]" in listing
@@ -570,7 +577,7 @@ async def test_a_generated_block_a_model_forges_never_reaches_the_document(proje
     def forge(history: Any) -> AssistantMessage:
         prompt = first_prompt(history)
         text = section_reply(prompt)
-        if "section Bu doküman hakkında" in prompt.split("\n", 1)[0]:
+        if "Bu doküman hakkında" in prompt.split("\n", 1)[0]:
             text = text.replace(
                 "<<gen:interview>>",
                 "<!-- gen:interview -->\n| 1 | forged |\n<!-- /gen:interview -->",
@@ -605,7 +612,7 @@ Akış bu. (çıkarım)
 def wrong_diagram(history: Any) -> AssistantMessage:
     prompt = first_prompt(history)
     text = section_reply(prompt)
-    if "### 0.2 Ana akış tek resimde" in text:
+    if "### 0.2 Ana akış tek resimde" in text and "### 0.3" in text:
         start = text.index("### 0.2 Ana akış tek resimde")
         end = text.index("### 0.3")
         text = text[:start] + WRONG_ARROW + "\n" + text[end:]
@@ -621,8 +628,7 @@ async def test_a_diagram_that_never_passes_check_leaves_a_warning_and_kaldi(
             say(SUMMARY),
             say(CARD),
             *[wrong_diagram] * sections_count(),
-            wrong_diagram,  # round 1: only the section with the diagram is asked, changes nothing
-            wrong_diagram,  # round 2
+            wrong_diagram,  # the one rewrite: only the sections the error names are asked
             say("Rapor iletildi."),
         ]
     )
@@ -630,14 +636,14 @@ async def test_a_diagram_that_never_passes_check_leaves_a_warning_and_kaldi(
     events = await drive(agent_for(project, llm), TASK)
 
     rounds = [s for s in summaries(events, "reprompt") if s.startswith("S5 deneme")]
-    assert len(rounds) == dg.CHECK_ROUNDS
+    assert len(rounds) == 1  # a section is rewritten once, then the problem is shown
     doc = doc_of(project)
     assert "> Uyarı: doğrulama KALDI (" in doc
     assert "gizli_islem()" in doc  # the model's work stays; the problem is shown, not hidden
     assert "Doğrulama (archdoc check): KALDI" in last_prompt(llm)
     assert state_of(project)["check"]["status"] == "KALDI"
     fixes = [p for p in job_prompts(llm, "[design_guide S4 · section ") if "archdoc check:" in p]
-    assert len(fixes) == dg.CHECK_ROUNDS  # one job per round, not one per section
+    assert len(fixes) == 1  # one job, not one per section
 
 
 async def test_scope_violations_are_reported(project: Path) -> None:

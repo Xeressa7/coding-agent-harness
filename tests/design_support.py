@@ -157,28 +157,27 @@ def complete(doc: str) -> str:
     return dc.fill_empty(doc)[0]
 
 
-SECTION_PROMPT = re.compile(
-    r"^\[design_guide S4 · section (?P<title>.+?)\] .*?<<<SECTION\n(?P<text>.*?)\nSECTION>>>",
-    re.DOTALL,
-)
+SECTION_BLOCK = re.compile(r"<<<SECTION (?P<title>.+?)\n(?P<text>.*?)\nSECTION>>>", re.DOTALL)
 
 
 def section_reply(prompt: str, opens: int = 8) -> str:
-    """What a minimal honest model writes for one section job: placeholders and empty sections
+    """What a minimal honest model writes for a section job: placeholders and empty sections
     become open questions, the stakeholder, decision and quality tables are there; the ledger
-    answers of a fold job are added as user-tagged lines."""
-    match = SECTION_PROMPT.match(prompt)
-    assert match is not None, prompt[:200]
-    title, text = match.group("title"), match.group("text")
-    doc = complete(f"## {title}\n\n{text}\n")
-    if title.startswith("1. "):
-        extra = "\n".join(f"Açık soru: Soru {i}?" for i in range(opens))
-        doc = doc.replace(f"## {title}\n", f"## {title}\n\n{extra}\n", 1)
-    body = doc.split("\n", 1)[1].strip("\n")
+    answers of a fold job are added as user-tagged lines. One `## title` part per section."""
+    parts: list[str] = []
     answers = re.findall(r"answered «(.+?)» -> (\(kullanıcı #\d+, [\d-]+\))", prompt)
-    if answers:
-        body = "\n".join(f"{a} {tag}" for a, tag in answers) + "\n\n" + body
-    return body
+    for match in SECTION_BLOCK.finditer(prompt):
+        title, text = match.group("title"), match.group("text")
+        doc = complete(f"## {title}\n\n{text}\n")
+        if title.startswith("1. "):
+            extra = "\n".join(f"Açık soru: Soru {i}?" for i in range(opens))
+            doc = doc.replace(f"## {title}\n", f"## {title}\n\n{extra}\n", 1)
+        body = doc.split("\n", 1)[1].strip("\n")
+        if answers:
+            body = "\n".join(f"{a} {tag}" for a, tag in answers) + "\n\n" + body
+        parts.append(f"## {title}\n\n{body}")
+    assert parts, prompt[:200]
+    return "\n\n".join(parts)
 
 
 def section_step(opens: int = 8) -> Callable[[Sequence[Message]], AssistantMessage]:
@@ -192,11 +191,15 @@ def section_step(opens: int = 8) -> Callable[[Sequence[Message]], AssistantMessa
 
 
 def sections_count() -> int:
+    """How many section jobs a first fill round has: one per section group."""
     template = (
         Path(__file__).resolve().parent.parent
         / "src/openhood/skills/architecture-docs/references/arc42-template.md"
     )
-    return len(dc.doc_headings(template.read_text(encoding="utf-8")))
+    from openhood.core.design_guide import _group_all
+
+    titles = dc.doc_headings(template.read_text(encoding="utf-8"))
+    return len(_group_all(titles))
 
 
 def fill(opens: int = 8) -> list[Step]:

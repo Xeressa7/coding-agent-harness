@@ -403,7 +403,7 @@ SKIM_FULL_LINES = 220  # up to this a file is given whole
 SKIM_HEAD = 30
 SKIM_WINDOWS = 8
 SKIM_WINDOW_LINES = 12
-SKIM_FILE_CHARS = 9_000
+SKIM_FILE_CHARS = 6_000
 
 
 def _def_lines(outline: tuple[str, ...], total: int) -> list[int]:

@@ -424,10 +424,12 @@ async def test_each_section_is_one_job_with_its_own_short_context(repo: Path) ->
 
     sections = [h for h in model.received if is_job(h) and "S4 · section" in str(h[1])]
     titles = [first_line(h) for h in sections]
-    assert len(sections) == len(set(titles)) == 14  # one call each, none twice
+    assert len(sections) == len(set(titles)) == dg_groups()  # one call each, none twice
     assert all(len(h) == 2 for h in sections)  # system and prompt: nothing else
     notes_ = [n for n in notes(events, "stage") if n.summary.startswith("Bölüm yazıldı")]
-    assert len(notes_) == 14 and all(n.data and n.data["usage"]["calls"] == 1 for n in notes_)
+    assert len(notes_) == dg_groups()
+    assert all(n.data and n.data["usage"]["calls"] == 1 for n in notes_)
+    assert all(not h[0].text.startswith("x") for h in sections)  # no tool in these jobs
 
 
 def first_line(history: tuple[Any, ...]) -> str:
@@ -476,9 +478,9 @@ def test_the_estimate_grows_with_the_reading_and_names_calls(repo: Path) -> None
     structure = json.loads(_structure(repo))
     plan = de.reading_plan(structure)
 
-    tokens, calls = dg.estimate_cost(plan, 14)
+    tokens, calls = dg.estimate_cost(plan)
 
-    assert 60_000 < tokens < 400_000 and calls == len(plan.packages) + 1 + 17 + 1
+    assert 60_000 < tokens < 350_000 and calls <= 25
 
 
 async def test_the_user_sees_the_estimate_and_may_cancel(repo: Path) -> None:
@@ -502,8 +504,8 @@ async def test_the_user_sees_the_estimate_and_may_cancel(repo: Path) -> None:
 async def test_a_run_past_twice_its_estimate_stops_and_leaves_a_consistent_document(
     repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(dg, "BUDGET_FACTOR", 10)  # reading fits, the section jobs run past it
-    model = UsageModel(repo, tokens=150_000)
+    monkeypatch.setattr(dg, "BUDGET_FACTOR", 1.0)  # reading fits, the section jobs run past it
+    model = UsageModel(repo, tokens=12_000)
 
     events = await drive(agent_for(repo, model, max_steps=200), TASK)  # type: ignore[arg-type]
 
@@ -545,13 +547,13 @@ class UsageModel(MonorepoModel):
 async def test_a_quota_error_keeps_the_half_document_and_design_continues_from_it(
     repo: Path,
 ) -> None:
-    model = UsageModel(repo, quota_after=5)
+    model = UsageModel(repo, quota_after=2)
 
     events = await drive(agent_for(repo, model, max_steps=200), TASK)  # type: ignore[arg-type]
 
     state = state_of(repo)
     assert state["incomplete"] is True and "kota doldu" in state["stop_reason"]
-    assert len(state["sections_done"]) == 5
+    assert len(state["sections_done"]) == 6  # the first two groups: about, 0 to 4
     assert "Yarım kaldı: kota doldu" in prompts_of(model)[-1]
     assert notes(events, "degrade")
     written = set(state["sections_done"])
@@ -564,8 +566,64 @@ async def test_a_quota_error_keeps_the_half_document_and_design_continues_from_i
 
     asked = [first_line(h) for h in again.received if is_job(h)]
     assert asked and not any(any(w in a for w in written) for a in asked)  # none rewritten
-    assert len(asked) == 14 - 5
+    assert len(asked) == dg_groups() - 2
     after = state_of(repo)
     assert after["incomplete"] is False and len(after["sections_done"]) == 14
     assert not any(isinstance(q, QuestionAsked) for q in resumed)  # no card, no questions
     assert "(doldur)" not in doc_text(repo)
+
+
+def dg_groups() -> int:
+    from design_support import sections_count
+
+    return sections_count()
+
+
+async def test_past_the_soft_limit_the_user_decides_and_stopping_keeps_a_consistent_document(
+    repo: Path,
+) -> None:
+    model = UsageModel(repo, tokens=10_000)
+
+    events = await drive(
+        agent_for(repo, model, unattended=False, max_steps=200),  # type: ignore[arg-type]
+        TASK,
+        ["Evet", "Devam", "Doğru", "Burada bitir", "Geç"],
+    )
+
+    asked = [q for q in events if isinstance(q, QuestionAsked)]
+    over = next(q for q in asked if q.call_id.endswith("overrun"))
+    assert "Tahmin aşıldı" in over.question and "daha harcanır" in over.question
+    assert over.options == ("Devam", "Burada bitir")
+    state = state_of(repo)
+    assert state["incomplete"] is True and "burada bitirdi" in state["stop_reason"]
+    assert "(doldur)" not in doc_text(repo)  # what was not written became open questions
+    assert "Yarım kaldı" in prompts_of(model)[-1]
+
+
+async def test_going_on_past_the_soft_limit_writes_every_section(repo: Path) -> None:
+    model = UsageModel(repo, tokens=10_000)
+
+    events = await drive(
+        agent_for(repo, model, unattended=False, max_steps=200),  # type: ignore[arg-type]
+        TASK,
+        ["Evet", "Devam", "Doğru", "Devam", "Geç"],
+    )
+
+    assert [q.call_id.split(":")[1] for q in events if isinstance(q, QuestionAsked)].count(
+        "overrun"
+    ) == 1  # asked once, not again
+    state = state_of(repo)
+    assert state["incomplete"] is False and len(state["sections_done"]) == 14
+    assert "(doldur)" not in doc_text(repo)
+
+
+async def test_unattended_runs_keep_the_hard_limit_and_never_ask(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(dg, "BUDGET_FACTOR", 1.2)
+    model = UsageModel(repo, tokens=40_000)
+
+    events = await drive(agent_for(repo, model, max_steps=200), TASK)  # type: ignore[arg-type]
+
+    assert not [q for q in events if isinstance(q, QuestionAsked) and q.call_id.endswith("overrun")]
+    assert "token sınırı" in state_of(repo)["stop_reason"]

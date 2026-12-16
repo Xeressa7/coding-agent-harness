@@ -1797,6 +1797,16 @@ def design_progress(index: int, total: int, name: str) -> str:
 
 DESIGN_OPEN_OPTIONS = ("Cevaplayayım", "Geç")
 DESIGN_BUDGET_OPTIONS = ("Devam", "Vazgeç")
+DESIGN_OVERRUN_OPTIONS = ("Devam", "Burada bitir")
+
+
+def design_overrun(used: int, estimate: int, more: int) -> str:
+    return (
+        f"Tahmin aşıldı ({used // 1000} bin / {estimate // 1000} bin token). Devam edersem "
+        f"kalan işler için yaklaşık {more // 1000} bin token daha harcanır. Burada bitirirsem "
+        "yazılan kısım tutarlı kalır, kalanı açık soru olur ve `/design` ile sonra tamamlanır. "
+        "Devam edeyim mi?"
+    )
 
 
 def design_budget(tokens: int, calls: int, sections: int) -> str:
@@ -1827,6 +1837,8 @@ DESIGN_TEXTS = GuideTexts(
     open_why=DESIGN_OPEN_WHY,
     budget=design_budget,
     budget_options=DESIGN_BUDGET_OPTIONS,
+    overrun=design_overrun,
+    overrun_options=DESIGN_OVERRUN_OPTIONS,
     progress=design_progress,
 )
 

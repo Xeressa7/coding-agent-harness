@@ -118,3 +118,40 @@ def section_of_check_error(doc: str, error: str) -> str | None:
         if found:
             return found
     return None
+
+
+def split_output(text: str, titles: list[str]) -> dict[str, str]:
+    """A model's answer for several sections: each part starts with its own `## ` heading (matched
+    by title, else by its number). One expected section may come without a heading."""
+    body = text.strip()
+    fenced = _FENCED.match(body)
+    if fenced:
+        body = fenced.group(1).strip()
+    heads = list(_HEAD.finditer(body))
+    if not heads:
+        return {titles[0]: body} if len(titles) == 1 and body else {}
+    found: dict[str, str] = {}
+    for index, head in enumerate(heads):
+        end = heads[index + 1].start() if index + 1 < len(heads) else len(body)
+        title = head.group(1)
+        number = title.split(" ", 1)[0]
+        match = next(
+            (
+                t
+                for t in titles
+                if t == title or (_ARC_HEAD.match(number) and t.split(" ", 1)[0] == number)
+            ),
+            None,
+        )
+        if match and match not in found:
+            found[match] = body[head.start() : end]
+    return found
+
+
+def replace_outside_gen(doc: str, old: str, new: str) -> str:
+    """`old` replaced by `new` everywhere except inside generated blocks."""
+    masked, blocks = mask(doc)
+    masked = masked.replace(old, new)
+    for name, block in blocks.items():
+        masked = masked.replace(f"<<gen:{name}>>", block, 1)
+    return masked

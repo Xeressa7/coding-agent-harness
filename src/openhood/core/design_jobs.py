@@ -107,7 +107,9 @@ async def run_job(
             result.stopped = why
             break
         last = step == job.max_steps
-        if last:  # out of steps: no tools offered, an answer is required
+        if (
+            last and job.tools and not isinstance(messages[-1], UserMessage)
+        ):  # out of steps: no tools offered, an answer is required
             messages.append(UserMessage(text="Stop reading. Write the answer now, in the format."))
         try:
             reply: AssistantMessage = await llm.complete(tuple(messages), () if last else specs)
