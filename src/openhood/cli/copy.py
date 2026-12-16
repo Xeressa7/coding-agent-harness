@@ -1736,6 +1736,9 @@ def run_label(provider: str, model: str, effort: str | None) -> str:
     return " · ".join(part for part in (provider, model, effort) if part)
 
 
+HOME_FOLDER_REFUSED = "Ev klasöründe çalışmaz. Bir proje klasörüne geç ve yeniden başlat"
+
+
 def start_line(label: str, root: object) -> str:
     return f"{label} · {root}"
 

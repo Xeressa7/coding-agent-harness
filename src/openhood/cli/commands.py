@@ -68,6 +68,7 @@ from openhood.core.session_log import (
     list_sessions,
     read_session,
 )
+from openhood.environments.git import GIT_SAFE_ARGS
 from openhood.environments.local import shutdown_all
 from openhood.llm.base import LLMClient, LLMError, ModelInfo
 from openhood.llm.chatgpt_auth import DEFAULT_PATH as CHATGPT_CREDENTIALS
@@ -1613,7 +1614,7 @@ class ChatSession:
         `core.quotepath=off`: non-ASCII and spaced file names come back unquoted, as they are."""
         return await asyncio.to_thread(
             subprocess.run,
-            ["git", "-c", "core.quotepath=off", "-C", str(self.root), *args],
+            ["git", *GIT_SAFE_ARGS, "-c", "core.quotepath=off", "-C", str(self.root), *args],
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -1708,10 +1709,10 @@ class ChatSession:
 
     async def _diff(self) -> str:
         try:
-            stat = await self._git("diff", "--stat", "HEAD")
+            stat = await self._git("diff", "--no-ext-diff", "--no-textconv", "--stat", "HEAD")
             if stat.returncode != 0:
                 return copy.DIFF_NO_REPO
-            body = (await self._git("diff", "HEAD")).stdout
+            body = (await self._git("diff", "--no-ext-diff", "--no-textconv", "HEAD")).stdout
             listing = await self._git("ls-files", "-z", "--others", "--exclude-standard")
             untracked = [p for p in listing.stdout.split("\0") if p]
         except (OSError, subprocess.TimeoutExpired) as exc:

@@ -11,6 +11,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
+from openhood.environments.git import GIT_SAFE_ARGS
+
 GIT_TIMEOUT_SECONDS = 5
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)  # no console flash from the windowed app
 
@@ -40,7 +42,7 @@ def read_git(root: Path) -> GitInfo | None:
     installed, or git does not answer in time (the page then says there is no git information)."""
     try:
         done = subprocess.run(
-            ["git", "-C", str(root), "status", "--porcelain=v1", "--branch", "-z"],
+            ["git", *GIT_SAFE_ARGS, "-C", str(root), "status", "--porcelain=v1", "--branch", "-z"],
             capture_output=True,
             timeout=GIT_TIMEOUT_SECONDS,
             check=False,

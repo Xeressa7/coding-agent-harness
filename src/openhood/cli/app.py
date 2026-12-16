@@ -88,6 +88,7 @@ from openhood.core.anatomy import (
 from openhood.core.config import (
     DEFAULT_SESSIONS_HOME,
     OPENHOOD_HOME,
+    HomeFolderError,
     Settings,
     find_project_root,
     load_settings,
@@ -348,9 +349,18 @@ def pick_anatomy(name: str) -> Anatomy:
         raise typer.BadParameter(str(exc), param_hint="--anatomy") from exc
 
 
+def project_root() -> Path:
+    """The project folder of the current directory; the home folder itself is refused."""
+    try:
+        return find_project_root(Path.cwd())
+    except HomeFolderError as exc:
+        console.print(Text(copy.HOME_FOLDER_REFUSED, style="h.warn"))
+        raise typer.Exit(2) from exc
+
+
 def start_session(label: str) -> Path:
     """Finds the project root and prints what runs where."""
-    root = find_project_root(Path.cwd())
+    root = project_root()
     console.print(Text(copy.start_line(label, root), style="h.muted"))
     return root
 
@@ -618,7 +628,7 @@ def run_once(
     """One task. `quiet` (-p): the answer goes to stdout, everything else to stderr.
 
     `output_format` json/stream-json: stdout gets JSON only (see headless.py)."""
-    root = find_project_root(Path.cwd()) if quiet else start_session(config.label)
+    root = project_root() if quiet else start_session(config.label)
     if not quiet and config.permission_mode is PermissionMode.BYPASS:
         console.print(Text(BYPASS_WARNING, style="h.warn.strong"))
     if not quiet:
@@ -881,7 +891,7 @@ async def run_turn(
 
 
 def tool_trace(event: ToolFinished) -> Text:
-    line = live_outcome(event, find_project_root(Path.cwd()))
+    line = live_outcome(event, project_root())
     return Text(f"  {line}", style="h.warn" if event.result.is_error else "h.muted")
 
 
@@ -968,7 +978,7 @@ def run_chat(
     if not plain and sys.stdin.isatty() and sys.stdout.isatty():
         from openhood.cli.tui import run_tui
 
-        root = find_project_root(Path.cwd())
+        root = project_root()
 
         def make(http: httpx.AsyncClient) -> ChatSession:
             session = chat_session(root, config, http)
@@ -1331,7 +1341,7 @@ def sessions(
     if live:
         show_live_sessions()
         return
-    root = find_project_root(Path.cwd())
+    root = project_root()
     folder = sessions_dir(root)
     found = list_sessions(folder) if folder.is_dir() else []
     if not found:
@@ -1678,7 +1688,7 @@ def watch_command(
     target = (
         log.parent
         if log is not None
-        else folder or (EVALS_HOME if evals else sessions_dir(find_project_root(Path.cwd())))
+        else folder or (EVALS_HOME if evals else sessions_dir(project_root()))
     )
     panel = WatchServer(target)
     try:

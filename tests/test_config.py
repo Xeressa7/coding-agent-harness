@@ -66,3 +66,11 @@ def test_default_homes_point_to_the_old_and_new_names() -> None:
 
     assert (LEGACY_HOME.name, OPENHOOD_HOME.name) == (".harness", ".openhood")
     assert LEGACY_HOME.parent == OPENHOOD_HOME.parent
+
+
+def test_starting_in_the_home_folder_is_refused(tmp_path: Path) -> None:
+    from openhood.core.config import HomeFolderError
+
+    (tmp_path / ".git").mkdir()
+    with pytest.raises(HomeFolderError):
+        find_project_root(tmp_path, home=tmp_path)

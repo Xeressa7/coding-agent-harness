@@ -5,6 +5,8 @@ import re
 import subprocess
 from pathlib import Path
 
+from openhood.environments.git import GIT_SAFE_ARGS
+
 SKIP_DIRS = {
     ".git",
     "node_modules",
@@ -26,7 +28,7 @@ def project_files(root: Path, limit: int = FILE_LIMIT) -> list[str]:
     """Relative POSIX paths: git's view (tracked + untracked, ignores honored) or a walk."""
     try:
         done = subprocess.run(
-            ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+            ["git", *GIT_SAFE_ARGS, "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
             cwd=root,
             capture_output=True,
             timeout=5,

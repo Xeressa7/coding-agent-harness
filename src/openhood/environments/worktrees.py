@@ -24,13 +24,23 @@ import uuid
 from hashlib import sha256
 from pathlib import Path
 
+from openhood.environments.git import GIT_SAFE_ARGS
+
 WORKTREES_HOME = Path.home() / ".openhood" / "worktrees"
 WORKTREE_TIMEOUT_SECONDS = 30
 # Çökmüş/öldürülmüş bir koşunun bıraktığı worktree bir hafta sonra süpürülür: canlı bir alt
 # ajan dakikalarla ölçülür, haftalık yaşta bir klasör kesinlikle sahipsizdir.
 STALE_AFTER_SECONDS = 7 * 24 * 3600
 # core/checkpoints.py ile aynı bayraklar: bakım/CRLF dönüşümü araya girmesin.
-_GIT_CONFIG = ("-c", "core.autocrlf=false", "-c", "core.safecrlf=false", "-c", "gc.auto=0")
+_GIT_CONFIG = (
+    "-c",
+    "core.autocrlf=false",
+    "-c",
+    "core.safecrlf=false",
+    "-c",
+    "gc.auto=0",
+    *GIT_SAFE_ARGS,  # project hooks (post-checkout) and fsmonitor must not run
+)
 
 
 def _git(root: Path, *args: str) -> str | None:

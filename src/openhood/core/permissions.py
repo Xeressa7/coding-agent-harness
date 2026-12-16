@@ -37,6 +37,13 @@ class PermissionMode(StrEnum):
 _HARMLESS = frozenset({"read", "search", "plan"})
 
 
+# Folders whose files run code or change what the agent trusts (git config and hooks, project
+# hooks, skills, agent instructions): a write there is asked every time, session grant or not.
+PROTECTED_FOLDERS = frozenset({".git", ".openhood", ".agents", ".claude"})
+# Tools that act on a symlink itself, not on its target.
+_LINK_NOT_FOLLOWED = frozenset({"delete_file"})
+
+
 class PermissionManager:
     """Her araç çağrısı için ALLOW/ASK/DENY kararı verir; "sor" kararında kendisi sormaz."""
 
@@ -82,9 +89,22 @@ class PermissionManager:
         path = self._requested_path(call, tool)
         if path is not None and not path.is_relative_to(self._root):
             return Decision.DENY
+        if tool.category == "write" and path is not None and self._protected(path):
+            return Decision.ASK
         if self._harmless(call.name) or call.name in self._always_allowed:
             return Decision.ALLOW
         return Decision.ASK
+
+    def _protected(self, path: Path) -> bool:
+        """True when the target or the link's real target is inside a protected folder."""
+        candidates = {path, path.resolve()}
+        for candidate in candidates:
+            if not candidate.is_relative_to(self._root):
+                continue
+            parts = candidate.relative_to(self._root).parts
+            if any(part.lower() in PROTECTED_FOLDERS for part in parts):
+                return True
+        return False
 
     def _requested_path(self, call: ToolCall, tool: Tool[Any]) -> Path | None:
         """Çağrının hedef aldığı yol; argümanlar bozuksa ya da aracın yol argümanı
@@ -96,4 +116,7 @@ class PermissionManager:
         raw = getattr(params, "path", None)
         if not isinstance(raw, str):
             return None
-        return (self._root / raw).resolve()
+        joined = self._root / raw
+        if tool.name in _LINK_NOT_FOLLOWED and joined.name not in ("", ".", ".."):
+            return joined.parent.resolve() / joined.name
+        return joined.resolve()

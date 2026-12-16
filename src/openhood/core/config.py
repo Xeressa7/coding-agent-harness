@@ -154,16 +154,22 @@ def save_settings(settings: Settings, path: Path = DEFAULT_SETTINGS_PATH) -> Non
         raise
 
 
+class HomeFolderError(Exception):
+    """The agent was started directly in the user's home folder."""
+
+
 def find_project_root(start: Path, home: Path | None = None) -> Path:
     """Ajanın çalışacağı klasör: start'tan yukarı çıkarak bulunan ilk git deposunun kökü.
 
     Kullanıcı projenin bir alt klasöründeyken de ajan bütün projeyi görür (git'in
     kendisi de böyle davranır). Git deposu yoksa start'ın kendisi kullanılır.
     Ev klasörü depo olsa bile proje sayılmaz: ajan kullanıcının bütün dosyalarını
-    görmesin.
+    görmesin. Doğrudan ev klasöründe başlatmak HomeFolderError verir.
     """
     start = start.resolve()
     home = (home or Path.home()).resolve()
+    if start == home:
+        raise HomeFolderError(str(start))
     for folder in (start, *start.parents):
         if folder == home:
             break

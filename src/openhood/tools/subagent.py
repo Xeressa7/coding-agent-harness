@@ -178,8 +178,9 @@ class AgentTool(Tool[AgentParams]):
         "to send a follow-up to the same sub-agent. With live_id the prompt is instead sent into "
         "a chat the user already has open; their approval is needed and it runs there. When the "
         "subagent_worktrees layer is on, the sub-agent runs in a git worktree of the last "
-        "commit: uncommitted changes are not visible, and its file edits are discarded when it "
-        "finishes."
+        "commit: uncommitted changes are not visible, and its working-tree edits are discarded when "
+        "it finishes. The worktree shares the repository's .git (config, refs, objects): a "
+        "branch, tag, ref or git config change it makes is not isolated and is kept."
     )
     params_model = AgentParams
     category = "exec"

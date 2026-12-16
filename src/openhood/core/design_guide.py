@@ -37,6 +37,7 @@ from openhood.core.design_checks import (
     Gap,
     Violation,
 )
+from openhood.environments.git import GIT_SAFE_ARGS
 from openhood.messages import ToolCall, ToolResult
 from openhood.tools import skill as skills_module
 from openhood.tools.ask_user import question_of
@@ -582,7 +583,7 @@ class DesignGuide:
         def git(*args: str) -> bytes | None:
             try:
                 done = subprocess.run(
-                    ["git", *args],
+                    ["git", *GIT_SAFE_ARGS, *args],
                     cwd=self.root,
                     stdin=subprocess.DEVNULL,
                     capture_output=True,

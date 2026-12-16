@@ -17,7 +17,7 @@ from collections.abc import AsyncGenerator, Iterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from openhood.tools.base import credential_files
+from openhood.tools.base import credential_dirs, credential_files
 
 # Folder names skipped at any depth: environments, dependencies, build output, caches.
 SKIPPED_DIRS = frozenset(
@@ -190,7 +190,7 @@ def walk_files(
     filtered=False (the search starts inside a skipped folder) turns the skip list and
     .gitignore off."""
     ignore = GitIgnore(root) if filtered else None
-    protected = {path.as_posix() for path in credential_files()}
+    protected_files, protected_dirs = credential_files(), credential_dirs()
     if base.is_file():
         rel = _rel(root, base)
         if matcher is None or matcher.match(rel):
@@ -215,7 +215,9 @@ def walk_files(
             elif entry.is_file(follow_symlinks=False):  # like rg: links are not followed
                 if ignore and ignore.ignored(rel, is_dir=False):
                     continue
-                if protected and Path(entry.path).as_posix() in protected:
+                if Path(entry.path) in protected_files or any(
+                    Path(entry.path).is_relative_to(d) for d in protected_dirs
+                ):
                     continue
                 if matcher is None or matcher.match(rel):
                     yield rel
@@ -247,7 +249,7 @@ def rg_base_args(*, filtered: bool, base: Path | None = None) -> list[str]:
     folder) are left out."""
     args = ["--no-config", "--hidden", "--no-require-git", "--color", "never"]
     if base is not None:
-        for secret in credential_files():
+        for secret in credential_files() | credential_dirs():
             if secret.is_relative_to(base):
                 args += ["--glob", f"!{secret.name}"]
     if filtered:
