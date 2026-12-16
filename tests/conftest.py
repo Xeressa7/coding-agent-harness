@@ -34,6 +34,7 @@ def sessions_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     home = tmp_path / "harness-sessions"
     monkeypatch.setattr(cli, "SESSIONS_HOME", home)
     monkeypatch.setattr(cli, "EVALS_HOME", tmp_path / "harness-evals")
+    monkeypatch.setattr(cli, "DEMO_ROOT", tmp_path / "demo-project")
     return home
 
 

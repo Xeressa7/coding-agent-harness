@@ -814,3 +814,22 @@ def test_help_is_short_and_has_no_stale_sentences() -> None:
     assert all(";" not in c.summary and ":" not in c.summary for c in COMMANDS)
     assert {c.group for c in COMMANDS} <= set(copy.GROUP_TITLES)
     assert all(len(c.summary.split()) <= 7 for c in COMMANDS)
+
+
+async def test_anatomy_plus_layer_hint_adds_a_layer_to_the_current_anatomy(tmp_path: Path) -> None:
+    session, _ = make_session(tmp_path)
+    await session.run("/anatomy +design_guide")
+    assert session.anatomy.design_guide and session.anatomy.name == "files+design_guide"
+    await session.run("/anatomy +model_roles")
+    assert session.anatomy.design_guide and session.anatomy.model_roles
+    await session.run("/anatomy -design_guide")
+    assert not session.anatomy.design_guide and session.anatomy.model_roles
+    assert (await session.run("/anatomy +uydurma")).text == copy.not_found(
+        copy.KIND_LAYER, "uydurma", "/anatomy"
+    )
+
+
+async def test_anatomy_layer_hint_without_a_name_shows_the_usage(tmp_path: Path) -> None:
+    session, _ = make_session(tmp_path)
+    for argument in ("-", "+-loop_guard", "+"):
+        assert (await session.run(f"/anatomy {argument}")).text == copy.ANATOMY_LAYER_USAGE

@@ -26,6 +26,7 @@ from openhood.cli.tui.live_channel import LiveMixin
 from openhood.cli.tui.statusbar import SPINNER_INTERVAL
 from openhood.cli.tui.widgets import SuggestList
 from openhood.environments.live_client import run_dir
+from openhood.llm.providers import readiness
 
 
 class HarnessApp(LiveMixin):
@@ -36,7 +37,8 @@ class HarnessApp(LiveMixin):
 
     def welcome_text(self) -> str:
         """Opening screen: the name and the keys the footer does not show."""
-        return copy.welcome_markup()
+        ready, _ = readiness(self.session.provider)
+        return copy.welcome_markup(connected=ready)
 
     def compose(self) -> ComposeResult:
         yield Static("", id="topbar")

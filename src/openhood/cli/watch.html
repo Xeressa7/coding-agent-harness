@@ -123,7 +123,9 @@
   .lg-row.k-edit { border-left-color: var(--warn); background: color-mix(in srgb, var(--warn) 7%, transparent); }
   .lg-row.k-delete { border-left-color: var(--err); background: color-mix(in srgb, var(--err) 7%, transparent); }
   .lg-row.k-search, .lg-row.k-hit { border-left-color: var(--harness); background: color-mix(in srgb, var(--harness) 7%, transparent); }
-  .lg-row.k-bash, .lg-row.k-net { border-left-color: var(--text); }
+  .lg-row.k-bash, .lg-row.k-net { border-left-color: var(--text); background: color-mix(in srgb, var(--text) 6%, transparent); }
+  .lg-row.k-list { border-left-color: var(--muted); background: color-mix(in srgb, var(--accent) 5%, transparent); }
+  .lg-row.k-plan, .lg-row.k-other { border-left-color: var(--muted); background: color-mix(in srgb, var(--muted) 8%, transparent); }
   .lg-row.sel { background: color-mix(in srgb, var(--accent) 14%, transparent); border-left-color: var(--accent); }
   .lg-row.t-harness { border-left-color: var(--harness); }
   .lg-row.t-harness.sel { border-left-color: var(--accent); }
@@ -172,10 +174,12 @@
   }
   /* ---- ortak işaretler (defter ve dosyalar) ---- */
   .dot { width: 9px; height: 9px; border-radius: 50%; flex: none; background: var(--muted); display: inline-block; }
-  .k-read { background: var(--accent); } .k-edit { background: var(--warn); } .k-write { background: var(--ok); }
-  .k-delete { background: var(--err); } .k-search, .k-hit { background: var(--harness); }
-  .k-list { background: color-mix(in srgb, var(--accent) 45%, var(--muted)); }
-  .k-bash, .k-net { background: var(--text); } .k-plan, .k-other, .k-none { background: var(--muted); }
+  .dot.k-read, .fl-mark.k-read { background: var(--accent); } .dot.k-edit, .fl-mark.k-edit { background: var(--warn); }
+  .dot.k-write, .fl-mark.k-write { background: var(--ok); } .dot.k-delete, .fl-mark.k-delete { background: var(--err); }
+  .dot.k-search, .dot.k-hit, .fl-mark.k-search, .fl-mark.k-hit { background: var(--harness); }
+  .dot.k-list, .fl-mark.k-list { background: color-mix(in srgb, var(--accent) 45%, var(--muted)); }
+  .dot.k-bash, .dot.k-net, .fl-mark.k-bash, .fl-mark.k-net { background: var(--text); }
+  .dot.k-plan, .dot.k-other, .dot.k-none { background: var(--muted); }
   .meta.ok { color: var(--ok); } .meta.err { color: var(--err); }
   .linklike { border: 0; background: none; color: var(--accent); padding: 0; font: inherit; cursor: pointer; }
   /* bilgi düğmesi: açıklayıcı lejant/renk-anlamı varsayılan gizli, tıklayınca açılır */

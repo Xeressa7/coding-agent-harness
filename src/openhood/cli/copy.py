@@ -278,6 +278,9 @@ def relativize(text: str, root: Path | None) -> str:
     return re.sub(_path_pattern(Path.home()), "~", text, flags=flags)
 
 
+_HTTP_PREFIX = re.compile(r"HTTP (401|403)\b")
+
+
 def error_text(error: BaseException | str, root: Path | None = None) -> str:
     """Short classified message for a failed task: what did not work, with the host if known.
 
@@ -291,6 +294,14 @@ def error_text(error: BaseException | str, root: Path | None = None) -> str:
     where = f" ({host})" if host else ""
     status = getattr(getattr(error, "response", None), "status_code", None)
     lowered = raw.lower()
+    # An LLMError carries the HTTP status; a task's error string only has "HTTP 401: {...}".
+    llm_status = getattr(error, "status", None)
+    if llm_status is None and (sent := _HTTP_PREFIX.match(raw)):
+        llm_status = int(sent.group(1))
+    if llm_status == 401:
+        return "Giriş ya da anahtar geçersiz (401)"
+    if llm_status == 403:
+        return "Yetki reddedildi (403) · model erişimi ya da bölge kısıtı olabilir"
     if isinstance(status, int):
         if status in (401, 403):
             return f"Yetki reddedildi ({status})"
@@ -499,9 +510,13 @@ HISTORY_TITLE = "Geçmiş"
 SHORTCUTS_TITLE = "Kısayollar"
 
 
-def welcome_markup() -> str:
+WELCOME_NO_PROVIDER = "Sağlayıcı bağlı değil · /connect"
+
+
+def welcome_markup(*, connected: bool = True) -> str:
     """Opening screen: the name and the keys the footer does not show."""
-    return f"[b]{APP_NAME}[/]\n[$text-muted]@ dosya · Ctrl+J yeni satır · Shift+Tab izin kipi[/]"
+    text = f"[b]{APP_NAME}[/]\n[$text-muted]@ dosya · Ctrl+J yeni satır · Shift+Tab izin kipi[/]"
+    return text if connected else f"{text}\n[$warning]{WELCOME_NO_PROVIDER}[/]"
 
 
 def key_dialog_title(provider: str) -> str:
@@ -728,6 +743,8 @@ KIND_MODEL = "Model"
 KIND_EFFORT = "Düşünme seviyesi"
 KIND_PROVIDER = "Sağlayıcı"
 KIND_ANATOMY = "Katman paketi"
+KIND_LAYER = "Katman"
+ANATOMY_LAYER_USAGE = "Katman adı yaz · örnek: `/anatomy +loop_guard` ya da `/anatomy -loop_guard`"
 KIND_PERMISSION = "İzin kipi"
 KIND_THEME = "Tema"
 KIND_PANEL = "Panel"
@@ -1324,7 +1341,7 @@ def design_report(data: ReportData) -> str:
         + (f" · {data.check_errors} hata" if data.check_errors else ""),
         f"Kaynak etiketi oranı: %{data.tag_percent} · Açık soru: {data.open_count} · "
         f"(kullanıcı) etiketi: {data.user_tags}",
-        f"Görüşme: {data.asked} soru sorulandı, {data.answered} cevaplandı.",
+        f"Görüşme: {data.asked} soru soruldu, {data.answered} cevaplandı.",
     ]
     if data.open_questions:
         lines.append(

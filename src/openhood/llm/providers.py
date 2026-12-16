@@ -7,7 +7,7 @@ uyumlu sağlayıcı eklemek bu tabloya bir satır eklemektir; adaptör yazmak ge
 
 Anahtar sohbette `/connect` ile girilip `~/.openhood/auth.json`'a kaydedilir
 (llm/credentials.py); aynı adlı ortam değişkeni tanımlıysa o kazanır. ChatGPT planı
-anahtar değil tarayıcı girişiyle (`/connect chatgpt` ya da `harness login`) alınan
+anahtar değil tarayıcı girişiyle (`/connect chatgpt` ya da `openhood login`) alınan
 belirteci kullanır.
 """
 

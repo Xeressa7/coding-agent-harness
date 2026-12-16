@@ -130,3 +130,14 @@ def test_without_a_task_finished_the_run_is_still_marked_running() -> None:
     nodes = nodes_by_id(out)
     assert "end" not in nodes
     assert out["status"] == "running"
+
+
+def test_a_failed_call_does_not_count_on_its_category_node() -> None:
+    events = [
+        ev("task_started", task="yaz", root="C:\\proje"),
+        *step(1),
+        tool("w1", "write_file", "write", error=True),
+        tool("w2", "write_file", "write"),
+        ev("task_finished", reason="done", steps=1),
+    ]
+    assert nodes_by_id(build(events))["write"]["count"] == 1

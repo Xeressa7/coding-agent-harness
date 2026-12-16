@@ -16,6 +16,7 @@ import json
 import os
 import queue
 import secrets
+import shutil
 import sys
 import threading
 import time
@@ -184,7 +185,29 @@ DEMO_PROVIDER = Provider(
     label=copy.DEMO_PROVIDER_LABEL,
     api="chat_completions",
     default_model="scripted",
+    local=True,  # nothing to connect: the scripted model is always ready
 )
+
+# The demo reads this file from a throwaway project, so it works the same in any folder.
+# Fixed root: one folder keeps demo sessions and checkpoints from piling up.
+DEMO_ROOT = OPENHOOD_HOME / "demo-project"
+DEMO_PYPROJECT = """\
+[project]
+name = "example-project"
+version = "0.1.0"
+description = "Example project for the demo"
+requires-python = ">=3.12"
+dependencies = [
+    "httpx>=0.28",
+    "pydantic>=2.13",
+    "rich>=15.0",
+    "typer>=0.15",
+]
+
+[build-system]
+requires = ["uv-build>=0.12"]
+build-backend = "uv_build"
+"""
 
 # Scripted scenario: asks for a wrong file name, sees the error, fixes it, then answers
 # from the file it read.
@@ -199,7 +222,7 @@ DEMO_SCRIPT = [
             ToolCall(
                 id="c2",
                 name="read_file",
-                arguments='{"path": "pyproject.toml", "start_line": 1, "end_line": 17}',
+                arguments='{"path": "pyproject.toml", "start_line": 1, "end_line": 15}',
             ),
         ),
     ),
@@ -1399,8 +1422,15 @@ def demo(
     tui: Annotated[bool, typer.Option("--tui", help=copy.HELP_OPT_DEMO_TUI)] = False,
 ) -> None:
     """Runs the scripted scenario on the fake model: loop, tool, error and log together."""
-    root = start_session(DEMO_PROVIDER.label)
+    root = DEMO_ROOT
+    shutil.rmtree(root, ignore_errors=True)
+    root.mkdir(parents=True)
+    (root / "pyproject.toml").write_text(DEMO_PYPROJECT, encoding="utf-8")
+    console.print(Text(copy.start_line(DEMO_PROVIDER.label, root), style="h.muted"))
+    _run_demo(root, delay, tui)
 
+
+def _run_demo(root: Path, delay: float, tui: bool) -> None:
     async def no_models(provider: Provider) -> list[ModelInfo]:
         raise RuntimeError(copy.PLAIN_NO_MODELS)
 
