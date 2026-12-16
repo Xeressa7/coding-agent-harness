@@ -729,6 +729,7 @@ class ChatSession:
             case "/usage":
                 return CommandReply(self._usage())
             case "/new":
+                self.log.release()
                 self.log = new_session_log(self.sessions_dir)
                 self.permissions = self._new_permissions()
                 # Undo covers only the new session's tasks.
@@ -1745,6 +1746,7 @@ class ChatSession:
     async def aclose(self, *, own_only: bool = False) -> None:
         """`close` plus the model client: the active one and any replaced one still closing."""
         self.close(own_only=own_only)
+        self.log.release()
         if self._closing:
             await asyncio.gather(*self._closing, return_exceptions=True)
         await close_client(self.agent.llm)
@@ -1865,6 +1867,8 @@ class ChatSession:
             return CommandReply(copy.resume_unreadable(copy.error_text(exc)))
 
         current = self.log if self.log.path == path else None  # resuming the open log: no rival
+        if current is None:
+            self.log.release()
         self.log = current or SessionLogger(path)
         forked = not self.log.lock()
         if forked:  # another window writes this log: continue on a copy

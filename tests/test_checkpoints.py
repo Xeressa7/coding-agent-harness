@@ -437,6 +437,7 @@ async def _two_tasks_then_resume(tmp_path: Path) -> tuple[ChatSession, str]:
     for task in ("a yaz", "b yaz"):  # what the chat does: every event also goes to the log
         async for event in first.agent.run(task):
             first.log.write(event)
+    first.log.release()  # the first app is gone, like a restart
     second = session_for(tmp_path, [])
     return second, first.log.path.stem
 

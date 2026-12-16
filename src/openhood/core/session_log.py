@@ -67,6 +67,12 @@ class SessionLogger:
         self._lock = handle
         return True
 
+    def release(self) -> None:
+        """Gives the log up for other processes; a later `write` takes it again."""
+        if self._lock is not None:
+            self._lock.close()
+            self._lock = None
+
     def write(self, event: Event) -> None:
         if self._lock is None:
             self.lock()  # first write claims the log; a refusal here means a rival opened it
