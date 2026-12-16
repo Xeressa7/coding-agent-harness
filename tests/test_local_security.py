@@ -1,9 +1,15 @@
 """Local security hardening: credential paths, protected folders, hooks trust, secret env."""
 
+import asyncio
+import shutil
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
+from openhood.core.environment import git_snapshot
+from openhood.environments import worktrees as worktrees_module
 from openhood.tools.base import ToolError, is_credential_path, resolve_inside
 
 
@@ -44,14 +50,6 @@ def test_ordinary_home_files_are_not_credentials(fake_home: Path) -> None:
 
 
 # --- git calls made by the harness do not run project-controlled commands ------------------
-
-import asyncio
-import shutil
-import subprocess
-import sys
-
-from openhood.core.environment import git_snapshot
-from openhood.environments import worktrees as worktrees_module
 
 needs_git = pytest.mark.skipif(
     shutil.which("git") is None or sys.platform == "win32", reason="needs git and POSIX sh"
