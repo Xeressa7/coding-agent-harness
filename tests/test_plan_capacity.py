@@ -25,7 +25,7 @@ from openhood.core.roles import (
 from openhood.llm import plan_table, plans, pricing
 from openhood.llm.base import ModelInfo
 from openhood.llm.limits import LimitWindow
-from openhood.llm.providers import get_provider
+from openhood.llm.providers import get_provider, probe_local
 from openhood.llm.scripted import ScriptedLLM
 from openhood.messages import TokenUsage
 
@@ -590,6 +590,7 @@ def advise_session(
     saved: list[Any],
     main: tuple[str, str] = ("chatgpt", "gpt-6.2-sol"),
     models: Any = None,
+    ready: tuple[str, ...] = ("chatgpt", GO),
 ) -> ChatSession:
     reports = {
         "chatgpt": [LimitWindow("5 saat", 12)],
@@ -610,7 +611,7 @@ def advise_session(
         load_prompt=lambda anatomy: "talimat",
         load_limits=load_limits,
         sessions_dir=tmp_path / "logs",
-        role_ready=lambda name: (name in ("chatgpt", GO), ""),
+        role_ready=lambda name: (name in ready, ""),
         save_roles=lambda roles, main: saved.append((roles, main)),
     )
 
@@ -728,3 +729,81 @@ def _logged(session: ChatSession) -> list[Any]:
     from openhood.core.session_log import read_session
 
     return list(read_session(session.log.path))
+
+
+# --- local providers: shown only when set up or answering on this machine ------------------------
+
+
+def local_unplanned(advice: Any) -> list[str]:
+    return [u.provider for u in advice.unplanned if u.reason == "local_off"]
+
+
+async def test_a_local_provider_that_is_neither_set_up_nor_answering_is_invisible(
+    tmp_path: Path,
+) -> None:
+    session = advise_session(tmp_path, [], ready=("chatgpt", GO, "ollama", "lmstudio"))
+    probed: list[str] = []
+
+    async def silent(provider: Any) -> bool:
+        probed.append(provider.name)
+        return False
+
+    session._probe_local = silent  # pyright: ignore[reportPrivateUsage]
+    advice = await session._advice()  # pyright: ignore[reportPrivateUsage]
+    assert local_unplanned(advice) == [] and sorted(probed) == ["lmstudio", "ollama"]
+    assert "yerel" not in (await session.run("/model advise")).text
+
+
+async def test_a_local_provider_that_answers_on_loopback_is_listed(tmp_path: Path) -> None:
+    session = advise_session(tmp_path, [], ready=("chatgpt", GO, "ollama", "lmstudio"))
+
+    async def only_ollama(provider: Any) -> bool:
+        return provider.name == "ollama"
+
+    session._probe_local = only_ollama  # pyright: ignore[reportPrivateUsage]
+    advice = await session._advice()  # pyright: ignore[reportPrivateUsage]
+    assert local_unplanned(advice) == ["ollama"]
+
+
+async def test_a_configured_local_provider_needs_no_probe(tmp_path: Path) -> None:
+    async def never(provider: Any) -> bool:
+        raise AssertionError("a provider the user set up is not probed")
+
+    # the current model lives on it
+    chosen = advise_session(
+        tmp_path, [], main=("ollama", "qwen3-coder"), ready=("chatgpt", GO, "ollama")
+    )
+    chosen._probe_local = never  # pyright: ignore[reportPrivateUsage]
+    assert local_unplanned(await chosen._advice()) == ["ollama"]  # pyright: ignore[reportPrivateUsage]
+    # a role points at it
+    pointed = advise_session(tmp_path, [], ready=("chatgpt", GO, "lmstudio"))
+    pointed.roles.config = parse_config({"compact": "lmstudio/qwen3-coder"}, {}, {})
+    pointed._probe_local = never  # pyright: ignore[reportPrivateUsage]
+    assert local_unplanned(await pointed._advice()) == ["lmstudio"]  # pyright: ignore[reportPrivateUsage]
+    # their plans.toml names it
+    plans_file = tmp_path / "plans.toml"
+    plans_file.write_text('[providers.ollama]\nkind = "local"\n', encoding="utf-8")
+    written = advise_session(tmp_path, [], ready=("chatgpt", GO, "ollama"))
+    written._plans_file = plans_file  # pyright: ignore[reportPrivateUsage]
+    written._probe_local = never  # pyright: ignore[reportPrivateUsage]
+    assert local_unplanned(await written._advice()) == ["ollama"]  # pyright: ignore[reportPrivateUsage]
+
+
+async def test_the_probe_answers_only_for_a_loopback_server_that_replies() -> None:
+    import asyncio  # noqa: PLC0415
+
+    async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        await reader.readuntil(b"\r\n\r\n")
+        writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
+        await writer.drain()
+        writer.close()
+
+    server = await asyncio.start_server(handle, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    ollama = get_provider("ollama")
+    async with server:
+        assert await probe_local(ollama, {"OLLAMA_HOST": f"127.0.0.1:{port}"})
+        # not loopback: never contacted, so never "present"
+        assert not await probe_local(ollama, {"OLLAMA_HOST": "192.0.2.1:11434"})
+    assert not await probe_local(ollama, {"OLLAMA_HOST": f"127.0.0.1:{port}"})  # closed now
+    assert not await probe_local(get_provider("openai"), {})  # not a local provider

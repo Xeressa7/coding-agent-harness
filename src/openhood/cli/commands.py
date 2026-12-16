@@ -93,7 +93,7 @@ from openhood.llm.credentials import (
     save_key,
 )
 from openhood.llm.limits import LimitWindow
-from openhood.llm.providers import PROVIDERS, Provider, readiness
+from openhood.llm.providers import PROVIDERS, Provider, probe_local, readiness
 from openhood.messages import Message, UserMessage
 from openhood.tools.base import ToolRegistry, short
 from openhood.tools.skill import SkillSet, SkillTool, invocation_text
@@ -490,6 +490,7 @@ class ChatSession:
         self._advisor_config = advisor_config or AdvisorConfig()
         self._plans_file = plans_file
         self._refresh_catalog = refresh_catalog
+        self._probe_local = probe_local
         self.tools: ToolRegistry = self._build_tools(anatomy)
         # Grants given at startup with `--allow` ("all" included) are applied again to every new
         # permission manager (new session, resume, layer change). Session-wide grants given in
@@ -1035,7 +1036,7 @@ class ChatSession:
         activate_plan_table(loaded)  # also re-derives tiers from the (possibly new) catalog
         ready = [p for p in PROVIDERS.values() if self.roles.ready(p.name)[0]]
         remote = [p for p in ready if not p.local]
-        local = [p for p in ready if p.local]
+        local = [p for p in ready if p.local and await self._local_present(p, loaded)]
         windows = await asyncio.gather(*(self._limits_of(p) for p in remote))
         every = [*remote, *local]
         lists = await asyncio.gather(*(self._models_of(p) for p in every), return_exceptions=True)
@@ -1058,6 +1059,17 @@ class ChatSession:
                 config=self._advisor_config,
             )
         )
+
+    async def _local_present(self, provider: Provider, loaded: plan_table.Loaded) -> bool:
+        """A local provider counts as connected when the user set it up (current model, a role
+        target, a provider in their plans.toml) or it answers on loopback right now."""
+        roles = self.roles.config.roles.values()
+        chosen = provider.name == self.provider.name or any(
+            isinstance(r, Target) and r.provider == provider.name for r in roles
+        )
+        if chosen or provider.name in loaded.user_providers:
+            return True
+        return await self._probe_local(provider)
 
     def _plan_of_chatgpt(self) -> tuple[str, str] | None:
         """The ChatGPT plan type: the user's setting first, else the login token's claim."""

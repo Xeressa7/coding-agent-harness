@@ -301,3 +301,22 @@ async def list_models(
             return await list_opencode_models(
                 provider.url(env), http, provider.api_key(env), catalog
             )
+
+
+LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
+PROBE_SECONDS = 0.3
+
+
+async def probe_local(provider: Provider, env: Mapping[str, str] | None = None) -> bool:
+    """Whether a local provider answers on this machine right now: one short GET of its model
+    list, loopback addresses only (a remote OLLAMA_HOST is never probed)."""
+    env = environment() if env is None else env
+    url = provider.url(env)
+    host = httpx.URL(url).host
+    if not provider.local or host not in LOOPBACK_HOSTS:
+        return False
+    try:
+        async with httpx.AsyncClient(timeout=PROBE_SECONDS) as probe:
+            return (await probe.get(f"{url}/models")).status_code == 200
+    except (httpx.HTTPError, OSError):
+        return False
