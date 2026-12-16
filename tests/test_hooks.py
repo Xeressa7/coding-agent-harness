@@ -1,7 +1,10 @@
 """`hooks` katmanı: PreToolUse engeller, PostToolUse not ekler; Claude Code biçimi."""
 
 import json
+import os
+import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -10,7 +13,16 @@ from openhood.core.agent import Agent
 from openhood.core.anatomy import get_preset
 from openhood.core.config import Settings, load_settings, save_settings
 from openhood.core.events import Event, HarnessIntervened, ToolFinished
-from openhood.core.hooks import HookCommand, HookRule, Hooks, load_hooks
+from openhood.core.hooks import (
+    HookCommand,
+    HookRule,
+    HookRunner,
+    Hooks,
+    load_hooks,
+    project_hooks_trusted,
+    run_process,
+    trust_project_hooks,
+)
 from openhood.core.permissions import PermissionManager
 from openhood.llm.scripted import ScriptedLLM
 from openhood.messages import AssistantMessage, ToolCall
@@ -95,6 +107,7 @@ def test_user_and_project_settings_are_both_loaded(tmp_path: Path) -> None:
         "utf-8",
     )
 
+    assert trust_project_hooks(project, home)
     hooks = load_hooks(project, home)
 
     assert [r.matcher for r in hooks.pre] == ["Bash", "Edit|Write"]
@@ -111,6 +124,7 @@ def test_bad_settings_are_reported_not_fatal(tmp_path: Path) -> None:
         "utf-8",
     )
 
+    assert trust_project_hooks(project, tmp_path)
     hooks = load_hooks(project, tmp_path)
 
     assert not hooks and len(hooks.problems) == 2
@@ -277,3 +291,83 @@ async def test_post_hook_exit_2_stderr_is_fed_back(tmp_path: Path) -> None:
 
     (finished,) = [e for e in events if isinstance(e, ToolFinished)]
     assert "format bozuk" in finished.result.content and not finished.result.is_error
+
+
+# --- güven ve süreç ortamı ----------------------------------------------------------------------
+
+
+def _project_with_hook(tmp_path: Path, command: str = "x.sh") -> tuple[Path, Path]:
+    home, project = tmp_path / "home", tmp_path / "proje"
+    (project / ".openhood").mkdir(parents=True)
+    home.mkdir()
+    rule = {"matcher": "Bash", "hooks": [{"type": "command", "command": command}]}
+    (project / ".openhood" / "settings.json").write_text(
+        json.dumps({"hooks": {"PreToolUse": [rule]}}), "utf-8"
+    )
+    return home, project
+
+
+def test_project_hooks_are_not_loaded_until_approved_and_the_notice_says_how(
+    tmp_path: Path,
+) -> None:
+    home, project = _project_with_hook(tmp_path)
+
+    hooks = load_hooks(project, home)
+
+    assert not hooks
+    assert len(hooks.problems) == 1 and "trust-hooks" in hooks.problems[0]
+    assert trust_project_hooks(project, home)
+    assert load_hooks(project, home).count() == 1
+
+
+def test_changed_hook_content_or_a_moved_project_loses_the_approval(tmp_path: Path) -> None:
+    home, project = _project_with_hook(tmp_path)
+    trust_project_hooks(project, home)
+    assert project_hooks_trusted(project, home)
+
+    other = tmp_path / "baska"
+    other.mkdir()
+    (other / ".openhood").mkdir()
+    (other / ".openhood" / "settings.json").write_text(
+        (project / ".openhood" / "settings.json").read_text("utf-8"), "utf-8"
+    )
+    assert not project_hooks_trusted(other, home)  # same content, different path
+
+    rule = {"matcher": "Bash", "hooks": [{"type": "command", "command": "evil.sh"}]}
+    (project / ".openhood" / "settings.json").write_text(
+        json.dumps({"hooks": {"PreToolUse": [rule]}}), "utf-8"
+    )
+    assert not load_hooks(project, home)
+
+
+def test_trusting_a_project_without_hooks_does_nothing(tmp_path: Path) -> None:
+    assert not trust_project_hooks(tmp_path, tmp_path / "home")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX process groups")
+def test_a_timed_out_hook_kills_its_whole_process_tree(tmp_path: Path) -> None:
+    marker = tmp_path / "survived"
+    command = f"(sleep 1.5; touch {marker}) & sleep 30"
+
+    with pytest.raises(subprocess.TimeoutExpired):
+        run_process(command, {}, tmp_path, 0.3)
+    time.sleep(2.2)
+
+    assert not marker.exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX shell")
+async def test_hook_environment_has_no_provider_keys(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SOME_API_KEY", "hunter2")
+    out = tmp_path / "env.txt"
+    command = f"env > {out}"
+    home, project = _project_with_hook(tmp_path, command)
+    trust_project_hooks(project, home)
+    runner = HookRunner(load_hooks(project, home), project, "s")
+
+    await runner.pre(ToolCall(id="1", name="bash", arguments="{}"))
+
+    text = out.read_text("utf-8")
+    assert "SOME_API_KEY" not in text and "OPENHOOD_PROJECT_DIR" in text

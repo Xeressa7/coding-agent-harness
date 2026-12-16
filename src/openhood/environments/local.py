@@ -62,7 +62,7 @@ KEPT_TOKENS = frozenset(
 )
 
 
-def _environment() -> dict[str, str]:
+def command_environment() -> dict[str, str]:
     kept = {k: v for k, v in os.environ.items() if k in KEPT_TOKENS or not _SECRET_NAME.search(k)}
     # Alt süreçteki Python da UTF-8 yazsın: Türkçe harfler çıktıda bozulmasın.
     return {**kept, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
@@ -96,7 +96,7 @@ class LocalEnvironment:
             "-c",
             command,
             cwd=self._root,
-            env=_environment(),
+            env=command_environment(),
             stdin=asyncio.subprocess.DEVNULL,  # etkileşimli komut girdi bekleyip asılı kalmasın
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
@@ -150,7 +150,7 @@ class LocalEnvironment:
                 "bash not found; on Windows, Git for Windows must be installed."
             )
         argv = [str(self._bash), "-c", command]
-        return self.jobs.start(command, argv, self._root, _environment())
+        return self.jobs.start(command, argv, self._root, command_environment())
 
     def _keep_or_close(self, tree: ProcessTree) -> None:
         """Ağaçta hâlâ süreç varsa (çıktısı dosyaya yönlendirilmiş `&` işi) tutamaç saklanır;

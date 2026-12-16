@@ -123,6 +123,7 @@ from openhood.core.events import (
     ToolStarted,
 )
 from openhood.core.headroom import headroom
+from openhood.core.hooks import trust_project_hooks
 from openhood.core.instructions import (
     Instructions,
     build_instructions,
@@ -1399,6 +1400,16 @@ def send(
 
 
 # ---------------------------------------------------------------- login
+
+
+@app.command(name="trust-hooks", help=copy.HELP_CMD_TRUST_HOOKS)
+def trust_hooks_command() -> None:
+    """Approves this project's hooks (path + content digest); a change needs a new approval."""
+    root = project_root()
+    if trust_project_hooks(root):
+        console.print(copy.TRUST_HOOKS_DONE)
+    else:
+        console.print(copy.TRUST_HOOKS_NONE)
 
 
 @app.command(name="login", help=copy.HELP_CMD_LOGIN)
