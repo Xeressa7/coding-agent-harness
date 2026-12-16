@@ -7,6 +7,7 @@ Yalnız standart kütüphane; hangi harness ya da model çalıştırırsa çalı
     python3 archdoc.py write <doküman> [proje]   yoksa şablondan kurar, üretilen blokları yeniler
     python3 archdoc.py check <doküman> [proje]   bayat blok, boş bölüm, kodda olmayan ok
     python3 archdoc.py render <doküman> [çıktı.html] [--project AD] [--pdf]   HTML rapor
+    python3 archdoc.py structure [proje]         paketler, import grafı, uçlar, modeller (JSON)
 
 Üretilen bloklar `<!-- gen:ad -->` … `<!-- /gen:ad -->` arasındadır ve her `write`ta baştan
 yazılır; dokümanın geri kalanı (kullanıcının cevapları, modelin yazdıkları) hiç değişmez.
@@ -2561,6 +2562,10 @@ def main_with_type(argv: list[str]) -> int:
             if reconfigure is not None:
                 reconfigure(encoding="utf-8")
         return type_command(argv[1:])
+    if argv and argv[0] == "structure":
+        import structure  # sits next to this script
+
+        return structure.main(argv[1:])
     return main(argv)
 
 

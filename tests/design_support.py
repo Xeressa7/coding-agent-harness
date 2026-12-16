@@ -210,3 +210,72 @@ async def drive(
     except StopAsyncIteration:
         pass
     return events
+
+
+def make_monorepo(root: Path, *, readme: str | None = None) -> Path:
+    """A yapit-like monorepo: a FastAPI server and a React client, no README by default."""
+    files: dict[str, str] = {
+        "server/requirements.txt": "fastapi==0.1\nsqlalchemy>=2\ncelery\n",
+        "server/app/__init__.py": "",
+        "server/app/main.py": (
+            "from fastapi import FastAPI\nfrom app.api import orders\n\napp = FastAPI()\n"
+            "app.include_router(orders.router)\n"
+        ),
+        "server/app/models.py": (
+            "from sqlalchemy.orm import DeclarativeBase\n\n\nclass Base(DeclarativeBase):\n"
+            "    pass\n\n\nclass Order(Base):\n    id = 1\n\n\nclass Invoice(Base):\n    id = 2\n"
+        ),
+        "server/app/jobs.py": (
+            "from celery import shared_task\n\n\n@shared_task\ndef nightly():\n    return 1\n"
+        ),
+        "server/app/api/__init__.py": "",
+        "server/app/api/orders.py": (
+            "from fastapi import APIRouter\nfrom app.services import orders as svc\n"
+            "from app.models import Order\n\nrouter = APIRouter()\n\n\n"
+            '@router.get("/orders")\ndef listing():\n    return svc.all_orders()\n\n\n'
+            '@router.post("/orders")\ndef create():\n    return svc.create(Order())\n'
+        ),
+        "server/app/services/__init__.py": "",
+        "server/app/services/orders.py": (
+            "from app.models import Order\n\n\ndef all_orders():\n    return [Order()]\n\n\n"
+            "def create(order):\n    return order\n"
+        ),
+        "server/scripts/seed.py": "from app.models import Order\n",
+        "server/tests/test_orders.py": "def test_x():\n    pass\n",
+        "client/package.json": (
+            '{"name": "client", "dependencies": {"react": "18", "axios": "1"}}\n'
+        ),
+        "client/src/main.tsx": (
+            "import { createRoot } from 'react-dom/client';\n"
+            "import { Orders } from './pages/Orders';\n"
+            "createRoot(document.body).render(Orders);\n"
+        ),
+        "client/src/pages/Orders.tsx": (
+            "import { api } from '../lib/api';\nimport { Button } from '../components/Button';\n"
+            "export const Orders = () => api + Button;\n"
+        ),
+        "client/src/lib/api.ts": "export const api = 'orders';\n",
+        "client/src/components/Button.tsx": "export const Button = 'b';\n",
+        "client/api/server.js": (
+            "const express = require('express');\nconst app = express();\n"
+            "app.get('/health', (req, res) => res.send('ok'));\n"
+        ),
+    }
+    for index in range(6):  # enough modules that the biggest folder gets split
+        files[f"server/app/api/mod{index}.py"] = (
+            f"from app.services import orders\n\n\ndef handle{index}():\n    return orders\n"
+        )
+        files[f"server/app/services/job{index}.py"] = (
+            f"from app.models import Order\n\n\ndef run{index}():\n    return Order\n"
+        )
+    for index in range(3):
+        files[f"client/src/pages/Page{index}.tsx"] = (
+            f"import {{ api }} from '../lib/api';\nexport const P{index} = api;\n"
+        )
+    if readme is not None:
+        files["README.md"] = readme
+    for name, text in files.items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    return root
