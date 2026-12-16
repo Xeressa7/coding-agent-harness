@@ -350,8 +350,10 @@ LANGUAGE_LINE = (
 TAG_RULES = (
     "Source tags (every paragraph, list item and table row ends with exactly one): "
     "(çıkarım) you read code and wrote it · (belge: path) a project document says it · "
-    "(kullanıcı #N, YYYY-AA-GG) ONLY what the user said in interview row N (the ledger below), "
-    "with that row's number and date; "
+    "(kullanıcı #N, YYYY-AA-GG) ONLY a sentence that restates what the user said or confirmed "
+    "in interview row N (the ledger below; for a confirmed card, the card's own sentences), with "
+    "that row's number and date: a sentence you derived or extended from it (a number, a "
+    "mechanism, a file, a detail) is (çıkarım: path) instead; "
     "(kod) is reserved for generated gen blocks: never write it."
 )
 READ_SYSTEM = (
@@ -1579,6 +1581,19 @@ class DesignGuide:
         notes.append(Note("skip", f"rehber durdu: {reason}"))
         return self._move(notes, STOPPED.format(reason=reason))
 
+    def _user_refs(self) -> dict[int, str]:
+        """Interview row -> the text a `(kullanıcı #N)` sentence must be made of: the answer and
+        its question, and for the confirmed (or corrected) story card the card itself."""
+        refs: dict[int, str] = {}
+        for number, e in enumerate(self.ledger, 1):
+            if e.status != "answered":
+                continue
+            text = f"{e.question} {e.answer or ''}"
+            if e.slot == "hikâye":
+                text += f" {self._card_text()} {self.story_text or ''}"
+            refs[number] = text
+        return refs
+
     def _owns(self, slot: str, titles: list[str] | None) -> bool:
         if titles is None:
             return True
@@ -1747,6 +1762,16 @@ class DesignGuide:
                 for u in stats.untagged[:8]
             ]
         found += checks.scan_forbidden(doc, self.root, self.template)
+        found += [
+            Violation(
+                "Y2",
+                line,
+                text,
+                f"(kullanıcı #{row}) sentence is not what the user said or confirmed in row {row}: "
+                "write (çıkarım: path) instead",
+            )
+            for line, text, row in checks.unbacked_user_tags(doc, self._user_refs())
+        ]
         found += checks.ledger_violations(
             doc, self._answered_rows(), self._unanswered(), self.template
         )
@@ -1768,6 +1793,8 @@ class DesignGuide:
                 done.append("gen blokları yeniden üretildi")
         masked, blocks = sections.mask(doc)  # a tag inside generated text is the script's own
         masked, users = checks.repair_user_tags(masked, self._answered_rows())
+        masked, loose = checks.repair_unbacked_user_tags(masked, self._user_refs())
+        users += loose
         if users:
             done.append(f"{users} karşılıksız (kullanıcı) etiketi (çıkarım) yapıldı")
         masked, docs = checks.repair_doc_tags(masked, self.root)

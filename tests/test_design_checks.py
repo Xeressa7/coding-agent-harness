@@ -636,3 +636,46 @@ def test_a_long_package_summary_is_clipped_not_refused() -> None:
 
     assert summary.known and len(summary.does) <= dc.MAX_SUMMARY_CHARS
     assert dc.summary_problems(summary, 3) == []
+
+
+CARD_REF = (
+    "Hikâye kartı doğru mu? Doğru Amaç: Kamu inşaat işlerini tek yerde toplar. "
+    "Kısıt: Sunucu kamu sistemine doğrudan erişemez; veri istemci bağlantısından gelir"
+)
+DAY = "2026-12-16"
+
+
+def test_a_user_tag_must_sit_on_a_sentence_the_user_confirmed() -> None:
+    same = "Sunucu kamu sistemine doğrudan erişemez; veri istemci bağlantısından gelir"
+    figure = (
+        "Dış bağımlılık: sunucudan YDS'ye doğrudan bağlantı 0; veri istemci bağlantısından gelir"
+    )
+    detail = "Her firmanın verisi satır düzeyi güvenlik kuralıyla ayrılır, kiracı oturumdan alınır"
+    doc = (
+        f"## 1. Giriş\n\n{same} (kullanıcı #1, {DAY}).\n\n"
+        f"{figure} (kullanıcı #1, {DAY}).\n\n{detail} (kullanıcı #1, {DAY}).\n"
+    )
+
+    found = dc.unbacked_user_tags(doc, {1: CARD_REF})
+
+    assert [line for line, _t, _row in found] == [5, 7]  # an invented figure; an extended detail
+    fixed, count = dc.repair_unbacked_user_tags(doc, {1: CARD_REF})
+    assert count == 2 and fixed.count("(kullanıcı #1") == 1 and fixed.count("(çıkarım)") == 2
+    assert not dc.unbacked_user_tags(fixed, {1: CARD_REF})
+
+
+def test_a_real_answer_backs_its_own_sentence() -> None:
+    refs = {2: "Dongle açılışı kaç sn sürmeli? 30 sn"}
+    doc = f"## 1. G\n\nDongle açılışı 30 sn sürmeli (kullanıcı #2, {DAY}).\n"
+
+    assert dc.unbacked_user_tags(doc, refs) == []
+    assert dc.unbacked_user_tags(doc.replace("30", "90"), refs)  # a different number is not it
+
+
+def test_a_stakeholder_with_maintainer_in_the_name_is_no_quality_goal() -> None:
+    row = "| Yeni geliştirici ve bakımcı | Sistemi okuyup anlamak | Açık soru: kanal? |"
+    assert not dc._unmeasured(dc.Unit(1, "1", row, table=True))  # pyright: ignore
+    bare = dc.Unit(2, "10", "- Güvenlik → kiracı verisi sızıntısı: 0 kayıt (çıkarım)", item=True)
+    assert not dc._unmeasured(bare)  # pyright: ignore[reportPrivateUsage]
+    slow = dc.Unit(3, "10", "- Bakım kolaylığı önemli (çıkarım)", item=True)
+    assert dc._unmeasured(slow)  # pyright: ignore[reportPrivateUsage]

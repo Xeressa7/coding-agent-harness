@@ -225,11 +225,13 @@ class Violation:
 
 
 _QUALITY_WORD = re.compile(
-    r"performans|güvenilir|ölçeklen|güvenli|kullanılabilir|hızlı|sağlam|esnek|bakım", re.IGNORECASE
+    r"performans|güvenilir|ölçeklen|güvenli|kullanılabilir|hızlı|sağlam|esnek"
+    r"|bakım(?:ı)?\s+(?:kolay|süre|maliyet)",
+    re.IGNORECASE,
 )
 _MEASURE = re.compile(
     r"\d+(?:[.,]\d+)?\s*(?:%|(?:sn|saniye|ms|milisaniye|dk|dakika|saat|gün|hafta|ay|yıl|mb|gb|kb|tb"
-    r"|req|rps|istek|kullanıcı|kişi|adet|kat|satır|byte|kez|defa|s|m|h|d)\b)",
+    r"|req|rps|istek|kullanıcı|kişi|adet|kat|satır|byte|kez|defa|kayıt|hata|ihlal|olay|s|m|h|d)\b)",
     re.IGNORECASE,
 )
 _CAUSAL = re.compile(r"çünkü|nedeniyle|amacıyla|tercih edil|seçil", re.IGNORECASE)
@@ -354,6 +356,53 @@ def user_tag_ok(match: re.Match[str], rows: Mapping[int, str]) -> bool:
     """A `(kullanıcı #N, date)` tag needs answered ledger row N with that date."""
     number = match.group(1)
     return number is not None and rows.get(int(number)) == match.group(2)
+
+
+def _stems(text: str) -> set[str]:
+    """Content words by their first five letters (Turkish suffixes vary): for overlap tests."""
+    plain = re.sub(r"\([^)\n]*\)", " ", text)  # tags and parentheses carry no claim
+    return {w[:5] for w in re.findall(r"\w+", fold(plain)) if len(w) > 3}
+
+
+def unbacked_user_tags(
+    doc: str, refs: Mapping[int, str], threshold: float = 0.75
+) -> list[tuple[int, str, int]]:
+    """(line, text, row) of claims tagged `(kullanıcı #N, …)` whose words are mostly not in what
+    the user actually said or confirmed in row N (`refs`: row -> the answer, or for a confirmed
+    card the card). A technical sentence derived from the card is the model's inference."""
+    found: list[tuple[int, str, int]] = []
+    for unit in iter_units(doc):
+        for match in USER_TAG.finditer(unit.text):
+            if match.group(1) is None or int(match.group(1)) not in refs:
+                continue  # an unbacked row is the other check's business
+            claim = _stems(USER_TAG.sub(" ", unit.text))
+            if not claim:
+                continue
+            ref = refs[int(match.group(1))]
+            shared = len(claim & _stems(ref)) / len(claim)
+            invented = set(re.findall(r"\d+", USER_TAG.sub(" ", unit.text))) - set(
+                re.findall(r"\d+", ref)
+            )  # a figure the user never gave
+            if shared < threshold or invented:
+                found.append((unit.line, unit.text, int(match.group(1))))
+                break
+    return found
+
+
+def repair_unbacked_user_tags(doc: str, refs: Mapping[int, str]) -> tuple[str, int]:
+    """Those tags become `(çıkarım)`: the sentence stays, it no longer claims the user said it."""
+    lines = doc.split("\n")
+    changed = 0
+    for line, _text, row in unbacked_user_tags(doc, refs):
+        pattern = re.compile(rf"\(kullanıcı #{row}, \d{{4}}-\d{{2}}-\d{{2}}\)")
+        for index in range(line - 1, len(lines)):
+            if pattern.search(lines[index]):
+                lines[index] = pattern.sub("(çıkarım)", lines[index])
+                changed += 1
+                break
+            if index > line - 1 and not lines[index].strip():
+                break
+    return "\n".join(lines), changed
 
 
 def ledger_violations(

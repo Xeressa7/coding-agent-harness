@@ -290,8 +290,8 @@ def answered_section(history: Any) -> AssistantMessage:
     prompt = first_prompt(history)
     text = section_reply(prompt)
     lines = (
-        f"Hedef giriş süresi 30 sn. (kullanıcı #2, {today()})\n\n"
-        f"Durum dosyada tutuluyor. (kullanıcı #4, {today()})\n\n"
+        f"Dongle açılışı 30 sn sürmeli. (kullanıcı #2, {today()})\n\n"
+        f"Depo durumu dosyada tutuluyor; neden: Tek süreç. (kullanıcı #4, {today()})\n\n"
     )
     return say(
         text.replace("## 1. Giriş ve hedefler\n\n", f"## 1. Giriş ve hedefler\n\n{lines}", 1)
