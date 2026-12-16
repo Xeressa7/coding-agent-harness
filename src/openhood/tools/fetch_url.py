@@ -10,6 +10,7 @@ her çağrıyı sorar.
 import asyncio
 import ipaddress
 import socket
+from dataclasses import dataclass
 from html.parser import HTMLParser
 from urllib.parse import urlparse
 
@@ -34,6 +35,27 @@ class FetchUrlParams(StrictParams):
     )
 
 
+@dataclass(frozen=True)
+class Download:
+    """One fetched response: the raw body (cut at `limit` bytes) and how it arrived."""
+
+    url: str
+    status: int
+    kind: str  # content type without parameters, "" when the server sent none
+    body: bytes
+    encoding: str | None
+    clipped: bool
+    limit: int
+
+    @property
+    def size(self) -> int:
+        return len(self.body)
+
+    @property
+    def text(self) -> str:
+        return self.body.decode(self.encoding or "utf-8", errors="replace")
+
+
 class FetchUrl(Tool[FetchUrlParams]):
     name = "fetch_url"
     description = (
@@ -51,10 +73,38 @@ class FetchUrl(Tool[FetchUrlParams]):
         return short(params.url, 70)
 
     async def run(self, params: FetchUrlParams) -> ToolOutput:
-        parsed = urlparse(params.url)
+        got = await self.download(params.url)
+        text = got.text
+        if "html" in got.kind:
+            text = html_to_text(text)
+        cut = len(text) > params.max_chars
+        body = text[: params.max_chars]
+        header = f"URL: {got.url}\nStatus: {got.status} · {got.kind or '?'} · {got.size} bytes"
+        note = f"\n\n… (+{len(text) - params.max_chars} characters cut)" if cut else ""
+        if got.clipped:
+            note += f"\n\n… (download stopped after {got.limit:,} bytes)"
+        if got.status >= 400:
+            raise ToolError(f"{header}\n\n{body}{note}")
+        return ToolOutput(
+            f"{header}\n\n{body}{note}",
+            summary=f"{got.status} · {len(body)} karakter"
+            + (" (kesildi)" if cut or got.clipped else ""),
+            details={
+                "status": got.status,
+                "content_type": got.kind or "?",
+                "bytes": got.size,
+                "chars": len(body),
+                "truncated": cut or got.clipped,
+            },
+        )
+
+    async def download(self, url: str, max_bytes: int = _MAX_BYTES) -> "Download":
+        """GET `url` with every guard of the tool (public addresses only, pinned connection,
+        hand-followed redirects, text only, size cap). Raises ToolError."""
+        parsed = urlparse(url)
         if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-            raise ToolError(f"{params.url}: only http/https URLs can be fetched.")
-        url = params.url
+            raise ToolError(f"{url}: only http/https URLs can be fetched.")
+        origin = url
         try:
             # trust_env=False: no proxy from the environment (it would reach internal hosts).
             async with httpx.AsyncClient(
@@ -84,43 +134,20 @@ class FetchUrl(Tool[FetchUrlParams]):
                         clipped = False
                         async for chunk in response.aiter_bytes():  # stop early: no huge body
                             raw += chunk
-                            if len(raw) > _MAX_BYTES:
-                                del raw[_MAX_BYTES:]
+                            if len(raw) > max_bytes:
+                                del raw[max_bytes:]
                                 clipped = True
                                 break
                         status = response.status_code
                         final_url, encoding = httpx.URL(url), response.encoding
                         break
                 else:
-                    raise ToolError(
-                        f"{params.url}: more than {_MAX_REDIRECTS} redirects, giving up."
-                    )
+                    raise ToolError(f"{origin}: more than {_MAX_REDIRECTS} redirects, giving up.")
         except httpx.HTTPError as e:
-            raise ToolError(f"{params.url}: download failed ({type(e).__name__}: {e}).") from e
+            raise ToolError(f"{origin}: download failed ({type(e).__name__}: {e}).") from e
         if not kind and b"\x00" in raw[:8192]:
-            raise ToolError(f"{params.url}: the response is binary, not text.")
-        text = bytes(raw).decode(encoding or "utf-8", errors="replace")
-        if "html" in kind:
-            text = html_to_text(text)
-        cut = len(text) > params.max_chars
-        body = text[: params.max_chars]
-        header = f"URL: {final_url}\nStatus: {status} · {kind or '?'} · {len(raw)} bytes"
-        note = f"\n\n… (+{len(text) - params.max_chars} characters cut)" if cut else ""
-        if clipped:
-            note += f"\n\n… (download stopped after {_MAX_BYTES:,} bytes)"
-        if status >= 400:
-            raise ToolError(f"{header}\n\n{body}{note}")
-        return ToolOutput(
-            f"{header}\n\n{body}{note}",
-            summary=f"{status} · {len(body)} karakter" + (" (kesildi)" if cut or clipped else ""),
-            details={
-                "status": status,
-                "content_type": kind or "?",
-                "bytes": len(raw),
-                "chars": len(body),
-                "truncated": cut or clipped,
-            },
-        )
+            raise ToolError(f"{origin}: the response is binary, not text.")
+        return Download(str(final_url), status, kind, bytes(raw), encoding, clipped, max_bytes)
 
     async def _pinned_request(self, url: str) -> tuple[str, dict[str, str], dict[str, str]]:
         """(URL to connect to, headers, request extensions) for one hop.
