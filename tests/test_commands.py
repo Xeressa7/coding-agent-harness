@@ -891,3 +891,49 @@ def test_resume_and_continue_still_see_a_failed_first_attempt(tmp_path: Path) ->
     assert summary.failed and summary.first_task == "anahtarsız"
     assert copy.SESSION_FAILED in copy.session_detail("12:00", 1, None, None, True)
     assert copy.SESSION_FAILED not in copy.session_detail("12:00", 1, None, None)
+
+
+async def test_model_advise_refresh_rebuilds_the_scorecard_and_logs_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datetime import UTC, datetime
+
+    from openhood.core import model_scorecard as ms
+
+    session, _ = make_session(tmp_path)
+    cand = ms.Candidate("chatgpt", "gpt-6.3-astra")
+    score = ms.Score(
+        "gpt-6.3-astra", "Terminal-Bench 4.1", 68.18, "percent", "https://x/", "2026-08-14",
+        "entry", "GPT-6.3 Astra", "terminal-bench", "coding", "Codex",
+    )  # fmt: skip
+    card = ms.Scorecard(
+        datetime(2026, 12, 16, tzinfo=UTC), (cand.label,), (score,), (), dropped_total=2
+    )
+    calls: list[object] = []
+
+    async def fake_refresh(llm: object, candidates: object, **kwargs: Any) -> ms.Refresh:
+        calls.append(candidates)
+        kwargs["on_progress"]("extract")
+        return ms.Refresh(card, event={"rows_verified": 1, "rows_dropped": 2})
+
+    monkeypatch.setattr(ms, "refresh", fake_refresh)
+    monkeypatch.setattr(ms, "candidates_for", lambda advice: [cand])
+    steps: list[str] = []
+    reply = await session.run("/model advise --yenile", on_progress=steps.append)
+
+    assert calls == [[cand]] and copy.SCORECARD_EXTRACTING in steps
+    assert "gpt-6.3-astra" in reply.text and "%68,18" in reply.text and "Codex" in reply.text
+    assert "2 satır doğrulanamadı" in reply.text and reply.title == copy.SCORECARD_TITLE
+    logged = [e for e in read_session(session.log.path) if getattr(e, "action", "") == "scorecard"]
+    assert logged and logged[0].data == {"rows_verified": 1, "rows_dropped": 2}
+
+
+async def test_model_advise_refresh_without_candidates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from openhood.core import model_scorecard as ms
+
+    session, _ = make_session(tmp_path)
+    monkeypatch.setattr(ms, "candidates_for", lambda advice: [])
+
+    assert (await session.run("/model advise --yenile")).text == copy.SCORECARD_NO_CANDIDATES

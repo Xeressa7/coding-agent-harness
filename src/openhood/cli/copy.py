@@ -20,17 +20,18 @@ import re
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from openhood.cli import glyphs as g
 from openhood.cli.safe_text import safe_display
 from openhood.core import capacity as gate
 from openhood.core.design_guide import GuideTexts, ReportData, StoryView
-from openhood.llm import pricing
+from openhood.llm import plan_table, pricing
 from openhood.llm.base import CUT_OFF_PREFIX
 
 if TYPE_CHECKING:  # advisor pulls in the provider registry; only the annotations need it
     from openhood.core.advisor import Advice, RoleAdvice, StaleNote, Unplanned
+    from openhood.core.model_scorecard import Refresh, Score, Scorecard
 
 # --- Glossary: how things end ---------------------------------------------------------------
 TASK = "Görev"
@@ -1900,6 +1901,8 @@ HELP_CMD_CHAT = "Eski ad: komutsuz openhood ile aynı"
 HELP_CMD_ASK = "Eski ad: openhood -p ile aynı"
 HELP_CMD_MODELS = "Sağlayıcının modelleri ve düşünme seviyeleri"
 HELP_CMD_SESSIONS = "Bu projenin oturumlarını listele"
+HELP_CMD_SCORECARD = "Modellerin açık kodlama benchmark karnesi (sayfa metniyle doğrulanır)"
+HELP_OPT_SCORECARD_REFRESH = "Önbelleğe bakmadan benchmark sayfalarını yeniden oku"
 HELP_CMD_SEND = "Açık oturuma mesaj yolla"
 HELP_CMD_LOGIN = "ChatGPT hesabıyla giriş yap"
 HELP_CMD_LOGOUT = "ChatGPT girişini sil"
@@ -3240,7 +3243,10 @@ WATCH_NOT_FOUND = "Bulunamadı"
 
 # --- /model advise ----------------------------------------
 ADVISE_TITLE = "Model önerisi"
-ADVISE_USAGE = "Kullanım: `/model advise` önerir, `/model advise apply` roller ayarını yazar."
+ADVISE_USAGE = (
+    "Kullanım: `/model advise` önerir, `/model advise apply` roller ayarını yazar, "
+    "`/model advise --yenile` benchmark karnesini tazeler."
+)
 ADVISE_NOTHING = "Bağlı sağlayıcı yok. `/connect` ile bir plan ya da anahtar ekle."
 ADVISE_NO_LEADER = "Lider için uygun model yok."
 ADVISE_NO_SIDE = "Yan işler için uygun model yok."
@@ -3494,6 +3500,115 @@ def advise_applied(roles: Mapping[str, str], main: str | None) -> str:
 def advise_summary(choice: str, leader: str, roles: Mapping[str, str]) -> str:
     """Log line of an advice: what was done, the leader and each role's model."""
     return f"öneri {choice} · lider {leader} · " + ", ".join(f"{r} {m}" for r, m in roles.items())
+
+
+# --- /model advise --yenile (model scorecard) ----------------------------------------
+SCORECARD_TITLE = "Model karnesi"
+SCORECARD_FETCHING = "Benchmark sayfaları okunuyor"
+SCORECARD_EXTRACTING = "Model karneyi çıkarıyor"
+SCORECARD_VERIFYING = "Satırlar sayfa metniyle doğrulanıyor"
+SCORECARD_EMPTY = "Doğrulanmış satır yok: sayfalarda adaylar bulunamadı."
+SCORECARD_NO_CANDIDATES = "Karne için aday model yok. `/connect` ile bir sağlayıcı ekle."
+SCORECARD_OFFLINE = "Sayfalar okunamadı, kayıtlı karne gösteriliyor"
+SCORECARD_NO_CARD = "Sayfalar okunamadı ve kayıtlı karne yok"
+SCORECARD_MODEL_FAILED = "Model karneyi çıkaramadı"
+SCORECARD_MODEL_FAILED_NO_CARD = "Model karneyi çıkaramadı ve kayıtlı karne yok"
+SCORECARD_NONE = "Kayıtlı karne yok. `openhood scorecard --refresh` ile oluştur."
+SCORECARD_STALE = "Karne eski ya da eksik, `--refresh` ile tazele"
+SCORECARD_HOW = "Karne danışmanın fiyat ve kota kararına girmez, yalnız kanıt olarak gösterilir."
+SCORECARD_GENERAL = "genel endeks, kodlamaya özgü değil"
+SCORECARD_UNVERIFIED = "model adı ya da skor sayfada birlikte geçmediği için atıldı"
+SCORECARD_SKIPPED = "okunmadı"
+SCORECARD_FAILED = "okunamadı"
+SCORECARD_WHY_NOT = {
+    "swe-bench": "4 MB'lık tek dosyada tüm tablo varyantları, en yeni kayıt 2026-02",
+    "livecodebench": "tabloyu JavaScript çiziyor, ham veri soru başına ve 2025-04'te bitiyor",
+    "aa-coding-agent-index": "grafiği JavaScript çiziyor, sayfa metninde model başına sayı yok",
+}
+SCORECARD_NO_MATCH = "adayların hiçbiri yok"
+SCORECARD_NO_ROWS = "kayıtlı veri yok"
+
+
+def _scorecard_value(score: "Score") -> str:
+    shown = decimal(score.score, 2 if score.score != round(score.score, 1) else 1)
+    return f"%{shown}" if score.unit == "percent" else shown
+
+
+def _scorecard_note(score: "Score") -> str:
+    parts = [score.agent] if score.agent else []
+    parts.append(score.as_of if score.as_of_kind == "entry" else f"okundu {score.as_of}")
+    if score.domain == "general":
+        parts.append(SCORECARD_GENERAL)
+    return ", ".join(parts)
+
+
+def scorecard_panel(card: "Scorecard", notice: str = "") -> str:
+    when = card.generated_at
+    lines = [f"**{SCORECARD_TITLE}** · {when.astimezone():%d.%m} {_stamp(when)}"]
+    if notice:
+        lines += ["", f"{g.WARN} {notice}"]
+    lines.append("")
+    for label in card.candidates:
+        provider, _, model = label.partition("/")
+        found = card.lookup(provider, model)
+        if not found:
+            lines.append(f"- `{label}` · {SCORECARD_NO_ROWS}")
+            continue
+        shown = " · ".join(
+            f"{s.benchmark} {_scorecard_value(s)} ({_scorecard_note(s)})" for s in found
+        )
+        lines.append(f"- `{label}` · {shown}")
+    lines += ["", "**Kaynaklar**"]
+    for src in card.sources:
+        state = {
+            "ok": f"{src.excerpt_chars} karakter okundu",
+            "no_candidates": SCORECARD_NO_MATCH,
+            "skipped": f"{SCORECARD_SKIPPED}: {SCORECARD_WHY_NOT.get(src.id, src.detail)}",
+            "failed": f"{SCORECARD_FAILED}: {src.detail}",
+        }.get(src.status, src.status)
+        lines.append(f"- {src.id} · {state}")
+    if card.dropped_total:
+        lines += ["", f"{g.WARN} {card.dropped_total} satır doğrulanamadı: {SCORECARD_UNVERIFIED}."]
+    lines += ["", SCORECARD_HOW]
+    return "\n".join(lines)
+
+
+def scorecard_notice(done: "Refresh") -> str:
+    """The warning line above a card that is not the fresh result of this run."""
+    if not done.error:
+        return ""
+    if done.failed == "model":
+        return f"{SCORECARD_MODEL_FAILED}, kayıtlı karne gösteriliyor: {done.error}"
+    if done.from_cache:
+        return f"{SCORECARD_OFFLINE}: {done.error}"
+    return done.error
+
+
+def scorecard_failure(done: "Refresh") -> str:
+    head = SCORECARD_MODEL_FAILED_NO_CARD if done.failed == "model" else SCORECARD_NO_CARD
+    return f"{head}: {done.error}" if done.error else SCORECARD_EMPTY
+
+
+def scorecard_cost(refresh: "Refresh") -> str:
+    usage = refresh.usage
+    tokens = (
+        f"{usage.input_tokens or 0} girdi, {usage.output_tokens or 0} çıktı token"
+        if usage
+        else "çağrı yok"
+    )
+    cost = pricing.format_cost(refresh.cost_usd)
+    if refresh.cost_usd is None:
+        provider = str(refresh.event.get("extractor") or "").partition("/")[0]
+        if plan_table.active().table.kind_of(provider) == "subscription":
+            cost = SUBSCRIPTION_NOTE
+    return f"Maliyet: {cost} ({tokens})"
+
+
+def scorecard_summary(event: Mapping[str, Any]) -> str:
+    return (
+        f"karne yenilendi · {event.get('rows_verified', 0)} doğrulandı, "
+        f"{event.get('rows_dropped', 0)} atıldı"
+    )
 
 
 def desktop_greeting(hour: int) -> str:
