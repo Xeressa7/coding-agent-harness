@@ -26,7 +26,7 @@ from openhood.cli.desktop.compare import Comparison
 from openhood.cli.desktop.connections import kind_of as connection_kind
 from openhood.cli.desktop.connections import links
 from openhood.cli.desktop.customizations import load_customizations
-from openhood.cli.desktop.files import MAX_ENTRIES, is_secret, list_dir, read_log, too_broad
+from openhood.cli.desktop.files import MAX_ENTRIES, is_secret, list_dir, read_log
 from openhood.cli.desktop.memory import load_memory, read_note, search
 from openhood.cli.desktop.overview import GitInfo, project_overview, read_git
 from openhood.cli.desktop.projects import (
@@ -56,7 +56,7 @@ from openhood.cli.summary import cost_text, elapsed
 from openhood.cli.themes import desktop_css, palette_for
 from openhood.core.checkpoints import CheckpointUnavailable
 from openhood.core.compaction import estimate_context
-from openhood.core.config import project_sessions_dir
+from openhood.core.config import is_unsafe_root, project_sessions_dir
 from openhood.core.session_log import SessionSummary, list_sessions
 from openhood.environments.local import shutdown_all
 from openhood.llm.credentials import key_source
@@ -608,7 +608,7 @@ class DesktopService:
         root = Path(path).expanduser().resolve()
         if (
             not root.is_dir()
-            or too_broad(root)
+            or is_unsafe_root(root)
             or (self._make_session_in is None and not same_folder(root, self._first))
         ):
             return False

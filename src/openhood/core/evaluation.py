@@ -45,7 +45,7 @@ from openhood.core.metrics import read_stats, work_stats
 from openhood.core.permissions import PermissionManager
 from openhood.core.roles import RoleRouter
 from openhood.core.session_log import SessionLogger
-from openhood.environments.local import _environment  # pyright: ignore[reportPrivateUsage]
+from openhood.environments.local import command_environment
 from openhood.llm.base import LLMClient
 
 
@@ -599,7 +599,7 @@ def _grade(work: Path, tests_dir: Path, original: Path | None = None) -> tuple[b
     _restore_config(work, original)
     shutil.copytree(tests_dir, work, dirs_exist_ok=True)
     drop = ("PYTEST_ADDOPTS", "PYTEST_PLUGINS", "PYTHONPATH", "PYTHONSTARTUP")
-    env = {k: v for k, v in _environment().items() if k not in drop}
+    env = {k: v for k, v in command_environment().items() if k not in drop}
     env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
     with tempfile.TemporaryDirectory(prefix="openhood-grade-") as raw_out:
         out = Path(raw_out)

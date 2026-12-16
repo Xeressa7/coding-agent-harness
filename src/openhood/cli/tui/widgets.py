@@ -15,6 +15,7 @@ from textual.widgets.markdown import MarkdownStream
 
 from openhood.cli import copy
 from openhood.cli import glyphs as g
+from openhood.cli.safe_text import safe_display
 from openhood.cli.tool_rows import BULLET_COLORS, RowView, group_title
 
 USER_FOLD_LINES = 8  # longer user messages start folded
@@ -66,7 +67,7 @@ class ChatMessage(Vertical):
         super().__init__(classes=f"message {kind}-message")
         self.role = role
         self.kind = kind
-        self.source = source
+        self.source = safe_display(source)
         self._foldable = kind == "user" and len(source.splitlines()) > USER_FOLD_LINES
         self._folded = self._foldable
         self.markdown = TrimmedMarkdown(self._shown(), open_links=False)
@@ -86,7 +87,8 @@ class ChatMessage(Vertical):
 
     def compose(self) -> ComposeResult:
         if self.kind == "user" and self.role and self.role != copy.ROLE_USER:
-            yield Static(Text(self.role), classes="message-sender")  # an outside sender
+            sender = Text(safe_display(self.role))  # an outside sender
+            yield Static(sender, classes="message-sender")
         mark = {"user": g.PROMPT, "ask": g.ASK}.get(self.kind)
         if mark is None:
             yield self.markdown
@@ -105,6 +107,7 @@ class ChatMessage(Vertical):
         await self.markdown.update(self._shown())
 
     async def append_delta(self, text: str) -> None:
+        text = safe_display(text)
         self.source += text
         if self._stream is None:
             self._stream = Markdown.get_stream(self.markdown)
@@ -112,8 +115,8 @@ class ChatMessage(Vertical):
 
     async def finish(self, source: str) -> None:
         await self.close_stream()
-        self.source = source
-        await self.markdown.update(source)
+        self.source = safe_display(source)
+        await self.markdown.update(self.source)
 
     async def close_stream(self) -> None:
         if self._stream is not None:
@@ -159,16 +162,16 @@ class ThoughtBlock(Collapsible):
     """
 
     def __init__(self, text: str = "", *, collapsed: bool = False, done: bool = False) -> None:
-        self.source = text
+        self.source = safe_display(text)
         self.done = done
-        self._body = Static(Text(text), classes="thought-text")
+        self._body = Static(Text(self.source), classes="thought-text")
         super().__init__(self._body, title=self._heading(), collapsed=collapsed, classes="thought")
 
     def _heading(self) -> str:
         return copy.thought_heading(self.done, len(self.source.split()))
 
     def append(self, text: str) -> None:
-        self.source += text
+        self.source += safe_display(text)
         self._body.update(Text(self.source))
         self.title = self._heading()
 

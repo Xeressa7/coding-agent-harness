@@ -28,6 +28,7 @@ from openhood.cli import glyphs as g
 from openhood.cli.deps_view import deps_detail, deps_notice, deps_summary, deps_table
 from openhood.cli.inspector import compaction_summary, reread_text, work_rows
 from openhood.cli.layer_menu import LayerMenu, build_menu, layer_changes, layer_names, status_text
+from openhood.cli.safe_text import safe_display
 from openhood.cli.themes import THEME_FILE, available, palette_for, theme_name
 from openhood.cli.watch import WatchServer
 from openhood.core import capacity as gate
@@ -68,6 +69,7 @@ from openhood.core.session_log import (
     list_sessions,
     read_session,
 )
+from openhood.environments.git import git_environment, safe_git_args
 from openhood.environments.local import shutdown_all
 from openhood.llm.base import LLMClient, LLMError, ModelInfo
 from openhood.llm.chatgpt_auth import DEFAULT_PATH as CHATGPT_CREDENTIALS
@@ -769,7 +771,7 @@ class ChatSession:
             ),
             (copy.STATUS_EFFORT, self.effort or copy.EFFORT_DEFAULT),
             (copy.STATUS_PERMISSION, copy.label_of(copy.PERM_LABELS, self.permission_mode.value)),
-            (copy.STATUS_FOLDER, f"`{self.root.name}`"),
+            (copy.STATUS_FOLDER, f"`{safe_display(self.root.name)}`"),
         ]
         rows.append((copy.STATUS_LAYERS, status_text(self.anatomy)))
         if self.style != "default":
@@ -1613,7 +1615,16 @@ class ChatSession:
         `core.quotepath=off`: non-ASCII and spaced file names come back unquoted, as they are."""
         return await asyncio.to_thread(
             subprocess.run,
-            ["git", "-c", "core.quotepath=off", "-C", str(self.root), *args],
+            [
+                "git",
+                *safe_git_args(self.root),
+                "-c",
+                "core.quotepath=off",
+                "-C",
+                str(self.root),
+                *args,
+            ],
+            env=git_environment(),
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -1708,10 +1719,10 @@ class ChatSession:
 
     async def _diff(self) -> str:
         try:
-            stat = await self._git("diff", "--stat", "HEAD")
+            stat = await self._git("diff", "--no-ext-diff", "--no-textconv", "--stat", "HEAD")
             if stat.returncode != 0:
                 return copy.DIFF_NO_REPO
-            body = (await self._git("diff", "HEAD")).stdout
+            body = (await self._git("diff", "--no-ext-diff", "--no-textconv", "HEAD")).stdout
             listing = await self._git("ls-files", "-z", "--others", "--exclude-standard")
             untracked = [p for p in listing.stdout.split("\0") if p]
         except (OSError, subprocess.TimeoutExpired) as exc:

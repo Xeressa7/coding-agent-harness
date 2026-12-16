@@ -13,6 +13,7 @@ from pathlib import Path
 
 from openhood.cli.desktop.overview import GIT_TIMEOUT_SECONDS
 from openhood.cli.desktop.tasks import when_text
+from openhood.environments.git import git_environment, safe_git_args
 from openhood.tools.base import credential_files
 
 SKIP_DIRS = frozenset(
@@ -42,13 +43,6 @@ def is_secret(path: Path) -> bool:
         or name.endswith(_SECRET_SUFFIXES)
         or name.startswith(_SECRET_PREFIXES)
     ) and not name.endswith((".pub", ".example", ".sample", ".template"))
-
-
-def too_broad(folder: Path) -> bool:
-    """The file system root and the home folder are no project: everything under them would be
-    read, checkpointed and listed."""
-    resolved = folder.resolve()
-    return resolved == resolved.parent or resolved == Path.home().resolve()
 
 
 @dataclass(frozen=True)
@@ -93,6 +87,7 @@ def read_log(root: Path, limit: int = LOG_LIMIT) -> list[Commit] | None:
         done = subprocess.run(
             [
                 "git",
+                *safe_git_args(root),
                 "-C",
                 str(root),
                 "log",
@@ -103,7 +98,7 @@ def read_log(root: Path, limit: int = LOG_LIMIT) -> list[Commit] | None:
             timeout=GIT_TIMEOUT_SECONDS,
             check=False,
             creationflags=_NO_WINDOW,
-            env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"},
+            env=git_environment(),
         )
     except (OSError, subprocess.SubprocessError):
         return None

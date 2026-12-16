@@ -77,6 +77,7 @@ from openhood.cli.inspector import (
 from openhood.cli.live import Incoming, LiveServer, agent_task, turn_result
 from openhood.cli.netguard import is_loopback, new_token
 from openhood.cli.render import ask_message, ask_permission, live_outcome, render
+from openhood.cli.safe_text import safe_display
 from openhood.cli.themes import palette_for, rich_theme
 from openhood.cli.tool_rows import call_target
 from openhood.cli.watch import WatchServer
@@ -91,8 +92,10 @@ from openhood.core.anatomy import (
 from openhood.core.config import (
     DEFAULT_SESSIONS_HOME,
     OPENHOOD_HOME,
+    HomeFolderError,
     Settings,
     find_project_root,
+    is_unsafe_root,
     load_settings,
     migrate_home,
     project_sessions_dir,
@@ -125,6 +128,7 @@ from openhood.core.events import (
     ToolStarted,
 )
 from openhood.core.headroom import MixedArms, check_arms, headroom
+from openhood.core.hooks import trust_project_hooks
 from openhood.core.instructions import (
     Instructions,
     build_instructions,
@@ -135,6 +139,7 @@ from openhood.core.permissions import PermissionMode
 from openhood.core.private_files import private_dir
 from openhood.core.roles import RoleRouter, Target, parse_config
 from openhood.core.session_log import SessionLogger, list_sessions, read_session
+from openhood.environments.hardening import make_undumpable
 from openhood.environments.live_client import (
     LiveError,
     LiveReply,
@@ -359,9 +364,18 @@ def pick_anatomy(name: str) -> Anatomy:
         raise typer.BadParameter(str(exc), param_hint="--anatomy") from exc
 
 
+def project_root() -> Path:
+    """The project folder of the current directory; the home folder itself is refused."""
+    try:
+        return find_project_root(Path.cwd())
+    except HomeFolderError as exc:
+        errors.print(Text(copy.HOME_FOLDER_REFUSED, style="h.warn"))  # stdout may carry JSON
+        raise typer.Exit(2) from exc
+
+
 def start_session(label: str) -> Path:
     """Finds the project root and prints what runs where."""
-    root = find_project_root(Path.cwd())
+    root = project_root()
     console.print(Text(copy.start_line(label, root), style="h.muted"))
     return root
 
@@ -629,7 +643,7 @@ def run_once(
     """One task. `quiet` (-p): the answer goes to stdout, everything else to stderr.
 
     `output_format` json/stream-json: stdout gets JSON only (see headless.py)."""
-    root = find_project_root(Path.cwd()) if quiet else start_session(config.label)
+    root = project_root() if quiet else start_session(config.label)
     if not quiet and config.permission_mode is PermissionMode.BYPASS:
         console.print(Text(BYPASS_WARNING, style="h.warn.strong"))
     if not quiet:
@@ -816,7 +830,9 @@ async def run_turn(
                         and not event.tool_calls
                         and event.text
                     ):
-                        console.print(event.text, markup=False, highlight=False, soft_wrap=True)
+                        console.print(
+                            safe_display(event.text), markup=False, highlight=False, soft_wrap=True
+                        )
                 elif isinstance(event, ModelStarted):
                     streamed_text = ""
                     thought_seen = False
@@ -834,13 +850,15 @@ async def run_turn(
                     if not thought_open:
                         console.print(Text(copy.THOUGHT_PREFIX, style="h.muted"), end="")
                         thought_open = thought_seen = True
-                    console.print(Text(event.text, style="h.thought"), end="", soft_wrap=True)
+                    console.print(
+                        Text(safe_display(event.text), style="h.thought"), end="", soft_wrap=True
+                    )
                 elif isinstance(event, ModelTextDelta) and event.text:
                     status.stop()
                     if not stream_open:
                         console.rule(f"[h.agent]{copy.plain_reply_label(event.step)}", align="left")
                         stream_open = True
-                    console.print(Text(event.text), end="", soft_wrap=True)
+                    console.print(Text(safe_display(event.text)), end="", soft_wrap=True)
                     streamed_text += event.text
                 elif isinstance(event, CodeBlocksSaved):
                     status.stop()
@@ -862,23 +880,27 @@ async def run_turn(
                         # Adapter without streaming: the summary arrives with the full reply.
                         status.stop()
                         console.print(Text(copy.THOUGHT_PREFIX, style="h.muted"), end="")
-                        console.print(Text(event.reasoning, style="h.thought"), soft_wrap=True)
+                        console.print(
+                            Text(safe_display(event.reasoning), style="h.thought"), soft_wrap=True
+                        )
                     if stream_open:
                         # Some providers send the last chunk only in the completed message.
                         if event.text.startswith(streamed_text):
                             console.print(
-                                Text(event.text[len(streamed_text) :]), end="", soft_wrap=True
+                                Text(safe_display(event.text[len(streamed_text) :])),
+                                end="",
+                                soft_wrap=True,
                             )
                         elif event.text:
                             console.print()
                             console.print(Text(copy.PLAIN_FINAL_REPLY, style="h.muted"))
-                            console.print(Markdown(event.text))
+                            console.print(Markdown(safe_display(event.text)))
                         console.print()
                         stream_open = False
                     elif not event.tool_calls and event.text:
                         status.stop()
                         console.rule(f"[h.agent]{copy.plain_reply_label(event.step)}", align="left")
-                        console.print(Markdown(event.text))
+                        console.print(Markdown(safe_display(event.text)))
     finally:
         if stream_open:
             console.print()
@@ -892,7 +914,7 @@ async def run_turn(
 
 
 def tool_trace(event: ToolFinished) -> Text:
-    line = live_outcome(event, find_project_root(Path.cwd()))
+    line = live_outcome(event, project_root())
     return Text(f"  {line}", style="h.warn" if event.result.is_error else "h.muted")
 
 
@@ -979,7 +1001,7 @@ def run_chat(
     if not plain and sys.stdin.isatty() and sys.stdout.isatty():
         from openhood.cli.tui import run_tui
 
-        root = find_project_root(Path.cwd())
+        root = project_root()
 
         def make(http: httpx.AsyncClient) -> ChatSession:
             session = chat_session(root, config, http)
@@ -1106,7 +1128,7 @@ async def plain_loop(session: ChatSession, live_folder: Path | None = None) -> N
             console.rule(
                 f"[h.user]{escape(copy.plain_outside_role(incoming.sender))}", align="left"
             )
-            console.print(Text(incoming.text))
+            console.print(Text(safe_display(incoming.text)))
             if not live.trusted and not session.permissions.bypass:
                 try:
                     choice = ask_message(console, incoming.sender)
@@ -1233,14 +1255,14 @@ def show_reply(reply: CommandReply) -> None:
         console.print(Text(reply.clipboard))
     for role, text in reply.transcript:
         if role == copy.PLAIN_ROLE_USER:
-            console.print(Text.assemble((f"{g.PROMPT} ", "h.user"), text))
+            console.print(Text.assemble((f"{g.PROMPT} ", "h.user"), safe_display(text)))
         else:
             console.rule(f"[h.agent]{role}", align="left")
-            console.print(Markdown(text))
+            console.print(Markdown(safe_display(text)))
     if reply.text:
         if reply.transcript:
             console.rule(style="h.muted")
-        console.print(Markdown(reply.text))
+        console.print(Markdown(safe_display(reply.text)))
 
 
 @app.command(hidden=True, help=copy.HELP_CMD_CHAT)
@@ -1344,7 +1366,7 @@ def sessions(
     if live:
         show_live_sessions()
         return
-    root = find_project_root(Path.cwd())
+    root = project_root()
     folder = sessions_dir(root)
     found = list_sessions(folder) if folder.is_dir() else []
     if not found:
@@ -1402,6 +1424,20 @@ def send(
 
 
 # ---------------------------------------------------------------- login
+
+
+@app.command(name="trust-hooks", help=copy.HELP_CMD_TRUST_HOOKS)
+def trust_hooks_command() -> None:
+    """Approves this project's hooks (path + content digest); a change needs a new grant."""
+    root = project_root()
+    commands = trust_project_hooks(root)
+    if commands:
+        console.print(copy.TRUST_HOOKS_DONE)
+        for command in commands:
+            console.print(Text(f"  {safe_display(command)}"))
+        console.print(Text(copy.TRUST_HOOKS_SCRIPTS, style="h.muted"))
+    else:
+        console.print(copy.TRUST_HOOKS_NONE)
 
 
 @app.command(name="login", help=copy.HELP_CMD_LOGIN)
@@ -1718,7 +1754,7 @@ def watch_command(
     target = (
         log.parent
         if log is not None
-        else folder or (EVALS_HOME if evals else sessions_dir(find_project_root(Path.cwd())))
+        else folder or (EVALS_HOME if evals else sessions_dir(project_root()))
     )
     panel = WatchServer(target)
     try:
@@ -1934,6 +1970,8 @@ def sidecar(
 
     if project is not None and not project.is_dir():
         raise typer.BadParameter(copy.DESKTOP_PROJECT_MISSING, param_hint="--project")
+    if project is not None and is_unsafe_root(project):
+        raise typer.BadParameter(copy.HOME_FOLDER_REFUSED, param_hint="--project")
     if not token:
         raise typer.BadParameter(copy.DESKTOP_TOKEN_MISSING, param_hint="OPENHOOD_SIDECAR_TOKEN")
     listener = socket.socket(socket.AF_INET6 if ":" in host else socket.AF_INET)
@@ -2015,6 +2053,7 @@ def inspect_session(
 
 
 def main() -> None:
+    make_undumpable()  # child commands must not read this process's environment via /proc
     # On Windows, keep Turkish letters intact when output goes to a pipe or file.
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):

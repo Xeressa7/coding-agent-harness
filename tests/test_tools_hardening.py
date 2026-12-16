@@ -2,6 +2,7 @@
 
 import json
 import os
+import socket
 import sys
 import time
 from collections.abc import Callable
@@ -518,16 +519,80 @@ async def test_fetch_url_gives_up_after_too_many_redirects() -> None:
         await FetchUrl(transport).run(FetchUrlParams(url="https://x.dev/loop"))
 
 
-async def test_fetch_url_refuses_a_host_resolving_to_a_private_address(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    def blocked(host: str) -> str:
-        return "10.0.0.5"
+def _resolves_to(monkeypatch: pytest.MonkeyPatch, *addresses: str) -> list[str]:
+    """Fakes DNS: every lookup answers `addresses`; returns the list of looked-up hosts."""
+    asked: list[str] = []
 
-    monkeypatch.setattr(fetch_url_module, "_blocked_address", blocked)
+    def fake(host: str, port: int, **kwargs: object) -> list[tuple[int, int, int, str, tuple]]:
+        asked.append(host)
+        return [(2, 1, 6, "", (a, port)) for a in addresses]
+
+    monkeypatch.setattr(fetch_url_module.socket, "getaddrinfo", fake)
+    return asked
+
+
+@pytest.mark.parametrize(
+    "address", ["10.0.0.5", "100.64.0.1", "169.254.169.254", "::ffff:127.0.0.1"]
+)
+async def test_fetch_url_refuses_a_host_resolving_to_a_non_public_address(
+    monkeypatch: pytest.MonkeyPatch, address: str
+) -> None:
+    _resolves_to(monkeypatch, address)
 
     with pytest.raises(ToolError, match="non-public"):
         await FetchUrl().run(FetchUrlParams(url="http://internal.example/admin"))
+
+
+async def test_fetch_url_refuses_when_any_resolved_address_is_non_public(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _resolves_to(monkeypatch, "93.184.216.34", "10.0.0.5")
+
+    with pytest.raises(ToolError, match="non-public"):
+        await FetchUrl().run(FetchUrlParams(url="http://mixed.example/"))
+
+
+async def test_fetch_url_treats_a_dns_failure_as_a_refusal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fail(*args: object, **kwargs: object) -> list[object]:
+        raise socket.gaierror("no such host")
+
+    monkeypatch.setattr(fetch_url_module.socket, "getaddrinfo", fail)
+
+    with pytest.raises(ToolError, match="could not be resolved"):
+        await FetchUrl().run(FetchUrlParams(url="http://nope.example/"))
+
+
+async def test_fetch_url_connects_to_the_checked_address_and_keeps_host_and_sni(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asked = _resolves_to(monkeypatch, "93.184.216.34")
+
+    target, headers, extensions = await FetchUrl()._pinned_request(
+        "https://docs.example:8443/a?b=1"
+    )
+
+    assert target == "https://93.184.216.34:8443/a?b=1"
+    assert headers == {"Host": "docs.example:8443"}
+    assert extensions == {"sni_hostname": "docs.example"}
+    assert asked == ["docs.example"]  # resolved once; the connection reuses that answer
+
+
+async def test_fetch_url_ignores_proxy_environment_variables(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: dict[str, object] = {}
+    real = httpx.AsyncClient
+
+    def spy(*args: object, **kwargs: object) -> httpx.AsyncClient:
+        seen.update(kwargs)
+        return real(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(fetch_url_module.httpx, "AsyncClient", spy)
+    await FetchUrl(_transport(b"ok", "text/plain")).run(FetchUrlParams(url="https://x.dev/"))
+
+    assert seen["trust_env"] is False
 
 
 async def test_fetch_url_refuses_loopback_without_a_test_transport() -> None:

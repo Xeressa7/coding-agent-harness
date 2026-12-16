@@ -21,6 +21,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from openhood.cli import glyphs as g
+from openhood.cli.safe_text import safe_display
 from openhood.core import capacity as gate
 from openhood.core.advisor import Advice, RoleAdvice
 from openhood.core.design_guide import GuideTexts, ReportData, StoryView
@@ -268,6 +269,7 @@ def relativize(text: str, root: Path | None) -> str:
 
     On Windows both separators and any drive-letter case match; a backslash path is only
     converted up to its first space, and `\\n`, `\\r`, `\\t` text is left alone."""
+    text = safe_display(text)
     flags = re.IGNORECASE if os.name == "nt" else 0
     if root is not None:
         base = _path_pattern(root)
@@ -1628,6 +1630,7 @@ HELP_CMD_SESSIONS = "Bu projenin oturumlarını listele"
 HELP_CMD_SEND = "Açık oturuma mesaj yolla"
 HELP_CMD_LOGIN = "ChatGPT hesabıyla giriş yap"
 HELP_CMD_LOGOUT = "ChatGPT girişini sil"
+HELP_CMD_TRUST_HOOKS = "Proje kancalarına izin ver"
 HELP_CMD_DEMO = "Hazır senaryoyu sahte modelle çalıştır"
 HELP_CMD_REPLAY = "Oturum kaydını yeniden oynat"
 HELP_CMD_EVAL = "Görevleri model ve katman paketi varyantlarıyla koş, gizli testlerle puanla"
@@ -1736,6 +1739,9 @@ def run_label(provider: str, model: str, effort: str | None) -> str:
     return " · ".join(part for part in (provider, model, effort) if part)
 
 
+HOME_FOLDER_REFUSED = "Ev klasöründe çalışmaz. Bir proje klasörüne geç ve yeniden başlat"
+
+
 def start_line(label: str, root: object) -> str:
     return f"{label} · {root}"
 
@@ -1813,6 +1819,10 @@ def plain_replay_partial(step: int) -> str:
 LOGIN_BROWSER_OPENING = "Tarayıcıda ChatGPT girişi açılıyor…"
 LOGOUT_DONE = "Çıkış yapıldı"
 LOGOUT_NONE = "Giriş yok"
+
+TRUST_HOOKS_DONE = "Proje kancalarına izin verildi"
+TRUST_HOOKS_NONE = "Projede kanca yok"
+TRUST_HOOKS_SCRIPTS = "Kancaların çağırdığı betik dosyaları bu izne dahil değil, onlara ayrıca bak"
 
 
 def login_error(error: BaseException | str) -> str:

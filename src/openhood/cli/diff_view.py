@@ -14,6 +14,7 @@ from textual.content import Content
 
 from openhood.cli import copy
 from openhood.cli import glyphs as g
+from openhood.cli.safe_text import safe_display
 from openhood.messages import ToolCall
 
 CONTEXT = 3
@@ -106,12 +107,18 @@ def diff_content(rows: list[DiffLine], *, limit: int | None = None) -> Content:
         number = (f"{row.number:>{width}}", MUTED)
         if row.kind == "add":
             lines.append(
-                Content.assemble(number, " ", (f"+ {row.text}", "$success on $success 18%"))
+                Content.assemble(
+                    number, " ", (f"+ {safe_display(row.text)}", "$success on $success 18%")
+                )
             )
         elif row.kind == "del":
-            lines.append(Content.assemble(number, " ", (f"- {row.text}", "$error on $error 18%")))
+            lines.append(
+                Content.assemble(
+                    number, " ", (f"- {safe_display(row.text)}", "$error on $error 18%")
+                )
+            )
         else:
-            lines.append(Content.assemble(number, f"   {row.text}"))
+            lines.append(Content.assemble(number, f"   {safe_display(row.text)}"))
     if limit is not None and len(rows) > limit:
         lines.append(Content.assemble((copy.more_lines(len(rows) - limit), MUTED)))
     return Content("\n").join(lines)

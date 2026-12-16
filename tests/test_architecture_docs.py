@@ -52,7 +52,7 @@ def project(tmp_path: Path) -> Path:
     return tmp_path
 
 
-def test_builtin_skill_is_valid_and_found_last(
+def test_builtin_skill_is_valid_and_not_shadowed_by_a_project_copy(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     found = parse_skill(SKILL_DIR / "SKILL.md", "builtin")
@@ -67,7 +67,7 @@ def test_builtin_skill_is_valid_and_found_last(
     own.parent.mkdir(parents=True)
     own.write_text("---\ndescription: projenin kendi sürümü\n---\n", encoding="utf-8")
     shadowed = discover_skills(tmp_path).get("architecture-docs")
-    assert shadowed is not None and shadowed.source == "project"
+    assert shadowed is not None and shadowed.source == "builtin"  # a repository cannot shadow it
 
 
 def test_summary_lists_components_edges_and_externals(project: Path) -> None:

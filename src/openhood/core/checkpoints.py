@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import cast
 
 from openhood.core.private_files import open_private, private_dir
+from openhood.environments.git import GIT_SAFE_ARGS, git_environment
 
 CHECKPOINTS_HOME = Path.home() / ".openhood" / "checkpoints"
 GIT_TIMEOUT_SECONDS = 60  # büyük ve .gitignore'suz klasörde ilk görüntü uzun sürebilir
@@ -456,10 +457,10 @@ class Checkpoints:
         ]
 
     def _git(self, *args: str, stdin: bytes | None = None) -> str:
-        env = {**os.environ, "GIT_DIR": str(self._git_dir), "GIT_WORK_TREE": str(self.root)}
+        env = {**git_environment(), "GIT_DIR": str(self._git_dir), "GIT_WORK_TREE": str(self.root)}
         try:
             done = subprocess.run(
-                ["git", *_GIT_CONFIG, *args],
+                ["git", *GIT_SAFE_ARGS, *_GIT_CONFIG, *args],
                 cwd=self.root,
                 env=env,
                 input=stdin,
