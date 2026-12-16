@@ -68,7 +68,9 @@ class ComposerMixin(TranscriptMixin):
         self.query_one(ComposeInput).clear()
         future.set_result(pick_answer(typed, self._ask_options))
 
-    async def ask_inline(self, question: str, options: tuple[str, ...]) -> str | None:
+    async def ask_inline(
+        self, question: str, options: tuple[str, ...], why: str = ""
+    ) -> str | None:
         """The question lands in the chat; the answer comes from the editor (no window).
 
         While waiting, Enter sends the answer, info commands work and Esc stops the task.
@@ -76,6 +78,8 @@ class ComposerMixin(TranscriptMixin):
         """
         hint = copy.ask_hint(bool(options))
         body = question
+        if why:
+            body += f"\n\n*{why}*"  # its own paragraph, or Markdown glues it to the sentence
         if options:
             body += "\n\n" + "\n".join(f"{i}. {option}" for i, option in enumerate(options, 1))
         body += f"\n\n*{hint}*"

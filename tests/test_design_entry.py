@@ -115,9 +115,11 @@ def test_two_gaps_from_one_source_become_one_question() -> None:
         "- Veritabanı seçimi — neden: bilinmiyor\nTerimler:\n"
     )
 
-    slots = [g.slot for g in dc.compute_gaps(card, confirmed=True)]
+    gaps = dc.compute_gaps(card, confirmed=True)
 
-    assert slots.count("karar") == 1 and "kısıt" in slots
+    askable = [g.slot for g in gaps if g.ask]
+    assert askable.count("karar") == 1 and "kısıt" in askable
+    assert [g.slot for g in gaps if not g.ask] == ["karar"]  # kept: it goes to the ledger
 
 
 def test_technical_questions_are_rejected_and_product_ones_pass() -> None:
@@ -193,7 +195,7 @@ def test_each_interview_question_carries_a_why_line(tmp_path: Path) -> None:
     guide = new_guide(tmp_path)
     guide.texts = copy.DESIGN_TEXTS
 
-    shown = guide.question_text("[kalite] Ne kadar hızlı olmalı?")
+    why = guide.question_why("[kalite] Ne kadar hızlı olmalı?")
 
-    assert shown.splitlines()[0].startswith("[kalite]")
-    assert "koddan çıkarılamaz" in shown.splitlines()[1]
+    assert "koddan çıkarılamaz" in why
+    assert guide.question_why("Ne kadar hızlı olmalı?") == ""

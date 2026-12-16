@@ -514,3 +514,33 @@ def test_changed_blocks_detects_edits() -> None:
     assert dc.changed_blocks(before, "<!-- gen:tour -->\na\n<!-- /gen:tour -->") == []
     assert dc.changed_blocks(before, "<!-- gen:tour -->\nb\n<!-- /gen:tour -->") == ["tour"]
     assert dc.changed_blocks(before, "nothing") == ["tour"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "kum_hazir_mi neden kapalı?",
+        "lo_kum modülü ne işe yarar?",
+        "kaynak_siniri=True ne demek?",
+        "Service.open kaç sn sürmeli?",
+        "app.belge.common neden var?",
+    ],
+)
+def test_unquoted_code_names_are_caught(text: str) -> None:
+    asked = dc.parse_question(f"[amaç] {text}", ["a", "b"])
+
+    assert any("product language" in p for p in asked.problems)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["Node.js ile mi çalışıyor?", "Vue.js arayüzü kimler için?", "README.md'deki amaç doğru mu?"],
+)
+def test_product_and_format_names_are_not_code(text: str) -> None:
+    assert dc.code_names(text) == []
+
+
+def test_option_texts_are_checked_for_code_names() -> None:
+    asked = dc.parse_question("[kalite] Açılış kaç sn sürmeli?", ["30 sn", "`wait_open` ile 90 sn"])
+
+    assert any("product language" in p for p in asked.problems)

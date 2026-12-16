@@ -223,6 +223,7 @@ class Ask:
     kind: Literal["offer", "story", "story_fix"]
     question: str
     options: tuple[str, ...]
+    why: str = ""
 
 
 @dataclass
@@ -843,11 +844,10 @@ class DesignGuide:
         self._pending = (index, asked)
         return None
 
-    def question_text(self, question: str) -> str:
-        """The question as the user sees it: a dim line says why it is asked."""
+    def question_why(self, question: str) -> str:
+        """One line saying why the model's question is asked (shown apart from the question)."""
         slot = checks.parse_question(question, ()).slot
-        why = self.texts.why(slot) if slot else ""
-        return f"{question}\n{why}" if why else question
+        return self.texts.why(slot) if slot else ""
 
     def _reject(self, slot: str, problems: list[str], *, count: bool = True) -> str:
         if count:
@@ -1092,7 +1092,11 @@ class DesignGuide:
             shown = "Doğru" if verdict == "confirmed" else (text or "Kart doğru değil")
             self.ledger.append(LedgerEntry("hikâye", story_q, shown, "answered", self.day))
         confirmed = verdict == "confirmed"
-        gaps = checks.compute_gaps(self.card, confirmed=confirmed)
+        every = checks.compute_gaps(self.card, confirmed=confirmed)
+        for gap in every:
+            if not gap.ask:  # same source as an asked topic: never asked, never lost
+                self.ledger.append(LedgerEntry(gap.slot, gap.question, None, "open", self.day))
+        gaps = [g for g in every if g.ask]
         room = max(QUESTION_BUDGET - self.asked_total, 0)
         self.queue, cut = gaps[:room], gaps[room:]
         for gap in cut:

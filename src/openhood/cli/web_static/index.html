@@ -472,12 +472,18 @@ function askPermission(call) {
   }
 }
 
-function askQuestion(question, options) {
+function askQuestion(question, options, why) {
   questionBox.style.display = "block";
   questionBox.replaceChildren();
   const head = document.createElement("div");
   head.textContent = question;
   questionBox.appendChild(head);
+  if (why) {
+    const reason = document.createElement("div");
+    reason.textContent = why;
+    reason.style.opacity = "0.6";
+    questionBox.appendChild(reason);
+  }
   const sendAnswer = (answer) => {
     ws.send(JSON.stringify({ answer }));
     questionBox.style.display = "none";
@@ -544,7 +550,7 @@ ws.onmessage = (raw) => {
       askPermission(event.call);
       break;
     case "question_asked":
-      askQuestion(event.question, event.options);
+      askQuestion(event.question, event.options, event.why);
       break;
     case "tool_started":
       createToolCard(event.call, event.category);

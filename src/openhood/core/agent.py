@@ -429,6 +429,7 @@ class Agent:
             call_id=f"{DESIGN_LAYER}:{ask.kind}",
             question=ask.question,
             options=ask.options,
+            why=ask.why or None,
             guided=True,
             timestamp=datetime.now(UTC),
         )
@@ -513,8 +514,8 @@ class Agent:
         if move.prompt:
             self.history.append(UserMessage(text=move.prompt))
 
-    def _question_shown(self, question: str) -> str:
-        return self._guide.question_text(question) if self._guide is not None else question
+    def _question_why(self, question: str) -> str | None:
+        return (self._guide.question_why(question) if self._guide is not None else "") or None
 
     def _question_options(self, asked: AskUserParams) -> tuple[str, ...]:
         options = tuple(asked.options)
@@ -1288,7 +1289,8 @@ class Agent:
                             reply_text = yield QuestionAsked(
                                 step=step,
                                 call_id=call.id,
-                                question=self._question_shown(asked.question),
+                                question=asked.question,
+                                why=self._question_why(asked.question),
                                 options=self._question_options(asked),
                                 guided=True if self._guide is not None else None,
                                 timestamp=datetime.now(UTC),

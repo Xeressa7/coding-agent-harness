@@ -319,7 +319,7 @@ class TurnMixin(CommandsMixin):
             return None  # no answer: the model states its own assumption
         await self.add_flow(f"{g.ASK} {event.question}")
         self.alert(copy.ACTIVITY_WAITING_ANSWER)
-        answer = await self.ask_inline(event.question, event.options)
+        answer = await self.ask_inline(event.question, event.options, event.why or "")
         self.restore_status()
         return answer
 

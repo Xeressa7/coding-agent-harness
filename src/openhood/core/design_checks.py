@@ -838,6 +838,7 @@ class Gap:
     slot: str
     subject: str  # what the card says (the model's hint), may be empty
     question: str  # the open question written into the document when nobody answers
+    ask: bool = True  # False: the same source was asked already; it goes to the ledger as open
 
 
 def _names(text: str) -> set[str]:
@@ -879,10 +880,12 @@ def compute_gaps(card: Card, *, confirmed: bool) -> list[Gap]:
         if d.why.kind == "belge":
             continue
         keys = _sources(d.why) | _names(d.text)
+        question = f"{d.text} kararının nedeni nedir?"
         if keys & seen and seen:
+            gaps.append(Gap("karar", d.text, question, ask=False))
             continue
         seen |= keys
-        gaps.append(Gap("karar", d.text, f"{d.text} kararının nedeni nedir?"))
+        gaps.append(Gap("karar", d.text, question))
     gaps += [
         Gap("terim", t.name, f"{t.name} terimi ne anlama geliyor?")
         for t in card.terms
@@ -953,14 +956,29 @@ class Asked:
 
 
 _CODE_NAME = re.compile(
-    r"`[^`\n]+`|\b[\w/-]+\.(?:py|pyi|ts|tsx|js|jsx|rs|go|java|kt|rb|php|cs|cpp|toml|ya?ml|json|md|sh)\b"
+    r"`[^`\n]+`"
+    r"|\b[\w/-]+\.(?:py|pyi|ts|tsx|js|jsx|rs|go|java|kt|rb|php|cs|cpp|toml|ya?ml|json|md|sh)\b"
     r"|\b\w+\(\)"
+    r"|\b[a-z0-9]+_[a-z0-9_]+\b"  # snake_case
+    r"|\b[A-Za-z_]\w*\.[a-z_]\w+\b"  # dotted names: Service.open, app.belge.common
 )
+# Product and format names that look like code but are plain words for a product owner.
+_NOT_CODE = re.compile(
+    r"\b(?:node|vue|next|nuxt|react|express|d3|three|chart|alpine)\.js\b|\breadme\.md\b|\.net\b",
+    re.IGNORECASE,
+)
+
+
+def code_names(text: str) -> list[str]:
+    """Code-looking names in text meant for a product owner (backticks, files, snake_case, dots)."""
+    return [m.group(0) for m in _CODE_NAME.finditer(_NOT_CODE.sub(" ", text))]
+
+
 _PREFIX = re.compile(r"^\s*\[([^\]]+)\]\s*(.*)$", re.DOTALL)
 
 
 def parse_question(question: str, options: Sequence[str]) -> Asked:
-    """Format of a model-asked interview question (prefix, evidence, length, options)."""
+    """Format of a model-asked interview question (prefix, length, options, product language)."""
     match = _PREFIX.match(question)
     slot = SLOTS.get(fold(match.group(1)).strip(), "") if match else ""
     body = match.group(2).strip() if match else question.strip()
@@ -973,7 +991,7 @@ def parse_question(question: str, options: Sequence[str]) -> Asked:
         problems.append(f"longer than {MAX_QUESTION_CHARS} characters")
     if not 2 <= len(kept) <= 4:
         problems.append("give 2-4 options that are your guesses from the code (no 'I don't know')")
-    if _CODE_NAME.search(question):
+    if code_names(question + "\n" + "\n".join(options)):
         problems.append(
             "rewrite in product language: no backticked names, file names or function calls; "
             "the user is a product owner, not the developer"

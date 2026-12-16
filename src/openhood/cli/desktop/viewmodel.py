@@ -141,6 +141,7 @@ class PermissionAsk:
 class QuestionAsk:
     question: str
     options: tuple[str, ...]
+    why: str = ""
 
 
 @dataclass
@@ -224,10 +225,11 @@ class SessionView:
             case PermissionRequested(call=call, summary=summary):
                 self.permission = PermissionAsk(call, summary)
                 self.status = copy.ACTIVITY_WAITING_PERMISSION
-            case QuestionAsked(question=question, options=options):
-                self.question = QuestionAsk(question, options)
+            case QuestionAsked(question=question, options=options, why=why):
+                self.question = QuestionAsk(question, options, why or "")
                 lines = [f"{i}. {option}" for i, option in enumerate(options, 1)]
-                self.messages.append(Message("question", "\n".join([question, *lines])))
+                head = [question, *([why] if why else [])]
+                self.messages.append(Message("question", "\n".join([*head, *lines])))
                 self.status = copy.ACTIVITY_WAITING_ANSWER
             case ToolStarted(call=call, category=category, summary=summary):
                 self.permission = None

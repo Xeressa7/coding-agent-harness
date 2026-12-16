@@ -217,7 +217,7 @@ def interactive_questions() -> list[Any]:
             call(
                 "ask_user",
                 "q2",
-                question="[kalite] Service.open kaç sn sürmeli?",
+                question="[kalite] Dongle açılışı kaç sn sürmeli?",
                 options=["30 sn", "90 sn"],
             ),
             call(
@@ -301,7 +301,7 @@ async def test_dont_know_and_stop_words_turn_into_open_questions(project: Path) 
             call(
                 "ask_user",
                 "q2",
-                question="[kalite] Service.open kaç sn sürmeli?",
+                question="[kalite] Dongle açılışı kaç sn sürmeli?",
                 options=["30 sn", "90 sn"],
             ),
         ),
