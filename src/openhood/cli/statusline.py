@@ -60,7 +60,7 @@ def context_level(percent: float) -> str:
 
 def compact(tokens: int) -> str:
     if tokens >= 1_000_000:
-        return f"{tokens / 1_000_000:.1f}M".replace(".0M", "M")
+        return f"{copy.decimal(tokens / 1_000_000)}M".replace(",0M", "M")
     if tokens >= 1000:
         return f"{round(tokens / 1000)}k"
     return str(tokens)

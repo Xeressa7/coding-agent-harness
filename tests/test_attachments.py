@@ -46,7 +46,7 @@ def test_store_is_content_addressed_and_limited(tmp_path: Path) -> None:
     assert str(unsupported.value) == copy.attach_unsupported("not.txt")
     with pytest.raises(AttachmentError) as too_big:
         store(PNG + b"\x00" * MAX_BYTES, "dev.png", tmp_path)
-    assert str(too_big.value) == copy.attach_too_big("dev.png", "5.0 MB", "5.0 MB")
+    assert str(too_big.value) == copy.attach_too_big("dev.png", "5,0 MB", "5,0 MB")
 
 
 def test_from_file_reports_unreadable_files(tmp_path: Path) -> None:

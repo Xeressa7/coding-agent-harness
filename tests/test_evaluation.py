@@ -325,7 +325,7 @@ def test_result_line_uses_shared_glyphs_and_ending_labels() -> None:
 
     ok = result_line(_result()).plain
     assert ok.startswith(f"{g.OK} {copy.EVAL_PASSED}") and "t1 · v1 · tekrar 2" in ok
-    assert "4 adım" in ok and "12 sn" in ok and "1.8k token" in ok
+    assert "4 adım" in ok and "12 sn" in ok and "1,8k token" in ok
     failed = result_line(_result(passed=False, reason="step_limit")).plain
     assert failed.startswith(f"{g.FAIL} {copy.EVAL_FAILED}")
     assert failed.endswith(copy.STEP_LIMIT) and "step_limit" not in failed

@@ -18,7 +18,7 @@ from openhood.llm.pricing import format_cost
 def tokens(value: float | None) -> str:
     if value is None:
         return copy.EVAL_NO_VALUE
-    return f"{value / 1000:.1f}k" if value >= 1000 else f"{value:.0f}"
+    return f"{copy.decimal(value / 1000)}k" if value >= 1000 else f"{value:.0f}"
 
 
 def percent(value: float | None) -> str:
@@ -54,7 +54,7 @@ def summary_table(summaries: Sequence[VariantSummary]) -> Table:
             f"{s.passed}/{s.runs} ({percent(s.pass_rate)})",
             f"{percent(s.pass_low)}–{percent(s.pass_high)}",
             f"{s.completed}/{s.runs}",
-            f"{s.mean_steps:.1f}",
+            copy.decimal(s.mean_steps),
             copy.eval_seconds(s.mean_seconds),
             tokens(s.mean_input_tokens),
             tokens(s.mean_output_tokens),

@@ -426,7 +426,7 @@ function finishToolCard(event) {
   }
   div.className = "tool-card " + catClass + (result.is_error ? " error" : "");
   div.replaceChildren();
-  const dur = duration_seconds != null ? `${duration_seconds.toFixed(1)} sn` : "";
+  const dur = duration_seconds != null ? `${duration_seconds.toLocaleString("tr-TR", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} sn` : "";
   div.appendChild(
     buildCardHead(category, `${result.is_error ? "! " : "✓ "}${describeCall(call)}`, dur),
   );
@@ -562,7 +562,7 @@ ws.onmessage = (raw) => {
       }
       openToolCards.clear();
       addNote(`— görev bitti: ${event.reason} (${event.steps} adım) —`);
-      const dur = event.duration_seconds != null ? ` · ${event.duration_seconds.toFixed(1)} sn` : "";
+      const dur = event.duration_seconds != null ? ` · ${event.duration_seconds.toLocaleString("tr-TR", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} sn` : "";
       setStatus(event.reason === "done" ? "bitti" : event.reason, `${event.steps} adım${dur}`);
       sendButton.disabled = false;
       taskInput.focus();

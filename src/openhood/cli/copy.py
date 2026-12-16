@@ -181,6 +181,13 @@ def activity_line(activity: str, took: str, stop_key: str) -> str:
 
 # --- Units and hints ----------------------------------------------------------------------------
 UNIT_SECONDS = "sn"
+
+
+def decimal(value: float, digits: int = 1) -> str:
+    """A number with the Turkish decimal comma, for every figure the user reads."""
+    return f"{value:.{digits}f}".replace(".", ",")
+
+
 UNIT_MINUTES = "dk"
 HINT_PICK = "↑↓ gez · Enter seç · Esc vazgeç"  # lists you choose from
 HINT_VIEW = "↑↓ kaydır · Esc kapat"  # read-only windows
@@ -518,7 +525,7 @@ ITEM_PEAK_CONTEXT = "En yüksek bağlam"
 ITEM_SPEED = "Hız (token/sn)"
 UNFINISHED = "Yarım kaldı"
 NO_EDIT = "düzenleme yok"
-_EMPTY_VALUES = {"—", "0", "0 / 0", "%0", "0.0 sn", "0.00"}
+_EMPTY_VALUES = {"—", "0", "0 / 0", "%0", "0,0 sn", "0,00"}
 
 
 def is_meaningful(value: str) -> bool:
@@ -3101,7 +3108,7 @@ def _window_name(label: str) -> str:
 
 
 def _ratio(value: float) -> str:
-    return f"{value:.0f}" if value >= 10 else f"{value:.1f}"
+    return f"{value:.0f}" if value >= 10 else decimal(value)
 
 
 def _stamp(moment: datetime) -> str:

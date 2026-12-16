@@ -128,7 +128,7 @@ def summary_items(events: Sequence[Event]) -> list[tuple[str, str]]:
         *work_rows(work_stats(events)),
         (
             copy.ITEM_SPEED,
-            f"{output_total / model_seconds:.2f}"
+            copy.decimal(output_total / model_seconds, 2)
             if output_total is not None and model_seconds and model_seconds > 0
             else "—",
         ),
@@ -141,7 +141,7 @@ def visible_items(events: Sequence[Event]) -> list[tuple[str, str]]:
 
 
 def seconds(value: float | None) -> str:
-    return f"{value:.1f} {copy.UNIT_SECONDS}" if value is not None else "—"
+    return f"{copy.decimal(value)} {copy.UNIT_SECONDS}" if value is not None else "—"
 
 
 def _pre(text: str) -> str:

@@ -2020,7 +2020,7 @@ def usage_text(events: list[Event]) -> str:
         (copy.USAGE_CACHED, cache_share()),
         (copy.USAGE_OUTPUT, total("output_tokens")),
         (copy.USAGE_REASONING, total("reasoning_tokens")),
-        (copy.USAGE_MODEL_TIME, f"{seconds:.1f} {copy.UNIT_SECONDS}" if seconds else ""),
+        (copy.USAGE_MODEL_TIME, f"{copy.decimal(seconds)} {copy.UNIT_SECONDS}" if seconds else ""),
         (
             copy.USAGE_TOOL_CALLS,
             f"{len(tools)}"

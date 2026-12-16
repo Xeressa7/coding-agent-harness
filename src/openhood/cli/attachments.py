@@ -41,7 +41,7 @@ def sniff(data: bytes) -> str | None:
 
 def human_size(size: int) -> str:
     if size >= 1024 * 1024:
-        return f"{size / (1024 * 1024):.1f} MB"
+        return f"{copy.decimal(size / (1024 * 1024))} MB"
     return f"{max(size // 1024, 1)} KB"
 
 

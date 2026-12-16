@@ -65,8 +65,9 @@
     return node;
   };
   const num = (v) => (v == null ? "—" : Number(v).toLocaleString("tr-TR"));
-  const tok = (v) => (v == null ? "—" : v >= 1000 ? (v / 1000).toFixed(1) + "k" : String(v));
-  const dur = (ms) => (ms == null ? "—" : ms < 1000 ? Math.round(ms) + " ms" : ms < 10000 ? (ms / 1000).toFixed(1) + " sn" : Math.round(ms / 1000) + " sn");
+  const dec = (v) => Number(v).toLocaleString("tr-TR", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+  const tok = (v) => (v == null ? "—" : v >= 1000 ? dec(v / 1000) + "k" : String(v));
+  const dur = (ms) => (ms == null ? "—" : ms < 1000 ? Math.round(ms) + " ms" : ms < 10000 ? dec(ms / 1000) + " sn" : Math.round(ms / 1000) + " sn");
   const mmss = (ms) => { const s = Math.max(0, Math.round(ms / 1000)); return `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`; };
   const firstLine = (text, n = 160) => { const line = (text || "").trim().split("\n")[0]; return line.length > n ? line.slice(0, n) + "…" : line; };
   const messageText = (m) => {
