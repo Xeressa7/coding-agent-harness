@@ -12,6 +12,7 @@ from rich.text import Text
 from openhood.cli import copy
 from openhood.cli import glyphs as g
 from openhood.cli.inspector import code_blocks_summary, compaction_summary, intervention_summary
+from openhood.cli.safe_text import safe_display
 from openhood.cli.tool_rows import call_target, row_text
 from openhood.core.events import (
     CodeBlocksSaved,
@@ -49,15 +50,17 @@ def render(console: Console, event: Event) -> None:
     match event:
         case TaskStarted(task=task):
             console.rule(f"[bold]{copy.TASK}")
-            console.print(Text.assemble((f"{g.PROMPT} ", "h.user"), task))
+            console.print(Text.assemble((f"{g.PROMPT} ", "h.user"), safe_display(task)))
         case ModelReplied(step=step, text=text, tool_calls=calls, reasoning=reasoning):
             console.print()
             console.print(Text(copy.plain_reply_label(step), style="h.agent"))
             if reasoning:
-                console.print(Text(f"{copy.THOUGHT_PREFIX}{reasoning}", style="h.thought"))
+                console.print(
+                    Text(f"{copy.THOUGHT_PREFIX}{safe_display(reasoning)}", style="h.thought")
+                )
             if text:
                 # Real models format replies as Markdown (bold, lists, code).
-                console.print(Markdown(text))
+                console.print(Markdown(safe_display(text)))
             for call in calls:
                 line = f"  {g.CURRENT} {copy.tool_verb(call.name, 'running')} {call_target(call)}"
                 console.print(Text(line, style="h.warn"))
@@ -65,8 +68,8 @@ def render(console: Console, event: Event) -> None:
             style = "h.error" if result.is_error else "h.ok"
             title = row_text(event, None)
             # Text(): [brackets] in file contents must not be read as Rich markup.
-            body = Text(_shorten(result.content))
-            console.print(Panel(body, title=Text(title), border_style=style))
+            body = Text(_shorten(safe_display(result.content)))
+            console.print(Panel(body, title=Text(safe_display(title)), border_style=style))
         case CodeBlocksSaved():
             console.print(Text(f"{g.INTERVENTION} {code_blocks_summary(event)}", style="h.harness"))
         case HarnessIntervened():
@@ -88,11 +91,17 @@ def render(console: Console, event: Event) -> None:
             line = f"  {g.ASK} {copy.tool_verb(call.name, 'ask')}: {call_target(call)}"
             console.print(Text(line, style="h.warn"))
         case QuestionAsked(question=question):
-            console.print(Text.assemble((f"  {g.ASK} {copy.AGENT_ASKS} ", "h.warn"), question))
+            console.print(
+                Text.assemble((f"  {g.ASK} {copy.AGENT_ASKS} ", "h.warn"), safe_display(question))
+            )
         case PromptRefined(english=english):
-            console.print(Text.assemble((f"  {g.ASK} {copy.REFINED} ", "h.harness"), english))
+            console.print(
+                Text.assemble((f"  {g.ASK} {copy.REFINED} ", "h.harness"), safe_display(english))
+            )
         case Steered(text=text):
-            console.print(Text.assemble((f"  {g.STEER} {copy.STEERED} ", "h.user"), text))
+            console.print(
+                Text.assemble((f"  {g.STEER} {copy.STEERED} ", "h.user"), safe_display(text))
+            )
         case (
             ContextAssembled()
             | ModelStarted()
@@ -142,7 +151,10 @@ def live_outcome(event: ToolFinished, root: Path | None = None) -> str:
 def plan_lines(details: dict[str, Any]) -> list[str]:
     """The logged steps of update_plan, as lines to show."""
     steps: list[dict[str, Any]] = details.get("steps") or []
-    return [f"{_PLAN_MARK.get(str(s.get('status')), '·')} {s.get('step', '')}" for s in steps]
+    return [
+        f"{_PLAN_MARK.get(str(s.get('status')), '·')} {safe_display(str(s.get('step', '')))}"
+        for s in steps
+    ]
 
 
 def _shorten(content: str) -> str:

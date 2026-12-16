@@ -74,6 +74,7 @@ from openhood.cli.inspector import (
 )
 from openhood.cli.live import Incoming, LiveServer, agent_task, turn_result
 from openhood.cli.render import ask_message, ask_permission, live_outcome, render
+from openhood.cli.safe_text import safe_display
 from openhood.cli.themes import palette_for, rich_theme
 from openhood.cli.tool_rows import call_target
 from openhood.cli.watch import WatchServer
@@ -817,7 +818,9 @@ async def run_turn(
                         and not event.tool_calls
                         and event.text
                     ):
-                        console.print(event.text, markup=False, highlight=False, soft_wrap=True)
+                        console.print(
+                            safe_display(event.text), markup=False, highlight=False, soft_wrap=True
+                        )
                 elif isinstance(event, ModelStarted):
                     streamed_text = ""
                     thought_seen = False
@@ -835,13 +838,15 @@ async def run_turn(
                     if not thought_open:
                         console.print(Text(copy.THOUGHT_PREFIX, style="h.muted"), end="")
                         thought_open = thought_seen = True
-                    console.print(Text(event.text, style="h.thought"), end="", soft_wrap=True)
+                    console.print(
+                        Text(safe_display(event.text), style="h.thought"), end="", soft_wrap=True
+                    )
                 elif isinstance(event, ModelTextDelta) and event.text:
                     status.stop()
                     if not stream_open:
                         console.rule(f"[h.agent]{copy.plain_reply_label(event.step)}", align="left")
                         stream_open = True
-                    console.print(Text(event.text), end="", soft_wrap=True)
+                    console.print(Text(safe_display(event.text)), end="", soft_wrap=True)
                     streamed_text += event.text
                 elif isinstance(event, CodeBlocksSaved):
                     status.stop()
@@ -863,23 +868,27 @@ async def run_turn(
                         # Adapter without streaming: the summary arrives with the full reply.
                         status.stop()
                         console.print(Text(copy.THOUGHT_PREFIX, style="h.muted"), end="")
-                        console.print(Text(event.reasoning, style="h.thought"), soft_wrap=True)
+                        console.print(
+                            Text(safe_display(event.reasoning), style="h.thought"), soft_wrap=True
+                        )
                     if stream_open:
                         # Some providers send the last chunk only in the completed message.
                         if event.text.startswith(streamed_text):
                             console.print(
-                                Text(event.text[len(streamed_text) :]), end="", soft_wrap=True
+                                Text(safe_display(event.text[len(streamed_text) :])),
+                                end="",
+                                soft_wrap=True,
                             )
                         elif event.text:
                             console.print()
                             console.print(Text(copy.PLAIN_FINAL_REPLY, style="h.muted"))
-                            console.print(Markdown(event.text))
+                            console.print(Markdown(safe_display(event.text)))
                         console.print()
                         stream_open = False
                     elif not event.tool_calls and event.text:
                         status.stop()
                         console.rule(f"[h.agent]{copy.plain_reply_label(event.step)}", align="left")
-                        console.print(Markdown(event.text))
+                        console.print(Markdown(safe_display(event.text)))
     finally:
         if stream_open:
             console.print()
@@ -1105,7 +1114,7 @@ async def plain_loop(session: ChatSession, live_folder: Path | None = None) -> N
             if incoming.withdrawn:
                 continue
             console.rule(f"[h.user]{copy.plain_outside_role(incoming.sender)}", align="left")
-            console.print(Text(incoming.text))
+            console.print(Text(safe_display(incoming.text)))
             if not live.trusted and not session.permissions.bypass:
                 try:
                     choice = ask_message(console, incoming.sender)
@@ -1232,14 +1241,14 @@ def show_reply(reply: CommandReply) -> None:
         console.print(Text(reply.clipboard))
     for role, text in reply.transcript:
         if role == copy.PLAIN_ROLE_USER:
-            console.print(Text.assemble((f"{g.PROMPT} ", "h.user"), text))
+            console.print(Text.assemble((f"{g.PROMPT} ", "h.user"), safe_display(text)))
         else:
             console.rule(f"[h.agent]{role}", align="left")
-            console.print(Markdown(text))
+            console.print(Markdown(safe_display(text)))
     if reply.text:
         if reply.transcript:
             console.rule(style="h.muted")
-        console.print(Markdown(reply.text))
+        console.print(Markdown(safe_display(reply.text)))
 
 
 @app.command(hidden=True, help=copy.HELP_CMD_CHAT)

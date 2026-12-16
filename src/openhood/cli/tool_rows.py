@@ -15,6 +15,7 @@ from textual.content import Content
 from openhood.cli import copy
 from openhood.cli import glyphs as g
 from openhood.cli.copy import relativize
+from openhood.cli.safe_text import safe_display
 from openhood.core.events import ToolFinished
 from openhood.messages import ToolCall
 
@@ -65,7 +66,7 @@ _FIND_WRITE = {"-delete", "-exec", "-execdir", "-ok"}
 
 
 def shorten(text: str, width: int) -> str:
-    text = " ".join(text.split())
+    text = " ".join(safe_display(text).split())
     return text if len(text) <= width else text[: width - 1].rstrip() + "…"
 
 
@@ -202,7 +203,7 @@ def row_text(event: ToolFinished, root: Path | None, *, with_action: bool = True
         tail = copy.reason_text(_reason(event, root), action)
     else:
         tail = copy.outcome_text(event.outcome)
-    return f"{row_glyph(event)} {head}" + (f" · {tail}" if tail else "")
+    return safe_display(f"{row_glyph(event)} {head}" + (f" · {tail}" if tail else ""))
 
 
 # Bullet color per row state: the only color of a transcript row.
@@ -264,7 +265,7 @@ def finished_view(event: ToolFinished, root: Path | None, took: str = "") -> Row
         reason = copy.reason_text(_reason(event, root), action)
         return RowView("error", verb, action, took, f"{g.FAIL} {reason}")
     verb = copy.tool_verb(event.call.name, "done")
-    tail = copy.outcome_text(event.outcome)
+    tail = safe_display(copy.outcome_text(event.outcome))
     if row_glyph(event) == g.WARN:
         return RowView("warn", verb, action, took, f"{g.WARN} {tail}" if tail else "")
     return RowView("done", verb, action, " · ".join(p for p in (tail, took) if p))

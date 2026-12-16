@@ -21,6 +21,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from openhood.cli import glyphs as g
+from openhood.cli.safe_text import safe_display
 from openhood.core import capacity as gate
 from openhood.core.advisor import Advice, RoleAdvice
 from openhood.core.design_guide import GuideTexts, ReportData, StoryView
@@ -268,6 +269,7 @@ def relativize(text: str, root: Path | None) -> str:
 
     On Windows both separators and any drive-letter case match; a backslash path is only
     converted up to its first space, and `\\n`, `\\r`, `\\t` text is left alone."""
+    text = safe_display(text)
     flags = re.IGNORECASE if os.name == "nt" else 0
     if root is not None:
         base = _path_pattern(root)

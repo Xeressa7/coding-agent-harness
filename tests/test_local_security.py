@@ -11,6 +11,10 @@ from pathlib import Path
 
 import pytest
 
+from openhood.cli.render import render
+from openhood.cli.safe_text import safe_display
+from openhood.cli.tool_rows import output_excerpt, shorten
+from openhood.cli.tui.widgets import ChatMessage
 from openhood.core.environment import git_snapshot
 from openhood.environments import worktrees as worktrees_module
 from openhood.environments.local import LocalEnvironment, command_environment, find_bash
@@ -200,3 +204,68 @@ async def test_an_escaped_process_holding_the_pipe_is_really_stopped(tmp_path: P
     time.sleep(0.2)
     assert not _sleeping(7313)
     env.shutdown()
+
+
+# --- terminal escape injection -----------------------------------------------------------------
+
+OSC52 = "\x1b]52;c;ZXZpbA==\x1b\\"
+EVIL = f"before {OSC52} after \x9d52;c;ZXZpbA==\x07 \x1b[2J\r\x00"
+
+
+def test_safe_display_drops_controls_and_keeps_layout() -> None:
+    cleaned = safe_display(f"a\tb\nc\r\nd {EVIL}")
+
+    assert "\x1b" not in cleaned and "\x9d" not in cleaned and "\x07" not in cleaned
+    assert "\r" not in cleaned and "\x00" not in cleaned
+    assert cleaned.startswith("a\tb\nc\nd before ")
+
+
+def test_labels_and_excerpts_are_clean() -> None:
+    assert "\x1b" not in output_excerpt(EVIL)
+    assert "\x1b" not in shorten(EVIL, 80)
+
+
+def test_plain_flow_prints_no_escape_from_tool_output_or_model_text() -> None:
+    from rich.console import Console
+
+    from openhood.cli.themes import palette_for, rich_theme
+    from openhood.core.events import ModelReplied, ToolFinished
+    from openhood.messages import ToolCall, ToolResult
+
+    console = Console(
+        force_terminal=True,
+        color_system=None,
+        width=100,
+        record=True,
+        theme=rich_theme(palette_for(None)),
+    )
+    call = ToolCall(id="1", name="read_file", arguments="{}")
+    render(console, ModelReplied(step=1, text=EVIL, reasoning=EVIL))
+    render(
+        console,
+        ToolFinished(call=call, result=ToolResult(tool_call_id="1", content=EVIL), summary=EVIL),
+    )
+
+    out = console.export_text(styles=False)
+    assert "\x1b" not in out and "\x9d" not in out and "before" in out
+
+
+async def test_the_tui_draws_no_escape_from_a_chat_message_or_the_folder_name(
+    tmp_path: Path,
+) -> None:
+    from test_tui import ControlledModel, make_app
+
+    app = make_app(ControlledModel(), tmp_path)
+    async with app.run_test(size=(100, 30)) as pilot:
+        message = ChatMessage("agent", f"intro {OSC52} end", kind="agent")
+        await app.query_one("#conversation").mount(message)
+        await message.append_delta(f" more {OSC52}")
+        await pilot.pause()
+        screen = app.screen
+        drawn = "".join(
+            segment.text
+            for strip in screen._compositor.render_strips()  # type: ignore[attr-defined]
+            for segment in strip
+        )
+        assert "\x1b" not in drawn and "ZXZpbA" in drawn
+        assert "\x1b" not in app.window_title()
