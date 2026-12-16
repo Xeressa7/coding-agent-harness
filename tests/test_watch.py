@@ -31,6 +31,16 @@ def panel(tmp_path: Path) -> Iterator[tuple[WatchServer, Path]]:
     server.close()
 
 
+def cookie_for(server: WatchServer) -> dict[str, str]:
+    port = server.base.rsplit(":", 1)[1].strip("/")
+    return {f"openhood_watch_{port}": server.token}
+
+
+def client_for(server: WatchServer) -> httpx.Client:
+    """A client that holds the cookie the page sets on first load."""
+    return httpx.Client(base_url=server.base, cookies=cookie_for(server), timeout=5)
+
+
 def events_from(lines: Iterator[str], count: int) -> list[tuple[int, dict[str, object]]]:
     """SSE satırlarından `count` olay okur: (satır numarası, olay)."""
     found: list[tuple[int, dict[str, object]]] = []
@@ -48,20 +58,20 @@ def events_from(lines: Iterator[str], count: int) -> list[tuple[int, dict[str, o
 def test_lists_logs_newest_first_with_their_first_task(panel: tuple[WatchServer, Path]) -> None:
     server, log = panel
     (log.parent / "results.jsonl").write_text("{}\n", encoding="utf-8")  # deney özeti listelenmez
-    response = httpx.get(server.start() + "api/sessions")
+    response = client_for(server).get("api/sessions")
     assert response.status_code == 200
     (item,) = response.json()
     assert item["path"] == "proje/20261029-1.jsonl" and item["task"] == "ilk görev"
     assert list_logs(server.folder) == response.json()
-    assert "Openhood · canlı panel" in httpx.get(server.start()).text
+    assert "Openhood · canlı panel" in client_for(server).get("/").text
 
 
 def test_stream_replays_then_follows_new_lines_and_resumes_after_an_id(
     panel: tuple[WatchServer, Path],
 ) -> None:
     server, log = panel
-    url = server.start() + "api/stream?path=proje/20261029-1.jsonl"
-    with httpx.Client(timeout=5) as client, client.stream("GET", url) as response:
+    url = "api/stream?path=proje/20261029-1.jsonl"
+    with client_for(server) as client, client.stream("GET", url) as response:
         assert response.headers["content-type"].startswith("text/event-stream")
         lines = response.iter_lines()
         replayed = events_from(lines, 2)
@@ -72,7 +82,7 @@ def test_stream_replays_then_follows_new_lines_and_resumes_after_an_id(
 
     # Kopan tarayıcı kaldığı satırı söyler; yalnız sonrası gelir.
     headers = {"Last-Event-ID": "2"}
-    with httpx.Client(timeout=5) as client, client.stream("GET", url, headers=headers) as response:
+    with client_for(server) as client, client.stream("GET", url, headers=headers) as response:
         ((number, event),) = events_from(response.iter_lines(), 1)
         assert (number, event["task"]) == (3, "ikinci tur")
 
@@ -82,15 +92,15 @@ def test_only_logs_inside_the_folder_are_served(
 ) -> None:
     server, _ = panel
     (tmp_path / "gizli.jsonl").write_text("{}\n", encoding="utf-8")
-    base = server.start() + "api/stream?path="
+    base = "api/stream?path="
     for path in ["../gizli.jsonl", "proje/yok.jsonl", "", "proje"]:
-        assert httpx.get(base + path).status_code == 404
-    assert httpx.get(server.start() + "baska").status_code == 404
+        assert client_for(server).get(base + path).status_code == 404
+    assert client_for(server).get("baska").status_code == 404
 
 
 def test_url_for_a_log_opens_that_log(panel: tuple[WatchServer, Path], tmp_path: Path) -> None:
     server, log = panel
-    assert server.url_for(log).endswith("/?path=proje/20261029-1.jsonl")
+    assert server.url_for(log).endswith(f"/?token={server.token}&path=proje/20261029-1.jsonl")
     assert server.url_for(tmp_path / "dışarıda.jsonl") == server.start()
     assert server.url_for(None) == server.start()
 
@@ -116,10 +126,39 @@ async def test_watch_command_starts_the_panel_once_and_opens_the_browser(tmp_pat
         assert first == copy.watch_open(opened[0])
         assert first.startswith(copy.watch_open("http://127.0.0.1:"))
         assert opened[0] == opened[1]  # aynı sunucu, ikinci kez kurulmaz
-        assert httpx.get(opened[0] + "api/sessions").json() == []
+        assert httpx.get(opened[0].replace("/?", "/api/sessions?")).json() == []
     finally:
         session.close()
 
 
 async def _no_models() -> list[ModelInfo]:
     return []
+
+
+def test_a_request_without_the_token_gets_nothing(panel: tuple[WatchServer, Path]) -> None:
+    server, _ = panel
+    assert httpx.get(server.base + "api/sessions").status_code == 403
+    assert httpx.get(server.base).status_code == 403
+    assert httpx.get(server.base + "api/sessions?token=yanlis").status_code == 403
+    assert httpx.get(server.base + f"api/sessions?token={server.token}").status_code == 200
+
+
+def test_the_first_page_load_sets_the_cookie_the_page_then_uses(
+    panel: tuple[WatchServer, Path],
+) -> None:
+    server, _ = panel
+    with httpx.Client(base_url=server.base) as client:
+        assert client.get(f"/?token={server.token}").status_code == 200
+        assert client.get("/api/sessions").status_code == 200  # the cookie carries it now
+
+
+def test_a_rebound_host_name_or_a_foreign_origin_is_refused(
+    panel: tuple[WatchServer, Path],
+) -> None:
+    server, _ = panel
+    with client_for(server) as client:
+        assert client.get("api/sessions", headers={"Host": "attacker.example"}).status_code == 403
+        assert (
+            client.get("api/sessions", headers={"Origin": "http://evil.example"}).status_code == 403
+        )
+        assert client.get("api/sessions").status_code == 200
