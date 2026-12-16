@@ -231,6 +231,10 @@ def reason_text(reason: str, action: str = "") -> str:
     return reason
 
 
+def diff_replaced_file(size: int) -> str:
+    return f"mevcut {size} baytlık dosya tamamen değişecek"
+
+
 def more_lines(count: int) -> str:
     return f"… +{count} satır"
 
