@@ -155,16 +155,15 @@
       if (seen && seen.active) cls.push("active");
       const g = svg("g", { class: cls.join(" "), transform: `translate(${x},${y})` });
       const r = SIZE[id] || 24;
+      const counted = Boolean(seen && seen.count && id !== "start");
       if (id === "start" || id === "end") {
         g.append(svg("circle", { r, class: "gr-shape" }));
       } else {
         // The box grows with its label (13px text, about 7.5px a letter) and with the counter line.
-        const counted = Boolean(seen && seen.count && id !== "start");
         const w = Math.max(r * 2, (LABELS[id] || id).length * 7.5 + 24);
         const h = r * 1.2 + (counted ? 10 : 0);
         g.append(svg("rect", { x: -w / 2, y: -h / 2, width: w, height: h, rx: 10, class: "gr-shape" }));
       }
-      const counted = Boolean(seen && seen.count && id !== "start");
       const label = svg("text", { class: "gr-label", "text-anchor": "middle", dy: counted ? -2 : 4 });
       label.textContent = LABELS[id] || id;
       g.append(label);

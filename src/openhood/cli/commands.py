@@ -1799,7 +1799,7 @@ class ChatSession:
     def _recent_sessions(self) -> list[SessionSummary]:
         if not self.sessions_dir.is_dir():
             return []
-        return list_sessions(self.sessions_dir)[:SESSION_LIMIT]
+        return list_sessions(self.sessions_dir, keep_failed=True)[:SESSION_LIMIT]
 
     def _sessions_picker(
         self, kind: PickerKind, title: str, only: list[int] | None = None
@@ -1836,7 +1836,7 @@ class ChatSession:
                 Choice(
                     str(i),
                     short(s.first_task.replace("\n", " "), 55),
-                    copy.session_detail(when, s.turns, model, last),
+                    copy.session_detail(when, s.turns, model, last, s.failed),
                     group=group,
                     current=s.path == self.log.path,
                 )

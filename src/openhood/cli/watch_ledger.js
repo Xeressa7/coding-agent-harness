@@ -21,15 +21,9 @@
     running: "Sürüyor", done: "Bitti", step_limit: "Adım sınırı doldu",
     error: "Hata", cancelled: "Durduruldu",
   };
-  const SECTIONS = globalThis.OPENHOOD_SECTIONS || { kinds: {}, names: {}, sources: {} };
-  const LAYERS = {
-    loop_guard: "Döngü koruması", output_limit: "Çıktı sınırı",
-    agents_md: "AGENTS.md", memory: "Hafıza", code_blocks: "Kod blokları",
-    test_guard: "Test koruması", context_prune: "Bağlam budama", compaction: "Bağlam özeti",
-    checkpoint: "Geri alma noktası", finish_check: "Bitiş kontrolü",
-    prompt_refine: "İstek netleştirme", model_roles: "Model rolleri", design_guide: "Mimari rehber",
-    tool_call_fallback: "Araç çağrısı yakalandı",
-  };
+  const SECTIONS = globalThis.OPENHOOD_SECTIONS || { kinds: {}, names: {}, sources: {}, layers: {}, actions: {} };
+  const LAYERS = SECTIONS.layers;  // names come from cli/copy.py (LAYER_NAMES, ACTIONS)
+  const ACTIONS = SECTIONS.actions;
   const LAYER_HELP = {
     loop_guard: "Aynı araç çağrısı art arda gelince Openhood modeli uyarır ya da çağrıyı durdurur.",
     output_limit: "24.000 karakteri aşan araç çıktısının ortası kesilir; model kesildiğini sonuçtan okur.",
@@ -43,11 +37,6 @@
     finish_check: "Model bitirmek isteyince Openhood, model çağırmadan, olaylara bakar: son düzenlemeden sonra komut çalıştı mı, planda yarım adım var mı, test koruyucusunun uyarısı özette cevaplandı mı. Eksik varsa bir kez hatırlatır.",
     checkpoint: "Sohbette her görevden önce çalışma dizininin görüntüsü ayrı bir gölge git deposuna alınır; /undo dosya değiştiren son görevi geri alır. Model bunu görmez.",
     tool_call_fallback: "Model araç çağrısını yapılandırılmış alana değil cevap metnine düz JSON olarak yazdığında, bilinen bir araç adı ve o aracın şemasına uyan argüman varsa Openhood bunu araç çağrısı sayar; yoksa dokunmaz.",
-  };
-  const ACTIONS = {
-    warn: "modele hatırlatıldı", block: "çağrı çalıştırılmadı", truncate: "ortası kesildi",
-    inject: "talimata eklendi", recall: "sonuca not eklendi", skip: "bir şey eklemedi",
-    prune: "eski sonuçlar çıkarıldı", compact: "konuşma özetlendi", save: "alındı", recover: "metinden araç çağrısı çıkarıldı",
   };
   // Eski kayıtlarda harness her araç sonucunu 2.000+2.000 karaktere sessizce kesiyordu.
   const OLD_CUT = /… \[\d+ karakter kısaltıldı\] …/;

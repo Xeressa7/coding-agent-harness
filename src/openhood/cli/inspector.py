@@ -368,7 +368,10 @@ def write_report(log_path: Path, output: Path | None = None) -> Path:
     üstüne yazılır (oturum başına tek rapor); başka bir dosyaysa yeni bir ad seçilir."""
     if output is not None and output.resolve() == log_path.resolve():
         raise ValueError("Rapor hedefi oturum kaydı olamaz.")
-    html = render_report(read_session(log_path), str(log_path))
+    events = read_session(log_path)
+    if not events:
+        raise ValueError("no events in the log")  # an empty page would hide a broken log
+    html = render_report(events, str(log_path))
     target = output or log_path.with_suffix(".html")
     index = 1
     while True:

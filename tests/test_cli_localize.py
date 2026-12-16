@@ -9,7 +9,7 @@ import pytest
 from typer.testing import CliRunner
 
 from openhood.cli import copy
-from openhood.cli.app import app
+from openhood.cli.app import app, resolve_config
 from openhood.cli.localize import translate_error
 from openhood.core.config import Settings
 
@@ -105,7 +105,7 @@ def test_unknown_provider_in_model_flag_is_named(monkeypatch: pytest.MonkeyPatch
 def test_replay_and_inspect_say_what_is_wrong_with_the_file(tmp_path: Path) -> None:
     broken = tmp_path / "bozuk.jsonl"
     broken.write_text("bozuk\n", encoding="utf-8")
-    assert "Kayıtta oynatılacak olay yok" in run("replay", str(broken))
+    assert "Kayıt biçimi bozuk" in run("replay", str(broken))
     assert "Dosya bulunamadı" in run("replay", str(tmp_path / "yok.jsonl"))
     text = run("inspect", str(tmp_path / "yok.jsonl"))
     assert "Dosya bulunamadı" in text and "No such file" not in text
@@ -123,3 +123,37 @@ def test_cli_still_opens_in_english_when_typer_internals_move() -> None:
     )
     result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
     assert result.stdout.strip() == "True", result.stderr
+
+
+def test_help_has_no_english_type_names_or_argument_names() -> None:
+    texts = [run(*args) for args in (["--help"], ["models", "--help"], ["send", "--help"])]
+    texts.append(run("ev" + "al", "--help"))
+    joined = " ".join(texts)
+    for english in ("<str>", "<int", "<path>", "int range", "x>=1", "provider_name", "tasks_dir"):
+        assert english not in joined, english
+    assert "<tam sayı> [en az 1]" in joined and "SAĞLAYICI" in joined and "OTURUM" in joined
+
+
+def test_slash_model_provider_keeps_the_prefix_as_part_of_the_model(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "openhood.cli.app.load_settings",
+        lambda: Settings(provider="openrouter", model="openai/gpt-oss-120b"),
+    )
+    config = resolve_config("meta/llama", None, None)
+    assert (config.provider.name, config.model) == ("openrouter", "meta/llama")
+
+
+def test_replay_calls_an_unreadable_log_broken_and_inspect_refuses_to_write_an_empty_page(
+    tmp_path: Path,
+) -> None:
+    broken = tmp_path / "bozuk.jsonl"
+    broken.write_text("bozuk\n", encoding="utf-8")
+    assert "Kayıt biçimi bozuk" in run("replay", str(broken))
+    text = run("inspect", str(broken))
+    assert "Kayıt biçimi bozuk" in text
+    assert not broken.with_suffix(".html").exists()
+    empty = tmp_path / "bos.jsonl"
+    empty.write_text("", encoding="utf-8")
+    assert "Kayıtta oynatılacak olay yok" in run("replay", str(empty))

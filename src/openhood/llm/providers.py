@@ -60,6 +60,7 @@ class Provider(BaseModel):
     efforts: tuple[str, ...] = ()
     effort_style: EffortStyle = "reasoning_effort"
     local: bool = False
+    slash_models: bool = False  # own model ids contain `/` (`openai/gpt-oss-120b`)
 
     def url(self, env: Mapping[str, str]) -> str:
         override = env.get(self.base_url_env) if self.base_url_env else None
@@ -109,6 +110,7 @@ PROVIDERS: dict[str, Provider] = {
             default_model="openai/gpt-oss-120b",
             efforts=("low", "medium", "high"),
             effort_style="reasoning_object",
+            slash_models=True,
         ),
         Provider(
             name="deepseek",
@@ -144,6 +146,7 @@ PROVIDERS: dict[str, Provider] = {
             default_model="qwen3-coder",
             efforts=("low", "medium", "high"),
             local=True,
+            slash_models=True,
         ),
         Provider(
             name="lmstudio",
@@ -152,6 +155,7 @@ PROVIDERS: dict[str, Provider] = {
             base_url="http://localhost:1234/v1",
             default_model="qwen/qwen3-coder-30b",
             local=True,
+            slash_models=True,
         ),
     )
 }

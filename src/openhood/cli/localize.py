@@ -10,7 +10,7 @@ internals: when a Typer release moves them, `install` gives up and the English t
 import re
 import sys
 from collections.abc import Callable
-from typing import Any
+from typing import Any, cast
 
 from openhood.cli import copy
 
@@ -58,6 +58,39 @@ def _point_gettext_at_table() -> None:
             continue
         if getattr(getattr(module, "_", None), "__module__", "") == "gettext":
             vars(module)["_"] = translate
+
+
+def _translate_type_names(click_types: Any) -> None:
+    """`<str>` becomes `<metin>`: the name is what Typer prints for a value's type."""
+    names = copy.CLI_TYPE_NAMES
+    for cls in cast("dict[str, Any]", vars(click_types)).values():
+        own = vars(cls).get("name") if isinstance(cls, type) else None
+        if isinstance(own, str) and own in names:
+            cls.name = names[own]
+    from typer.models import TyperPath
+
+    path_init = TyperPath.__init__
+
+    def init(self: Any, *args: Any, **kwargs: Any) -> None:
+        path_init(self, *args, **kwargs)
+        self.name = names.get(self.name, self.name)
+
+    TyperPath.__init__ = init
+
+
+class _RangeString(str):
+    """` [{}]` around a range: `x>=1` reads `en az 1`."""
+
+    def format(self, *args: Any, **kwargs: Any) -> str:
+        return super().format(*(_range_text(str(a)) for a in args), **kwargs)
+
+
+def _range_text(text: str) -> str:
+    for pattern, template in copy.CLI_RANGE_PATTERNS:
+        match = re.match(pattern, text)
+        if match:
+            return template.format(**match.groupdict())
+    return text
 
 
 def _with_translated_error(original: Callable[[Any], None]) -> Callable[[Any], None]:
@@ -117,8 +150,11 @@ def _install() -> None:
     import typer.rich_utils as rich_utils
     from typer._click import core as click_core
     from typer._click import formatting as click_formatting
+    from typer._click import types as click_types
 
     _point_gettext_at_table()
+    _translate_type_names(click_types)
+    rich_utils.RANGE_STRING = _RangeString(rich_utils.RANGE_STRING)
     for name in _RICH_CONSTANTS:
         setattr(rich_utils, name, translate(getattr(rich_utils, name)))
     usage = copy.CLI_USAGE_PREFIX

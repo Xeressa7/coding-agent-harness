@@ -429,6 +429,7 @@ LAYER_NAMES = {
     "tool_call_fallback": "Metindeki araç çağrısı",
     "output_spill": "Uzun çıktı dosyası",
     "step_limit": "Adım sınırı",
+    "code_blocks": "Kod blokları",
 }
 ACTIONS = {
     "warn": "modele hatırlatıldı",
@@ -440,6 +441,8 @@ ACTIONS = {
     "prune": "eski araç sonuçları çıkarıldı",
     "start": "özetleniyor",
     "wait": "bekleniyor",
+    "compact": "konuşma özetlendi",
+    "recover": "metinden araç çağrısı çıkarıldı",
     "save": "alındı · /undo ile geri dönülür",
     "rewrite": "mesaj yeniden yazıldı",
     "keep": "mesaj aynen gitti",
@@ -505,7 +508,14 @@ def section_texts_json() -> str:
     names.update({f"layer|{name}": title for name, title in LAYER_TITLES.items()})
     names.update({f"style|{name}": label for name, label in STYLE_LABELS.items()})
     return json.dumps(
-        {"kinds": SECTION_KINDS, "names": names, "sources": SECTION_SOURCES}, ensure_ascii=False
+        {
+            "kinds": SECTION_KINDS,
+            "names": names,
+            "sources": SECTION_SOURCES,
+            "layers": LAYER_NAMES,
+            "actions": ACTIONS,
+        },
+        ensure_ascii=False,
     )
 
 
@@ -1536,8 +1546,15 @@ SESSION_LAST = "son"
 RESUME_NONE = "Devam edilecek oturum yok · yenisi açıldı"
 
 
-def session_detail(when: str, tasks: int, model: str | None, last: str | None) -> str:
+SESSION_FAILED = "başarısız"
+
+
+def session_detail(
+    when: str, tasks: int, model: str | None, last: str | None, failed: bool = False
+) -> str:
     parts = [when, f"{tasks} görev"]
+    if failed:
+        parts.append(SESSION_FAILED)
     if model:
         parts.append(model)
     if last:
@@ -1827,16 +1844,36 @@ CLI_ERROR_PATTERNS = (
     ),
     (r"^Takes (?P<n>\d+) values but (?P<m>\d+) given\.$", "{n} değer gerekir, {m} değer verildi."),
     # Last: the type name is looked up in CLI_TYPE_NAMES.
-    (r"^(?P<value>.+) is not a valid (?P<kind>[a-z ]+)\.$", "{value} geçerli bir {kind} değil."),
+    (r"^(?P<value>.+) is not a valid (?P<kind>[^.]+)\.$", "{value} geçerli bir {kind} değil."),
 )
-# Value type names in "is not a valid {kind}".
+# Value type names (typer's bundled Click) shown as `<str>` and in "is not a valid {kind}".
 CLI_TYPE_NAMES = {
+    "str": "metin",
+    "int": "tam sayı",
     "int range": "tam sayı",
     "integer": "tam sayı",
     "integer range": "tam sayı",
     "float": "ondalıklı sayı",
     "float range": "ondalıklı sayı",
+    "path": "yol",
+    "file": "dosya",
+    "directory": "klasör",
+    "filename": "dosya",
 }
+# `[x>=1]` after a number option: how a range reads.
+CLI_RANGE_PATTERNS = (
+    (r"^x>=(?P<low>.+)$", "en az {low}"),
+    (r"^x<=(?P<high>.+)$", "en çok {high}"),
+    (r"^(?P<low>.+)<=x<=(?P<high>.+)$", "{low} ile {high} arası"),
+)
+# Argument names in the usage line and the argument panel.
+META_QUESTION = "SORU"
+META_PROVIDER = "SAĞLAYICI"
+META_LIVE_ID = "OTURUM"
+META_MESSAGE = "MESAJ"
+META_LOG = "KAYIT"
+META_TASKS_DIR = "GÖREV_KLASÖRÜ"
+META_FOLDER = "KLASÖR"
 CLI_COMPLETION_HELP = {
     "Install completion for the current shell.": "Kabuk tamamlamasını bu kabuğa kur.",
     "Show completion for the current shell, to copy it or customize the installation.": (

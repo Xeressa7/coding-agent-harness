@@ -880,3 +880,14 @@ def test_list_sessions_skips_a_failed_attempt_without_any_model_reply(tmp_path: 
     cancelled.write(TaskFinished(reason="cancelled", steps=0))
     names = {s.first_task for s in list_sessions(tmp_path)}
     assert names == {"çalıştı", "iptal"}
+
+
+def test_resume_and_continue_still_see_a_failed_first_attempt(tmp_path: Path) -> None:
+    failed = SessionLogger(tmp_path / "failed.jsonl")
+    failed.write(TaskStarted(task="anahtarsız"))
+    failed.write(TaskFinished(reason="error", steps=0, error="HTTP 401"))
+    assert list_sessions(tmp_path) == []
+    (summary,) = list_sessions(tmp_path, keep_failed=True)
+    assert summary.failed and summary.first_task == "anahtarsız"
+    assert copy.SESSION_FAILED in copy.session_detail("12:00", 1, None, None, True)
+    assert copy.SESSION_FAILED not in copy.session_detail("12:00", 1, None, None)

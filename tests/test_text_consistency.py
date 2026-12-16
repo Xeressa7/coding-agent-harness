@@ -1,5 +1,6 @@
 """Shared sources keep screens consistent: category colours, decimal commas, plain Turkish words."""
 
+import json
 import re
 from importlib.resources import files
 
@@ -35,3 +36,11 @@ def test_screens_never_say_tur_for_a_task() -> None:
     for name in ("watch_ledger.js", "web_static/index.html"):
         shown = re.sub(r"//[^\n]*", "", page(name))  # code comments are not on screen
         assert not re.search(r"\b[Tt]ur(da|dan|u|lar)?\b", shown)
+
+
+def test_panel_layer_and_action_names_come_from_the_catalog() -> None:
+    ledger = page("watch_ledger.js")
+    assert "const LAYERS = {" not in ledger and "const ACTIONS = {" not in ledger
+    data = json.loads(copy.section_texts_json())
+    assert data["layers"]["tool_call_fallback"] == copy.LAYER_NAMES["tool_call_fallback"]
+    assert data["actions"]["save"] == copy.ACTIONS["save"]
