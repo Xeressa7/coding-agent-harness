@@ -2,6 +2,7 @@
 
 import json
 
+from openhood.cli import copy
 from openhood.cli.inspector import reread_text, summary_items
 from openhood.core.evaluation import TaskResult, summarize
 from openhood.core.events import Event, ModelReplied, TaskFinished, TaskStarted, ToolFinished
@@ -29,7 +30,7 @@ def test_overlapping_reads_of_the_same_file_count_as_rereads() -> None:
     stats = read_stats(events)
     assert (stats.lines_read, stats.reread_lines, stats.files) == (230, 60, 2)
     assert stats.reread_ratio is not None and round(stats.reread_ratio, 3) == 0.261
-    assert reread_text(stats) == "%26 (60 / 230)"
+    assert reread_text(stats) == "%26 (230 satırın 60'ı)"
     assert read_stats([]).reread_ratio is None and reread_text(read_stats([])) == "—"
 
 
@@ -40,7 +41,7 @@ def test_the_inspector_and_the_experiment_report_the_same_measure() -> None:
         read("2", "a.py", {"path": "a.py", "start": 1, "end": 10}),
         TaskFinished(reason="done", steps=1),
     ]
-    assert dict(summary_items(events))["Yinelenen okuma"] == "%50 (10 / 20)"
+    assert dict(summary_items(events))[copy.ITEM_REREAD] == "%50 (20 satırın 10'u)"
 
     def run(read_lines: int, again: int) -> TaskResult:
         return TaskResult(
@@ -97,3 +98,15 @@ def test_work_stats_without_edits() -> None:
     work = work_stats([_replied(1, None), _tool("read_file"), _replied(2, None)])
     assert (work.first_edit_step, work.after_last_edit, work.peak_context) == (None, None, None)
     assert work.first_edit_share is None
+
+
+def test_summary_numbers_use_thousands_dots_and_research_rows_are_explained() -> None:
+    events: list[Event] = [
+        TaskStarted(task="t"),
+        read("1", "a.py", {"path": "a.py", "start": 1, "end": 10}),
+        TaskFinished(reason="done", steps=1),
+    ]
+    items = dict(summary_items(events))
+    assert copy.first_edit_text(2, 7) == "2. model çağrısında (toplam 7)"
+    assert copy.context_peak_text(21278) == "21.278 token"
+    assert items[copy.ITEM_REREAD] == "%0 (10 satırın 0'ı)"

@@ -35,6 +35,8 @@ def _row(label: str, tokens: int, total: int, indent: int = 0) -> tuple[str, str
 def section_label(section: Section) -> str:
     kind = copy.label_of(copy.SECTION_KINDS, section.kind)
     name = copy.SECTION_NAMES.get((section.kind, section.name), section.name)
+    if section.kind == "style":
+        name = copy.label_of(copy.STYLE_LABELS, section.name)
     return f"{kind} · {name}"
 
 

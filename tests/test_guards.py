@@ -69,7 +69,8 @@ async def test_agent_warns_on_the_third_and_blocks_the_fifth_repeat(tmp_path: Pa
     assert "aynı içerik" in output  # çağrı çalıştı, sonucun sonuna not eklendi
     assert "3 times in a row" in note and not results["c3"].result.is_error
     assert results["c5"].result.is_error and "was not run" in results["c5"].result.content
-    assert results["c5"].outcome == "takılma: çalıştırılmadı"
+    assert results["c5"].outcome == ""  # the screens build the wording from details
+    assert results["c5"].details == {"blocked": "loop_guard", "repeats": 5}
 
 
 async def test_without_the_layer_nothing_intervenes(tmp_path: Path) -> None:

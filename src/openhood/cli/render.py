@@ -13,7 +13,7 @@ from openhood.cli import copy
 from openhood.cli import glyphs as g
 from openhood.cli.inspector import code_blocks_summary, compaction_summary, intervention_summary
 from openhood.cli.safe_text import safe_display
-from openhood.cli.tool_rows import call_target, row_text
+from openhood.cli.tool_rows import call_target, is_blocked, row_text
 from openhood.core.events import (
     CodeBlocksSaved,
     ContextAssembled,
@@ -65,7 +65,9 @@ def render(console: Console, event: Event) -> None:
                 line = f"  {g.CURRENT} {copy.tool_verb(call.name, 'running')} {call_target(call)}"
                 console.print(Text(line, style="h.warn"))
         case ToolFinished(result=result):
-            style = "h.error" if result.is_error else "h.ok"
+            style = "h.error" if result.is_error and not is_blocked(event) else "h.ok"
+            if is_blocked(event):
+                style = "h.harness"
             title = row_text(event, None)
             # Text(): [brackets] in file contents must not be read as Rich markup.
             body = Text(_shorten(safe_display(result.content)))

@@ -119,3 +119,85 @@ def test_context_text_gives_the_window_fill_and_marks_a_provider_count() -> None
     text = context_text(sections, history, [], 100_000)
     assert copy.CONTEXT_COUNTED in text and "%5 " in text and "100k" in text
     assert "katman · tool_guidance" in text
+
+
+async def test_loop_guard_block_reads_as_a_harness_intervention_not_a_failure(
+    tmp_path: Path,
+) -> None:
+    import json
+
+    from openhood.core.events import ToolFinished, ToolStarted
+    from openhood.messages import ToolCall, ToolResult
+
+    app = make_app(ScriptedLLM([]), tmp_path)
+    call = ToolCall(id="c5", name="read_file", arguments=json.dumps({"path": "README.md"}))
+    async with app.run_test(size=(100, 30)) as pilot:
+        await app.handle_event(ToolStarted(call=call, category="read", summary="README.md"), [])
+        outcome = copy.blocked_outcome(5)
+        finished = ToolFinished(
+            call=call,
+            result=ToolResult(tool_call_id="c5", content="x", is_error=True),
+            category="read",
+            summary="README.md",
+            details={"blocked": "loop_guard", "repeats": 5},
+        )
+        await app.handle_event(finished, [])
+        await pilot.pause(0.2)
+        rows = list(app.query("ToolLine, ToolRow"))
+        shown = " ".join(str(r.render()) for r in rows)
+        assert copy.TOOL_BLOCKED in shown and outcome in shown
+        assert "Okuyamadı" not in shown and g.FAIL not in shown
+        assert not any(r.has_class("tool-error") for r in rows)
+
+
+async def test_info_window_colors_a_leading_warning_line(tmp_path: Path) -> None:
+    app = make_app(ScriptedLLM([]), tmp_path)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await app.push_screen(InfoScreen("Başlık", f"{g.WARN} dikkat\n\ngövde"))
+        await until(pilot, lambda: isinstance(app.screen, InfoScreen), "the window")
+        assert [s.has_class("dialog-warning") for s in app.screen.query(Static)].count(True) == 1
+    assert copy.split_warning("düz metin") == ("", "düz metin")
+
+
+async def test_a_blocked_call_adds_no_second_harness_line_but_a_warning_does(
+    tmp_path: Path,
+) -> None:
+    app = make_app(ScriptedLLM([]), tmp_path)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await app.handle_event(intervened("loop_guard", "read_file art arda 3. kez"), [])
+        block = HarnessIntervened(
+            step=1, layer="loop_guard", action="block", summary="x", timestamp=datetime.now(UTC)
+        )
+        await app.handle_event(block, [])
+        await pilot.pause(0.2)
+        assert len(notes(app)) == 1 and "3. kez" in notes(app)[0]
+
+
+def test_usage_errors_do_not_count_a_blocked_call() -> None:
+    import json
+
+    from openhood.cli.commands import usage_text
+    from openhood.core.events import TaskStarted, ToolFinished
+    from openhood.messages import ToolCall, ToolResult
+
+    call = ToolCall(id="c", name="read_file", arguments=json.dumps({"path": "a"}))
+    blocked = ToolFinished(
+        call=call,
+        result=ToolResult(tool_call_id="c", content="x", is_error=True),
+        details={"blocked": "loop_guard"},
+    )
+    failed = blocked.model_copy(update={"details": {}})
+    assert copy.usage_errors(1) not in usage_text([TaskStarted(task="t"), blocked])
+    assert copy.usage_errors(1) in usage_text([TaskStarted(task="t"), failed])
+
+
+async def test_hook_and_guide_blocks_keep_their_reason_in_the_chat(tmp_path: Path) -> None:
+    app = make_app(ScriptedLLM([]), tmp_path)
+    async with app.run_test(size=(100, 30)) as pilot:
+        for layer in ("hooks", "design_guide"):
+            block = HarnessIntervened(
+                step=1, layer=layer, action="block", summary="gerekçe", timestamp=datetime.now(UTC)
+            )
+            await app.handle_event(block, [])
+        await pilot.pause(0.2)
+        assert len(notes(app)) == 2 and all("gerekçe" in n for n in notes(app))

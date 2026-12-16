@@ -192,7 +192,7 @@ async def run_task(
                         cached_tokens += event.usage.cached_tokens
                 elif isinstance(event, ToolFinished):
                     tool_calls += 1
-                    tool_errors += event.result.is_error
+                    tool_errors += event.result.is_error  # loop-guard blocks too: stays comparable
                     questions += event.call.name == "ask_user"
                 elif isinstance(event, HarnessIntervened) and event.is_intervention:
                     interventions += 1

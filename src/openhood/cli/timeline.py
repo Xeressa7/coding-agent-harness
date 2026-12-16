@@ -18,6 +18,7 @@ from typing import Any
 
 from openhood.cli import copy
 from openhood.cli import glyphs as g
+from openhood.cli.tool_rows import blocked_text, is_blocked
 from openhood.core.events import (
     CodeBlocksSaved,
     ContextAssembled,
@@ -240,8 +241,12 @@ def _span(event: ToolFinished, start: float | None, at: Any) -> ToolSpan:
     )
     if start is None and end is not None and event.duration_seconds is not None:
         start = max(end - event.duration_seconds, 0.0)
-    outcome = event.outcome or (
-        event.result.content.splitlines()[0][:120] if event.result.is_error else ""
+    blocked = is_blocked(event)
+    outcome = (
+        blocked_text(event)
+        if blocked
+        else event.outcome
+        or (event.result.content.splitlines()[0][:120] if event.result.is_error else "")
     )
     return ToolSpan(
         call=event.call,
@@ -250,7 +255,7 @@ def _span(event: ToolFinished, start: float | None, at: Any) -> ToolSpan:
         outcome=_DENIED if denied else outcome,
         start=start,
         end=end,
-        error=event.result.is_error,
+        error=event.result.is_error and not blocked,
         denied=denied,
         chars=len(event.result.content),
         details=event.details,

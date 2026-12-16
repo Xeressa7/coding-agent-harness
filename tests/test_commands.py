@@ -547,7 +547,7 @@ def test_usage_shows_the_cache_share_and_harness_interventions() -> None:
 
     guard = HarnessIntervened(step=2, layer="loop_guard", action="warn", summary="read_file 3. kez")
     text = usage_text([TaskStarted(task="t"), reply(1, 0), reply(2, 750), guard])
-    assert f"- **{copy.USAGE_CACHED}:** 750 (%38)" in text
+    assert f"  - {copy.USAGE_CACHED}: 750 (%38)" in text
     layer = copy.LAYER_TITLES["loop_guard"]
     assert f"- **{copy.USAGE_INTERVENTIONS}:** 1 ({layer} ×1)" in text
     assert "loop_guard" not in text

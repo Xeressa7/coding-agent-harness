@@ -71,7 +71,13 @@ class AuthError(LLMError):
 
     Bir LLMError'dır: model çağrısı sırasında (belirteç yenileme) fırlayınca çekirdek ve yeniden
     deneme katmanı onu başka hatalar gibi yakalar. Geçici olanlar (bağlantı, 429/5xx)
-    `retryable`; geçersiz belirteç ve bozuk dosya değildir."""
+    `retryable`; geçersiz belirteç ve bozuk dosya değildir.
+    `refused_code`: giriş takasında OpenAI'ın izni reddettiği durumda hata kodu (invalid_grant...);
+    kullanıcıya gösterilen açıklama cli/copy.py'de kurulur."""
+
+    def __init__(self, message: str, *, refused_code: str | None = None, **kwargs: Any) -> None:
+        super().__init__(message, **kwargs)
+        self.refused_code = refused_code
 
 
 class Credentials(BaseModel):
@@ -269,14 +275,21 @@ def apply_token_response(credentials: Credentials, data: dict[str, Any]) -> Cred
     )
 
 
-def _token_error(response: httpx.Response) -> AuthError:
+_REFUSED_CODES = {"invalid_grant", "invalid_scope", "access_denied", "unauthorized_client"}
+
+
+def _token_error(response: httpx.Response, *, login: bool = False) -> AuthError:
+    code = ""
     try:
         body: dict[str, Any] = response.json()
         detail = body.get("error_description") or body.get("error") or response.text
+        code = str(body.get("error") or "")
     except ValueError:
         detail = response.text
+    refused = login and response.status_code in {400, 401, 403} and code in _REFUSED_CODES
     return AuthError(
         f"Token isteği başarısız (HTTP {response.status_code}): {detail}",
+        refused_code=code if refused else None,
         # Only a server-side hiccup is worth retrying; a rejected grant never is.
         status=response.status_code if response.status_code in RETRYABLE_STATUS else None,
         retry_after=retry_after_from_headers(response.headers),
@@ -319,7 +332,7 @@ def login(
         timeout=30,
     )
     if response.status_code != 200:
-        raise _token_error(response)
+        raise _token_error(response, login=True)
     data: dict[str, Any] = response.json()
 
     claims = validate_id_token(

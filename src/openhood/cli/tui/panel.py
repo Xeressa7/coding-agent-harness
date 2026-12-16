@@ -39,7 +39,8 @@ class PanelMixin(KeysMixin):
         self.refresh_summary()
 
     def refresh_summary(self) -> None:
-        width = max(self.query_one("#flow-pane").size.width - 3, 16)
+        # frame (2) + padding (2) + scrollbar (1)
+        width = max(self.query_one("#flow-pane").size.width - 5, 16)
         summary = self.query_one("#summary", Static)
         if self.summary.turn:
             summary.update(self.summary.render(width))
@@ -58,10 +59,7 @@ class PanelMixin(KeysMixin):
             ),
         ]
         text = Text(f"{copy.SESSION_TITLE}\n", style="bold")
-        for label, value in items:
-            text.append(f"{label:<10}", style="dim")
-            text.append(f"{value}\n")
-        text.rstrip()
+        text.append_text(self.pairs_text(items))
         summary.update(text)
 
     def pairs_text(self, items: list[tuple[str, str]]) -> Text:

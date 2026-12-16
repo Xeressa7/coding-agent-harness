@@ -31,6 +31,7 @@ from openhood.cli.summary import elapsed
 from openhood.cli.tool_rows import (
     call_target,
     finished_view,
+    is_blocked,
     output_excerpt,
     row_glyph,
     row_text,
@@ -209,7 +210,11 @@ class TurnMixin(CommandsMixin):
             case HarnessIntervened():
                 note = f"{copy.APP_NAME} · {intervention_summary(event)}"
                 await self.add_flow(f"{g.INTERVENTION} {note}")
-                if event.is_intervention and event.layer not in FLOW_ONLY_LAYERS:
+                if (
+                    event.is_intervention
+                    and event.layer not in FLOW_ONLY_LAYERS
+                    and not (event.layer == "loop_guard" and event.action == "block")  # row says it
+                ):
                     await self.show_harness_note(shorten(note, NOTE_CHARS))
             case ContextCompacted():
                 note = f"{copy.APP_NAME} · {compaction_summary(event)}"
@@ -344,10 +349,10 @@ class TurnMixin(CommandsMixin):
         line.set_view(view)
         if isinstance(line, ToolRow) and group is None and (result.is_error or not line.has_detail):
             line.set_detail(Content(output_excerpt(result.content, root)))
-        line.set_class(result.is_error, "tool-error")
+        line.set_class(result.is_error and not is_blocked(event), "tool-error")
         line.set_class(row_glyph(event) == g.WARN, "tool-warn")
         if group is not None:
-            group.errors += result.is_error
+            group.errors += result.is_error and not is_blocked(event)
             group.last = time.monotonic()
             group.refresh_title()
         if call.name == "bash":

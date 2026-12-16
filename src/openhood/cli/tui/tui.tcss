@@ -172,6 +172,8 @@ PickerScreen, KeyScreen, InfoScreen, LayerScreen { align: center middle; }
 #info-body { height: 1fr; scrollbar-size: 1 1; }
 #info-body Markdown { margin: 0; padding: 0; background: transparent; }
 .dialog-title { text-style: bold; color: $primary; margin-bottom: 1; }
+.dialog-warning { color: $warning; margin-bottom: 1; }
+.compact .info-dialog .dialog-warning { margin-bottom: 0; }
 .dialog-text { color: $text-muted; margin-bottom: 1; }
 .dialog-keys { color: $text-muted; margin-top: 1; }
 #picker-search, #key-input { border: round $primary-muted; background: $background; }

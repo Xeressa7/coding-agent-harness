@@ -16,7 +16,7 @@ import hashlib
 import json
 from collections.abc import AsyncGenerator, Awaitable, Callable, Iterator, Sequence
 from contextlib import aclosing
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
@@ -1209,7 +1209,7 @@ class Agent:
                         ticket.result = ToolResult(
                             tool_call_id=call.id, content=verdict.message(call.name), is_error=True
                         )
-                        ticket.label = "takılma: çalıştırılmadı"
+                        ticket.details = {"blocked": "loop_guard", "repeats": verdict.repeats}
                     if guide is not None:
                         async for event in self._guide_gate(ticket, guide, step):
                             yield event
@@ -1475,6 +1475,7 @@ class Agent:
                     category=ticket.category,
                     summary=ticket.summary,
                     outcome=ticket.label,
+                    details=ticket.details,
                     timestamp=datetime.now(UTC),
                 )
             else:
@@ -1682,6 +1683,7 @@ class _Ticket:
     verdict: GuardVerdict | None = None
     result: ToolResult | None = None  # settled without running (blocked, denied)
     label: str = ""  # ToolFinished.outcome of a settled call
+    details: dict[str, Any] = field(default_factory=dict)  # ToolFinished.details of a settled call
     outcome: ToolOutcome | None = None  # set once the tool ran (or the question was answered)
     duration: float = 0.0
 
