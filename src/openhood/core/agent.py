@@ -1254,7 +1254,6 @@ class Agent:
                             )
                             ticket.label = "izin verilmedi"
                     if ticket.result is None:
-                        self._started_calls.add(call.id)
                         yield ToolStarted(
                             call=call,
                             category=category,
@@ -1486,6 +1485,7 @@ class Agent:
             OUTSIDE_ROOT_ALLOWED.reset(reset)
 
     async def _execute_one(self, ticket: "_Ticket") -> None:
+        self._started_calls.add(ticket.call.id)  # from here on the call may have changed things
         started = perf_counter()
         ticket.outcome = await self._tools.execute(ticket.call)
         ticket.duration = perf_counter() - started

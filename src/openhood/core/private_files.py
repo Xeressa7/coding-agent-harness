@@ -5,7 +5,7 @@ Folders are 0700 and new files 0600 whatever the umask says; on Windows the mode
 
 import contextlib
 import os
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import IO
@@ -23,18 +23,24 @@ def private_dir(path: Path) -> None:
             folder.chmod(DIR_MODE)
 
 
+def write_flags(*, append: bool = False) -> int:
+    """`os.open` flags; O_BINARY keeps Windows from translating newlines under our own fdopen."""
+    mode = os.O_APPEND if append else os.O_TRUNC
+    return os.O_WRONLY | os.O_CREAT | mode | getattr(os, "O_BINARY", 0)
+
+
 @contextmanager
-def open_private(path: Path, *, append: bool = False) -> Iterator[IO[str]]:
+def open_private(path: Path, *, append: bool = False, make_dir: bool = True) -> Generator[IO[str]]:
     """Text file in a private folder; created 0600, never briefly wider. `append` keeps content."""
-    private_dir(path.parent)
-    flags = os.O_WRONLY | os.O_CREAT | (os.O_APPEND if append else os.O_TRUNC)
-    descriptor = os.open(path, flags, FILE_MODE)
-    with os.fdopen(descriptor, "a" if append else "w", encoding="utf-8") as file:
+    if make_dir:
+        private_dir(path.parent)
+    descriptor = os.open(path, write_flags(append=append), FILE_MODE)
+    with os.fdopen(descriptor, "a" if append else "w", encoding="utf-8", newline="\n") as file:
         yield file
 
 
 def write_private_bytes(path: Path, data: bytes) -> None:
     private_dir(path.parent)
-    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, FILE_MODE)
+    descriptor = os.open(path, write_flags(), FILE_MODE)
     with os.fdopen(descriptor, "wb") as file:
         file.write(data)

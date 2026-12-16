@@ -11,6 +11,7 @@ Provider, model, effort and layer choices are made inside the chat (`/connect`, 
 """
 
 import asyncio
+import contextlib
 import json
 import os
 import queue
@@ -1933,5 +1934,6 @@ def main() -> None:
         moved = copy.home_move_failed(exc)
     if moved:
         errors.print(Text(moved, style="h.muted"))
-    private_dir(OPENHOOD_HOME)  # chats and prompts are for the owner only
+    with contextlib.suppress(OSError):  # a read-only home must not stop even `--help`
+        private_dir(OPENHOOD_HOME)  # chats and prompts are for the owner only
     app()

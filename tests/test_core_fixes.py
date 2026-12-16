@@ -14,6 +14,7 @@ from pydantic import BaseModel
 from openhood.cli.attachments import store
 from openhood.cli.history import PromptHistory
 from openhood.core import capacity as gate
+from openhood.core import private_files, session_log
 from openhood.core.advisor import AdvisorInputs, advise
 from openhood.core.agent import Agent
 from openhood.core.events import (
@@ -133,7 +134,7 @@ async def test_a_twice_empty_reply_does_not_count_as_a_good_task(tmp_path: Path)
     agent = plain_agent(model, ToolRegistry([]), tmp_path)
     events = [e async for e in agent.run("hi")]
     assert isinstance(events[-1], TaskFinished) and events[-1].reason == "error"
-    assert agent._task_ok is False
+    assert agent._task_ok is False  # pyright: ignore[reportPrivateUsage]
 
 
 def test_a_reply_cut_off_by_the_full_window_counts_as_overflow() -> None:
@@ -206,7 +207,10 @@ def mode(path: Path) -> int:
 
 
 @posix_only
-def test_session_logs_prompt_history_and_attachments_are_owner_only(tmp_path: Path) -> None:
+def test_session_logs_prompt_history_and_attachments_are_owner_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(session_log, "OPENHOOD_HOME", tmp_path / "home")
     old = os.umask(0o002)
     try:
         log = SessionLogger(tmp_path / "home" / "sessions" / "p" / "s.jsonl")
@@ -220,3 +224,39 @@ def test_session_logs_prompt_history_and_attachments_are_owner_only(tmp_path: Pa
         assert mode(tmp_path / "home" / folder) == 0o700, folder
     files = [p for p in (tmp_path / "home").rglob("*") if p.is_file()]
     assert len(files) == 3 and all(mode(p) == 0o600 for p in files)
+
+
+@posix_only
+def test_eval_output_folders_keep_the_users_modes_but_files_stay_private(tmp_path: Path) -> None:
+    folder = tmp_path / "results" / "runs"
+    folder.parent.mkdir()
+    old = os.umask(0o022)
+    try:
+        log = SessionLogger(folder / "r.jsonl")
+        log.write(HarnessIntervened(step=0, layer="x", action="y", summary="", timestamp=NOON))
+    finally:
+        os.umask(old)
+    assert mode(folder) == 0o755
+    assert mode(folder / "r.jsonl") == 0o600
+
+
+def test_write_flags_keep_windows_from_translating_newlines(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(os, "O_BINARY", 0x8000, raising=False)
+    assert private_files.write_flags() & 0x8000
+    assert private_files.write_flags(append=True) & os.O_APPEND
+
+
+def test_a_read_only_home_does_not_stop_startup(monkeypatch: pytest.MonkeyPatch) -> None:
+    from openhood.cli import app as cli_app
+
+    def deny(path: Path) -> None:
+        raise PermissionError("read-only")
+
+    ran: list[bool] = []
+    monkeypatch.setattr(cli_app, "private_dir", deny)
+    monkeypatch.setattr(cli_app, "migrate_home", lambda: None)
+    monkeypatch.setattr(cli_app, "app", lambda: ran.append(True))
+    cli_app.main()
+    assert ran == [True]
