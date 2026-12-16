@@ -1,0 +1,247 @@
+"""Live price and context catalog: models.dev for every provider it lists, OpenRouter's own model
+list for OpenRouter. Read-only GETs; no model call.
+
+The result replaces the price tables in `llm/pricing.py` for the providers it covers. It is
+cached as dated JSON (0600) under `~/.openhood`; within the TTL the cache is used without the
+network, past it a fetch is tried, and when that fails the last cache is used and called old.
+With no cache at all the small built-in backup table in `pricing.py` stays in force, and the
+state says so.
+
+What no catalog gives (a plan's monthly fee, a personal leader order) is the user's to correct
+in `plans.toml` (`llm/plan_table.py`); window budgets are learned from usage.
+"""
+
+import json
+import os
+import time
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, Literal
+
+import httpx
+
+from openhood.llm import pricing
+from openhood.llm.pricing import Entry, Price, Tiered
+
+MODELS_DEV_URL = "https://models.dev/api.json"
+OPENROUTER_URL = "https://openrouter.ai/api/v1/models"
+# Catalog provider ids that are also ours; ChatGPT is priced as `openai`, Ollama has no entry.
+PROVIDERS = (
+    "anthropic",
+    "openai",
+    "deepseek",
+    "opencode",
+    "opencode-go",
+    "openrouter",
+    "lmstudio",
+)
+TTL_SECONDS = 24 * 3600
+CACHE_VERSION = 1
+
+Source = Literal["live", "cache", "fallback"]
+Key = tuple[str, str]
+
+
+@dataclass(frozen=True)
+class Snapshot:
+    prices: dict[Key, Entry]
+    meta: dict[Key, tuple[str, str | None]]
+    context: dict[Key, int]
+
+
+@dataclass(frozen=True)
+class State:
+    source: Source
+    fetched: float | None = None  # epoch seconds of the data (None: the built-in backup)
+
+    def age_days(self, now: float) -> int | None:
+        return None if self.fetched is None else max(0, int((now - self.fetched) // 86400))
+
+
+def _num(value: Any) -> float | None:
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def _price(cost: dict[str, Any]) -> Entry | None:
+    base_in, base_out = _num(cost.get("input")), _num(cost.get("output"))
+    if base_in is None or base_out is None:
+        return None
+    base = Price(base_in, _num(cost.get("cache_read")) or base_in, base_out)
+    for tier in cost.get("tiers") or ():
+        size = (tier.get("tier") or {}).get("size")
+        t_in, t_out = _num(tier.get("input")), _num(tier.get("output"))
+        if size and t_in is not None and t_out is not None:
+            return Tiered(base, int(size), Price(t_in, _num(tier.get("cache_read")) or t_in, t_out))
+    return base
+
+
+def parse_models_dev(payload: dict[str, Any]) -> Snapshot:
+    snap = Snapshot({}, {}, {})
+    for name in PROVIDERS:
+        models: dict[str, Any] = (payload.get(name) or {}).get("models") or {}
+        for model, entry in models.items():
+            key = (name, model.lower())
+            price = _price(entry.get("cost") or {})
+            if price is None:
+                continue
+            snap.prices[key] = price
+            limit = entry.get("limit") or {}
+            window = _num(limit.get("input")) or _num(limit.get("context"))
+            if window:
+                snap.context[key] = int(window)
+            status = entry.get("status")
+            snap.meta[key] = (
+                str(entry.get("release_date") or ""),
+                str(status) if status else None,
+            )
+    return snap
+
+
+def parse_openrouter(payload: dict[str, Any], into: Snapshot) -> Snapshot:
+    """OpenRouter's own list (USD per token) replaces models.dev's entries for `openrouter`."""
+    rows: list[dict[str, Any]] = payload.get("data") or []
+    if not rows:
+        return into
+    keep = lambda d: {k: v for k, v in d.items() if k[0] != "openrouter"}  # noqa: E731
+    out = Snapshot(keep(into.prices), keep(into.meta), keep(into.context))
+    for row in rows:
+        pricing_row = row.get("pricing") or {}
+        try:
+            p_in, p_out = float(pricing_row["prompt"]), float(pricing_row["completion"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if p_in < 0 or p_out < 0:  # OpenRouter's "-1": a router model with no fixed price
+            continue
+        key = ("openrouter", str(row.get("id", "")).lower())
+        cached = _num(pricing_row.get("input_cache_read"))
+        out.prices[key] = Price(
+            p_in * 1e6, (cached * 1e6) if cached is not None else p_in * 1e6, p_out * 1e6
+        )
+        window = _num(row.get("context_length"))
+        if window:
+            out.context[key] = int(window)
+        created = _num(row.get("created"))
+        released = datetime.fromtimestamp(created, UTC).date().isoformat() if created else ""
+        out.meta[key] = (released, "deprecated" if row.get("expiration_date") else None)
+    return out
+
+
+# -- cache
+
+
+def _dump(snap: Snapshot) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for key, entry in snap.prices.items():
+        base = entry.base if isinstance(entry, Tiered) else entry
+        row: dict[str, Any] = {"p": [base.input, base.cached, base.output]}
+        if isinstance(entry, Tiered):
+            row["t"] = [entry.above, entry.long.input, entry.long.cached, entry.long.output]
+        if key in snap.context:
+            row["c"] = snap.context[key]
+        row["m"] = list(snap.meta.get(key, ("", None)))
+        out.setdefault(key[0], {})[key[1]] = row
+    return out
+
+
+def _load(data: dict[str, Any]) -> Snapshot:
+    snap = Snapshot({}, {}, {})
+    for provider, models in data.items():
+        for model, row in models.items():
+            key = (provider, model)
+            p = row["p"]
+            base = Price(*map(float, p))
+            if "t" in row:
+                t = row["t"]
+                snap.prices[key] = Tiered(base, int(t[0]), Price(*map(float, t[1:])))
+            else:
+                snap.prices[key] = base
+            if "c" in row:
+                snap.context[key] = int(row["c"])
+            released, status = row["m"]
+            snap.meta[key] = (str(released), status)
+    return snap
+
+
+def read_cache(path: Path) -> tuple[float, Snapshot] | None:
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        if raw["version"] != CACHE_VERSION:
+            return None
+        return float(raw["fetched"]), _load(raw["data"])
+    except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError):
+        return None
+
+
+def write_cache(path: Path, fetched: float, snap: Snapshot) -> None:
+    payload = json.dumps({"version": CACHE_VERSION, "fetched": fetched, "data": _dump(snap)})
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0)
+        with os.fdopen(os.open(tmp, flags, 0o600), "wb") as file:  # private from the start
+            file.write(payload.encode("utf-8"))
+        os.replace(tmp, path)
+    except OSError:
+        pass  # unwritable home: the data still serves this session
+
+
+# -- state and loading
+
+_state = State("fallback")
+
+
+def state() -> State:
+    return _state
+
+
+def _apply(snap: Snapshot, new: State) -> State:
+    global _state
+    pricing.use_catalog(snap.prices, snap.meta, snap.context)
+    _state = new
+    return new
+
+
+def reset() -> None:
+    """Built-in backup table again (tests, and a catalog that turned out unusable)."""
+    global _state
+    pricing.use_fallback()
+    _state = State("fallback")
+
+
+def use_cache(path: Path) -> State:
+    """The cached catalog without any network, whatever its age; the backup table without one."""
+    cached = read_cache(path)
+    if cached is None:
+        return _state
+    fetched, snap = cached
+    return _apply(snap, State("cache", fetched))
+
+
+async def refresh(
+    http: httpx.AsyncClient, path: Path, now: float | None = None, *, force: bool = False
+) -> State:
+    """Fresh cache: used as is. Else fetch both catalogs; when that fails, the last cache is
+    used and marked `cache` (old); with no cache the backup table stays and the state says so."""
+    now = time.time() if now is None else now
+    cached = read_cache(path)
+    if cached is not None and not force and now - cached[0] < TTL_SECONDS:
+        return _apply(cached[1], State("live", cached[0]))
+    try:
+        first = await http.get(MODELS_DEV_URL, timeout=30)
+        first.raise_for_status()
+        snap = parse_models_dev(first.json())
+        try:
+            second = await http.get(OPENROUTER_URL, timeout=30)
+            second.raise_for_status()
+            snap = parse_openrouter(second.json(), snap)
+        except (httpx.HTTPError, ValueError):
+            pass  # models.dev still lists OpenRouter models
+    except (httpx.HTTPError, ValueError):
+        if cached is not None:
+            return _apply(cached[1], State("cache", cached[0]))
+        return _state
+    if not snap.prices:
+        return _apply(cached[1], State("cache", cached[0])) if cached else _state
+    write_cache(path, now, snap)
+    return _apply(snap, State("live", now))

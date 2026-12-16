@@ -156,6 +156,12 @@ def release_date(provider: str | None, model: str | None) -> str | None:
     return found[0] if found else None
 
 
+def status(provider: str | None, model: str | None) -> str | None:
+    """The catalog's status of a model (`deprecated`, `beta`, `alpha`...); None: production."""
+    found = META.get((price_provider(provider) or "", base_id(model)))
+    return found[1] if found else None
+
+
 def is_deprecated(provider: str | None, model: str | None) -> bool:
     found = META.get((price_provider(provider) or "", base_id(model)))
     return bool(found and found[1] == "deprecated")
@@ -182,7 +188,44 @@ def peak_factor(provider: str | None, at: datetime | None) -> float:
     return PEAK_MULTIPLIER if at is not None and in_peak(provider, at) else 1.0
 
 
+# Context window (tokens) per priced pair; only the live catalog fills it (llm/catalog.py).
+CONTEXT: dict[tuple[str, str], int] = {}
+_FALLBACK = (dict(PRICES), dict(META))  # the built-in backup table, for when there is no catalog
 _PRICED_IDS = frozenset(model for _, model in PRICES)
+
+
+def use_catalog(
+    prices: dict[tuple[str, str], Entry],
+    meta: dict[tuple[str, str], tuple[str, str | None]],
+    context: dict[tuple[str, str], int],
+) -> None:
+    """Replaces the tables of every provider the catalog covers; others keep the backup table."""
+    global _PRICED_IDS
+    covered = {p for p, _ in prices}
+    for table in (PRICES, META, CONTEXT):
+        for key in [k for k in table if k[0] in covered]:
+            del table[key]
+    PRICES.update(prices)
+    META.update(meta)
+    CONTEXT.update(context)
+    _PRICED_IDS = frozenset(model for _, model in PRICES)
+
+
+def use_fallback() -> None:
+    """Back to the built-in backup table."""
+    global _PRICED_IDS
+    PRICES.clear()
+    PRICES.update(_FALLBACK[0])
+    META.clear()
+    META.update(_FALLBACK[1])
+    CONTEXT.clear()
+    _PRICED_IDS = frozenset(model for _, model in PRICES)
+
+
+def context_window(provider: str | None, model: str | None) -> int | None:
+    return CONTEXT.get((price_provider(provider) or "", base_id(model)))
+
+
 _DATED = re.compile(r"^(.+)-(\d{8}|\d{4})$")  # provider alias like deepseek-v4.1-flash-1214
 
 

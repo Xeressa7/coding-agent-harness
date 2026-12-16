@@ -19,6 +19,7 @@ a = Analysis(  # noqa: F821
     pathex=[str(ROOT / "src")],
     datas=[
         (str(SRC / "prompts"), "openhood/prompts"),
+        (str(SRC / "llm" / "data"), "openhood/llm/data"),
         (str(SRC / "cli" / "native_assets"), "openhood/cli/native_assets"),
         (str(SRC / "cli" / "web_static"), "openhood/cli/web_static"),
     ],
