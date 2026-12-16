@@ -24,11 +24,11 @@
   const SECTION_KINDS = { base: "taban", layer: "katman", style: "üslup", user: "kullanıcı",
                           project: "proje", memory: "hafıza", skills: "skill'ler", language: "dil" };
   const LAYERS = {
-    loop_guard: "Takılma uyarısı", output_limit: "Çıktı sınırı",
-    agents_md: "Proje talimatı", memory: "Hafıza", code_blocks: "Kod blokları",
-    test_guard: "Test koruyucusu", context_prune: "Bağlam budama", compaction: "Bağlam özeti",
+    loop_guard: "Döngü koruması", output_limit: "Çıktı sınırı",
+    agents_md: "AGENTS.md", memory: "Hafıza", code_blocks: "Kod blokları",
+    test_guard: "Test koruması", context_prune: "Bağlam budama", compaction: "Bağlam özeti",
     checkpoint: "Kontrol noktası", finish_check: "Bitiş kontrolü",
-    prompt_refine: "Netleştirme", model_roles: "Model rolleri", design_guide: "Mimari rehber",
+    prompt_refine: "İstek netleştirme", model_roles: "Model rolleri", design_guide: "Mimari rehber",
     tool_call_fallback: "Araç çağrısı yakalandı",
   };
   const LAYER_HELP = {
@@ -393,7 +393,7 @@
       what.append(el("div", "lg-task", firstLine(tr.task, 220)));
       const anatomy = tr.anatomy ? tr.anatomy.name : "—";
       const elapsed = tr.finish?.duration ?? ((tr.end ?? model.end) - tr.start);
-      what.append(el("div", "meta", [tr.provider, tr.model, tr.effort && "effort " + tr.effort, "anatomi " + anatomy,
+      what.append(el("div", "meta", [tr.provider, tr.model, tr.effort && "effort " + tr.effort, "katman paketi " + anatomy,
                                       model.turns.length > 1 ? `${model.turns.length}. tur` : null].filter(Boolean).join(" · ")));
       if (tr.instructions.length) {
         const parts = tr.instructions.map((i) => `${SECTION_KINDS[i.kind] || i.kind} ${i.name}`);

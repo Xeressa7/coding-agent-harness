@@ -342,7 +342,7 @@ def render_turn(turn: Turn) -> str:
             turn.provider,
             turn.model,
             f"effort {turn.effort}" if turn.effort else None,
-            f"anatomi: {turn.anatomy}" if turn.anatomy else None,
+            f"katman paketi: {turn.anatomy}" if turn.anatomy else None,
         )
         if part
     )

@@ -346,8 +346,8 @@ SUMMARY_EMPTY = "Henüz görev yok"
 SECTION_PLAN = "Plan"
 SECTION_FILES = "Dosyalar"
 SECTION_SESSION = "Oturum"
-ROW_MODEL = "model"
-ROW_TOOLS = "araç"
+ROW_MODEL = "model çağrısı"
+ROW_TOOLS = "araç çağrısı"
 ROW_TOKENS = "token"
 ROW_CONTEXT = "bağlam"
 ROW_COST = "maliyet"
@@ -381,17 +381,17 @@ def plain_finished(label: str, steps: int) -> str:
 
 # --- Layers, instruction sections, usage rows (shared by the TUI, plain flow and the report) -----
 LAYER_NAMES = {
-    "loop_guard": "Takılma uyarısı",
+    "loop_guard": "Döngü koruması",
     "output_limit": "Çıktı sınırı",
-    "agents_md": "Proje talimatı",
+    "agents_md": "AGENTS.md",
     "memory": "Hafıza",
-    "test_guard": "Test koruyucusu",
+    "test_guard": "Test koruması",
     "context_prune": "Bağlam budama",
     "compaction": "Bağlam özeti",
     "retry": "Yeniden deneme",
     "checkpoint": "Kontrol noktası",
     "finish_check": "Bitiş kontrolü",
-    "prompt_refine": "Netleştirme",
+    "prompt_refine": "İstek netleştirme",
     "empty_reply": "Boş yanıt",
     "design_guide": "Mimari rehber",
 }
@@ -512,12 +512,20 @@ HISTORY_TITLE = "Geçmiş"
 SHORTCUTS_TITLE = "Kısayollar"
 
 
+WELCOME_EXAMPLES_TITLE = "Örnek istemler"
+WELCOME_EXAMPLES = (
+    "Bu projenin yapısını kısaca anlat",
+    "Başarısız testleri bul ve düzelt",
+    "README'ye kurulum bölümü ekle",
+)
 WELCOME_NO_PROVIDER = "Sağlayıcı bağlı değil · /connect"
 
 
 def welcome_markup(*, connected: bool = True) -> str:
     """Opening screen: the name and the keys the footer does not show."""
     text = f"[b]{APP_NAME}[/]\n[$text-muted]@ dosya · Ctrl+J yeni satır · Shift+Tab izin kipi[/]"
+    examples = "\n".join(f"[$text-muted]  {g.BULLET} {line}[/]" for line in WELCOME_EXAMPLES)
+    text += f"\n\n[$text-muted]{WELCOME_EXAMPLES_TITLE}[/]\n{examples}"
     return text if connected else f"{text}\n[$warning]{WELCOME_NO_PROVIDER}[/]"
 
 
@@ -784,6 +792,7 @@ COMMAND_SUMMARIES = {
     "/export": "Oturumu dışa aktar",
     "/copy": "Son cevabı panoya kopyala",
     "/status": "Durumu göster",
+    "/context": "Modele giden bağlamı göster",
     "/usage": "Kullanımı göster",
     "/diff": "Değişiklikleri göster",
     "/deps": "Bağımlılıkları denetle",
@@ -795,13 +804,13 @@ COMMAND_SUMMARIES = {
     "/help": "Komutları listele",
     "/exit": "Çık",
 }
-HELP_HEADER = "| Komut | Açıklama |\n|---|---|\n"
 HELP_FOOTER = "Argümansız komut liste açar. `/` + Enter: tüm komutlar."
 
 # Windows that hold a command's answer.
 WINDOW_TITLES = {
     "/help": "Komutlar",
     "/status": "Durum",
+    "/context": "Bağlam",
     "/tools": "Araçlar",
     "/usage": "Kullanım",
     "/diff": "Değişiklikler",
@@ -840,6 +849,12 @@ def pick_theme(custom_file: str) -> str:
 # --- Model and effort ----------------------------------------
 MODEL_GROUP_OFFLINE = "Bağlı değil"
 MODEL_UNREACHABLE = "ulaşılamadı"
+
+
+def model_reconnect(provider: str) -> str:
+    return f"yeniden bağlan: /connect {provider}"
+
+
 EFFORT_DEFAULT = "varsayılan"  # shown for "no explicit level"
 EFFORT_DEFAULT_LABEL = "Varsayılan"
 EFFORT_DEFAULT_DETAIL = "Modelin kendi seçimi"
@@ -1184,6 +1199,17 @@ STATUS_EFFORT = "Düşünme"
 STATUS_PERMISSION = "İzin"
 STATUS_FOLDER = "Klasör"
 STATUS_LAYERS = "Katmanlar"
+STATUS_OPEN_LAYERS = "Açık katmanlar"
+STATUS_CONNECTION = "Bağlantı"
+STATUS_LOG = "Oturum kaydı"
+STATUS_NONE = "yok"
+
+
+def connection_text(ready: bool, how: str) -> str:
+    """Provider state from `readiness` (no network): `bağlı · giriş yapılmış` or what is missing."""
+    return f"bağlı · {how}" if ready else f"bağlı değil · {how}"
+
+
 STATUS_STYLE = "Üslup"
 STATUS_ROLES = "Roller"
 ROLE_LABELS = {"compact": "Bağlam özeti", "refine": "İstek netleştirme", "subagent": "Alt ajan"}
@@ -1270,7 +1296,6 @@ def status_role_problem(text: str) -> str:
 
 
 # --- /tools ----------------------------------------
-TOOLS_HEADER = "| Araç | Açıklama | İzin |\n|---|---|---|\n"
 TOOLS_ALLOWED = "sormaz"
 TOOLS_ASKS = "sorar"
 TOOLS_DENIED = "kapalı"
@@ -1296,6 +1321,39 @@ TOOL_DESCRIPTIONS = {
     "job_stop": "Arka plan işini durdurur",
 }
 TOOL_DESCRIPTION_FALLBACK = "—"
+
+# --- /context ----------------------------------------
+CONTEXT_TOTAL = "Sonraki çağrıda modele giden bağlam"
+CONTEXT_COUNTED = "sağlayıcı sayımı"
+CONTEXT_ESTIMATED = "tahmini"
+CONTEXT_WINDOW = "pencere"
+CONTEXT_FULL = "dolu"
+CONTEXT_ITEM = "Kalem"
+CONTEXT_TOKENS = "Tahmini token"
+CONTEXT_SHARE = "Pay"
+CONTEXT_INSTRUCTIONS = "Talimat"
+CONTEXT_MESSAGES = "Mesajlar"
+CONTEXT_NOTE = (
+    "Kalemler karakter sayısından tahmin edilir. Katman ekleri talimatta `katman` satırları, "
+    "araç sonuçlarına eklenen notlar mesajlardadır."
+)
+
+
+def context_tools(count: int) -> str:
+    return f"Araç şemaları · {count} araç"
+
+
+def context_users(count: int) -> str:
+    return f"Senin mesajların · {count}"
+
+
+def context_replies(count: int) -> str:
+    return f"Modelin cevapları ve çağrıları · {count}"
+
+
+def context_results(count: int) -> str:
+    return f"Araç sonuçları · {count}"
+
 
 # --- /design ----------------------------------------
 DESIGN_OFF = "Mimari rehber katmanı kapalı · aç: `/anatomy +design_guide`"
@@ -1394,7 +1452,6 @@ USAGE_TOOL_CALLS = "Araç çağrısı"
 USAGE_REREAD = "Tekrar okuma"
 USAGE_INTERVENTIONS = "Katman müdahalesi"
 USAGE_AT_LEAST = "en az"
-USAGE_HEADER = "| | |\n|---|---|\n"
 USAGE_UNKNOWN = "—"
 
 
@@ -1643,11 +1700,14 @@ HELP_CMD_INSPECT = "Oturum kaydından inceleme sayfası üret"
 
 
 def help_opt_anatomy(presets: Iterable[str]) -> str:
-    return f"Katman paketi: {', '.join(presets)}"
+    return f"Katman paketi: {', '.join(presets)}. Katman eklemek için `+ad`: bash+loop_guard"
 
 
 def help_opt_eval_anatomy(presets: Iterable[str]) -> str:
-    return f"Katman paketi (tekrarlanabilir): {', '.join(presets)}"
+    return (
+        f"Katman paketi (tekrarlanabilir): {', '.join(presets)}. "
+        "Katman eklemek için `+ad`: bash+loop_guard"
+    )
 
 
 def help_opt_permission_mode(modes: dict[str, str]) -> str:

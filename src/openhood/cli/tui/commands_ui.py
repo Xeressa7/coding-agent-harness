@@ -31,6 +31,7 @@ READ_ONLY_COMMANDS = {
     "/quit",
     "/q",
     "/status",
+    "/context",
     "/tools",
     "/usage",
     "/cost",

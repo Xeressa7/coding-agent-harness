@@ -87,7 +87,7 @@ def test_layers_are_switched_on_and_off_after_the_preset_name() -> None:
     assert get_preset("files") is get_preset("files")  # ek yoksa preset'in kendisi
     with pytest.raises(ValueError, match="katman yok"):
         get_preset("files+uydurma")
-    with pytest.raises(ValueError, match="anatomi yok"):
+    with pytest.raises(ValueError, match="katman paketi yok"):
         get_preset("uydurma+loop_guard")
 
 

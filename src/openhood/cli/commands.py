@@ -25,6 +25,7 @@ from typing import Literal
 
 from openhood.cli import copy
 from openhood.cli import glyphs as g
+from openhood.cli.context_view import context_text
 from openhood.cli.deps_view import deps_detail, deps_notice, deps_summary, deps_table
 from openhood.cli.inspector import compaction_summary, reread_text, work_rows
 from openhood.cli.layer_menu import LayerMenu, build_menu, layer_changes, layer_names, status_text
@@ -105,7 +106,7 @@ class Command:
     name: str
     summary: str
     group: str  # key of copy.GROUP_TITLES
-    usage: str = ""  # argument example: "<name>", "[query]"
+    usage: str = ""  # argument example: "<ad>", "[sorgu]"
 
 
 def _command(name: str, group: str, usage: str = "") -> Command:
@@ -116,25 +117,26 @@ COMMANDS: tuple[Command, ...] = (
     _command("/model", "model"),
     _command("/effort", "model"),
     _command("/connect", "model"),
-    _command("/disconnect", "model", "<name>"),
+    _command("/disconnect", "model", "<ad>"),
     _command("/anatomy", "agent"),
     _command("/style", "agent"),
     _command("/memory", "agent"),
     _command("/tools", "agent"),
     _command("/permissions", "agent"),
     _command("/skills", "agent"),
-    _command("/design", "agent", "[request]"),
+    _command("/design", "agent", "[istek]"),
     _command("/sessions", "session"),
-    _command("/resume", "session", "[query]"),
+    _command("/resume", "session", "[sorgu]"),
     _command("/new", "session"),
     _command("/undo", "session"),
-    _command("/compact", "session", "[focus]"),
-    _command("/export", "session", "[file]"),
+    _command("/compact", "session", "[odak]"),
+    _command("/export", "session", "[dosya]"),
     _command("/copy", "session"),
     _command("/status", "info"),
+    _command("/context", "info"),
     _command("/usage", "info"),
     _command("/diff", "info"),
-    _command("/deps", "info", "[all] [name] [refresh]"),
+    _command("/deps", "info", "[ad]"),
     _command("/watch", "watch"),
     _command("/inspect", "watch"),
     _command("/theme", "view"),
@@ -144,12 +146,22 @@ COMMANDS: tuple[Command, ...] = (
     _command("/exit", "view"),
 )
 
-HELP = (
-    copy.HELP_HEADER
-    + "\n".join(f"| `{c.name}{' ' + c.usage if c.usage else ''}` | {c.summary} |" for c in COMMANDS)
-    + "\n\n"
-    + copy.HELP_FOOTER
-)
+
+def help_text(commands: Sequence[Command] = COMMANDS) -> str:
+    """Grouped two-column list in a code block: one line per command, group name on its first."""
+    name_width = max(len(f"{c.name} {c.usage}".strip()) for c in commands)
+    group_width = max(len(title) for title in copy.GROUP_TITLES.values())
+    lines: list[str] = []
+    shown: set[str] = set()
+    for c in commands:
+        title = "" if c.group in shown else copy.GROUP_TITLES[c.group]
+        shown.add(c.group)
+        usage = f"{c.name} {c.usage}".strip()
+        lines.append(f"{title:<{group_width}}  {usage:<{name_width}}  {c.summary}")
+    return "```\n" + "\n".join(lines) + "\n```\n\n" + copy.HELP_FOOTER
+
+
+HELP = help_text()
 
 
 def matching_commands(prefix: str) -> list[Command]:
@@ -709,6 +721,8 @@ class ChatSession:
                 return self._style(argument)
             case "/status":
                 return CommandReply(self._status())
+            case "/context":
+                return CommandReply(await self._context())
             case "/model":
                 return await self._model(argument)
             case "/effort":
@@ -773,11 +787,26 @@ class ChatSession:
             (copy.STATUS_PERMISSION, copy.label_of(copy.PERM_LABELS, self.permission_mode.value)),
             (copy.STATUS_FOLDER, f"`{safe_display(self.root.name)}`"),
         ]
+        ready, how = readiness(self.provider)
+        rows.insert(1, (copy.STATUS_CONNECTION, copy.connection_text(ready, how)))
         rows.append((copy.STATUS_LAYERS, status_text(self.anatomy)))
+        open_layers = [row.title for row in build_menu(self.anatomy).rows if row.on]
+        rows.append((copy.STATUS_OPEN_LAYERS, ", ".join(open_layers) or copy.STATUS_NONE))
+        rows.append((copy.STATUS_LOG, f"`{self.log.path}`"))
         if self.style != "default":
             rows.append((copy.STATUS_STYLE, copy.STYLE_LABELS[self.style]))
         text = "\n".join(f"- **{a}:** {b}" for a, b in rows)
         return text + self._roles_status() if self.anatomy.model_roles else text
+
+    async def _context(self) -> str:
+        """`/context`: the next call's items (instructions, tool schemas, messages) with shares."""
+        info = await self.model_info()
+        return context_text(
+            self.agent.instructions.sections,
+            self.agent.history,
+            self.tools.specs(),
+            info.context_window if info else None,
+        )
 
     def _roles_status(self) -> str:
         """The `Roller` group of /status: quota state, then role -> tier -> model per role."""
@@ -852,13 +881,14 @@ class ChatSession:
             Decision.ASK: copy.TOOLS_ASKS,
             Decision.DENY: copy.TOOLS_DENIED,
         }
+        name_width = max(len(s.name) for s in specs)
+        rule_width = max(len(r) for r in rule.values())
         rows = [
-            f"| `{s.name}` "
-            f"| {copy.TOOL_DESCRIPTIONS.get(s.name, copy.TOOL_DESCRIPTION_FALLBACK)} "
-            f"| {rule[self.permissions.policy(s.name)]} |"
+            f"{s.name:<{name_width}}  {rule[self.permissions.policy(s.name)]:<{rule_width}}  "
+            f"{copy.TOOL_DESCRIPTIONS.get(s.name, copy.TOOL_DESCRIPTION_FALLBACK)}"
             for s in specs
         ]
-        return copy.TOOLS_HEADER + "\n".join(rows)
+        return "```\n" + "\n".join(rows) + "\n```"
 
     def _usage(self) -> str:
         try:
@@ -937,14 +967,15 @@ class ChatSession:
         for provider, result in zip(ready, results, strict=True):
             group = f"{provider.name} · {provider.label}"
             if isinstance(result, BaseException):
-                # On a remote provider the problem is usually login/key: the row reconnects.
+                # Not selectable (dim); a remote provider's detail says how to reconnect.
+                hint = "" if provider.local else f" · {copy.model_reconnect(provider.name)}"
                 choices.append(
                     Choice(
                         value=provider.name,
                         label=copy.MODEL_UNREACHABLE,
-                        detail=copy.error_text(result),
+                        detail=copy.error_text(result) + hint,
                         group=group,
-                        enabled=not provider.local,
+                        enabled=False,
                         kind="connect",
                     )
                 )
@@ -1995,7 +2026,7 @@ def usage_text(events: list[Event]) -> str:
         )
         rows.append((copy.USAGE_INTERVENTIONS, f"{interventions.total()} ({listed})"))
     shown = [(a, b) for a, b in rows if not _blank(b)]
-    return copy.USAGE_HEADER + "\n".join(f"| {a} | {b} |" for a, b in shown)
+    return "\n".join(f"- **{a}:** {b}" for a, b in shown)
 
 
 def _named[T](items: list[T], argument: str, names: Callable[[T], tuple[str, ...]]) -> T | None:

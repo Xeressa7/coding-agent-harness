@@ -34,6 +34,7 @@ from openhood.cli.tool_rows import (
     output_excerpt,
     row_glyph,
     row_text,
+    shorten,
 )
 from openhood.cli.tui.commands_ui import CommandsMixin
 from openhood.cli.tui.composer import attachment_note
@@ -60,6 +61,8 @@ from openhood.core.events import (
     ToolStarted,
 )
 from openhood.messages import ImageAttachment
+
+NOTE_CHARS = 200  # a harness note stays one dim line
 
 
 class TurnMixin(CommandsMixin):
@@ -201,12 +204,16 @@ class TurnMixin(CommandsMixin):
             case CodeBlocksSaved():
                 await self.add_flow(f"{g.OK} {code_blocks_summary(event)}")
             case HarnessIntervened():
-                note = intervention_summary(event)
-                await self.add_flow(f"{g.INTERVENTION} {copy.APP_NAME} · {note}")
+                note = f"{copy.APP_NAME} · {intervention_summary(event)}"
+                await self.add_flow(f"{g.INTERVENTION} {note}")
+                # A checkpoint records state (the model sees nothing); the step limit has its
+                # own closing note.
+                if event.is_intervention and event.layer != "step_limit":
+                    await self.show_harness_note(shorten(note, NOTE_CHARS))
             case ContextCompacted():
-                await self.add_flow(
-                    f"{g.INTERVENTION} {copy.APP_NAME} · {compaction_summary(event)}"
-                )
+                note = f"{copy.APP_NAME} · {compaction_summary(event)}"
+                await self.add_flow(f"{g.INTERVENTION} {note}")
+                await self.show_harness_note(note)
             case TaskFinished():
                 await self.on_task_finished(event, events_seen)
             case ContextAssembled():
