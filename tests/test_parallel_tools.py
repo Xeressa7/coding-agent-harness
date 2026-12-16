@@ -17,7 +17,7 @@ from openhood.core.events import (
     ToolFinished,
     ToolStarted,
 )
-from openhood.core.history import CANCELLED_RESULT
+from openhood.core.history import INTERRUPTED_RESULT
 from openhood.core.permissions import PermissionManager, PermissionMode
 from openhood.llm.scripted import ScriptedLLM
 from openhood.messages import AssistantMessage, ToolCall, ToolResult
@@ -299,9 +299,9 @@ async def test_cancel_cancels_every_running_tool_and_closes_all_calls(tmp_path: 
     assert [t.cancelled for t in tools] == [2, 1]  # nothing keeps running in the background
     finished = [e for e in events if isinstance(e, ToolFinished)]
     assert [(e.call.id, e.result.content) for e in finished] == [
-        ("a", CANCELLED_RESULT),
-        ("b", CANCELLED_RESULT),
-        ("c", CANCELLED_RESULT),
+        ("a", INTERRUPTED_RESULT),
+        ("b", INTERRUPTED_RESULT),
+        ("c", INTERRUPTED_RESULT),
     ]
     assert isinstance(events[-1], TaskFinished) and events[-1].reason == "cancelled"
     # the next turn can continue with the same history

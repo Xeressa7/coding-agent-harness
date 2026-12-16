@@ -243,6 +243,7 @@ class Agent:
         self._window_asked = context_window is not None
         self._running = False
         self._task_ok = True
+        self._started_calls: set[str] = set()  # tool calls that reached ToolStarted
         # Bir sonraki adımın başına eklenecek araya girişler (metin, görseller). Ön yüz
         # `steer()` ile doldurur; tur biterse ön yüzün sırasına kalır (burada tutulmaz).
         self._steering: list[tuple[str, tuple[ImageAttachment, ...]]] = []
@@ -674,7 +675,7 @@ class Agent:
         self, usage: TokenUsage | None, provider: str | None, model: str | None
     ) -> None:
         """Refinement spend for the eval total (it has no event of its own); in memory only."""
-        cost = pricing.cost_usd(provider, model, usage)
+        cost = pricing.cost_usd(provider, model, usage, datetime.now(UTC))
         if cost:
             self.side_costs.append((f"{provider}/{model}", cost))
 
@@ -776,7 +777,7 @@ class Agent:
             messages=tuple(m for m in done.history if not isinstance(m, SystemMessage)),
             duration_seconds=done.seconds,
             usage=done.reply.usage,
-            cost_usd=pricing.cost_usd(provider, model, done.reply.usage),
+            cost_usd=pricing.cost_usd(provider, model, done.reply.usage, datetime.now(UTC)),
             provider=provider if roles is not None else None,
             model=model if roles is not None else None,
             timestamp=datetime.now(UTC),
@@ -819,117 +820,127 @@ class Agent:
         self, task: str, images: Sequence[ImageAttachment] = ()
     ) -> AsyncGenerator[Event, bool | str | None]:
         """Bir görevi çalıştırır; görseller (varsa) kullanıcı mesajına eklenir."""
-        request = task
-        refined: tuple[str, str] | None = None  # prompt_refine kaydı: (eylem, özet)
-        if self._roles is not None:
-            self._roles.step = 0
-            self._roles.kick_refresh()  # background: never holds the turn back
-        if self._layers.prompt_refine and should_refine(task):
-            refining = _Pumped[Refinement]()
-            try:
-                async with aclosing(
-                    self._pump(0, partial(self._call_refine, task), refining)
-                ) as stream:
-                    async for note in stream:
-                        yield note
-                refinement = refining.value
-                assert refinement is not None
-            except RefineFailed as exc:
-                refined = ("skip", f"mesaj olduğu gibi gitti: {exc}")
-            else:
-                cost = _usage_note(refinement.usage)
-                if unchanged(task, refinement):
-                    refined = ("keep", f"model mesajı değiştirmedi{cost}")
-                else:
-                    choice = yield PromptRefined(
-                        original=task,
-                        refined=refinement.refined,
-                        english=refinement.english,
-                        timestamp=datetime.now(UTC),
-                    )
-                    sent = choice if isinstance(choice, str) and choice.strip() else None
-                    task = sent if sent is not None else refinement.english
-                    which = {
-                        refinement.english: "İngilizce sürüm",
-                        refinement.refined: "kendi dilindeki sürüm",
-                        request: "asıl mesaj",
-                    }.get(task, "düzenlenmiş metin")
-                    action = "keep" if task == request else "rewrite"
-                    refined = (action, f"{which} gönderildi{cost}")
-        chosen = task  # harness notları eklenmeden önce: kullanıcının (seçtiği) metni
-        if self.notes:
-            task = "\n\n".join([*self.notes, task])
-            self.notes.clear()
-        self.history[:] = close_open_calls(self.history)  # yarıda kalan tur geçmişi bozmasın
-        self.history.append(UserMessage(text=task, images=tuple(images)))
-        guard = RepeatGuard() if self._anatomy and self._anatomy.loop_guard else None
-        tests = TestGuard(self._root) if self._layers.test_guard and self._root else None
-        pruner = ContextPruner() if self._layers.context_prune else None
-        finish = (
-            FinishCheck(can_run_commands=any(s.name == "bash" for s in self._tools.specs()))
-            if self._layers.finish_check
-            else None
-        )
-        guide = self._new_guide(chosen)
-        self._guide = guide
-        guide_move: Move | None = None
-        started = perf_counter()
-        step = 0
-        # Proje bölümleri TaskStarted'dan önce kurulur ki tur kaydı modele giden talimatın
-        # tamamını söylesin; müdahale olayları ve olası hata yine turun içinde gelir.
-        prepared: list[HarnessIntervened] = []
-        prepare_error: Exception | None = None
-        if not self._prepared:  # talimat bir kez kurulur; hata olursa sonraki görev yeniden dener
-            try:
-                prepared = [note async for note in self._add_project_context()]
-            except Exception as exc:
-                prepare_error = exc
-            else:
-                self._prepared = True
-        yield TaskStarted(
-            task=task,
-            images=tuple(images),
-            provider=self._provider,
-            model=self._model_label,
-            effort=self._effort,
-            anatomy=self._anatomy,
-            root=str(self._root) if self._root else None,
-            fingerprint=self.fingerprint,
-            request=request if chosen != request else None,
-            instructions=self.instructions.summary(),
-            timestamp=datetime.now(UTC),
-        )
-        if self._checkpoints is not None and self._checkpoints.broken is None:
-            try:
-                tree = await asyncio.to_thread(self._checkpoints.save, request)
-            except CheckpointUnavailable as exc:
-                action, summary = "skip", f"geri alma bu oturumda kapalı: {exc}"
-            else:
-                action, summary = "save", f"tur öncesi görüntü {tree[:8]}"
-            yield HarnessIntervened(
-                step=0,
-                layer="checkpoint",
-                action=action,
-                summary=summary,
-                timestamp=datetime.now(UTC),
-            )
-        if refined is not None:
-            yield HarnessIntervened(
-                step=0,
-                layer="prompt_refine",
-                action=refined[0],
-                summary=refined[1],
-                timestamp=datetime.now(UTC),
-            )
-        for decision in self._drain_roles():  # refinement happened before the task started
-            yield decision
+        # Running covers the whole turn, preparation included: /compact must not slip in.
         self._running = True
         self._task_ok = True
+        try:
+            request = task
+            refined: tuple[str, str] | None = None  # prompt_refine kaydı: (eylem, özet)
+            if self._roles is not None:
+                self._roles.step = 0
+                self._roles.kick_refresh()  # background: never holds the turn back
+            if self._layers.prompt_refine and should_refine(task):
+                refining = _Pumped[Refinement]()
+                try:
+                    async with aclosing(
+                        self._pump(0, partial(self._call_refine, task), refining)
+                    ) as stream:
+                        async for note in stream:
+                            yield note
+                    refinement = refining.value
+                    assert refinement is not None
+                except RefineFailed as exc:
+                    refined = ("skip", f"mesaj olduğu gibi gitti: {exc}")
+                else:
+                    cost = _usage_note(refinement.usage)
+                    if unchanged(task, refinement):
+                        refined = ("keep", f"model mesajı değiştirmedi{cost}")
+                    else:
+                        choice = yield PromptRefined(
+                            original=task,
+                            refined=refinement.refined,
+                            english=refinement.english,
+                            timestamp=datetime.now(UTC),
+                        )
+                        sent = choice if isinstance(choice, str) and choice.strip() else None
+                        task = sent if sent is not None else refinement.english
+                        which = {
+                            refinement.english: "İngilizce sürüm",
+                            refinement.refined: "kendi dilindeki sürüm",
+                            request: "asıl mesaj",
+                        }.get(task, "düzenlenmiş metin")
+                        action = "keep" if task == request else "rewrite"
+                        refined = (action, f"{which} gönderildi{cost}")
+            chosen = task  # harness notları eklenmeden önce: kullanıcının (seçtiği) metni
+            if self.notes:
+                task = "\n\n".join([*self.notes, task])
+                self.notes.clear()
+            self.history[:] = close_open_calls(
+                self.history, self._started_calls
+            )  # yarıda kalan tur
+            self._started_calls.clear()
+            self.history.append(UserMessage(text=task, images=tuple(images)))
+            guard = RepeatGuard() if self._anatomy and self._anatomy.loop_guard else None
+            tests = TestGuard(self._root) if self._layers.test_guard and self._root else None
+            pruner = ContextPruner() if self._layers.context_prune else None
+            finish = (
+                FinishCheck(can_run_commands=any(s.name == "bash" for s in self._tools.specs()))
+                if self._layers.finish_check
+                else None
+            )
+            guide = self._new_guide(chosen)
+            self._guide = guide
+            guide_move: Move | None = None
+            started = perf_counter()
+            step = 0
+            # Proje bölümleri TaskStarted'dan önce kurulur ki tur kaydı modele giden talimatın
+            # tamamını söylesin; müdahale olayları ve olası hata yine turun içinde gelir.
+            prepared: list[HarnessIntervened] = []
+            prepare_error: Exception | None = None
+            if (
+                not self._prepared
+            ):  # talimat bir kez kurulur; hata olursa sonraki görev yeniden dener
+                try:
+                    prepared = [note async for note in self._add_project_context()]
+                except Exception as exc:
+                    prepare_error = exc
+                else:
+                    self._prepared = True
+            yield TaskStarted(
+                task=task,
+                images=tuple(images),
+                provider=self._provider,
+                model=self._model_label,
+                effort=self._effort,
+                anatomy=self._anatomy,
+                root=str(self._root) if self._root else None,
+                fingerprint=self.fingerprint,
+                request=request if chosen != request else None,
+                instructions=self.instructions.summary(),
+                timestamp=datetime.now(UTC),
+            )
+        except BaseException:
+            self._running = False  # the turn-level finally below is not reached yet
+            raise
         self._window_asked = self._context_window is not None
         compaction_floor = 0  # context size after the last compaction of this turn
         compaction_failed = False  # one failed attempt per turn is enough
         empty_nudged = False  # the "empty reply" note is given once per turn
         try:
+            if self._checkpoints is not None and self._checkpoints.broken is None:
+                try:
+                    tree = await asyncio.to_thread(self._checkpoints.save, request)
+                except CheckpointUnavailable as exc:  # `save` marks the checkpoints broken
+                    action, summary = "skip", f"geri alma bu oturumda kapalı: {exc}"
+                else:
+                    action, summary = "save", f"tur öncesi görüntü {tree[:8]}"
+                yield HarnessIntervened(
+                    step=0,
+                    layer="checkpoint",
+                    action=action,
+                    summary=summary,
+                    timestamp=datetime.now(UTC),
+                )
+            if refined is not None:
+                yield HarnessIntervened(
+                    step=0,
+                    layer="prompt_refine",
+                    action=refined[0],
+                    summary=refined[1],
+                    timestamp=datetime.now(UTC),
+                )
+            for decision in self._drain_roles():  # refinement happened before the task started
+                yield decision
             if prepare_error is not None:
                 raise prepare_error
             for note in prepared:
@@ -1095,7 +1106,9 @@ class Agent:
                     duration_seconds=model_duration,
                     reasoning=reply.reasoning,
                     provider_data=reply.provider_data,
-                    cost_usd=pricing.cost_usd(self._provider, self._model_label, reply.usage),
+                    cost_usd=pricing.cost_usd(
+                        self._provider, self._model_label, reply.usage, datetime.now(UTC)
+                    ),
                     provider=self._provider if self._routed else None,
                     model=self._model_label if self._routed else None,
                     timestamp=datetime.now(UTC),
@@ -1115,6 +1128,7 @@ class Agent:
                     # No text and no call (thinking only is empty too): not an answer. One nudge
                     # per turn, then the turn stops instead of ending as a silent "done".
                     if empty_nudged:
+                        self._task_ok = False
                         yield TaskFinished(
                             reason="error",
                             steps=step,
@@ -1240,6 +1254,7 @@ class Agent:
                             )
                             ticket.label = "izin verilmedi"
                     if ticket.result is None:
+                        self._started_calls.add(call.id)
                         yield ToolStarted(
                             call=call,
                             category=category,
@@ -1353,7 +1368,9 @@ class Agent:
                 usage=final.usage,
                 duration_seconds=max(closed.seconds - closed.waited - closed.blocked, 0.0),
                 provider_data=final.provider_data,
-                cost_usd=pricing.cost_usd(self._provider, self._model_label, final.usage),
+                cost_usd=pricing.cost_usd(
+                    self._provider, self._model_label, final.usage, datetime.now(UTC)
+                ),
                 provider=self._provider if self._routed else None,
                 model=self._model_label if self._routed else None,
                 timestamp=datetime.now(UTC),
@@ -1362,7 +1379,7 @@ class Agent:
         except asyncio.CancelledError:
             # Sonuçsuz kalan araç çağrıları "iptal edildi" olur: oturum aynı geçmişle sürebilsin.
             for call in open_calls(self.history):
-                result = cancelled_result(call)
+                result = cancelled_result(call, started=call.id in self._started_calls)
                 self.history.append(result)
                 category, summary = self._tools.describe(call)
                 yield ToolFinished(
@@ -1371,7 +1388,7 @@ class Agent:
                     duration_seconds=0.0,
                     category=category,
                     summary=summary,
-                    outcome="iptal edildi",
+                    outcome="kesildi" if call.id in self._started_calls else "iptal edildi",
                     timestamp=datetime.now(UTC),
                 )
             self._task_ok = False

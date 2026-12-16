@@ -16,7 +16,7 @@ from openhood.core.events import (
     TaskFinished,
     ToolFinished,
 )
-from openhood.core.history import CANCELLED_RESULT, close_open_calls, open_calls
+from openhood.core.history import INTERRUPTED_RESULT, close_open_calls, open_calls
 from openhood.core.permissions import PermissionManager
 from openhood.core.pruning import STUB_PREFIX
 from openhood.llm import anthropic_messages, chat_completions, responses
@@ -107,7 +107,7 @@ async def test_cancel_during_a_tool_closes_the_call_and_the_next_turn_continues(
 
     finished = [e for e in events if isinstance(e, ToolFinished)]
     assert [(e.call.id, e.result.content, e.result.is_error) for e in finished] == [
-        ("c1", CANCELLED_RESULT, True)
+        ("c1", INTERRUPTED_RESULT, True)
     ]
     assert isinstance(events[-1], TaskFinished) and events[-1].reason == "cancelled"
     assert open_calls(agent.history) == []
@@ -117,7 +117,7 @@ async def test_cancel_during_a_tool_closes_the_call_and_the_next_turn_continues(
     assert isinstance(second[-1], TaskFinished) and second[-1].reason == "done"
     seen = model.received[-1]  # sağlayıcının gördüğü: istek, sonuç, yeni mesaj
     assert isinstance(seen[-3], AssistantMessage) and seen[-3].tool_calls[0].id == "c1"
-    assert isinstance(seen[-2], ToolResult) and seen[-2].content == CANCELLED_RESULT
+    assert isinstance(seen[-2], ToolResult) and seen[-2].content == INTERRUPTED_RESULT
     assert isinstance(seen[-1], UserMessage) and seen[-1].text == "kaldığımız yerden"
 
 
