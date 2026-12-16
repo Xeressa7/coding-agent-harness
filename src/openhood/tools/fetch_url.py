@@ -56,18 +56,20 @@ class FetchUrl(Tool[FetchUrlParams]):
             raise ToolError(f"{params.url}: only http/https URLs can be fetched.")
         url = params.url
         try:
+            # trust_env=False: no proxy from the environment (it would reach internal hosts).
             async with httpx.AsyncClient(
-                transport=self._transport, timeout=20, follow_redirects=False
+                transport=self._transport, timeout=20, follow_redirects=False, trust_env=False
             ) as http:
                 for _ in range(_MAX_REDIRECTS + 1):
-                    await self._refuse_non_public(url)
+                    target, headers, extensions = await self._pinned_request(url)
+                    headers["User-Agent"] = "openhood/0.1"
                     async with http.stream(
-                        "GET", url, headers={"User-Agent": "openhood/0.1"}
+                        "GET", target, headers=headers, extensions=extensions
                     ) as response:
                         location = response.headers.get("location")
                         if response.is_redirect and location:
                             # Followed by hand: every hop is checked, not only the first URL.
-                            url = str(response.url.join(location))
+                            url = str(httpx.URL(url).join(location))
                             continue
                         kind = (
                             response.headers.get("content-type", "").split(";")[0].strip().lower()
@@ -87,7 +89,7 @@ class FetchUrl(Tool[FetchUrlParams]):
                                 clipped = True
                                 break
                         status = response.status_code
-                        final_url, encoding = response.url, response.encoding
+                        final_url, encoding = httpx.URL(url), response.encoding
                         break
                 else:
                     raise ToolError(
@@ -120,46 +122,64 @@ class FetchUrl(Tool[FetchUrlParams]):
             },
         )
 
-    async def _refuse_non_public(self, url: str) -> None:
-        """Refuses a URL whose host resolves to a private, loopback or link-local address.
+    async def _pinned_request(self, url: str) -> tuple[str, dict[str, str], dict[str, str]]:
+        """(URL to connect to, headers, request extensions) for one hop.
 
-        Without this, the model could reach the user's own services (localhost admin
-        panels, cloud metadata at 169.254.169.254) through fetch_url. Tests inject a
-        transport and skip the lookup (no DNS, no real network); a DNS failure is left
-        to the request itself so the tool reports the real download error.
-        """
+        The host is resolved once, every address must be public, and the connection goes to
+        that address: the check and the connection cannot see different DNS answers
+        (rebinding). Host header and TLS SNI/certificate check keep the real host name.
+        Tests inject a transport and skip the lookup (no DNS, no real network)."""
         if self._transport is not None:
-            return
-        host = urlparse(url).hostname or ""
-        blocked = await asyncio.to_thread(_blocked_address, host)
-        if blocked:
+            return url, {}, {}
+        parsed = httpx.URL(url)
+        host = parsed.host
+        address = await asyncio.to_thread(_public_address, host, parsed.port or _port(parsed))
+        if isinstance(address, _Blocked):
             raise ToolError(
-                f"{url}: {host} resolves to a non-public address ({blocked}); "
-                "fetch_url reads public web pages only."
+                f"{url}: {host} {address.reason}; fetch_url reads public web pages only."
             )
+        authority = host if parsed.port is None else f"{host}:{parsed.port}"
+        if ":" in host:
+            authority = f"[{host}]" + ("" if parsed.port is None else f":{parsed.port}")
+        pinned = parsed.copy_with(host=address)
+        extensions = {"sni_hostname": host} if parsed.scheme == "https" else {}
+        return str(pinned), {"Host": authority}, extensions
 
 
-def _blocked_address(host: str) -> str | None:
-    """The first non-public IP `host` resolves to; None when it is public (or does not resolve)."""
+class _Blocked:
+    def __init__(self, reason: str) -> None:
+        self.reason = reason
+
+
+def _port(url: httpx.URL) -> int:
+    return 443 if url.scheme == "https" else 80
+
+
+def _non_public(address: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """Not a globally routable unicast address: private, loopback, link-local, CGNAT
+    (100.64.0.0/10, Tailscale), reserved, multicast, unspecified."""
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+        address = address.ipv4_mapped
+    return not address.is_global or address.is_multicast or address.is_unspecified
+
+
+def _public_address(host: str, port: int) -> str | _Blocked:
+    """The address to connect to; a _Blocked when `host` does not resolve or any address it
+    resolves to is non-public."""
     try:
-        infos = socket.getaddrinfo(host, None)
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     except OSError:
-        return None
+        return _Blocked("could not be resolved")
+    chosen: str | None = None
     for info in infos:
         try:
             address = ipaddress.ip_address(str(info[4][0]).split("%", 1)[0])
         except ValueError:
             continue
-        if (
-            address.is_private
-            or address.is_loopback
-            or address.is_link_local
-            or address.is_reserved
-            or address.is_multicast
-            or address.is_unspecified
-        ):
-            return str(address)
-    return None
+        if _non_public(address):
+            return _Blocked(f"resolves to a non-public address ({address})")
+        chosen = chosen or str(address)
+    return chosen if chosen is not None else _Blocked("could not be resolved")
 
 
 def _is_text(kind: str) -> bool:
