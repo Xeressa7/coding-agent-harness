@@ -58,10 +58,12 @@ def test_panel_serves_its_scripts(tmp_path: Path) -> None:
     log.write(TaskStarted(task="t", root=str(tmp_path)))
     server = WatchServer(tmp_path)
     try:
-        base = server.start()
+        server.start()
+        cookies = {f"openhood_watch_{server.base.rsplit(':', 1)[1].strip('/')}": server.token}
+        client = httpx.Client(base_url=server.base, cookies=cookies)
         for name, marker in (("ledger.js", "HarnessLedger"), ("files.js", "HarnessFiles")):
-            script = httpx.get(base + name)
+            script = client.get(name)
             assert script.status_code == 200 and marker in script.text
-        assert httpx.get(base + "map.js").status_code == 404  # eski harita kaldırıldı
+        assert client.get("map.js").status_code == 404  # eski harita kaldırıldı
     finally:
         server.close()

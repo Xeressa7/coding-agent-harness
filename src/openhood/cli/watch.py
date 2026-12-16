@@ -7,7 +7,8 @@ browser resumes at its last line (SSE `Last-Event-ID` = line number).
 
 It never touches the core or the front end and is read-only (approvals happen in the TUI). It
 runs in its own thread, so the stream continues while the front end waits for the user. It binds
-to 127.0.0.1 only and opens only .jsonl files under the given folder.
+to 127.0.0.1 only, answers only its own Host/Origin and a random token (address query, then a
+cookie), and opens only .jsonl files under the given folder.
 """
 
 import json
@@ -21,6 +22,7 @@ from urllib.parse import parse_qs, quote, urlparse
 
 from openhood.cli import copy
 from openhood.cli.glyphs import glyphs_json
+from openhood.cli.netguard import host_ok, new_token, origin_ok, same_token
 from openhood.cli.themes import web_css, web_themes_json
 
 _POLL_SECONDS = 0.25
@@ -62,21 +64,29 @@ class WatchServer:
     def __init__(self, folder: Path) -> None:
         self.folder = folder.resolve()
         self._server: ThreadingHTTPServer | None = None
+        self.token = new_token()
 
     @property
     def running(self) -> bool:
         return self._server is not None
 
+    @property
+    def base(self) -> str:
+        """The address without the token: what a request must still prove its right to use."""
+        assert self._server is not None
+        return f"http://127.0.0.1:{self._server.server_address[1]}/"
+
     def start(self, port: int = 0) -> str:
+        """Address to open: carries the token, which the page turns into a cookie on first load."""
         if self._server is None:
             self.folder.mkdir(parents=True, exist_ok=True)
-            server = ThreadingHTTPServer(("127.0.0.1", port), _handler(self.folder))
+            server = ThreadingHTTPServer(("127.0.0.1", port), _handler(self.folder, self.token))
             server.daemon_threads = True
             threading.Thread(
                 target=server.serve_forever, name="openhood-watch", daemon=True
             ).start()
             self._server = server
-        return f"http://127.0.0.1:{self._server.server_address[1]}/"
+        return f"{self.base}?token={self.token}"
 
     def url_for(self, log: Path | None) -> str:
         """Page address: opens the given log, or follows the newest when none is given."""
@@ -87,7 +97,7 @@ class WatchServer:
             relative = log.resolve().relative_to(self.folder).as_posix()
         except ValueError:
             return base
-        return f"{base}?path={quote(relative)}"
+        return f"{base}&path={quote(relative)}"
 
     def close(self) -> None:
         if self._server is not None:
@@ -96,7 +106,7 @@ class WatchServer:
             self._server = None
 
 
-def _handler(folder: Path) -> type[BaseHTTPRequestHandler]:
+def _handler(folder: Path, token: str) -> type[BaseHTTPRequestHandler]:
     page = (
         files("openhood.cli")
         .joinpath("watch.html")
@@ -110,12 +120,32 @@ def _handler(folder: Path) -> type[BaseHTTPRequestHandler]:
         def log_message(self, format: str, *args: Any) -> None:
             pass  # request lines must not reach the chat screen
 
+        def _cookie_name(self) -> str:
+            return f"openhood_watch_{self.server.server_address[1]}"
+
+        def _authorized(self, query: dict[str, list[str]]) -> bool:
+            """Our own host name, then the token from the address or the cookie it set."""
+            port = self.server.server_address[1]
+            if not (
+                host_ok(self.headers.get("Host"), port)
+                and origin_ok(self.headers.get("Origin"), port)
+            ):
+                return False
+            given = (query.get("token") or [None])[0] or _cookie_value(
+                self.headers.get("Cookie", ""), self._cookie_name()
+            )
+            return same_token(given, token)
+
         def do_GET(self) -> None:
             url = urlparse(self.path)
             query = parse_qs(url.query)
+            if not self._authorized(query):
+                self._send(403, "text/plain; charset=utf-8", b"")
+                return
             match url.path:
                 case "/":
-                    self._send(200, "text/html; charset=utf-8", page.encode())
+                    cookie = f"{self._cookie_name()}={token}; Path=/; HttpOnly; SameSite=Strict"
+                    self._send(200, "text/html; charset=utf-8", page.encode(), cookie)
                 case "/api/sessions":
                     body = json.dumps(list_logs(folder), ensure_ascii=False).encode()
                     self._send(200, "application/json; charset=utf-8", body)
@@ -133,8 +163,12 @@ def _handler(folder: Path) -> type[BaseHTTPRequestHandler]:
                 case _:
                     self._send(404, "text/plain; charset=utf-8", copy.WATCH_NOT_FOUND.encode())
 
-        def _send(self, status: int, content_type: str, body: bytes) -> None:
+        def _send(
+            self, status: int, content_type: str, body: bytes, cookie: str | None = None
+        ) -> None:
             self.send_response(status)
+            if cookie is not None:
+                self.send_header("Set-Cookie", cookie)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
@@ -171,6 +205,16 @@ def _handler(folder: Path) -> type[BaseHTTPRequestHandler]:
                 return  # the tab closed
 
     return Handler
+
+
+def _cookie_value(header: str, name: str) -> str | None:
+    """One cookie by name. Parsed by hand: every cookie 127.0.0.1 ever got (from any port) is in
+    this header, and a malformed one must not hide ours."""
+    for part in header.split(";"):
+        key, _, value = part.strip().partition("=")
+        if key == name:
+            return value
+    return None
 
 
 def _inside(folder: Path, relative: str) -> Path | None:

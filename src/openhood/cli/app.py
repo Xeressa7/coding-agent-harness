@@ -17,6 +17,7 @@ import os
 import queue
 import secrets
 import shutil
+import socket
 import sys
 import threading
 import time
@@ -33,6 +34,7 @@ import typer
 from click import ClickException
 from rich.console import Console
 from rich.markdown import Markdown
+from rich.markup import escape
 from rich.table import Table
 from rich.text import Text
 from rich.theme import ThemeStackError
@@ -73,6 +75,7 @@ from openhood.cli.inspector import (
     write_report,
 )
 from openhood.cli.live import Incoming, LiveServer, agent_task, turn_result
+from openhood.cli.netguard import is_loopback, new_token
 from openhood.cli.render import ask_message, ask_permission, live_outcome, render
 from openhood.cli.themes import palette_for, rich_theme
 from openhood.cli.tool_rows import call_target
@@ -1100,7 +1103,9 @@ async def plain_loop(session: ChatSession, live_folder: Path | None = None) -> N
                 return
             if incoming.withdrawn:
                 continue
-            console.rule(f"[h.user]{copy.plain_outside_role(incoming.sender)}", align="left")
+            console.rule(
+                f"[h.user]{escape(copy.plain_outside_role(incoming.sender))}", align="left"
+            )
             console.print(Text(incoming.text))
             if not live.trusted and not session.permissions.bypass:
                 try:
@@ -1804,6 +1809,8 @@ def _web_app_runner(
                 effort=None if demo else config.effort,
                 permission_mode=config.permission_mode,
                 token=token,
+                port=port,
+                loopback_only=is_loopback(host),
             )
             uvicorn_config = uvicorn.Config(web_app, host=host, port=port, log_level="warning")
             server = uvicorn.Server(uvicorn_config)
@@ -1827,7 +1834,9 @@ def serve(
     ollama: Annotated[
         bool, typer.Option("--ollama", hidden=True, help=copy.HELP_OPT_OLLAMA)
     ] = False,
-    token: Annotated[str | None, typer.Option("--token", hidden=True)] = None,
+    token: Annotated[
+        str | None, typer.Option("--token", hidden=True, envvar="OPENHOOD_SERVE_TOKEN")
+    ] = None,
     watch_parent: Annotated[bool, typer.Option("--watch-parent", hidden=True)] = False,
 ) -> None:
     """Chat in the browser: one page + WebSocket over the same core loop.
@@ -1846,7 +1855,10 @@ def serve(
         ollama,
         copy.LABEL_WEB,
     )
-    console.print(Text(copy.serve_open(f"http://{host}:{port}"), style="h.ok"))
+    token = token or new_token()
+    if not is_loopback(host):
+        console.print(Text(copy.serve_open_network(host), style="h.warn"))
+    console.print(Text(copy.serve_open(f"http://{host}:{port}/#token={token}"), style="h.ok"))
     box: list[Any] = []
     run = _web_app_runner(config, root, prompt, demo, host, port, box, token)
     if watch_parent:
@@ -1902,7 +1914,7 @@ def _demo_chat_session(http: httpx.AsyncClient, project: Path) -> ChatSession:
 def sidecar(
     host: str = "127.0.0.1",
     port: int = 8765,
-    token: str | None = None,
+    token: Annotated[str | None, typer.Option(envvar="OPENHOOD_SIDECAR_TOKEN")] = None,
     demo: bool = False,
     model: ModelOption = None,
     effort: EffortOption = None,
@@ -1913,13 +1925,24 @@ def sidecar(
 ) -> None:
     """The Python side of the Electron desktop: `DesktopService` behind a token-guarded loopback
     API. The shell starts it, keeps its stdin open and closes it to stop it (so a crashed shell
-    never leaves this process, or the agent's background jobs, behind)."""
+    never leaves this process, or the agent's background jobs, behind). The token comes from
+    `OPENHOOD_SIDECAR_TOKEN` (not argv, which `ps` shows) and is required. With `--port 0` the
+    port is chosen here and printed as `OPENHOOD_SIDECAR_PORT=<n>` on stdout."""
     from openhood.cli.desktop.projects import PROJECTS_FILE, load_projects
     from openhood.cli.desktop.service import DesktopService
     from openhood.cli.desktop.sidebar import PINS_FILE
 
     if project is not None and not project.is_dir():
         raise typer.BadParameter(copy.DESKTOP_PROJECT_MISSING, param_hint="--project")
+    if not token:
+        raise typer.BadParameter(copy.DESKTOP_TOKEN_MISSING, param_hint="OPENHOOD_SIDECAR_TOKEN")
+    listener = socket.socket(socket.AF_INET6 if ":" in host else socket.AF_INET)
+    try:
+        listener.bind((host, port))
+    except OSError as exc:
+        raise typer.BadParameter(copy.error_text(exc), param_hint="--port") from exc
+    port = listener.getsockname()[1]
+    print(f"OPENHOOD_SIDECAR_PORT={port}", flush=True)
     if demo:
         root = project or start_session(copy.start_label_demo(copy.LABEL_DESKTOP))
         config = None
@@ -1955,13 +1978,16 @@ def sidecar(
             )
             server = uvicorn.Server(
                 uvicorn.Config(
-                    create_desktop_app(service, token), host=host, port=port, log_level="warning"
+                    create_desktop_app(service, token, port),
+                    host=host,
+                    port=port,
+                    log_level="warning",
                 )
             )
             box.append(server)
             await service.reload()
             try:
-                await server.serve()
+                await server.serve(sockets=[listener])
             finally:
                 await service.aclose()
 

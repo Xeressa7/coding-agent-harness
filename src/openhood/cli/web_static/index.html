@@ -330,7 +330,10 @@ let currentReply = null;
 let currentThought = null;
 
 const proto = location.protocol === "https:" ? "wss:" : "ws:";
-const ws = new WebSocket(`${proto}//${location.host}/ws`);
+const pageToken = new URLSearchParams(location.hash.slice(1)).get("token");
+const ws = new WebSocket(
+  `${proto}//${location.host}/ws` + (pageToken ? `?token=${encodeURIComponent(pageToken)}` : ""),
+);
 
 function hideWelcome() {
   if (welcome) welcome.remove();
@@ -507,7 +510,9 @@ ws.onopen = () => {
   sendButton.disabled = false;
 };
 ws.onclose = () => {
-  connStatus.textContent = "bağlantı kesildi";
+  connStatus.textContent = pageToken
+    ? "bağlantı kesildi"
+    : "Terminalde basılan #token= adresini aç";
   connDot.className = "dot off";
   sendButton.disabled = true;
 };

@@ -26,7 +26,7 @@ from openhood.cli.desktop.compare import Comparison
 from openhood.cli.desktop.connections import kind_of as connection_kind
 from openhood.cli.desktop.connections import links
 from openhood.cli.desktop.customizations import load_customizations
-from openhood.cli.desktop.files import MAX_ENTRIES, list_dir, read_log
+from openhood.cli.desktop.files import MAX_ENTRIES, is_secret, list_dir, read_log, too_broad
 from openhood.cli.desktop.memory import load_memory, read_note, search
 from openhood.cli.desktop.overview import GitInfo, project_overview, read_git
 from openhood.cli.desktop.projects import (
@@ -69,6 +69,7 @@ RECENT = 8  # saved sessions in the sidebar when nothing is searched
 RECENT_TASKS = 8  # tasks on the start page
 MAX_PREVIEW = 100_000  # characters of a file the file view reads
 MAX_CHANGED_SHOWN = 6
+SUBSCRIBER_QUEUE = 256  # pushes a slow window may fall behind before old ones are dropped
 
 
 def _rows(rows: list[DiffLine]) -> list[JSON]:
@@ -81,6 +82,18 @@ class Open:
 
     id: str
     tab: Tab
+
+
+def _make_room(queue: "asyncio.Queue[JSON]") -> None:
+    """A slow subscriber's full queue: drop the stale `session` snapshots first (a newer one
+    follows), and the oldest message when nothing else is left to drop."""
+    kept: list[JSON] = []
+    while not queue.empty():
+        message = queue.get_nowait()
+        if message.get("type") != "session":
+            kept.append(message)
+    for message in kept[-(queue.maxsize // 2) :]:
+        queue.put_nowait(message)
 
 
 class DesktopService:
@@ -123,7 +136,7 @@ class DesktopService:
     # ------------------------------------------------------------------ pushing
 
     def subscribe(self) -> asyncio.Queue[JSON]:
-        queue: asyncio.Queue[JSON] = asyncio.Queue()
+        queue: asyncio.Queue[JSON] = asyncio.Queue(maxsize=SUBSCRIBER_QUEUE)
         self._subscribers.add(queue)
         return queue
 
@@ -132,6 +145,8 @@ class DesktopService:
 
     def publish(self, message: JSON) -> None:
         for queue in self._subscribers:
+            if queue.full():
+                _make_room(queue)
             queue.put_nowait(message)
 
     def _later(self, work: Awaitable[Any]) -> None:
@@ -591,8 +606,10 @@ class DesktopService:
         """Makes `path` the project new tasks start in. False (nothing changes) when it is no
         folder, or this window cannot open other projects."""
         root = Path(path).expanduser().resolve()
-        if not root.is_dir() or (
-            self._make_session_in is None and not same_folder(root, self._first)
+        if (
+            not root.is_dir()
+            or too_broad(root)
+            or (self._make_session_in is None and not same_folder(root, self._first))
         ):
             return False
         self._remember(root)
@@ -901,6 +918,8 @@ class DesktopService:
         target = self._inside(rel)
         if target is None or not target.is_file():
             return {"text": None, "note": copy.DESKTOP_TREE_PICK}
+        if is_secret(target):
+            return {"text": None, "note": copy.DESKTOP_TREE_SECRET}
         try:
             with target.open("rb") as stream:
                 raw = stream.read(MAX_PREVIEW)

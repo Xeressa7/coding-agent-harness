@@ -567,6 +567,10 @@ async function refresh() {
   else drawLogs();
 }
 
+{ // the cookie carries the token from here on: keep it out of the address bar and history
+  const here = new URL(location.href);
+  if (here.searchParams.has("token")) { here.searchParams.delete("token"); history.replaceState(null, "", here); }
+}
 { const v0 = new URL(location.href).searchParams.get("view"); if (["files", "map", "graph"].includes(v0)) showView(v0); }
 const asked = new URL(location.href).searchParams.get("path");
 if (asked) { $("follow").checked = false; open(asked); }
