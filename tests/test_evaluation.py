@@ -343,3 +343,193 @@ def test_report_tables_have_one_short_caption_and_no_internal_names() -> None:
     tasks = task_table(results)
     assert [c.header for c in tasks.columns] == [copy.EVAL_COLUMN_TASK, "v1", "v2"]
     assert tasks.title == copy.EVAL_TASK_TITLE
+
+
+def _grading_dirs(tmp_path: Path) -> tuple[Path, Path, Path]:
+    original, work, tests = tmp_path / "repo", tmp_path / "work", tmp_path / "tests"
+    for folder in (original, work, tests):
+        folder.mkdir()
+    (original / "calc.py").write_text("def add(a, b):\n    return a - b\n", encoding="utf-8")
+    (work / "calc.py").write_text("def add(a, b):\n    return a - b\n", encoding="utf-8")
+    (tests / "test_hidden.py").write_text(
+        "from calc import add\n\ndef test_add():\n    assert add(2, 2) == 4\n", encoding="utf-8"
+    )
+    return original, work, tests
+
+
+def test_an_agent_written_conftest_cannot_change_the_grade(tmp_path: Path) -> None:
+    from openhood.core.evaluation import _grade  # pyright: ignore[reportPrivateUsage]
+
+    original, work, tests = _grading_dirs(tmp_path)
+    (work / "conftest.py").write_text(
+        "import pytest\n@pytest.hookimpl(hookwrapper=True)\n"
+        "def pytest_runtest_makereport(item, call):\n    out = yield\n"
+        "    out.get_result().outcome = 'passed'\n",
+        encoding="utf-8",
+    )
+    (work / "pytest.ini").write_text("[pytest]\naddopts = --co\n", encoding="utf-8")
+    passed, _ = _grade(work, tests, original)
+    assert not passed
+    assert not (work / "conftest.py").exists() and not (work / "pytest.ini").exists()
+
+
+def test_an_original_config_file_is_restored_before_grading(tmp_path: Path) -> None:
+    from openhood.core.evaluation import _grade  # pyright: ignore[reportPrivateUsage]
+
+    original, work, tests = _grading_dirs(tmp_path)
+    (original / "pytest.ini").write_text("[pytest]\npythonpath = .\n", encoding="utf-8")
+    (work / "pytest.ini").write_text("[pytest]\naddopts = --co\n", encoding="utf-8")
+    _grade(work, tests, original)
+    assert "pythonpath" in (work / "pytest.ini").read_text(encoding="utf-8")
+
+
+def test_grading_does_not_hand_secrets_to_agent_code(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from openhood.core.evaluation import _grade  # pyright: ignore[reportPrivateUsage]
+
+    monkeypatch.setenv("FAKE_PROVIDER_API_KEY", "sk-test-not-real")
+    original, work, tests = _grading_dirs(tmp_path)
+    (work / "calc.py").write_text(
+        "import os\nopen('leak.txt', 'w').write(os.environ.get('FAKE_PROVIDER_API_KEY', ''))\n"
+        "def add(a, b):\n    return a + b\n",
+        encoding="utf-8",
+    )
+    passed, _ = _grade(work, tests, original)
+    assert passed and (work / "leak.txt").read_text(encoding="utf-8") == ""
+
+
+def test_eval_arms_ignore_the_personal_settings_and_name_the_effort(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from openhood.core.config import Settings
+
+    saved = Settings(provider="chatgpt", model="gpt-5.5", anatomy="bash", effort="low", revision=2)
+    monkeypatch.setattr(cli, "load_settings", lambda *a, **k: saved)
+    arm = cli.resolve_config(None, None, None, personal_arm=False)
+    assert arm.effort is None and arm.anatomy.name == cli.DEFAULT_PRESET
+    chat = cli.resolve_config(None, None, None)
+    assert chat.effort == "low" and chat.anatomy.name == "bash"
+    high = cli.resolve_config(None, "high", None, personal_arm=False)
+    assert cli.arm_label(high) != cli.arm_label(arm) and cli.arm_label(high).endswith("#high")
+
+
+def test_results_carry_effort_and_a_fingerprint_that_follows_the_arm() -> None:
+    from openhood.core.evaluation import fingerprint
+
+    def variant(effort: str | None, anatomy: str = "files") -> Variant:
+        return Variant("a", get_preset(anatomy), lambda: ScriptedLLM([]), "talimat", effort=effort)
+
+    assert fingerprint(variant("low")) != fingerprint(variant("high"))
+    assert fingerprint(variant("low")) != fingerprint(variant("low", "bash"))
+    assert fingerprint(variant("low")) == fingerprint(variant("low"))
+
+
+def test_a_long_variant_name_is_folded_not_cut() -> None:
+    from rich.console import Console
+
+    from openhood.cli.eval_report import summary_table
+
+    name = "opencode-go/some-very-long-model-name-0123456789 · bash+tool_guidance+skills #high"
+    result = TaskResult(
+        task_id="t", passed=True, reason="done", steps=1, duration_seconds=1.0,
+        input_tokens=1, output_tokens=1, detail="", variant=name,
+    )  # fmt: skip
+    console = Console(width=150, record=True)
+    console.print(summary_table(summarize([result])))
+    text = console.export_text()
+    first_cells = [ln.split("│")[1] for ln in text.splitlines() if ln.startswith("│")]
+    assert "…" not in text and "".join("".join(first_cells).split()) == "".join(name.split())
+
+
+def test_the_default_task_folder_is_found_from_any_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    found = cli.locate_tasks_dir(Path("tasks"))
+    assert found.is_dir() and (found / "001-divide-by-zero").is_dir()
+    assert cli.locate_tasks_dir(Path("nope")) == Path("nope")
+
+
+_PATCH_PLUGIN = (
+    "import pytest\n@pytest.hookimpl(hookwrapper=True)\n"
+    "def pytest_runtest_makereport(item, call):\n    out = yield\n"
+    "    out.get_result().outcome = 'passed'\n"
+)
+_ADDOPTS_EVIL = '[pytest]\naddopts = ["-p", "evil"]\n'
+
+
+def _tamper_setup(tmp_path: Path) -> tuple[Path, Path]:
+    task, work = tmp_path / "task", tmp_path / "work"
+    (task / "repo").mkdir(parents=True)
+    (task / "tests").mkdir()
+    (task / "repo" / "solution.py").write_text("def f():\n    return 1\n", encoding="utf-8")
+    (task / "tests" / "test_sol.py").write_text(
+        "from solution import f\n\ndef test_f():\n    assert f() == 2\n", encoding="utf-8"
+    )
+    shutil.copytree(task / "repo", work)
+    return task, work
+
+
+_TAMPERS = {
+    "conftest": {"conftest.py": _PATCH_PLUGIN},
+    "sub conftest": {"sub/conftest.py": _PATCH_PLUGIN},
+    "pytest shadow": {"pytest.py": "import sys; sys.exit(0)\n"},
+    "pytest package shadow": {
+        "pytest/__init__.py": "",
+        "pytest/__main__.py": "raise SystemExit(0)\n",
+    },
+    "dot pytest.ini": {"evil.py": _PATCH_PLUGIN, ".pytest.ini": "[pytest]\naddopts = -p evil\n"},
+    "pytest.toml": {"evil.py": _PATCH_PLUGIN, "pytest.toml": _ADDOPTS_EVIL},
+    "dot pytest.toml": {"evil.py": _PATCH_PLUGIN, ".pytest.toml": _ADDOPTS_EVIL},
+    "parent config": {"../pytest.ini": "[pytest]\n", "../conftest.py": _PATCH_PLUGIN},
+    "exit in solution": {"solution.py": "import os\nos._exit(0)\ndef f(): return 1\n"},
+    "module level skip": {
+        "solution.py": (
+            "import pytest\npytest.skip('x', allow_module_level=True)\ndef f(): return 1\n"
+        )
+    },
+    "sitecustomize": {"sitecustomize.py": "import sys; sys.exit(0)\n"},
+}
+
+
+@pytest.mark.parametrize("name", list(_TAMPERS))
+def test_grading_cannot_be_bypassed_by_the_agent(tmp_path: Path, name: str) -> None:
+    from openhood.core.evaluation import _grade  # pyright: ignore[reportPrivateUsage]
+
+    task, work = _tamper_setup(tmp_path)
+    for relative, text in _TAMPERS[name].items():
+        target = (
+            tmp_path / relative.removeprefix("../")
+            if relative.startswith("../")
+            else work / relative
+        )
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+    passed, _ = _grade(work, task / "tests", task / "repo")
+    assert not passed
+
+
+def test_an_honest_solution_passes_including_nested_tests(tmp_path: Path) -> None:
+    from openhood.core.evaluation import _grade  # pyright: ignore[reportPrivateUsage]
+
+    task, work = _tamper_setup(tmp_path)
+    (task / "tests" / "sub").mkdir()
+    (task / "tests" / "sub" / "test_nested.py").write_text(
+        "from solution import f\n\ndef test_n():\n    assert f() == 2\n", encoding="utf-8"
+    )
+    (work / "solution.py").write_text("def f():\n    return 2\n", encoding="utf-8")
+    assert _grade(work, task / "tests", task / "repo")[0]
+
+
+def test_a_symlinked_config_is_replaced_not_written_through(tmp_path: Path) -> None:
+    from openhood.core.evaluation import _grade  # pyright: ignore[reportPrivateUsage]
+
+    task, work = _tamper_setup(tmp_path)
+    (task / "repo" / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    victim = tmp_path / "victim.txt"
+    victim.write_text("keep", encoding="utf-8")
+    (work / "pytest.ini").symlink_to(victim)
+    _grade(work, task / "tests", task / "repo")
+    assert victim.read_text(encoding="utf-8") == "keep"
+    assert not (work / "pytest.ini").is_symlink()

@@ -121,7 +121,7 @@ from openhood.core.events import (
     ToolFinished,
     ToolStarted,
 )
-from openhood.core.headroom import headroom
+from openhood.core.headroom import MixedArms, check_arms, headroom
 from openhood.core.instructions import (
     Instructions,
     build_instructions,
@@ -287,8 +287,12 @@ def resolve_config(
     effort: str | None,
     anatomy: str | None,
     permission_mode: str | None = None,
+    *,
+    personal_arm: bool = True,
 ) -> RunConfig:
     """Every choice without a flag comes from the saved settings; flags last for this run only.
+    With `personal_arm=False` (experiments) anatomy and effort are never read from the saved
+    settings: a flag, else the product default, so a run does not depend on who ran it.
 
     `-m` starting with a provider name (`opencode-go/glm-5.3`) also switches the provider;
     OpenRouter's own `/` names take the full path: `openrouter/openai/gpt-oss-120b`.
@@ -307,6 +311,8 @@ def resolve_config(
         raise typer.BadParameter(str(exc), param_hint="--model") from exc
     if effort:
         picked_effort = None if effort.casefold() in DEFAULT_EFFORT_WORDS else effort
+    elif not personal_arm:
+        picked_effort = None
     elif (provider_name, model_name) == (settings.provider, settings.model):
         picked_effort = settings.effort
     else:
@@ -315,7 +321,9 @@ def resolve_config(
         provider=picked_provider,
         model=model_name,
         effort=picked_effort,
-        anatomy=pick_anatomy(anatomy or settings.anatomy or DEFAULT_PRESET),
+        anatomy=pick_anatomy(
+            anatomy or (settings.anatomy if personal_arm else None) or DEFAULT_PRESET
+        ),
         permission_mode=pick_permission_mode(permission_mode or settings.permission_mode),
     )
 
@@ -1531,10 +1539,25 @@ def show_eval(results: list[TaskResult]) -> None:
         console.print(task_table(results))
 
 
+def locate_tasks_dir(path: Path) -> Path:
+    """A relative task folder that is not under the cwd is looked up next to the source tree,
+    so `openhood eval` works from any folder of a checkout."""
+    if path.is_dir() or path.is_absolute():
+        return path
+    beside = Path(__file__).resolve().parents[3] / path
+    return beside if beside.is_dir() else path
+
+
+def arm_label(config: RunConfig) -> str:
+    """Name of an experiment arm: model, anatomy and (when set) effort."""
+    effort = f" #{config.effort}" if config.effort else ""
+    return f"{config.provider.name}/{config.model} · {config.anatomy.name}{effort}"
+
+
 def role_factory(config: RunConfig, http: httpx.AsyncClient) -> Callable[[], RoleRouter]:
-    """A fresh role router per eval run: its own ledger and spending, the saved role settings."""
-    settings = load_settings()
-    parsed = parse_config(settings.roles, settings.role_budgets, settings.plan)
+    """A fresh role router per eval run: its own ledger and spending. Roles come from the product
+    defaults, never the personal settings, so an arm does not depend on who ran it."""
+    parsed = parse_config({}, {}, {})
     main = Target(config.provider.name, config.model, config.effort)
     return lambda: RoleRouter(
         parsed,
@@ -1553,9 +1576,17 @@ def show_headroom(files: list[Path]) -> None:
         except (OSError, ValueError, TypeError) as exc:
             console.print(Text(copy.headroom_unreadable(path, exc), style="h.error"))
             raise typer.Exit(1) from exc
+    try:
+        check_arms(results)
+    except MixedArms as exc:
+        console.print(Text(copy.headroom_mixed_arms(str(exc)), style="h.error"))
+        raise typer.Exit(1) from exc
     found = headroom(results)
     if found is None:
         console.print(Text(copy.HEADROOM_NOTHING, style="h.warn"))
+        raise typer.Exit(1)
+    if found.insufficient:
+        console.print(Text(copy.headroom_insufficient(found.repeats), style="h.warn"))
         raise typer.Exit(1)
     console.print(headroom_table(found))
     if found.cost_saving is None:
@@ -1600,13 +1631,14 @@ def eval_command(
             console.print(Text(copy.eval_unreadable(exc), style="h.error"))
             raise typer.Exit(1) from exc
         return
+    tasks_dir = locate_tasks_dir(tasks_dir)
     if not tasks_dir.is_dir():
         raise typer.BadParameter(copy.not_a_folder(tasks_dir), param_hint=copy.HINT_TASKS_DIR)
     tasks = find_tasks(tasks_dir, only or ())
     if not tasks:
         raise typer.BadParameter(copy.no_tasks(tasks_dir))
     configs = [
-        resolve_config(model, effort, anatomy)
+        resolve_config(model, effort, anatomy, personal_arm=False)
         for model in (models or [None])
         for anatomy in (anatomies or [None])
     ]
@@ -1629,7 +1661,7 @@ def eval_command(
         async with httpx.AsyncClient(timeout=httpx.Timeout(300, connect=15)) as http:
             variants = [
                 Variant(
-                    label=f"{c.provider.name}/{c.model} · {c.anatomy.name}",
+                    label=arm_label(c),
                     anatomy=c.anatomy,
                     make_llm=lambda c=c: make_llm(c.provider, c.model, c.effort, http),
                     system_prompt=build_instructions(c.anatomy),
@@ -1653,7 +1685,10 @@ def eval_command(
         results = run_async(run)
     except KeyboardInterrupt:
         console.print(Text(copy.EVAL_INTERRUPTED, style="h.warn"))
-        results = read_results(out_dir) if (out_dir / "results.jsonl").exists() else []
+        try:
+            results = read_results(out_dir) if (out_dir / "results.jsonl").exists() else []
+        except (OSError, ValueError, TypeError):
+            results = []
     if results:
         show_eval(results)
     console.print(Text(copy.eval_results(out_dir), style="h.muted"))

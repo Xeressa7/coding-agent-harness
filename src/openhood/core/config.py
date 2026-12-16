@@ -12,7 +12,7 @@ import warnings
 from pathlib import Path
 from typing import Any, cast
 
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, ConfigDict, ValidationError
 
 from openhood.core.anatomy import normalize_anatomy
 
@@ -65,6 +65,10 @@ def migrate_home(home: Path = OPENHOOD_HOME, legacy: Path = LEGACY_HOME) -> str 
 
 class Settings(BaseModel):
     """Kullanıcının kalıcı seçimleri; sohbette /model, /effort, /anatomy, /theme ile değişir."""
+
+    # Fields this build does not know (a newer build or another front end wrote them) survive a
+    # save.
+    model_config = ConfigDict(extra="allow")
 
     provider: str = "chatgpt"
     model: str = "gpt-6-luna"
@@ -120,7 +124,10 @@ def load_settings(path: Path = DEFAULT_SETTINGS_PATH) -> Settings:
     if not isinstance(revision, int) or revision >= SETTINGS_REVISION:
         return settings
     return settings.model_copy(
-        update={"anatomy": normalize_anatomy(settings.anatomy), "revision": SETTINGS_REVISION}
+        update={
+            "anatomy": normalize_anatomy(settings.anatomy, revision),
+            "revision": SETTINGS_REVISION,
+        }
     )
 
 

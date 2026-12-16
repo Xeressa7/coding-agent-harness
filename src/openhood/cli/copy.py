@@ -2063,25 +2063,47 @@ EVAL_COST_COLUMNS = ("Varyant", "Model", "Maliyet")
 HEADROOM_TITLE = "Yönlendirme payı (her görev için en ucuz geçen varyant)"
 HEADROOM_ROWS = (
     "Karşılaştırılan görev",
+    "En az tekrar (hücre başına)",
     "En iyi tek varyant",
     "Geçme oranı: en iyi tek varyant",
     "Geçme oranı: oracle",
     "Maliyet: en iyi tek varyant",
     "Maliyet: oracle",
     "Geçme kazancı (puan)",
+    "Geçme kazancı aralığı (puan)",
     "Maliyet tasarrufu",
     "Karşılaştırmadan çıkan görev",
 )
 HEADROOM_CAPTION = (
-    "Bir görev-varyant hücresi, tekrarların en az yarısı geçtiyse geçmiş sayılır · "
-    "maliyet tekrarların ortalaması · yalnız her varyantın koştuğu görevler karşılaştırılır"
+    "Seçim tekrarların bir yarısında, ölçüm öbüründe yapılır (iki yönde ortalama) · bir "
+    "hücre, yarısındaki tekrarların en az yarısı geçtiyse geçmiş sayılır · maliyet ortalama · "
+    "yalnız her varyantın koştuğu görevler · aralık görevler üzerinden bootstrap"
 )
-HEADROOM_JUSTIFIED = "Karar: yönlendirme yatırımı değebilir, kazanç eşiği aşıldı"
+HEADROOM_JUSTIFIED = "Karar: yönlendirme yatırımı değebilir, eşik aşıldı, aralık sıfırın üstünde"
 HEADROOM_NOT_JUSTIFIED = (
-    "Karar: yönlendirme yatırımı haklı değil, kazanç 10 puanın ve maliyet tasarrufu %30'un altında"
+    "Karar: yönlendirme yatırımı haklı değil, kazanç 10 puanın ve maliyet tasarrufu %30'un "
+    "altında, ya da aralık sıfırı içeriyor"
 )
 HEADROOM_NOTHING = "Karşılaştırılacak veri yok: her varyantın koştuğu ortak görev bulunamadı"
 HEADROOM_COST_UNKNOWN = "Maliyet bilinmiyor: yalnız geçme kazancına bakıldı"
+
+
+def headroom_insufficient(repeats: int) -> str:
+    return (
+        f"Yetersiz veri: en az bir görev-varyant hücresi {repeats} tekrarla koşmuş; seçimi ve "
+        "ölçümü ayırmak için her hücrede en az 2 tekrar gerekir, karar verilmedi"
+    )
+
+
+def headroom_mixed_arms(label: str) -> str:
+    return (
+        f"“{label}” adı altında farklı ayarlarla koşmuş sonuçlar var (parmak izi farklı); "
+        "kollar birleştirilmez. Sonuç dosyalarını ayrı ver ya da kolları yeniden adlandır"
+    )
+
+
+def headroom_interval(low: float, high: float) -> str:
+    return f"{low:+.0f} ile {high:+.0f} (%95 aralık)"
 
 
 def headroom_dropped(tasks: Sequence[str]) -> str:

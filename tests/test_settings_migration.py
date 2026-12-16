@@ -74,3 +74,28 @@ def test_a_bash_chosen_after_the_migration_is_kept(tmp_path: Path) -> None:
 
 def test_new_settings_start_at_the_current_revision() -> None:
     assert Settings().revision == SETTINGS_REVISION and Settings().anatomy is None
+
+
+def test_a_bash_chosen_on_purpose_after_revision_one_survives_revision_two(tmp_path: Path) -> None:
+    path = tmp_path / "settings.json"
+    path.write_text(json.dumps({"anatomy": "bash", "revision": 1}), encoding="utf-8")
+    assert load_settings(path).anatomy == "bash"
+    path.write_text(json.dumps({"anatomy": "bash"}), encoding="utf-8")  # no revision: old default
+    assert load_settings(path).anatomy is None
+
+
+def test_a_revision_one_default_is_still_reset(tmp_path: Path) -> None:
+    path = tmp_path / "settings.json"
+    old = "bash+tool_guidance+skills+context_prune+output_spill+tool_call_fallback+compaction"
+    path.write_text(json.dumps({"anatomy": old, "revision": 1}), encoding="utf-8")
+    assert load_settings(path).anatomy is None
+
+
+def test_unknown_settings_fields_survive_a_save(tmp_path: Path) -> None:
+    path = tmp_path / "settings.json"
+    path.write_text(
+        json.dumps({"revision": 2, "future_key": {"x": 1}, "model": "m"}), encoding="utf-8"
+    )
+    save_settings(load_settings(path), path)
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert saved["future_key"] == {"x": 1} and saved["model"] == "m"
