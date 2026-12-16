@@ -816,6 +816,12 @@ def test_customizations_read_skills_instructions_and_hooks_from_real_files(
         encoding="utf-8",
     )
 
+    untrusted = load_customizations(root, home)
+    assert untrusted.hooks == [] and untrusted.hook_problems == 1  # not yet allowed
+
+    from openhood.core.hooks import trust_project_hooks
+
+    assert trust_project_hooks(root, home)
     data = load_customizations(root, home)
     mine = next(s for s in data.skills if s.name == "kendi-skill")
     assert mine.source == "project" and "hazır talimat" in mine.description
