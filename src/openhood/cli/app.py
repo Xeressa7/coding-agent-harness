@@ -291,6 +291,10 @@ class RunConfig:
         return copy.run_label(self.provider.name, self.model, self.effort)
 
 
+# Providers whose own model ids contain a `/` (`openai/gpt-oss-120b`): `-m a/b` may be a model.
+SLASH_MODEL_PROVIDERS = frozenset({"openrouter", "ollama", "lmstudio"})
+
+
 def resolve_config(
     model: str | None,
     effort: str | None,
@@ -313,6 +317,11 @@ def resolve_config(
         if separator and head in PROVIDERS and rest:
             provider_name, model_name = head, rest
         else:
+            if separator and provider_name not in SLASH_MODEL_PROVIDERS:
+                try:  # `nope/model`: say which provider is unknown instead of a login error
+                    get_provider(head)
+                except ProviderError as exc:
+                    raise typer.BadParameter(str(exc), param_hint="--model") from exc
             model_name = model
     try:
         picked_provider = get_provider(provider_name)
@@ -1526,7 +1535,14 @@ def _run_demo(root: Path, delay: float, tui: bool) -> None:
 @app.command(help=copy.HELP_CMD_REPLAY)
 def replay(path: Annotated[Path, typer.Argument(help=copy.HELP_ARG_LOG)]) -> None:
     """Replays a recorded session on the same screen as live."""
-    events = read_session(path)
+    try:
+        events = read_session(path)
+    except (OSError, ValueError) as exc:
+        console.print(Text(copy.replay_failed(exc), style="h.error"))
+        raise typer.Exit(1) from exc
+    if not events:
+        console.print(Text(copy.REPLAY_EMPTY, style="h.error"))
+        raise typer.Exit(1)
     completed_steps: set[tuple[int, int]] = set()
     turn_index = 0
     for event in events:

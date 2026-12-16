@@ -1278,7 +1278,9 @@ class DesignGuide:
         self.round += 1
         listing = "\n".join(f"- {p}" for p in problems[:MAX_LISTED])
         prompt = S5_PROMPT.format(round=self.round, max=CHECK_ROUNDS, errors=listing)
-        notes.append(Note("reprompt", f"S5 tur {self.round}/{CHECK_ROUNDS}: {len(problems)} sorun"))
+        notes.append(
+            Note("reprompt", f"S5 deneme {self.round}/{CHECK_ROUNDS}: {len(problems)} sorun")
+        )
         return self._move(notes, prompt)
 
     async def _settle(self, notes: list[Note]) -> Move:

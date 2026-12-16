@@ -92,7 +92,7 @@ def test_untrusted_text_and_tool_data_never_become_html() -> None:
 
 def test_turns_are_separate_even_when_step_and_call_ids_repeat() -> None:
     html = render_report([*turn(), *turn()], "two.jsonl")
-    assert "Tur 1" in html and "Tur 2" in html
+    assert "Görev 1" in html and "Görev 2" in html
     assert html.count("Dosyayı incele") == 2
     assert "Bu kayıtta henüz olay yok" in render_report([], "empty.jsonl")
 
@@ -177,5 +177,5 @@ def test_turn_start_lists_the_instruction_sections_in_order() -> None:
     html = render_report([TaskStarted(task="t", instructions=sections)], "c.jsonl")
 
     assert "Talimat bölümleri" in html
-    assert html.index("taban") < html.index("proje") < html.index("settings.language")
+    assert html.index("taban") < html.index("proje") < html.index("ayarlardaki dil")
     assert "1.200" in html

@@ -16,6 +16,7 @@ from datetime import datetime
 from html import escape
 from typing import Any
 
+from openhood.cli import copy
 from openhood.cli import glyphs as g
 from openhood.core.events import (
     CodeBlocksSaved,
@@ -464,7 +465,7 @@ def _findings(turn: Turn, total: float | None) -> str:
     if not items:
         return ""
     return (
-        "<section class='card'><h3>Bu turda ne oldu?</h3><ul class='findings'>"
+        f"<section class='card'><h3>{copy.REPORT_TASK_FINDINGS}</h3><ul class='findings'>"
         + "".join(f"<li>{item}</li>" for item in items)
         + "</ul></section>"
     )
@@ -526,7 +527,7 @@ def _timeline_svg(turn: Turn, total: float | None) -> str:
     out = [
         f"<svg viewBox='0 0 {width} {height}' role='img' aria-labelledby='tl-{turn.number}' "
         "class='chart'>",
-        f"<title id='tl-{turn.number}'>Tur {turn.number} zaman çizelgesi</title>",
+        f"<title id='tl-{turn.number}'>{copy.report_timeline_title(turn.number)}</title>",
     ]
     tick = _tick_step(total)
     value = 0.0

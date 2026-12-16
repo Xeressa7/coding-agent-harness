@@ -278,7 +278,7 @@ async def test_unknown_harness_lists_the_known_ones(fakes: Path, project: Path) 
 async def test_telemetry_details_show_what_the_sub_agent_did(fakes: Path, project: Path) -> None:
     outcome = await registry(project).execute(call("agent", harness="openhood", prompt="x"))
 
-    assert outcome.summary == "openhood · success · 4 tur · $0.0123"
+    assert outcome.summary == "openhood · success · 4 adım · $0.0123"
     assert outcome.details["session_id"] == "sess-1"
     assert outcome.details["log_path"] == "/logs/sess-1.jsonl"
     assert outcome.details["num_turns"] == 4

@@ -114,6 +114,7 @@ def _handler(folder: Path, token: str) -> type[BaseHTTPRequestHandler]:
         .replace("/*OPENHOOD_CSS*/", web_css())
         .replace("/*OPENHOOD_THEMES*/", web_themes_json())
         .replace("/*OPENHOOD_GLYPHS*/", glyphs_json())
+        .replace("/*OPENHOOD_SECTIONS*/", copy.section_texts_json())
     )
 
     class Handler(BaseHTTPRequestHandler):

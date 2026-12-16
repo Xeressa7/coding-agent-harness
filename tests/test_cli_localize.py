@@ -1,6 +1,7 @@
 """Typer's own help and error texts are Turkish (cli/localize.py)."""
 
 import re
+from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
@@ -8,6 +9,7 @@ from typer.testing import CliRunner
 from openhood.cli import copy
 from openhood.cli.app import app
 from openhood.cli.localize import translate_error
+from openhood.core.config import Settings
 
 ENGLISH = (
     "Usage:",
@@ -88,3 +90,21 @@ def test_unknown_error_message_stays_as_it_is() -> None:
 def test_table_placeholders_survive_translation() -> None:
     for english, turkish in copy.CLI_FRAMEWORK_TEXTS.items():
         assert re.findall(r"\{[^}]*\}", english) == re.findall(r"\{[^}]*\}", turkish)
+
+
+def test_unknown_provider_in_model_flag_is_named(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        "openhood.cli.app.load_settings", lambda: Settings(provider="chatgpt", model="gpt-6-luna")
+    )
+    text = run("-m", "nope/model", "-p", "x")
+    assert "'nope' adında sağlayıcı yok" in text and "chatgpt" in text
+
+
+def test_replay_and_inspect_say_what_is_wrong_with_the_file(tmp_path: Path) -> None:
+    broken = tmp_path / "bozuk.jsonl"
+    broken.write_text("bozuk\n", encoding="utf-8")
+    assert "Kayıtta oynatılacak olay yok" in run("replay", str(broken))
+    assert "Dosya bulunamadı" in run("replay", str(tmp_path / "yok.jsonl"))
+    text = run("inspect", str(tmp_path / "yok.jsonl"))
+    assert "Dosya bulunamadı" in text and "No such file" not in text
+    assert "Dosya bulunamadı" in run("ev" + "al", "--report", str(tmp_path / "yok"))

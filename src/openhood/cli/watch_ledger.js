@@ -21,13 +21,12 @@
     running: "Sürüyor", done: "Bitti", step_limit: "Adım sınırı doldu",
     error: "Hata", cancelled: "Durduruldu",
   };
-  const SECTION_KINDS = { base: "taban", layer: "katman", style: "üslup", user: "kullanıcı",
-                          project: "proje", memory: "hafıza", skills: "skill'ler", language: "dil" };
+  const SECTIONS = globalThis.OPENHOOD_SECTIONS || { kinds: {}, names: {}, sources: {} };
   const LAYERS = {
     loop_guard: "Döngü koruması", output_limit: "Çıktı sınırı",
     agents_md: "AGENTS.md", memory: "Hafıza", code_blocks: "Kod blokları",
     test_guard: "Test koruması", context_prune: "Bağlam budama", compaction: "Bağlam özeti",
-    checkpoint: "Kontrol noktası", finish_check: "Bitiş kontrolü",
+    checkpoint: "Geri alma noktası", finish_check: "Bitiş kontrolü",
     prompt_refine: "İstek netleştirme", model_roles: "Model rolleri", design_guide: "Mimari rehber",
     tool_call_fallback: "Araç çağrısı yakalandı",
   };
@@ -42,7 +41,7 @@
     compaction: "Konuşma modele özetletilir (pencerenin %85'i, pencere taşması ya da /compact); geçmiş özet + son kullanıcı mesajları olur.",
     context_prune: "Bağlam 60k token'ı aşınca son 5 adım dışındaki araç sonuçları kısa bir notla değiştirilir; seyrek ve toplu, önbellek bir kez kırılsın diye.",
     finish_check: "Model bitirmek isteyince Openhood, model çağırmadan, olaylara bakar: son düzenlemeden sonra komut çalıştı mı, planda yarım adım var mı, test koruyucusunun uyarısı özette cevaplandı mı. Eksik varsa bir kez hatırlatır.",
-    checkpoint: "Sohbette her turdan önce çalışma dizininin görüntüsü ayrı bir gölge git deposuna alınır; /undo dosya değiştiren son turu geri alır. Model bunu görmez.",
+    checkpoint: "Sohbette her görevden önce çalışma dizininin görüntüsü ayrı bir gölge git deposuna alınır; /undo dosya değiştiren son görevi geri alır. Model bunu görmez.",
     tool_call_fallback: "Model araç çağrısını yapılandırılmış alana değil cevap metnine düz JSON olarak yazdığında, bilinen bir araç adı ve o aracın şemasına uyan argüman varsa Openhood bunu araç çağrısı sayar; yoksa dokunmaz.",
   };
   const ACTIONS = {
@@ -393,12 +392,12 @@
       what.append(el("div", "lg-task", firstLine(tr.task, 220)));
       const anatomy = tr.anatomy ? tr.anatomy.name : "—";
       const elapsed = tr.finish?.duration ?? ((tr.end ?? model.end) - tr.start);
-      what.append(el("div", "meta", [tr.provider, tr.model, tr.effort && "effort " + tr.effort, "katman paketi " + anatomy,
-                                      model.turns.length > 1 ? `${model.turns.length}. tur` : null].filter(Boolean).join(" · ")));
+      what.append(el("div", "meta", [tr.provider, tr.model, tr.effort && "düşünme " + tr.effort, "katman paketi " + anatomy,
+                                      model.turns.length > 1 ? `${model.turns.length}. görev` : null].filter(Boolean).join(" · ")));
       if (tr.instructions.length) {
-        const parts = tr.instructions.map((i) => `${SECTION_KINDS[i.kind] || i.kind} ${i.name}`);
+        const parts = tr.instructions.map((i) => `${SECTIONS.kinds[i.kind] || i.kind} ${SECTIONS.names[`${i.kind}|${i.name}`] || i.name}`);
         const line = el("div", "meta", "talimat: " + parts.join(" · "));
-        line.title = tr.instructions.map((i) => `${i.source} · ${i.chars} karakter`).join("\n");
+        line.title = tr.instructions.map((i) => `${SECTIONS.sources[i.source] || i.source} · ${i.chars} karakter`).join("\n");
         what.append(line);
       }
       const facts = el("div", "lg-facts");
@@ -598,7 +597,7 @@
       const shown = new Set(visibleRecords().map((r) => r.id));
       for (const tr of model.turns) {
         const head = el("div", "lg-turn");
-        head.append(el("b", "", model.turns.length > 1 ? `Tur ${tr.index} · ` : ""), document.createTextNode(firstLine(tr.task, 200)));
+        head.append(el("b", "", model.turns.length > 1 ? `Görev ${tr.index} · ` : ""), document.createTextNode(firstLine(tr.task, 200)));
         ledger.append(head);
         const prep = tr.prep.filter((r) => shown.has(r.id));
         if (prep.length) {

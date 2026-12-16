@@ -128,7 +128,7 @@ def _output(
     elif not result.error:
         text += "\n(no result text)"
     cost = f" · ${result.total_cost_usd:.4f}" if result.total_cost_usd is not None else ""
-    turns = f" · {result.num_turns} tur" if result.num_turns is not None else ""
+    turns = f" · {result.num_turns} adım" if result.num_turns is not None else ""
     details = result.details()
     if agent_id is not None:
         details["agent_id"] = agent_id

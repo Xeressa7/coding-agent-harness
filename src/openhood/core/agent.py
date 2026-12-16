@@ -923,7 +923,7 @@ class Agent:
                 except CheckpointUnavailable as exc:  # `save` marks the checkpoints broken
                     action, summary = "skip", f"geri alma bu oturumda kapalı: {exc}"
                 else:
-                    action, summary = "save", f"tur öncesi görüntü {tree[:8]}"
+                    action, summary = "save", f"görev öncesi görüntü {tree[:8]}"
                 yield HarnessIntervened(
                     step=0,
                     layer="checkpoint",

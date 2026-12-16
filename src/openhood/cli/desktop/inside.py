@@ -85,11 +85,7 @@ def section_rows(sections: list[tuple[str, str, str, int]]) -> list[SectionRow]:
 
 def _name_of(kind: str, name: str) -> str:
     """The section's name in Turkish where the code names it in English; files keep their name."""
-    if kind == "layer":
-        return copy.label_of(copy.LAYER_TITLES, name)
-    if kind == "style":
-        return copy.label_of(copy.STYLE_LABELS, name)
-    return copy.SECTION_NAMES.get((kind, name), name)
+    return copy.section_name(kind, name)
 
 
 def tool_rows(specs: list[ToolSpec]) -> list[ToolRow]:

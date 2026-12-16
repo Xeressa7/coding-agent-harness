@@ -6,7 +6,9 @@
 <title>Openhood · canlı panel</title>
 <script id="openhood-themes" type="application/json">/*OPENHOOD_THEMES*/</script>
 <script id="openhood-glyphs" type="application/json">/*OPENHOOD_GLYPHS*/</script>
-<script>window.OPENHOOD_GLYPHS = JSON.parse(document.getElementById("openhood-glyphs").textContent);</script>
+<script id="openhood-sections" type="application/json">/*OPENHOOD_SECTIONS*/</script>
+<script>window.OPENHOOD_GLYPHS = JSON.parse(document.getElementById("openhood-glyphs").textContent);
+window.OPENHOOD_SECTIONS = JSON.parse(document.getElementById("openhood-sections").textContent);</script>
 <style>
   /* Renkler cli/themes.py'den sunucuda eklenir (web_css); burada sabit renk yok. */
   /*OPENHOOD_CSS*/

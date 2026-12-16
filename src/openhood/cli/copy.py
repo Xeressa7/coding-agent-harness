@@ -14,6 +14,7 @@ düşünce (reasoning block), izin (permission; never "onay"), bitti / durduruld
 (the four ways a task or call ends).
 """
 
+import json
 import os
 import re
 from collections.abc import Iterable, Mapping, Sequence
@@ -328,8 +329,22 @@ def error_text(error: BaseException | str, root: Path | None = None) -> str:
         or "name or service" in lowered
     ):
         return f"Bağlantı kurulamadı{where}"
+    if isinstance(error, OSError) and (reason := _file_error(error)):
+        return reason
     first = _ERRNO.sub("", next((x for x in raw.splitlines() if x.strip()), "")).strip()
     return (first[:90].rstrip() + "…" if len(first) > 90 else first) or "Beklenmeyen hata"
+
+
+def _file_error(error: OSError) -> str:
+    """A file problem in plain Turkish; empty when the error is something else."""
+    target = f": {error.filename}" if error.filename else ""
+    if isinstance(error, FileNotFoundError):
+        return f"Dosya bulunamadı{target}"
+    if isinstance(error, PermissionError):
+        return f"Dosyaya erişim izni yok{target}"
+    if isinstance(error, IsADirectoryError):
+        return f"Dosya yerine klasör verildi{target}"
+    return ""
 
 
 def _host(error: BaseException | str, raw: str) -> str:
@@ -396,11 +411,17 @@ LAYER_NAMES = {
     "context_prune": "Bağlam budama",
     "compaction": "Bağlam özeti",
     "retry": "Yeniden deneme",
-    "checkpoint": "Kontrol noktası",
+    "checkpoint": "Geri alma noktası",
     "finish_check": "Bitiş kontrolü",
     "prompt_refine": "İstek netleştirme",
     "empty_reply": "Boş yanıt",
     "design_guide": "Mimari rehber",
+    "hooks": "Kancalar",
+    "skills": "Skill'ler",
+    "model_roles": "Model rolleri",
+    "tool_call_fallback": "Metindeki araç çağrısı",
+    "output_spill": "Uzun çıktı dosyası",
+    "step_limit": "Adım sınırı",
 }
 ACTIONS = {
     "warn": "modele hatırlatıldı",
@@ -449,6 +470,38 @@ SECTION_SOURCES = {
     "caller": "çağıran kod",
     "settings.language": "ayarlardaki dil",
 }
+
+
+REPORT_TASK_FINDINGS = "Bu görevde ne oldu?"
+
+
+def report_task_heading(number: int) -> str:
+    return f"Görev {number}"
+
+
+def report_timeline_title(number: int) -> str:
+    return f"{report_task_heading(number)} zaman çizelgesi"
+
+
+def section_name(kind: str, name: str) -> str:
+    """An instruction section's name in Turkish where the code names it in English."""
+    if kind == "layer":
+        return label_of(LAYER_TITLES, name)
+    if kind == "style":
+        return label_of(STYLE_LABELS, name)
+    return SECTION_NAMES.get((kind, name), name)
+
+
+def section_texts_json() -> str:
+    """Section kind, name and source labels for the pages that draw them in the browser."""
+    names = {f"{kind}|{name}": section_name(kind, name) for kind, name in SECTION_NAMES}
+    names.update({f"layer|{name}": title for name, title in LAYER_TITLES.items()})
+    names.update({f"style|{name}": label for name, label in STYLE_LABELS.items()})
+    return json.dumps(
+        {"kinds": SECTION_KINDS, "names": names, "sources": SECTION_SOURCES}, ensure_ascii=False
+    )
+
+
 ITEM_STATUS = "Durum"
 ITEM_TASK_TIME = "Görev süresi"
 ITEM_MODEL_TIME = "Model süresi"
@@ -1860,8 +1913,26 @@ def failure_line(error: BaseException | str) -> str:
     return f"{FAILED}: {error_text(error)}"
 
 
+LOG_BROKEN = "Kayıt biçimi bozuk"
+
+
+def log_error_text(error: BaseException) -> str:
+    """Why a log or result file could not be read: the file problem, else a broken format."""
+    if isinstance(error, ValueError | TypeError) and not isinstance(error, OSError):
+        return LOG_BROKEN
+    return error_text(error)
+
+
 def report_failed(error: BaseException | str) -> str:
-    return f"{REPORT_LABEL} oluşturulamadı: {error_text(error)}"
+    reason = log_error_text(error) if isinstance(error, BaseException) else error_text(error)
+    return f"{REPORT_LABEL} oluşturulamadı: {reason}"
+
+
+REPLAY_EMPTY = "Kayıtta oynatılacak olay yok"
+
+
+def replay_failed(error: BaseException) -> str:
+    return f"Kayıt oynatılamadı: {log_error_text(error)}"
 
 
 def report_line(path: object) -> str:
@@ -2029,7 +2100,8 @@ EVAL_INTERRUPTED = f"{STOPPED} · biten koşular kayıtlı"
 
 
 def eval_unreadable(error: BaseException | str) -> str:
-    return f"Deney okunamadı · {error_text(error)}"
+    reason = log_error_text(error) if isinstance(error, BaseException) else error_text(error)
+    return f"Deney okunamadı · {reason}"
 
 
 def eval_plan(tasks: int, variants: int, repeat: int, total: int) -> str:
@@ -2229,9 +2301,9 @@ HEADROOM_ROWS = (
     "En az tekrar (hücre başına)",
     "En iyi tek varyant",
     "Geçme oranı: en iyi tek varyant",
-    "Geçme oranı: oracle",
+    "Geçme oranı: görev başına en iyi seçim",
     "Maliyet: en iyi tek varyant",
-    "Maliyet: oracle",
+    "Maliyet: görev başına en iyi seçim",
     "Geçme kazancı (puan)",
     "Geçme kazancı aralığı (puan)",
     "Maliyet tasarrufu",
@@ -2610,7 +2682,7 @@ DESKTOP_TASKS_FILTERS = {
 }
 DESKTOP_TASKS_SEARCH = "Görevlerde ara"
 DESKTOP_TASKS_NO_MATCH = "Eşleşen görev yok."
-DESKTOP_REVIEW_OFF = "Bu oturumda değişiklikler izlenmiyor (kontrol noktası kapalı)."
+DESKTOP_REVIEW_OFF = "Bu oturumda değişiklikler izlenmiyor (geri alma noktası kapalı)."
 DESKTOP_REVIEW_RUNNING = "Görev sürerken inceleme yapılmaz. Görev bitince değişiklikler burada."
 DESKTOP_REVIEW_REVERTING = "Bir dosya geri alınıyor. Bitince görevi yeniden başlat."
 DESKTOP_REVIEW_PICK = "Soldan bir dosya seç."

@@ -77,7 +77,7 @@ def test_chat_preserves_history_and_hides_tool_details(
     # Rapor tur sonunda değil /inspect ile üretilir ve oturum başına tek dosyadır.
     (report,) = (tmp_path / "harness-sessions").rglob("*.html")
     html = report.read_text(encoding="utf-8")
-    assert "Tur 2" in html and "TOOL_RESULT_SECRET" in html
+    assert "Görev 2" in html and "TOOL_RESULT_SECRET" in html
 
 
 def test_eof_without_prompt_does_not_call_provider(

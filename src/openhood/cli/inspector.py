@@ -168,7 +168,8 @@ def _event_html(event: Event, previous: ContextAssembled | None = None) -> str:
             if sections:
                 rows = "".join(
                     f"<tr><td>{escape(SECTION_KINDS.get(i.kind, i.kind))}</td>"
-                    f"<td>{escape(i.name)}</td><td>{escape(i.source)}</td>"
+                    f"<td>{escape(copy.section_name(i.kind, i.name))}</td>"
+                    f"<td>{escape(copy.label_of(copy.SECTION_SOURCES, i.source))}</td>"
                     f"<td>{grouped(i.chars)}</td></tr>"
                     for i in sections
                 )
@@ -316,7 +317,7 @@ def render_report(events: Sequence[Event], source: str) -> str:
         ]
         sections.append(
             f"<section class='turn' aria-labelledby='turn-{number}'>"
-            f"<h2 id='turn-{number}'>Tur {number}</h2>"
+            f"<h2 id='turn-{number}'>{copy.report_task_heading(number)}</h2>"
             + render_turn(view)
             + "<details class='raw'><summary>Ham olay kaydı ve ölçümler "
             f"({len(visible)} olay)</summary><dl class='metrics'>{metrics}</dl><ol>"
