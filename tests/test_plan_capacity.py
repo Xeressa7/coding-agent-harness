@@ -14,8 +14,15 @@ from openhood.core.advisor import LEADER_ORDER, AdvisorInputs, advise
 from openhood.core.anatomy import get_preset
 from openhood.core.config import Settings
 from openhood.core.events import HarnessIntervened
-from openhood.core.roles import PROFILES, PlanConfig, RoleRouter, Target, parse_config
-from openhood.llm import plans, pricing
+from openhood.core.roles import (
+    PROFILES,
+    PlanConfig,
+    RoleRouter,
+    Target,
+    activate_plan_table,
+    parse_config,
+)
+from openhood.llm import plan_table, plans, pricing
 from openhood.llm.base import ModelInfo
 from openhood.llm.limits import LimitWindow
 from openhood.llm.providers import get_provider
@@ -27,6 +34,11 @@ pytestmark = pytest.mark.anyio
 GO = "opencode-go"
 GATE = {"gate_pct": 20.0, "min_tasks": 30.0}
 NOON = datetime(2026, 12, 15, 12, 0, tzinfo=UTC)  # a Tuesday
+
+
+@pytest.fixture(autouse=True)
+def _classic(classic_world: None) -> None:
+    """These tests describe the advisor on a known world (derivation: test_plan_data.py)."""
 
 
 def go_used(five: float = 0.0, week: float = 0.0, month: float = 0.0) -> dict[str, float]:
@@ -47,12 +59,16 @@ def test_reference_task_matches_the_measured_glm_share() -> None:
 
 
 def test_go_tiers_follow_quota_share_not_list_price() -> None:
-    assert PROFILES[GO] == {
-        "strong": "glm-5.3",
-        "balanced": "deepseek-v4.1-flash",
-        "cheap": "deepseek-v4.1-flash",
-    }
+    activate_plan_table(plan_table.Loaded(plan_table.load_builtin()))  # no pinned tiers
+    # Tiers are derived, not named: strong rests on the documented allowance, the cheaper tiers
+    # may be models only the catalog knows (estimated allowance), never the other way round.
+    assert PROFILES[GO]["strong"] == "glm-5.3"
     assert plans.derive_tiers(GO) == PROFILES[GO]
+    share = {
+        t: plans.month_share_pct(GO, m, plans.reference_cost(GO, m) or 0)
+        for t, m in PROFILES[GO].items()
+    }
+    assert (share["cheap"] or 0) <= (share["balanced"] or 0) <= (share["strong"] or 0)
     assert "deepseek-v4-pro" not in PROFILES[GO].values()  # ~25x flash's share, superseded
     pro = plans.month_share_pct(
         GO, "deepseek-v4-pro", plans.reference_cost(GO, "deepseek-v4-pro") or 0
@@ -155,7 +171,7 @@ def test_other_variants_never_supersede_whatever_their_date() -> None:
     assert plans.superseded(GO, "deepseek-v4-pro") is None
     assert plans.superseded("deepseek", "deepseek-v4-pro") is None
     # qwen3.8-flash is newer and cheaper than qwen3.8-max; glm-5.3-flash than glm-5.3
-    assert plans.superseded(GO, "qwen3.8-max") is None
+    assert plans.superseded(GO, "qwen3.8-flash") is None  # another variant than qwen4-max
     assert plans.superseded(GO, "glm-5.3") is None
     assert plans.superseded(GO, "deepseek-v4.1-flash") is None
 

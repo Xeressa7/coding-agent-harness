@@ -26,11 +26,12 @@ from openhood.cli import glyphs as g
 from openhood.cli.safe_text import safe_display
 from openhood.core import capacity as gate
 from openhood.core.design_guide import GuideTexts, ReportData, StoryView
+from openhood.core.roles import ROLE_NAMES, ROLES
 from openhood.llm import pricing
 from openhood.llm.base import CUT_OFF_PREFIX
 
 if TYPE_CHECKING:  # advisor pulls in the provider registry; only the annotations need it
-    from openhood.core.advisor import Advice, RoleAdvice
+    from openhood.core.advisor import Advice, RoleAdvice, StaleNote, Unplanned
 
 # --- Glossary: how things end ---------------------------------------------------------------
 TASK = "Görev"
@@ -1289,7 +1290,7 @@ def connection_text(ready: bool, how: str) -> str:
 
 STATUS_STYLE = "Üslup"
 STATUS_ROLES = "Roller"
-ROLE_LABELS = {"compact": "Bağlam özeti", "refine": "İstek netleştirme", "subagent": "Alt ajan"}
+ROLE_LABELS = {role: ROLE_NAMES[role] for role in ROLES}
 TIER_LABELS = {"strong": "güçlü", "balanced": "dengeli", "cheap": "ucuz"}
 QUOTA_SOURCES = {"provider": "sağlayıcı bildirdi", "ledger": "yerel defter, oturum içi"}
 PRICE_UNKNOWN = "fiyat bilinmiyor"
@@ -3114,7 +3115,45 @@ ADVISE_HOW = (
     "Uygula: `/model advise apply` (roller) · `/model advise apply main` (ana model dahil)."
 )
 ADVISE_LAYER_OFF = "Model rolleri katmanı kapalı. `/anatomy` ile aç, yoksa roller çalışmaz."
-ADVISE_ROLE_LABELS = {"main": "Lider", **ROLE_LABELS}
+ADVISE_ROLE_LABELS = {"main": ROLE_NAMES["main"], **ROLE_LABELS}
+ADVISE_HEAD_UNPLANNED = "Planı bilinmeyen sağlayıcılar"
+ADVISE_ORDER_SOURCES = {
+    "settings": "senin ayarın",
+    "plans_file": "senin plans.toml dosyan",
+    "default": "varsayılan",
+}
+ADVISE_LOCAL_NOTE = "yerel model: maliyetsiz, kota yok"
+ADVISE_PROBLEMS_HEAD = "Ayar sorunları (yok sayıldı)"
+
+
+def advise_order_note(order: tuple[str, ...], source: str) -> str:
+    where = ADVISE_ORDER_SOURCES.get(source, source)
+    return f"lider sırası: {' > '.join(order)} ({where})"
+
+
+def advise_unplanned(item: "Unplanned") -> str:
+    how = {
+        "no_models": (
+            f"model listesi ve fiyatı alınamadı, kademeleri `plans.toml` içinde "
+            f"`{item.key}` ile tanımla"
+        ),
+        "no_prices": (
+            f"sunduğu modellerin fiyatı katalogda yok, kademeleri `plans.toml` içinde "
+            f"`{item.key}` ile tanımla"
+        ),
+        "local_off": f"yerel sağlayıcı, yan rollere kapalı, açmak için ayarlarda `{item.key}`",
+    }[item.reason]
+    return f"- `{item.provider}` · {how}"
+
+
+def advise_stale(note: "StaleNote") -> str:
+    if note.source == "cache":
+        age = "" if note.age_days is None else f" ({note.age_days} gün eski)"
+        return f"fiyat ve bağlam verisi eski{age}: katalog alınamadı, son önbellek kullanıldı"
+    age = "" if note.age_days is None else f" ({note.age_days} gün eski)"
+    return f"fiyat verisi yerleşik yedek tablodan{age}: katalog hiç alınamadı"
+
+
 WINDOW_NAMES = {"5 saat": "5 saatlik pencere", "hafta": "haftalık pencere", "ay": "aylık pencere"}
 WINDOW_OF = {
     "5 saat": "5 saatlik pencerenin",
@@ -3219,6 +3258,8 @@ def gate_marks(verdict: gate.Verdict) -> str:
 def _advise_why(item: "RoleAdvice", plan: tuple[str, str] | None = None) -> str:
     cap = item.verdict.capacity
     parts: list[str] = []
+    if item.free:
+        return ADVISE_LOCAL_NOTE
     if cap is not None:
         parts.append(capacity_numbers(cap))
     elif item.list_usd is not None:
@@ -3249,16 +3290,17 @@ def advise_panel(advice: "Advice", when: datetime, layer_on: bool) -> str:
         f"**{ADVISE_HEAD_ROLES}**",
     ]
     rows: list[tuple[str, RoleAdvice | None]] = [("main", advice.leader)]
-    rows += [(role, advice.roles.get(role)) for role in ("compact", "refine", "subagent")]
+    rows += [(role, advice.roles.get(role)) for role in ROLES]
     for role, item in rows:
         label = ADVISE_ROLE_LABELS[role]
         if item is None:
             missing = ADVISE_NO_LEADER if role == "main" else ADVISE_NO_SIDE
             lines.append(f"- {label}: {missing}")
         else:
-            lines.append(
-                f"- {label} {g.CURRENT} `{item.label}` · {_advise_why(item, advice.chatgpt_plan)}"
-            )
+            why = _advise_why(item, advice.chatgpt_plan)
+            if role == "main" and advice.leader_order:
+                why += f" · {advise_order_note(advice.leader_order, advice.leader_order_source)}"
+            lines.append(f"- {label} {g.CURRENT} `{item.label}` · {why}")
     if advice.peak is not None:
         flash = pricing.price_of("deepseek", "deepseek-flash")
         end = f"{_stamp(advice.peak.ends)}'e kadar " if advice.peak.ends else ""
@@ -3279,7 +3321,16 @@ def advise_panel(advice: "Advice", when: datetime, layer_on: bool) -> str:
     if advice.excluded:
         lines += ["", f"**{ADVISE_HEAD_EXCLUDED}**"]
         lines += [f"- `{v.label}` · {_reasons_text(v)}" for v in advice.excluded]
-    lines += ["", advise_sources(str(advice.inputs["tables_dated"])), ADVISE_HOW]
+    if advice.unplanned:
+        lines += ["", f"**{ADVISE_HEAD_UNPLANNED}**"]
+        lines += [advise_unplanned(u) for u in advice.unplanned]
+    if advice.table_problems:
+        lines += ["", f"**{ADVISE_PROBLEMS_HEAD}**"]
+        lines += [f"- {p}" for p in advice.table_problems]
+    lines += ["", advise_sources(str(advice.inputs["tables_dated"]))]
+    if advice.stale is not None:
+        lines.append(f"{g.WARN} {advise_stale(advice.stale)}")
+    lines.append(ADVISE_HOW)
     if not layer_on:
         lines.append(f"{g.WARN} {ADVISE_LAYER_OFF}")
     return "\n".join(lines)
