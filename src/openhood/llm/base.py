@@ -287,3 +287,6 @@ class StreamingLLMClient(Protocol):
     def stream(
         self, history: Sequence[Message], tools: Sequence[ToolSpec] = ()
     ) -> AsyncGenerator[TextDelta | ReasoningDelta | AssistantMessage, None]: ...
+
+
+ANTHROPIC_EFFORTS = ("low", "medium", "high", "xhigh", "max")
