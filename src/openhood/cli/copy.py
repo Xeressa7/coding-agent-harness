@@ -27,11 +27,17 @@ from openhood.cli.safe_text import safe_display
 from openhood.core import capacity as gate
 from openhood.core.design_guide import GuideTexts, ReportData, StoryView
 from openhood.llm import plan_table, pricing
-from openhood.llm.base import CUT_OFF_PREFIX
+from openhood.llm.base import (
+    CUT_OFF_PREFIX,
+    UsageLimitError,
+    limit_from_error,
+    limit_from_text,
+)
 
 if TYPE_CHECKING:  # advisor pulls in the provider registry; only the annotations need it
     from openhood.core.advisor import Advice, RoleAdvice, StaleNote, Unplanned
     from openhood.core.model_scorecard import Refresh, Score, Scorecard
+    from openhood.core.provider_limits import ProviderLimit
 
 # --- Glossary: how things end ---------------------------------------------------------------
 TASK = "Görev"
@@ -391,6 +397,85 @@ def relativize(text: str, root: Path | None) -> str:
 _HTTP_PREFIX = re.compile(r"HTTP (401|403)\b")
 
 
+PROVIDER_FALLBACK = "Sağlayıcı"
+LIMIT_QUOTA_HEAD = "kullanım sınırı doldu"
+LIMIT_BALANCE_HEAD = "bakiyesi boş"
+LIMIT_QUOTA_HEAD_YOU = "Kullanım sınırın doldu"
+LIMIT_BALANCE_HEAD_YOU = "Bakiyen boş"
+LIMIT_HELD_WAY = "yanlışsa /model ile seç, başarılı yanıt kaydı siler"
+LIMIT_SWITCH = "şimdilik /model ile başka bir modele geç"
+LIMIT_ZEN_BALANCE = (
+    "bu model Go aboneliğinde değil, bakiyeden faturalanır · "
+    "/model ile opencode-go modeline geç ya da bakiye ekle"
+)
+LIMIT_BALANCE_OTHER = "/model ile başka bir modele geç ya da bakiye ekle"
+MODEL_BILLED_BALANCE = "bakiye ile faturalanır"
+MODEL_BALANCE_EMPTY = "bakiye boş"
+
+
+def provider_label(provider: str, plan: str = "") -> str:
+    """Short provider name for messages: `ChatGPT Plus`, `OpenCode Zen`; unknown stays as is."""
+    name = DESKTOP_CONN_NAMES.get(provider, provider)
+    return f"{name} {plan.capitalize()}" if plan and provider == "chatgpt" else name
+
+
+def _moment(moment: datetime) -> str:
+    """Local clock time, with the day when it is not today."""
+    local = moment.astimezone()
+    today = datetime.now().astimezone().date()
+    return f"{local:%H:%M}" if local.date() == today else f"{local:%d.%m %H:%M}"
+
+
+def usage_limit_text(error: UsageLimitError, plan: str = "") -> str:
+    """A refusal for a used-up allowance or empty balance, in plain words with the way on."""
+    who = provider_label(error.provider, plan or error.plan) if error.provider else ""
+    if error.kind == "balance":
+        head = f"{who} {LIMIT_BALANCE_HEAD}" if who else LIMIT_BALANCE_HEAD_YOU
+        way = LIMIT_ZEN_BALANCE if error.provider == "opencode" else LIMIT_BALANCE_OTHER
+        return f"{head} · {way}"
+    head = f"{who} {LIMIT_QUOTA_HEAD}" if who else LIMIT_QUOTA_HEAD_YOU
+    when = f" ({_moment(error.resets_at)})" if error.resets_at else ""
+    return f"{head} · sıfırlanınca devam eder{when}, {LIMIT_SWITCH}"
+
+
+def limit_held_line(item: "ProviderLimit") -> str:
+    """Advisor reason for a provider kept out because it refused for a limit."""
+    hit = _moment(item.hit_at)
+    if item.kind == "balance":
+        return f"bakiye boş (saat {hit}), bakiye ekleyip /model ile seçince açılır"
+    opens = _moment(item.expected_open)
+    return f"kullanım sınırı doldu (saat {hit}), tahmini açılış {opens} · {LIMIT_HELD_WAY}"
+
+
+def advise_limited_note(item: "ProviderLimit") -> str:
+    who = provider_label(item.provider, item.plan)
+    return f"{g.WARN} {who}: {limit_held_line(item)}"
+
+
+def select_limit_warning(label: str, item: "ProviderLimit") -> str:
+    """One line at selection time: the chosen model's provider already refused for a limit."""
+    return f"{g.WARN} {label} · {limit_held_line(item)}"
+
+
+def select_gate_warning(label: str, verdict: gate.Verdict) -> str:
+    """One line at selection time: what the capacity gate would have said about the choice."""
+    return f"{g.WARN} {label} kapıdan geçmezdi: {_reasons_text(verdict)}"
+
+
+def model_in_go(slug: str) -> str:
+    return f"bu model Go aboneliğinde de var: opencode-go/{slug}"
+
+
+def model_limited(item: "ProviderLimit") -> str:
+    return limit_held_line(item)
+
+
+def statusline_limit(item: "ProviderLimit") -> str:
+    if item.kind == "balance":
+        return MODEL_BALANCE_EMPTY
+    return f"sınır doldu → {_moment(item.expected_open)}"
+
+
 def error_text(error: BaseException | str, root: Path | None = None) -> str:
     """Short classified message for a failed task: what did not work, with the host if known.
 
@@ -399,6 +484,11 @@ def error_text(error: BaseException | str, root: Path | None = None) -> str:
     if code := getattr(error, "refused_code", None):
         return login_refused(code)  # a full explanation: never cut
     raw = relativize(str(error), root)
+    limit = limit_from_error(error) if isinstance(error, BaseException) else None
+    if limit is None and not isinstance(error, BaseException):
+        limit = limit_from_text(str(error))  # a task's error string keeps only the text
+    if limit is not None:
+        return usage_limit_text(limit)
     if (cut := _CUT_OFF.match(raw)) and cut.group(1) in CUT_OFF_TEXTS:
         return CUT_OFF_TEXTS[cut.group(1)]  # also reached from a task's error string
     name = type(error).__name__ if isinstance(error, BaseException) else ""
@@ -3435,6 +3525,8 @@ def advise_panel(advice: "Advice", when: datetime, layer_on: bool) -> str:
         "",
         f"**{ADVISE_HEAD_ROLES}**",
     ]
+    if advice.limited:
+        lines[:0] = [advise_limited_note(i) for i in advice.limited] + [""]
     if not layer_on:
         lines[:0] = [f"{g.WARN} {ADVISE_LAYER_OFF}", ""]
     rows: list[tuple[str, RoleAdvice | None]] = [("main", advice.leader)]
@@ -3466,8 +3558,9 @@ def advise_panel(advice: "Advice", when: datetime, layer_on: bool) -> str:
     if advice.hard:
         lines += ["", f"**{ADVISE_HEAD_HARD}**"]
         lines += [f"- `{h.label}` · {_advise_why(h, advice.chatgpt_plan)}" for h in advice.hard]
-    if advice.excluded:
+    if advice.excluded or advice.limited:
         lines += ["", f"**{ADVISE_HEAD_EXCLUDED}**"]
+        lines += [f"- `{i.provider}` · {limit_held_line(i)}" for i in advice.limited]
         lines += [f"- `{v.label}` · {_reasons_text(v)}" for v in advice.excluded]
     if advice.unplanned:
         lines += ["", f"**{ADVISE_HEAD_UNPLANNED}**"]

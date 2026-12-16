@@ -23,6 +23,7 @@ DEFAULT_SETTINGS_PATH = OPENHOOD_HOME / "settings.json"
 PLANS_FILE = OPENHOOD_HOME / "plans.toml"  # the user's corrections to the plan table
 CATALOG_FILE = OPENHOOD_HOME / "catalog.json"  # cached price/context catalog (0600)
 LEARNED_BUDGETS_FILE = OPENHOOD_HOME / "learned_budgets.json"  # window budgets learned (0600)
+PROVIDER_LIMITS_FILE = OPENHOOD_HOME / "provider_limits.json"  # used-up providers (0600)
 # Oturum kayıtları ajanın çalıştığı projeye değil buraya yazılır: harness misafirdir.
 DEFAULT_SESSIONS_HOME = OPENHOOD_HOME / "sessions"
 # Settings written before this revision may hold a former product default as `anatomy`; it is

@@ -10,9 +10,9 @@ import math
 import re
 from collections.abc import AsyncGenerator, Mapping, Sequence
 from contextvars import ContextVar
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
-from typing import Any, Protocol, cast, runtime_checkable
+from typing import Any, Literal, Protocol, cast, runtime_checkable
 
 from pydantic import BaseModel
 
@@ -120,6 +120,163 @@ class ReplyCutOff(LLMError):
 
 CUT_OFF_PREFIX = "Reply cut off"
 CUT_OFF_REASONS = ("output_limit", "context_window", "content_filter")
+
+
+LIMIT_PREFIX = "Usage limit"
+LimitKind = Literal["quota", "balance"]
+
+# Provider codes for "the plan's allowance is used up" (a retry fails again at once).
+QUOTA_CODES = (
+    "subscription_sharing_usage_limit_exceeded",
+    "usage_limit_reached",
+    "usage_limit_exceeded",
+    "insufficient_quota",
+    "quota_exceeded",
+    "billing_hard_limit_reached",
+)
+# Wording that stands for the same without a code (HTTP 402 and balance messages).
+_BALANCE_MARKERS = (
+    "insufficient_balance",
+    "insufficient balance",
+    "balance is empty",
+    "billed from your balance",
+    "credit balance is too low",
+    "payment required",
+)
+_QUOTA_PHRASES = (
+    ("reached your specified api usage limits", "api_usage_limit"),
+    ("reached their subscription sharing usage limit", QUOTA_CODES[0]),
+    ("usage limit has been reached", "usage_limit_reached"),
+)
+_RESETS_AT = re.compile(r"resets_at['\"]?\s*:\s*['\"]?(\d{9,})")
+_REGAIN = re.compile(r"regain access on (\d{4}-\d{2}-\d{2})(?: at (\d{2}:\d{2}))?", re.IGNORECASE)
+_RESETS_IN = re.compile(r"resets_in_seconds['\"]?\s*:\s*['\"]?(\d+(?:\.\d+)?)")
+_PLAN_TYPE = re.compile(r"plan_type['\"]?\s*:\s*['\"]?([A-Za-z0-9_-]+)")
+_LIMIT_HEAD = re.compile(
+    rf"{LIMIT_PREFIX} \((quota|balance)/([\w.-]+)\) provider=(\S*) plan=(\S*) resets=(\S*): "
+)
+
+
+class UsageLimitError(LLMError):
+    """The provider refused because the plan's allowance (`quota`) or the prepaid balance
+    (`balance`) is used up. Never retried: the next request fails the same way.
+
+    The message is machine-readable (`parse_limit_text`) so a task's error string, which only
+    keeps `str(error)`, still reaches the front end as a structured limit."""
+
+    def __init__(
+        self,
+        kind: LimitKind,
+        code: str,
+        detail: str,
+        *,
+        provider: str = "",
+        plan: str = "",
+        resets_at: datetime | None = None,
+        status: int | None = None,
+    ) -> None:
+        stamp = resets_at.astimezone(UTC).isoformat(timespec="seconds") if resets_at else ""
+        head = f"{LIMIT_PREFIX} ({kind}/{code}) provider={provider} plan={plan} resets={stamp}"
+        super().__init__(f"{head}: {detail}", status=status)
+        self.kind: LimitKind = kind
+        self.code = code
+        self.detail = detail
+        self.provider = provider
+        self.plan = plan
+        self.resets_at = resets_at
+
+    @property
+    def retryable(self) -> bool:
+        return False
+
+    def for_provider(self, provider: str) -> "UsageLimitError":
+        """The same limit, attributed to the provider whose adapter raised it."""
+        return UsageLimitError(
+            self.kind,
+            self.code,
+            self.detail,
+            provider=provider,
+            plan=self.plan,
+            resets_at=self.resets_at,
+            status=self.status,
+        )
+
+
+def parse_limit_text(text: str) -> UsageLimitError | None:
+    """Rebuilds a `UsageLimitError` from its own message (a task's error string)."""
+    found = _LIMIT_HEAD.match(text)
+    if found is None:
+        return None
+    kind, code, provider, plan, stamp = found.groups()
+    try:
+        resets = datetime.fromisoformat(stamp) if stamp else None
+    except ValueError:
+        resets = None
+    return UsageLimitError(
+        "balance" if kind == "balance" else "quota",
+        code,
+        text[found.end() :],
+        provider=provider,
+        plan=plan,
+        resets_at=resets,
+    )
+
+
+def limit_from_text(
+    text: str,
+    status: int | None = None,
+    retry_after: float | None = None,
+    now: datetime | None = None,
+) -> UsageLimitError | None:
+    """A provider failure that means "allowance or balance used up", else None.
+
+    Plain rate limits (429 without a quota code) are not matched: those clear in seconds and
+    the retry layer owns them."""
+    parsed = parse_limit_text(text)
+    if parsed is not None:
+        return parsed
+    lowered = text.lower()
+    kind: LimitKind | None = None
+    code = ""
+    if status == 402 or any(m in lowered for m in _BALANCE_MARKERS):
+        kind, code = "balance", "insufficient_balance"
+    elif found := next((c for c in QUOTA_CODES if c in lowered), None):
+        kind, code = "quota", found
+    elif phrase := next((c for p, c in _QUOTA_PHRASES if p in lowered), None):
+        kind, code = "quota", phrase
+    if kind is None:
+        return None
+    now = now or datetime.now(UTC)
+    resets: datetime | None = None
+    try:
+        if at := _RESETS_AT.search(text):
+            stamp = float(at.group(1))
+            resets = datetime.fromtimestamp(stamp / 1000 if stamp > 1e11 else stamp, UTC)
+        elif within := _RESETS_IN.search(text):
+            resets = now + timedelta(seconds=float(within.group(1)))
+        elif regain := _REGAIN.search(text):
+            clock = regain.group(2) or "00:00"
+            resets = datetime.fromisoformat(f"{regain.group(1)}T{clock}:00+00:00")
+        elif retry_after:
+            resets = now + timedelta(seconds=retry_after)
+    except (ValueError, OverflowError, OSError):
+        resets = None  # an unusable hint: the default wait applies
+    plan = m.group(1).lower() if (m := _PLAN_TYPE.search(text)) else ""
+    # OpenCode's 402 names its own billing: Zen (balance), not the Go subscription.
+    zen = "opencode" if kind == "balance" and "from opencode api" in lowered else ""
+    return UsageLimitError(
+        kind, code, text, provider=zen, plan=plan, resets_at=resets, status=status
+    )
+
+
+def limit_from_error(error: BaseException, now: datetime | None = None) -> UsageLimitError | None:
+    if isinstance(error, UsageLimitError):
+        return error
+    if not isinstance(error, LLMError) or isinstance(error, (ReplyCutOff, ContextOverflowError)):
+        return None
+    if "ücretsiz modeller" in str(error):  # a permanent free-model refusal, not a used-up plan
+        return None
+    return limit_from_text(str(error), error.status, error.retry_after, now)
 
 
 def retry_after_seconds(value: str | None, now: datetime | None = None) -> float | None:

@@ -64,6 +64,7 @@ from openhood.core.instructions import Instructions, style_section
 from openhood.core.metrics import read_stats, work_stats
 from openhood.core.permissions import Decision, PermissionManager, PermissionMode
 from openhood.core.project_context import ctx_command
+from openhood.core.provider_limits import LimitStore, ProviderLimit
 from openhood.core.pruning import PRUNE_KEEP_STEPS, estimate_tokens, prune
 from openhood.core.roles import (
     RoleConfig,
@@ -437,6 +438,7 @@ class ChatSession:
         plans_file: Path | None = None,
         refresh_catalog: Callable[[], Awaitable[object]] | None = None,
         budget_store: BudgetStore | None = None,
+        limit_store: LimitStore | None = None,
     ) -> None:
         """checkpoints: a snapshot before every task (`/undo`). Off for single-task runs (-p):
         nothing to undo, and the snapshot cost stays out of experiment timings."""
@@ -490,6 +492,7 @@ class ChatSession:
             budget_store=budget_store,
             plan_of=self._plan_name,
         )
+        self._limit_store = limit_store
         self._advisor_config = advisor_config or AdvisorConfig()
         self._plans_file = plans_file
         self._refresh_catalog = refresh_catalog
@@ -990,6 +993,7 @@ class ChatSession:
         waiting = [p for p in offered if p not in ready]
         results = await asyncio.gather(*(self._models_of(p) for p in ready), return_exceptions=True)
         choices: list[Choice] = []
+        held = self._limited()
         for provider, result in zip(ready, results, strict=True):
             group = f"{provider.name} · {provider.label}"
             if isinstance(result, BaseException):
@@ -1010,6 +1014,7 @@ class ChatSession:
                 current = provider.name == self.provider.name and info.slug == self.model
                 notes = [info.display_name] if info.display_name != info.slug else []
                 notes += [info.description] if info.description else []
+                notes += self._billing_notes(provider, info.slug, held)
                 choices.append(
                     Choice(
                         value=f"{provider.name}/{info.slug}",
@@ -1031,6 +1036,28 @@ class ChatSession:
             )
         title = copy.pick_provider_models(only.name) if only else copy.PICK_MODEL
         return Picker("model", title, tuple(choices))
+
+    def _billing_notes(
+        self, provider: Provider, slug: str, held: Mapping[str, ProviderLimit]
+    ) -> list[str]:
+        """Picker notes: OpenCode Zen bills the balance (Go does not), and a provider that
+        refused for a used-up allowance says so."""
+        refused = held.get(provider.name)
+        if provider.name != "opencode":
+            return [copy.model_limited(refused)] if refused else []
+        notes = [
+            copy.MODEL_BALANCE_EMPTY
+            if refused and refused.kind == "balance"
+            else copy.MODEL_BILLED_BALANCE
+        ]
+        go = PROVIDERS.get("opencode-go")
+        if (
+            go is not None
+            and readiness(go)[0]
+            and slug in {m.slug for m in self._models.get(go.name, ())}
+        ):
+            notes.append(copy.model_in_go(slug))
+        return notes
 
     async def _advice(self) -> Advice:
         """Reads the connected plans and their windows, then asks the pure advisor."""
@@ -1062,8 +1089,17 @@ class ChatSession:
                 },
                 local=tuple(p.name for p in local),
                 config=self._advisor_config,
+                limited=self._limited(),
             )
         )
+
+    def _limited(self) -> dict[str, ProviderLimit]:
+        """Providers that refused for a used-up allowance or balance and are not open yet."""
+        return self._limit_store.active() if self._limit_store is not None else {}
+
+    def limit_of_current(self) -> ProviderLimit | None:
+        """The refusal still in force for the main provider (footer note)."""
+        return self._limited().get(self.provider.name)
 
     async def _local_present(self, provider: Provider, loaded: plan_table.Loaded) -> bool:
         """A local provider counts as connected when the user set it up (current model, a role
@@ -1217,8 +1253,26 @@ class ChatSession:
                 continue
             picked = _named(models, name, lambda m: (m.slug, m.display_name))
             if picked is not None:
-                return self._switch(provider, picked, ask_effort=ask_effort)
+                warning = await self._choice_warning(provider, picked.slug)
+                reply = self._switch(provider, picked, ask_effort=ask_effort)
+                if warning:
+                    reply = replace(reply, text=f"{reply.text}\n{warning}")
+                return reply
         return CommandReply(problem or copy.not_found(copy.KIND_MODEL, value, "/model"))
+
+    async def _choice_warning(self, provider: Provider, slug: str) -> str:
+        """One line for an explicit choice the advisor would not make: the provider refused for
+        a used-up allowance, or the plan windows say a task would not fit."""
+        label = f"{provider.name}/{slug}"
+        refused = self._limited().get(provider.name)
+        if refused is not None:
+            return copy.select_limit_warning(label, refused)
+        with contextlib.suppress(Exception):  # windows unknown: no warning, the choice stands
+            await self._limits_of(provider)
+            verdict = self.roles.verdict(Target(provider.name, slug))
+            if verdict.reasons:
+                return copy.select_gate_warning(label, verdict)
+        return ""
 
     def _switch(self, provider: Provider, picked: ModelInfo, *, ask_effort: bool) -> CommandReply:
         if provider.name != self.provider.name:

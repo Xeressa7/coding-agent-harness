@@ -15,12 +15,16 @@ context and badge go last.
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from textual.content import Content
 
 from openhood.cli import copy
 from openhood.cli import glyphs as g
 from openhood.llm.limits import LimitWindow
+
+if TYPE_CHECKING:
+    from openhood.core.provider_limits import ProviderLimit
 
 BAR_CELLS = 8
 CONTEXT_PRIORITY = 80  # segments below this drop first on a narrow line
@@ -110,6 +114,12 @@ def limit_segment(windows: list[LimitWindow], now: datetime | None = None) -> Se
         return None
     plain = " · ".join(p for p, _ in parts)
     return Segment(30, DOT.join(c for _, c in parts), len(plain))
+
+
+def limit_hit_segment(item: "ProviderLimit") -> Segment:
+    """The main provider refused for a used-up allowance or balance: shown until it is open."""
+    text = copy.statusline_limit(item)
+    return Segment(90, Content.assemble((text, "$error")), len(text))
 
 
 def git_branch(root: Path) -> str | None:
