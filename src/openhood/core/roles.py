@@ -401,12 +401,7 @@ class RoleRouter:
         now = datetime.fromtimestamp(self._clock(), UTC)
         own = provider is None or provider == self._main().provider
         seen = self._limits() if own else self._limits_of(provider or "")
-        return [
-            w
-            for w in seen
-            if w.percent is not None
-            and (w.resets_at is None or w.resets_at.replace(tzinfo=w.resets_at.tzinfo or UTC) > now)
-        ]
+        return gate.live_windows(seen, now)
 
     def quota(self, provider: str | None = None) -> Quota:
         """Plan state of one provider's own windows; the declared ledger only describes the

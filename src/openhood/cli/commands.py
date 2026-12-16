@@ -1936,7 +1936,9 @@ def usage_text(events: list[Event]) -> str:
 
     seconds = sum(e.duration_seconds or 0 for e in replies)
     by_tool = Counter(e.call.name for e in tools)
-    interventions = Counter(e.layer for e in events if isinstance(e, HarnessIntervened))
+    interventions = Counter(
+        e.layer for e in events if isinstance(e, HarnessIntervened) and e.is_intervention
+    )
     errors = sum(e.result.is_error for e in tools)
     rows = [
         (copy.USAGE_TASKS, str(turns)),

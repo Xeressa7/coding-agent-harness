@@ -85,6 +85,8 @@ _OVERFLOW_PATTERNS = (re.compile(r"input length.{0,60}exceeds? .{0,20}context wi
 
 def is_context_overflow(error: BaseException) -> bool:
     """Hata, isteğin modelin bağlam penceresine sığmadığını mı söylüyor."""
+    if isinstance(error, ReplyCutOff):  # the window filled up mid-reply: same remedy as overflow
+        return error.reason == "context_window"
     if not isinstance(error, LLMError) or error.status not in (None, 400, 413):
         return False
     text = str(error).lower()

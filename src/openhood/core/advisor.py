@@ -116,9 +116,10 @@ def _pool(provider: str) -> list[str]:
 def advise(inputs: AdvisorInputs) -> Advice:
     plan, now = inputs.plan, inputs.now
     connected = [p for p in inputs.connected if p in PROFILES or plans.has_allowances(p)]
+    live = {p: gate.live_windows(ws, now) for p, ws in inputs.windows.items()}
 
     def used_of(provider: str) -> dict[str, float]:
-        return gate.used_by_label(inputs.windows.get(provider, ()))
+        return gate.used_by_label(live.get(provider, ()))
 
     def verdict(provider: str, model: str, leader: bool = False) -> gate.Verdict:
         key = gate.history_key(provider, model)
@@ -134,7 +135,7 @@ def advise(inputs: AdvisorInputs) -> Advice:
         )
 
     def advice(role: str, provider: str, model: str, v: gate.Verdict) -> RoleAdvice:
-        used, label = _used(inputs.windows.get(provider, ()))
+        used, label = _used(live.get(provider, ()))
         cost = plans.reference_cost(provider, model)
         factor = pricing.peak_factor(provider, now)
         served = plans.served_id(model, inputs.served.get(provider, ()))
@@ -156,7 +157,7 @@ def advise(inputs: AdvisorInputs) -> Advice:
             continue
         model = tiers["strong" if plans.has_allowances(provider) else "balanced"]
         found = verdict(provider, model, leader=True)
-        used, _ = _used(inputs.windows.get(provider, ()))
+        used, _ = _used(live.get(provider, ()))
         if used is not None and used >= plan.cheap_only:
             found = gate.Verdict(
                 provider,
@@ -215,8 +216,7 @@ def advise(inputs: AdvisorInputs) -> Advice:
     snapshot = {
         "connected": list(connected),
         "windows": {
-            p: [{"label": w.label, "percent": w.percent} for w in ws]
-            for p, ws in inputs.windows.items()
+            p: [{"label": w.label, "percent": w.percent} for w in ws] for p, ws in live.items()
         },
         "history_tasks": {k: len(v) for k, v in inputs.history.items()},
         "side_history_tasks": {k: len(v) for k, v in inputs.side_history.items()},
