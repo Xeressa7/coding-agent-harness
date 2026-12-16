@@ -114,7 +114,7 @@ class Bash(Tool[BashParams]):
         if self._root is not None:
             result, note = self._follow(result)
         if result.timed_out:
-            raise ToolError(_timeout_message(params) + "\n" + _format(result))
+            raise ToolError(_timeout_message(params, result.survivors) + "\n" + _format(result))
         out, err = count_lines(result.stdout), count_lines(result.stderr)
         output = f"{out} satır çıktı" + (f", {err} satır hata çıktısı" if err else "")  # TUI text
         details: dict[str, object] = {
@@ -223,9 +223,15 @@ class Bash(Tool[BashParams]):
         return result, None
 
 
-def _timeout_message(params: BashParams) -> str:
+def _timeout_message(params: BashParams, survivors: bool = False) -> str:
     seconds = params.timeout_seconds
-    message = f"Command timed out after {seconds}s and was killed."
+    if survivors:
+        message = (
+            f"Command timed out after {seconds}s. Some process it started could NOT be "
+            "stopped and may still be running."
+        )
+    else:
+        message = f"Command timed out after {seconds}s and was killed."
     if seconds < MAX_TIMEOUT_SECONDS:
         message += (
             f" If it needs longer, retry with a larger timeout_seconds (max "

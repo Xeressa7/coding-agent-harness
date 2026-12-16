@@ -69,7 +69,7 @@ from openhood.core.session_log import (
     list_sessions,
     read_session,
 )
-from openhood.environments.git import GIT_SAFE_ARGS
+from openhood.environments.git import git_environment, safe_git_args
 from openhood.environments.local import shutdown_all
 from openhood.llm.base import LLMClient, LLMError, ModelInfo
 from openhood.llm.chatgpt_auth import DEFAULT_PATH as CHATGPT_CREDENTIALS
@@ -1615,7 +1615,16 @@ class ChatSession:
         `core.quotepath=off`: non-ASCII and spaced file names come back unquoted, as they are."""
         return await asyncio.to_thread(
             subprocess.run,
-            ["git", *GIT_SAFE_ARGS, "-c", "core.quotepath=off", "-C", str(self.root), *args],
+            [
+                "git",
+                *safe_git_args(self.root),
+                "-c",
+                "core.quotepath=off",
+                "-C",
+                str(self.root),
+                *args,
+            ],
+            env=git_environment(),
             capture_output=True,
             text=True,
             encoding="utf-8",

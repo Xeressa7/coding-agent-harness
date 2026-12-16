@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
-from openhood.environments.git import GIT_SAFE_ARGS
+from openhood.environments.git import git_environment, safe_git_args
 
 GIT_TIMEOUT_SECONDS = 3
 
@@ -45,9 +45,10 @@ def parse_status(output: str) -> GitSnapshot | None:
 async def git_snapshot(root: Path) -> GitSnapshot | None:
     """None when `root` is not inside a git repository, git is missing or it times out."""
     try:
+        safe = await asyncio.to_thread(safe_git_args, root)
         process = await asyncio.create_subprocess_exec(
             "git",
-            *GIT_SAFE_ARGS,
+            *safe,
             "-C",
             str(root),
             "status",
@@ -55,6 +56,7 @@ async def git_snapshot(root: Path) -> GitSnapshot | None:
             "-b",
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
+            env=git_environment(),
         )
     except OSError:
         return None

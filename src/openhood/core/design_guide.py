@@ -37,7 +37,8 @@ from openhood.core.design_checks import (
     Gap,
     Violation,
 )
-from openhood.environments.git import GIT_SAFE_ARGS
+from openhood.environments.git import git_environment, safe_git_args
+from openhood.environments.local import command_environment
 from openhood.messages import ToolCall, ToolResult
 from openhood.tools import skill as skills_module
 from openhood.tools.ask_user import question_of
@@ -531,6 +532,7 @@ class DesignGuide:
             done = subprocess.run(
                 cmd,
                 cwd=self.root,
+                env=command_environment(),
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
                 timeout=SCRIPT_TIMEOUT,
@@ -547,7 +549,7 @@ class DesignGuide:
             raise ScriptFailed("no python interpreter found for the skill script")
         cmd = [self.python, "-X", "utf8", str(self.script), *args]
         scratch = tempfile.mkdtemp(prefix="openhood-guide-")
-        env = {**os.environ, "TEMP": scratch, "TMP": scratch, "TMPDIR": scratch}
+        env = {**command_environment(), "TEMP": scratch, "TMP": scratch, "TMPDIR": scratch}
         try:
             try:
                 proc = await asyncio.create_subprocess_exec(
@@ -583,8 +585,9 @@ class DesignGuide:
         def git(*args: str) -> bytes | None:
             try:
                 done = subprocess.run(
-                    ["git", *GIT_SAFE_ARGS, *args],
+                    ["git", *safe_git_args(self.root), *args],
                     cwd=self.root,
+                    env=git_environment(),
                     stdin=subprocess.DEVNULL,
                     capture_output=True,
                     timeout=30,

@@ -132,7 +132,9 @@ def ask_permission(console: Console, call: ToolCall) -> PermissionChoice:
 
 def ask_message(console: Console, sender: str) -> PermissionChoice:
     """Asks whether to accept an outside message (cli/live.py); same choices as `ask_permission`."""
-    prompt = Text.assemble((f"{copy.OUTSIDE_MESSAGE} ", "h.warn"), f"({sender})  {_answers()}")
+    prompt = Text.assemble(
+        (f"{copy.OUTSIDE_MESSAGE} ", "h.warn"), f"({safe_display(sender)})  {_answers()}"
+    )
     default = copy.PERM_KEYS["deny"]
     return _CHOICES[Prompt.ask(prompt, choices=list(_CHOICES), default=default, console=console)]
 

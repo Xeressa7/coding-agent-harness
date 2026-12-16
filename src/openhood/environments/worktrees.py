@@ -24,7 +24,7 @@ import uuid
 from hashlib import sha256
 from pathlib import Path
 
-from openhood.environments.git import GIT_SAFE_ARGS
+from openhood.environments.git import git_environment, safe_git_args
 
 WORKTREES_HOME = Path.home() / ".openhood" / "worktrees"
 WORKTREE_TIMEOUT_SECONDS = 30
@@ -39,7 +39,6 @@ _GIT_CONFIG = (
     "core.safecrlf=false",
     "-c",
     "gc.auto=0",
-    *GIT_SAFE_ARGS,  # project hooks (post-checkout) and fsmonitor must not run
 )
 
 
@@ -48,8 +47,9 @@ def _git(root: Path, *args: str) -> str | None:
     None döner. stdout'u döner (başarıda)."""
     try:
         done = subprocess.run(
-            ["git", *_GIT_CONFIG, *args],
+            ["git", *safe_git_args(root), *_GIT_CONFIG, *args],
             cwd=root,
+            env=git_environment(),
             capture_output=True,
             timeout=WORKTREE_TIMEOUT_SECONDS,
             check=False,

@@ -8,7 +8,9 @@ window. Everything shown on a terminal goes through `safe_display` first.
 import re
 
 # Everything except \n and \t: C0 (incl. ESC, \r), DEL and C1.
-_UNSAFE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+# plus bidi controls (LRE..RLO, isolates, marks): they reorder text so a permission prompt can
+# show a command different from the one that runs.
+_UNSAFE = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]")
 
 
 def safe_display(text: str) -> str:

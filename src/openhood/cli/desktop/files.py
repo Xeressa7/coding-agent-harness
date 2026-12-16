@@ -13,7 +13,7 @@ from pathlib import Path
 
 from openhood.cli.desktop.overview import GIT_TIMEOUT_SECONDS
 from openhood.cli.desktop.tasks import when_text
-from openhood.environments.git import GIT_SAFE_ARGS
+from openhood.environments.git import git_environment, safe_git_args
 
 SKIP_DIRS = frozenset(
     {".git", "node_modules", "__pycache__", ".venv", "venv", ".mypy_cache", ".pytest_cache"}
@@ -67,7 +67,7 @@ def read_log(root: Path, limit: int = LOG_LIMIT) -> list[Commit] | None:
         done = subprocess.run(
             [
                 "git",
-                *GIT_SAFE_ARGS,
+                *safe_git_args(root),
                 "-C",
                 str(root),
                 "log",
@@ -78,7 +78,7 @@ def read_log(root: Path, limit: int = LOG_LIMIT) -> list[Commit] | None:
             timeout=GIT_TIMEOUT_SECONDS,
             check=False,
             creationflags=_NO_WINDOW,
-            env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"},
+            env=git_environment(),
         )
     except (OSError, subprocess.SubprocessError):
         return None

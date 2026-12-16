@@ -85,7 +85,7 @@ def run_process(
         encoding="utf-8",
         errors="replace",
         cwd=cwd,
-        env=env,
+        env=command_environment() if env is None else env,
         **spawn_options(),
     )
     tree = ProcessTree(process.pid)
@@ -190,13 +190,8 @@ def _rules(raw: object, source: str, problems: list[str]) -> list[HookRule]:
 TRUST_FILE = "trusted-hooks.json"
 
 
-def _hooks_digest(path: Path) -> str | None:
-    """Digest of the `hooks` section of a settings file; None when it has no hooks."""
-    try:
-        data: object = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    section = json_field(data, "hooks")
+def _digest(section: object) -> str | None:
+    """Digest of a `hooks` section; None when it is empty."""
     if not section:
         return None
     canonical = json.dumps(section, sort_keys=True, ensure_ascii=False)
@@ -214,17 +209,41 @@ def _trust_table(home: Path) -> dict[str, str]:
     return {k: v for k, v in table.items() if isinstance(v, str)}
 
 
+def _project_section(root: Path) -> object:
+    try:
+        data: object = json.loads(
+            (root / ".openhood" / "settings.json").read_text(encoding="utf-8")
+        )
+    except (OSError, ValueError):
+        return None
+    return json_field(data, "hooks")
+
+
+def _commands_of(section: object) -> list[str]:
+    if not isinstance(section, dict):
+        return []
+    table = cast("dict[str, object]", section)
+    rules = [
+        *_rules(table.get("PreToolUse", []), "", []),
+        *_rules(table.get("PostToolUse", []), "", []),
+    ]
+    return [c.command for rule in rules for c in rule.commands]
+
+
 def project_hooks_trusted(root: Path, home: Path = OPENHOOD_HOME) -> bool:
     """True when the user approved this project path with its current hooks content."""
-    digest = _hooks_digest(root / ".openhood" / "settings.json")
+    digest = _digest(_project_section(root))
     return digest is not None and _trust_table(home).get(str(root.resolve())) == digest
 
 
-def trust_project_hooks(root: Path, home: Path = OPENHOOD_HOME) -> bool:
-    """Records the user's approval of the project's current hooks; False when it has none."""
-    digest = _hooks_digest(root / ".openhood" / "settings.json")
-    if digest is None:
-        return False
+def trust_project_hooks(root: Path, home: Path = OPENHOOD_HOME) -> list[str]:
+    """Records the user's approval of the project's current hooks and returns the commands
+    approved (empty: the project has no hooks, nothing recorded)."""
+    section = _project_section(root)
+    digest = _digest(section)
+    commands = _commands_of(section)
+    if digest is None or not commands:
+        return []
     table = _trust_table(home)
     table[str(root.resolve())] = digest
     home.mkdir(parents=True, exist_ok=True)
@@ -232,27 +251,26 @@ def trust_project_hooks(root: Path, home: Path = OPENHOOD_HOME) -> bool:
     temporary = target.with_name(TRUST_FILE + ".tmp")
     temporary.write_text(json.dumps(table, indent=2, ensure_ascii=False), encoding="utf-8")
     os.replace(temporary, target)
-    return True
+    return commands
 
 
 def untrusted_notice(path: Path) -> str:
     return (
         f"{path}: proje kancalarına izin verilmediği için yüklenmedi. "
-        "Dosyayı gözden geçirip `openhood trust-hooks` ile izin ver"
+        "Dosyayı ve çağırdığı betikleri gözden geçirip `openhood trust-hooks` ile izin ver"
     )
 
 
 def load_hooks(root: Path, home: Path = OPENHOOD_HOME) -> Hooks:
-    """Kullanıcı ayarı önce, proje ayarı sonra; proje kancaları yalnız onaylıysa yüklenir."""
+    """Kullanıcı ayarı önce, proje ayarı sonra; proje kancaları yalnız onaylıysa yüklenir.
+
+    Her dosya bir kez okunur: onay denetimi ile yüklenen içerik aynı okumadan gelir."""
     pre: list[HookRule] = []
     post: list[HookRule] = []
     problems: list[str] = []
     project = root / ".openhood" / "settings.json"
     for path in (home / "settings.json", project):
         if not path.is_file():
-            continue
-        if path == project and _hooks_digest(path) and not project_hooks_trusted(root, home):
-            problems.append(untrusted_notice(path))
             continue
         try:
             data: object = json.loads(path.read_text(encoding="utf-8"))
@@ -262,6 +280,11 @@ def load_hooks(root: Path, home: Path = OPENHOOD_HOME) -> Hooks:
         section = json_field(data, "hooks")
         if not isinstance(section, dict):
             continue
+        if path == project:
+            digest = _digest(section)
+            if digest is not None and _trust_table(home).get(str(root.resolve())) != digest:
+                problems.append(untrusted_notice(path))
+                continue
         table = cast("dict[str, object]", section)
         if "PreToolUse" in table:
             pre += _rules(table["PreToolUse"], f"{path} PreToolUse", problems)

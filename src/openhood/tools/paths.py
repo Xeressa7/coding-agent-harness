@@ -17,6 +17,7 @@ from collections.abc import AsyncGenerator, Iterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 
+from openhood.environments.local import command_environment
 from openhood.tools.base import credential_dirs, credential_files
 
 # Folder names skipped at any depth: environments, dependencies, build output, caches.
@@ -271,6 +272,7 @@ async def rg_process(
         rg,
         *args,
         cwd=cwd,
+        env=command_environment(),
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,

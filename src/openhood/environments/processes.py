@@ -21,6 +21,10 @@ _CREATE_SUSPENDED = 0x00000004
 # Every command the harness starts carries `OPENHOOD_RUN=<environment id>.<command id>`.
 # A child that escapes the process group (`setsid`, double fork) keeps the variable, so
 # the sweep below still finds and stops it. Linux only; Windows has the Job Object.
+# Escape limit: a command can start a process with the variable removed (`env -u OPENHOOD_RUN
+# setsid ...`) and no sweep sees it; this guards against accidents, not a hostile command.
+# Everything marked dies on shutdown, including what was meant to outlive the command
+# (a browser opened with xdg-open, a tmux server, gpg-agent).
 RUN_MARKER_ENV = "OPENHOOD_RUN"
 _MARKER_KEY = (RUN_MARKER_ENV + "=").encode()
 
@@ -82,8 +86,13 @@ class ProcessTree:
         try:
             os.killpg(self.pid, 0)
         except (ProcessLookupError, PermissionError):
-            return 1 if self._marker and marked_pids(self._marker) else 0
+            return 0
         return 1
+
+    def escaped(self) -> bool:
+        """True when a marked process outlives the group (`setsid`, double fork). Only kill and
+        shutdown look at this; a job's end is decided by `alive()` (the group) alone."""
+        return bool(self._marker and marked_pids(self._marker))
 
     def kill(self) -> None:
         if sys.platform == "win32":
@@ -100,7 +109,7 @@ class ProcessTree:
         """Kills the tree and waits until nothing of it is left; False when something survived."""
         self.kill()
         deadline = time.monotonic() + wait_seconds
-        while self.alive():
+        while self.alive() or self.escaped():
             if time.monotonic() >= deadline:
                 return False
             time.sleep(0.02)

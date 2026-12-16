@@ -1822,6 +1822,7 @@ LOGOUT_NONE = "Giriş yok"
 
 TRUST_HOOKS_DONE = "Proje kancalarına izin verildi"
 TRUST_HOOKS_NONE = "Projede kanca yok"
+TRUST_HOOKS_SCRIPTS = "Kancaların çağırdığı betik dosyaları bu izne dahil değil, onlara ayrıca bak"
 
 
 def login_error(error: BaseException | str) -> str:

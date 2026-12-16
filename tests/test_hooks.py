@@ -124,7 +124,7 @@ def test_bad_settings_are_reported_not_fatal(tmp_path: Path) -> None:
         "utf-8",
     )
 
-    assert trust_project_hooks(project, tmp_path)
+    trust_project_hooks(project, tmp_path)  # nothing valid to approve: returns []
     hooks = load_hooks(project, tmp_path)
 
     assert not hooks and len(hooks.problems) == 2

@@ -92,6 +92,7 @@ from openhood.core.config import (
     HomeFolderError,
     Settings,
     find_project_root,
+    is_unsafe_root,
     load_settings,
     migrate_home,
     project_sessions_dir,
@@ -357,7 +358,7 @@ def project_root() -> Path:
     try:
         return find_project_root(Path.cwd())
     except HomeFolderError as exc:
-        console.print(Text(copy.HOME_FOLDER_REFUSED, style="h.warn"))
+        errors.print(Text(copy.HOME_FOLDER_REFUSED, style="h.warn"))  # stdout may carry JSON
         raise typer.Exit(2) from exc
 
 
@@ -1416,8 +1417,12 @@ def send(
 def trust_hooks_command() -> None:
     """Approves this project's hooks (path + content digest); a change needs a new grant."""
     root = project_root()
-    if trust_project_hooks(root):
+    commands = trust_project_hooks(root)
+    if commands:
         console.print(copy.TRUST_HOOKS_DONE)
+        for command in commands:
+            console.print(Text(f"  {safe_display(command)}"))
+        console.print(Text(copy.TRUST_HOOKS_SCRIPTS, style="h.muted"))
     else:
         console.print(copy.TRUST_HOOKS_NONE)
 
@@ -1916,6 +1921,8 @@ def sidecar(
 
     if project is not None and not project.is_dir():
         raise typer.BadParameter(copy.DESKTOP_PROJECT_MISSING, param_hint="--project")
+    if project is not None and is_unsafe_root(project):
+        raise typer.BadParameter(copy.HOME_FOLDER_REFUSED, param_hint="--project")
     if demo:
         root = project or start_session(copy.start_label_demo(copy.LABEL_DESKTOP))
         config = None

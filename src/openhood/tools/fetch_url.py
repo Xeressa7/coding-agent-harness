@@ -132,7 +132,7 @@ class FetchUrl(Tool[FetchUrlParams]):
         if self._transport is not None:
             return url, {}, {}
         parsed = httpx.URL(url)
-        host = parsed.host
+        host = parsed.raw_host.decode("ascii")  # IDN names as punycode: Host and SNI are ASCII
         address = await asyncio.to_thread(_public_address, host, parsed.port or _port(parsed))
         if isinstance(address, _Blocked):
             raise ToolError(
@@ -155,11 +155,28 @@ def _port(url: httpx.URL) -> int:
     return 443 if url.scheme == "https" else 80
 
 
+_NAT64 = ipaddress.ip_network("64:ff9b::/96")
+_6TO4 = ipaddress.ip_network("2002::/16")
+
+
+def _embedded_ipv4(address: ipaddress.IPv6Address) -> ipaddress.IPv4Address | None:
+    """The IPv4 address an IPv6 one carries: ::ffff:a.b.c.d, NAT64 (64:ff9b::/96), 6to4."""
+    if address.ipv4_mapped is not None:
+        return address.ipv4_mapped
+    if address in _NAT64:
+        return ipaddress.IPv4Address(int(address) & 0xFFFFFFFF)
+    if address in _6TO4:
+        return ipaddress.IPv4Address((int(address) >> 80) & 0xFFFFFFFF)
+    return None
+
+
 def _non_public(address: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     """Not a globally routable unicast address: private, loopback, link-local, CGNAT
     (100.64.0.0/10, Tailscale), reserved, multicast, unspecified."""
-    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
-        address = address.ipv4_mapped
+    if isinstance(address, ipaddress.IPv6Address):
+        embedded = _embedded_ipv4(address)
+        if embedded is not None:
+            return _non_public(embedded)
     return not address.is_global or address.is_multicast or address.is_unspecified
 
 

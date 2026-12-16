@@ -5,13 +5,12 @@ session logs for the history. Nothing is made up: a folder that is not a git rep
 git information, and the page says so instead of showing a number.
 """
 
-import os
 import subprocess
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from openhood.environments.git import GIT_SAFE_ARGS
+from openhood.environments.git import git_environment, safe_git_args
 
 GIT_TIMEOUT_SECONDS = 5
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)  # no console flash from the windowed app
@@ -42,12 +41,21 @@ def read_git(root: Path) -> GitInfo | None:
     installed, or git does not answer in time (the page then says there is no git information)."""
     try:
         done = subprocess.run(
-            ["git", *GIT_SAFE_ARGS, "-C", str(root), "status", "--porcelain=v1", "--branch", "-z"],
+            [
+                "git",
+                *safe_git_args(root),
+                "-C",
+                str(root),
+                "status",
+                "--porcelain=v1",
+                "--branch",
+                "-z",
+            ],
             capture_output=True,
             timeout=GIT_TIMEOUT_SECONDS,
             check=False,
             creationflags=_NO_WINDOW,
-            env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"},  # reading must not touch the index
+            env=git_environment(),  # reading must not touch the index
         )
     except (OSError, subprocess.SubprocessError):
         return None

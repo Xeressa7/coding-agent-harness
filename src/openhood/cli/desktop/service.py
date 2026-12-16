@@ -56,7 +56,7 @@ from openhood.cli.summary import cost_text, elapsed
 from openhood.cli.themes import desktop_css, palette_for
 from openhood.core.checkpoints import CheckpointUnavailable
 from openhood.core.compaction import estimate_context
-from openhood.core.config import project_sessions_dir
+from openhood.core.config import is_unsafe_root, project_sessions_dir
 from openhood.core.session_log import SessionSummary, list_sessions
 from openhood.environments.local import shutdown_all
 from openhood.llm.credentials import key_source
@@ -591,8 +591,10 @@ class DesktopService:
         """Makes `path` the project new tasks start in. False (nothing changes) when it is no
         folder, or this window cannot open other projects."""
         root = Path(path).expanduser().resolve()
-        if not root.is_dir() or (
-            self._make_session_in is None and not same_folder(root, self._first)
+        if (
+            not root.is_dir()
+            or is_unsafe_root(root)
+            or (self._make_session_in is None and not same_folder(root, self._first))
         ):
             return False
         self._remember(root)
