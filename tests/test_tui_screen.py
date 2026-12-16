@@ -83,15 +83,20 @@ async def test_welcome_is_quiet_and_the_panel_says_what_the_session_is(
         welcome = str(app.query_one("#welcome", Static).render())
         assert welcome.startswith(f"{copy.APP_NAME}\n")
         assert "bypass" not in welcome.lower() and "›" not in welcome
-        assert "@" in welcome and welcome.count("\n") == 1  # two quiet lines
+        quiet = welcome.split("\n\n")[0]
+        assert "@" in welcome and quiet.count("\n") == 1  # two quiet lines, then the examples
+        assert copy.WELCOME_EXAMPLES[0] in welcome
         panel = str(app.query_one("#summary", Static).render())
         assert copy.SESSION_TITLE in panel and "test-model" in panel
         assert copy.PERM_BYPASS in panel and "bypass" not in panel.lower()
         assert "TUR" not in panel and "OTURUM" not in panel
 
 
-async def test_permission_dialog_shows_a_numbered_colored_diff_for_edits(tmp_path: Path) -> None:
+async def test_permission_dialog_shows_a_numbered_colored_diff_for_edits(
+    tmp_path: Path, mark_read: Callable[..., None]
+) -> None:
     (tmp_path / "a.py").write_text("a = 1\nb = 2\nc = 3\n", encoding="utf-8")
+    mark_read("a.py")
     edit = calls(
         ("e1", "edit_file", {"path": "a.py", "old_text": "b = 2", "new_text": "b = 20"}),
     )

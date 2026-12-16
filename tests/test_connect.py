@@ -209,6 +209,9 @@ async def test_key_is_kept_when_the_provider_cannot_be_reached(tmp_path: Path) -
     assert load_keys() == {"DEEPSEEK_API_KEY": "sk-ds"}
     assert reply.picker is not None
     assert reply.picker.choices[0].label == copy.MODEL_UNREACHABLE
+    assert not reply.picker.choices[
+        0
+    ].enabled  # dim: nothing to pick, the detail says how to reconnect
 
 
 async def test_one_model_list_spans_connected_providers_and_lists_the_rest(

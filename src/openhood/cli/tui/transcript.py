@@ -7,6 +7,7 @@ from textual.content import Content
 from textual.widgets import Button
 
 from openhood.cli import copy
+from openhood.cli import glyphs as g
 from openhood.cli.diff_view import diff_block, edit_diff
 from openhood.cli.tool_rows import (
     RowView,
@@ -141,6 +142,13 @@ class TranscriptMixin(StatusMixin):
         await self.query_one("#conversation", VerticalScroll).mount(
             TurnNote(glyph, text, state=state)
         )
+
+    async def show_harness_note(self, text: str) -> None:
+        """One dim line in the chat: a layer stepped in (the flow panel keeps the same line)."""
+        self.close_group()
+        note = TurnNote(g.INTERVENTION, text, state="running")
+        note.add_class("harness-note")
+        await self.query_one("#conversation", VerticalScroll).mount(note)
 
     async def reset_conversation(self, transcript: tuple[tuple[str, str], ...]) -> None:
         """New or resumed session: the screen shows that session's conversation."""

@@ -31,8 +31,26 @@ class DeleteFile(Tool[DeleteFileParams]):
     def describe(self, params: DeleteFileParams) -> str:
         return params.path
 
-    async def run(self, params: DeleteFileParams) -> ToolOutput:
+    def precheck(self, params: DeleteFileParams) -> str | None:
+        try:
+            self._check(params)
+        except ToolError as e:
+            return str(e)
+        return None
+
+    def _check(self, params: DeleteFileParams) -> Path:
+        """What must hold before anything is deleted; raises ToolError otherwise."""
         path = resolve_inside(self._root, params.path, follow_link=False)
+        if path.is_symlink():
+            return path
+        if path.is_dir():
+            raise ToolError(f"{params.path}: is a directory; delete_file removes files only.")
+        if not path.is_file():
+            raise ToolError(missing_path(self._root, params.path))
+        return path
+
+    async def run(self, params: DeleteFileParams) -> ToolOutput:
+        path = self._check(params)
         if path.is_symlink():  # remove the link itself, never what it points to
             path.unlink()
             return ToolOutput(
@@ -40,10 +58,6 @@ class DeleteFile(Tool[DeleteFileParams]):
                 summary="bağ silindi",
                 details={"path": params.path, "bytes": 0, "symlink": True},
             )
-        if path.is_dir():
-            raise ToolError(f"{params.path}: is a directory; delete_file removes files only.")
-        if not path.is_file():
-            raise ToolError(missing_path(self._root, params.path))
         size = path.stat().st_size
         path.unlink()
         return ToolOutput(

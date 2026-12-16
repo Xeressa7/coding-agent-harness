@@ -508,16 +508,18 @@ async def test_tools_status_and_usage_describe_the_session(tmp_path: Path) -> No
     assert (await session.run("/usage")).text == copy.USAGE_NO_TASKS
 
     tools = (await session.run("/tools")).text
-    assert "| `read_file` |" in tools and copy.TOOL_DESCRIPTIONS["read_file"] in tools
+    assert "read_file" in tools and copy.TOOL_DESCRIPTIONS["read_file"] in tools
+    assert "|" not in tools
     assert copy.TOOLS_ALLOWED in tools and copy.TOOLS_ASKS in tools
     await turn(session, "selam")
     status = (await session.run("/status")).text
     assert "chatgpt" in status and "`luna`" in status and f"`{tmp_path.name}`" in status
-    assert str(tmp_path) not in status and str(session.log.path) not in status
-    assert status.count("\n") + 1 <= 5  # model, effort, permission, folder (+ layers)
+    assert str(session.log.path) in status  # where the session record lives
+    assert copy.STATUS_CONNECTION in status and copy.STATUS_OPEN_LAYERS in status
+    assert str(tmp_path) not in status.replace(str(session.log.path), "")  # no full project path
     usage = (await session.run("/cost")).text  # alias
-    assert f"| {copy.USAGE_TASKS} | 1 |" in usage
-    assert f"| {copy.USAGE_MODEL_CALLS} | 1 |" in usage
+    assert f"- **{copy.USAGE_TASKS}:** 1" in usage
+    assert f"- **{copy.USAGE_MODEL_CALLS}:** 1" in usage
     assert copy.USAGE_INPUT not in usage  # the fake model reports no counts; no zero shown
 
 
@@ -545,13 +547,13 @@ def test_usage_shows_the_cache_share_and_harness_interventions() -> None:
 
     guard = HarnessIntervened(step=2, layer="loop_guard", action="warn", summary="read_file 3. kez")
     text = usage_text([TaskStarted(task="t"), reply(1, 0), reply(2, 750), guard])
-    assert f"| {copy.USAGE_CACHED} | 750 (%38) |" in text
+    assert f"- **{copy.USAGE_CACHED}:** 750 (%38)" in text
     layer = copy.LAYER_TITLES["loop_guard"]
-    assert f"| {copy.USAGE_INTERVENTIONS} | 1 ({layer} ×1) |" in text
+    assert f"- **{copy.USAGE_INTERVENTIONS}:** 1 ({layer} ×1)" in text
     assert "loop_guard" not in text
     # Bir çağrı sayım vermediyse yüzde uydurulmaz.
     partial = usage_text([TaskStarted(task="t"), reply(1, None), reply(2, 750)])
-    assert f"{copy.USAGE_AT_LEAST} 750 |" in partial and "%" not in partial
+    assert f"{copy.USAGE_AT_LEAST} 750" in partial and "%" not in partial
 
 
 async def test_info_commands_open_a_panel_and_confirmations_are_notes(tmp_path: Path) -> None:

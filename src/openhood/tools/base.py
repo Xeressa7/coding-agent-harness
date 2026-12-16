@@ -178,6 +178,12 @@ class Tool[P: BaseModel](ABC):
         """Çağrının insan diliyle kısa anlatımı (ör. "README.md · satır 1–40")."""
         return ""
 
+    def precheck(self, params: P) -> str | None:
+        """Side-effect-free check of what `run` would refuse up front (a file never read, a path
+        that is missing). The agent asks it before it asks for permission: a message here goes
+        to the model as the tool error and the user is never asked. None: nothing to report."""
+        return None
+
     def spec(self) -> ToolSpec:
         """Aracın modele tanıtımı: ad, açıklama, girdilerin JSON Schema'sı."""
         return ToolSpec(
@@ -222,6 +228,25 @@ class ToolRegistry:
         except ValidationError:
             return tool.category, ""
         return tool.category, tool.describe(params)
+
+    def precheck(self, call: ToolCall) -> str | None:
+        """The error `execute` would return before running the tool (invalid arguments, a
+        failed `Tool.precheck`), or None. Unknown tools are left to `execute`."""
+        tool = self._tools.get(call.name)
+        if tool is None:
+            return None
+        try:
+            params = tool.params_model.model_validate_json(call.arguments)
+        except ValidationError as e:
+            return validation_message(tool.params_model, e)
+        if unknown := _unknown_parameters(tool.params_model, call.arguments):
+            return _unknown_message(tool.params_model, unknown)
+        try:
+            return tool.precheck(params)
+        except ToolError as e:
+            return str(e)
+        except Exception:  # an odd argument (NUL byte): `execute` reports it, as before
+            return None
 
     async def call(self, call: ToolCall) -> ToolResult:
         """İsteği çalıştırır. Ne olursa olsun bir ToolResult döner, istisna fırlatmaz."""

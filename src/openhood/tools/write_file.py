@@ -38,13 +38,25 @@ class WriteFile(Tool[WriteFileParams]):
     def describe(self, params: WriteFileParams) -> str:
         return params.path
 
-    async def run(self, params: WriteFileParams) -> ToolOutput:
+    def precheck(self, params: WriteFileParams) -> str | None:
+        try:
+            self._check(params)
+        except ToolError as e:
+            return str(e)
+        return None
+
+    def _check(self, params: WriteFileParams) -> tuple[Path, bool]:
+        """What must hold before the file is touched: (path, existed); raises ToolError."""
         path = resolve_inside(self._root, params.path)
         if path.is_dir():
             raise ToolError(f"{params.path}: is a directory; cannot write it as a file.")
         existed = path.exists()
         if existed and not _empty(path):  # an empty file has nothing to lose
             self._tracker.check_fresh(path, params.path, verb="overwriting")
+        return path, existed
+
+    async def run(self, params: WriteFileParams) -> ToolOutput:
+        path, existed = self._check(params)
         before = _old_line_count(path) if existed else 0
         # read_file hides a byte-order mark; a rewrite keeps it.
         bom = (

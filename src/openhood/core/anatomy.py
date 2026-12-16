@@ -299,7 +299,7 @@ def get_preset(name: str) -> Anatomy:
         anatomy = PRESETS[base]
     except KeyError:
         known = ", ".join(PRESETS)
-        raise ValueError(f"'{base}' adında anatomi yok. Var olanlar: {known}") from None
+        raise ValueError(f"'{base}' adında katman paketi yok. Var olanlar: {known}") from None
     update: dict[str, object] = {}
     for change in changes:
         layer = change[1:]

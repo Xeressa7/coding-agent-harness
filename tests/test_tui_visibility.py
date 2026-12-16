@@ -1,0 +1,121 @@
+"""What the default screen shows of the harness: layer notes, /context, /help, layer ids."""
+
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+from test_tui import make_app, picker_app, until
+from textual.containers import VerticalScroll
+from textual.widgets import Static
+
+from openhood.cli import copy
+from openhood.cli import glyphs as g
+from openhood.cli.commands import COMMANDS, HELP
+from openhood.cli.tui import InfoScreen, LayerScreen
+from openhood.cli.tui.widgets import TurnNote
+from openhood.core.events import HarnessIntervened
+from openhood.llm.scripted import ScriptedLLM
+from openhood.messages import AssistantMessage
+
+pytestmark = pytest.mark.anyio
+
+
+def intervened(layer: str, summary: str = "özet") -> HarnessIntervened:
+    return HarnessIntervened(
+        step=1, layer=layer, action="warn", summary=summary, timestamp=datetime.now(UTC)
+    )
+
+
+def notes(app: object) -> list[str]:
+    return [n.plain for n in app.query(".harness-note")]  # type: ignore[attr-defined]
+
+
+async def test_a_layer_intervention_shows_as_one_dim_line_in_the_chat(tmp_path: Path) -> None:
+    app = make_app(ScriptedLLM([]), tmp_path)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await app.handle_event(intervened("loop_guard", "read_file art arda 3. kez"), [])
+        await app.handle_event(intervened("checkpoint", "alındı"), [])  # state only: no line
+        for quiet in ("retry", "output_limit", "output_spill", "step_limit"):
+            await app.handle_event(intervened(quiet), [])  # flow panel only
+        await until(pilot, lambda: len(notes(app)) == 1, "the intervention line")
+        (line,) = notes(app)
+        assert line.startswith(f"{g.INTERVENTION} {copy.APP_NAME} · ")
+        assert copy.LAYER_TITLES["loop_guard"] in line and "art arda 3. kez" in line
+        assert isinstance(app.query_one(".harness-note"), TurnNote)
+        assert (
+            app.query_one("#conversation", VerticalScroll)
+            in app.query_one(".harness-note").ancestors
+        )
+
+
+def test_layer_names_agree_with_the_menu_titles() -> None:
+    for layer, name in copy.LAYER_NAMES.items():
+        if layer in copy.LAYER_TITLES:
+            assert name == copy.LAYER_TITLES[layer], layer
+
+
+async def test_context_lists_sections_tools_and_messages_with_shares(tmp_path: Path) -> None:
+    app = make_app(ScriptedLLM([AssistantMessage(text="merhaba")]), tmp_path)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await app.submit("selam")
+        await app.wait_turn()
+        await until(pilot, lambda: not app.busy, "the turn to finish")
+        reply = await app.session.run("/context")
+        assert reply.view == "panel" and reply.title == copy.WINDOW_TITLES["/context"]
+        text = reply.text
+        assert copy.CONTEXT_TOKENS in text and copy.CONTEXT_SHARE in text and "%" in text
+        assert copy.CONTEXT_INSTRUCTIONS in text and copy.CONTEXT_MESSAGES in text
+        assert copy.context_tools(len(app.session.tools.specs())) in text
+        assert copy.context_users(1) in text
+        assert copy.CONTEXT_ESTIMATED in text  # the scripted model reports no counts
+        await app.submit("/context")
+        await until(pilot, lambda: isinstance(app.screen, InfoScreen), "the context window")
+
+
+async def test_help_shows_one_line_per_command_and_fits_many_on_a_small_screen(
+    tmp_path: Path,
+) -> None:
+    assert "| Komut" not in HELP and all(c.name in HELP for c in COMMANDS)
+    app = make_app(ScriptedLLM([]), tmp_path)
+    async with app.run_test(size=(80, 24)) as pilot:
+        await app.submit("/help")
+        await until(pilot, lambda: isinstance(app.screen, InfoScreen), "the help window")
+        await pilot.pause(0.2)
+        body = app.screen.query_one("#info-body")
+        assert body.region.height >= 18  # one line per command: 18+ commands in view
+
+
+async def test_layer_menu_detail_shows_the_layer_id(tmp_path: Path) -> None:
+    app = picker_app(tmp_path)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await app.submit("/anatomy")
+        await until(pilot, lambda: isinstance(app.screen, LayerScreen), "the layer window")
+        screen = app.screen
+        assert isinstance(screen, LayerScreen)
+        await until(pilot, lambda: screen.current_row() is not None, "the cursor row")
+        detail = str(screen.query_one("#layer-detail", Static).render())
+        assert "context_prune" in detail and copy.LAYER_TITLES["context_prune"] in detail
+
+
+async def test_welcome_shows_example_prompts(tmp_path: Path) -> None:
+    app = make_app(ScriptedLLM([]), tmp_path)
+    async with app.run_test(size=(100, 30)):
+        welcome = str(app.query_one("#welcome", Static).render())
+        assert copy.WELCOME_EXAMPLES_TITLE in welcome
+        assert all(line in welcome for line in copy.WELCOME_EXAMPLES)
+
+
+def test_context_text_gives_the_window_fill_and_marks_a_provider_count() -> None:
+    from openhood.cli.context_view import context_text
+    from openhood.core.instructions import Section
+    from openhood.messages import SystemMessage, TokenUsage, UserMessage
+
+    sections = [Section(kind="layer", name="tool_guidance", source="runtime", text="x" * 350)]
+    history = [
+        SystemMessage(text="x" * 350),
+        UserMessage(text="soru"),
+        AssistantMessage(text="cevap", usage=TokenUsage(input_tokens=5000, output_tokens=10)),
+    ]
+    text = context_text(sections, history, [], 100_000)
+    assert copy.CONTEXT_COUNTED in text and "%5 " in text and "100k" in text
+    assert "katman · tool_guidance" in text

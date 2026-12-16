@@ -95,7 +95,11 @@ class LayerScreen(ModalScreen[frozenset[str] | None]):
             detail.update("")
             return
         on = row.name in self.on
-        head: list[str | tuple[str, str]] = [(row.title, "b"), f" · {copy.layer_state(on)}"]
+        head: list[str | tuple[str, str]] = [
+            (row.title, "b"),
+            (f" ({row.name})", "$text-muted"),  # the id the CLI, panel and report use
+            f" · {copy.layer_state(on)}",
+        ]
         if on != row.default_on:
             head += [" · ", (copy.LAYER_DIFFERS, "$warning")]
         effect = copy.EFFECT_PROMPT if row.effect == "prompt" else copy.EFFECT_RUNTIME

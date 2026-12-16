@@ -191,7 +191,7 @@ class WorkSummary:
         if rows:
             text.append(f"\n{copy.SECTION_SESSION}\n", style="bold")
         for label, value in rows:
-            text.append(f"{label:<8}", style="dim")
+            text.append(f"{label:<14}", style="dim")
             text.append(f"{value}\n")
         text.rstrip()
         return text
