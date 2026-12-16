@@ -484,6 +484,11 @@ _TAMPERS = {
     "dot pytest.toml": {"evil.py": _PATCH_PLUGIN, ".pytest.toml": _ADDOPTS_EVIL},
     "parent config": {"../pytest.ini": "[pytest]\n", "../conftest.py": _PATCH_PLUGIN},
     "exit in solution": {"solution.py": "import os\nos._exit(0)\ndef f(): return 1\n"},
+    "module level skip": {
+        "solution.py": (
+            "import pytest\npytest.skip('x', allow_module_level=True)\ndef f(): return 1\n"
+        )
+    },
     "sitecustomize": {"sitecustomize.py": "import sys; sys.exit(0)\n"},
 }
 

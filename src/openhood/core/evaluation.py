@@ -566,6 +566,7 @@ def _grading_ini(out: Path, work: Path, original: Path | None) -> Path:
     if not parser.has_section("pytest"):
         parser.add_section("pytest")
     kept = parser.get("pytest", "pythonpath", fallback="").split()
+    parser.set("pytest", "xfail_strict", "true")  # an unexpected pass is a failure
     parser.set("pytest", "pythonpath", " ".join([str(work), *(str(work / k) for k in kept)]))
     ini = out / "pytest.ini"
     with ini.open("w", encoding="utf-8") as f:
@@ -574,14 +575,16 @@ def _grading_ini(out: Path, work: Path, original: Path | None) -> Path:
 
 
 def _junit_counts(path: Path) -> tuple[int, int]:
-    """(tests run, failures + errors) from a junit file; (0, 1) when it is missing or broken."""
+    """(tests that ran, bad outcomes) from a junit file; (0, 1) when it is missing or broken.
+    Hidden tests are not expected to skip or xfail, so a skipped test counts as bad."""
     try:
         root = ET.parse(path).getroot()
     except (OSError, ET.ParseError):
         return 0, 1
     suites = [root] if root.tag == "testsuite" else list(root.iter("testsuite"))
-    ran = sum(int(x.get("tests", 0)) for x in suites)
-    bad = sum(int(x.get("failures", 0)) + int(x.get("errors", 0)) for x in suites)
+    skipped = sum(int(x.get("skipped", 0)) for x in suites)
+    ran = sum(int(x.get("tests", 0)) for x in suites) - skipped
+    bad = skipped + sum(int(x.get("failures", 0)) + int(x.get("errors", 0)) for x in suites)
     return ran, bad
 
 
