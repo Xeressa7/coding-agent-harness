@@ -155,8 +155,13 @@ def test_one_term_per_concept_in_every_catalog_string() -> None:
     assert not problems, "\n".join(problems)
 
 
-def test_error_text_says_key_missing_for_an_llm_error_with_a_401_status() -> None:
+def test_error_text_turns_a_raw_http_auth_error_into_one_plain_line() -> None:
     from openhood.llm.base import LLMError
 
-    shown = copy.error_text(LLMError('HTTP 401: {"error": ...}', status=401))
-    assert shown.startswith("Anahtar yok ya da geçersiz") and "{" not in shown
+    raw = 'HTTP 401: {"error": {"message": "bad"}}'
+    for source in (LLMError(raw, status=401), raw, RuntimeError(raw)):
+        shown = copy.error_text(source)
+        assert shown == "Giriş ya da anahtar geçersiz (401)", shown
+    forbidden = copy.error_text('HTTP 403: {"error": "region"}')
+    assert forbidden.startswith("Yetki reddedildi (403)") and "{" not in forbidden
+    assert copy.error_text("HTTP 500: boom").startswith("HTTP 500")  # other codes stay as they are

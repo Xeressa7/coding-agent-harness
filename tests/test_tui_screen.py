@@ -291,3 +291,25 @@ async def test_welcome_points_to_connect_when_the_provider_is_not_connected(
     async with app.run_test(size=(120, 36)):
         welcome = str(app.query_one("#welcome", Static).render())
         assert copy.WELCOME_NO_PROVIDER in welcome
+
+
+async def test_welcome_follows_the_connection_after_a_command_reply(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from openhood.cli.commands import CommandReply
+
+    state = {"ready": False}
+    monkeypatch.setattr("openhood.cli.tui.app.readiness", lambda provider: (state["ready"], ""))
+    app = make_app(ScriptedLLM([]), tmp_path)
+    async with app.run_test(size=(120, 36)):
+        assert copy.WELCOME_NO_PROVIDER in str(app.query_one("#welcome", Static).render())
+        state["ready"] = True
+        await app.show_reply(CommandReply("bağlandı"))
+        assert copy.WELCOME_NO_PROVIDER not in str(app.query_one("#welcome", Static).render())
+
+
+def test_the_scripted_demo_provider_counts_as_connected() -> None:
+    from openhood.cli.app import DEMO_PROVIDER
+    from openhood.llm.providers import readiness
+
+    assert readiness(DEMO_PROVIDER)[0]

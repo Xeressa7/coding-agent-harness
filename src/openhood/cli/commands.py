@@ -1371,7 +1371,9 @@ class ChatSession:
             for change in re.split(r"(?=[+-])", argument.casefold().replace(" ", "")):
                 if not change:
                     continue
-                if len(change) < 2 or change[1:] not in LAYERS:
+                if len(change) < 2:
+                    return CommandReply(copy.ANATOMY_LAYER_USAGE)
+                if change[1:] not in LAYERS:
                     return CommandReply(copy.not_found(copy.KIND_LAYER, change[1:], "/anatomy"))
                 (wanted.add if change[0] == "+" else wanted.discard)(change[1:])
             argument = compose(base, wanted)

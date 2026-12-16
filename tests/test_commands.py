@@ -827,3 +827,9 @@ async def test_anatomy_plus_layer_hint_adds_a_layer_to_the_current_anatomy(tmp_p
     assert (await session.run("/anatomy +uydurma")).text == copy.not_found(
         copy.KIND_LAYER, "uydurma", "/anatomy"
     )
+
+
+async def test_anatomy_layer_hint_without_a_name_shows_the_usage(tmp_path: Path) -> None:
+    session, _ = make_session(tmp_path)
+    for argument in ("-", "+-loop_guard", "+"):
+        assert (await session.run(f"/anatomy {argument}")).text == copy.ANATOMY_LAYER_USAGE

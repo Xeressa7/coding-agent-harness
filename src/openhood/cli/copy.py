@@ -278,6 +278,9 @@ def relativize(text: str, root: Path | None) -> str:
     return re.sub(_path_pattern(Path.home()), "~", text, flags=flags)
 
 
+_HTTP_PREFIX = re.compile(r"HTTP (401|403)\b")
+
+
 def error_text(error: BaseException | str, root: Path | None = None) -> str:
     """Short classified message for a failed task: what did not work, with the host if known.
 
@@ -291,9 +294,14 @@ def error_text(error: BaseException | str, root: Path | None = None) -> str:
     where = f" ({host})" if host else ""
     status = getattr(getattr(error, "response", None), "status_code", None)
     lowered = raw.lower()
-    llm_status = getattr(error, "status", None)  # an LLMError that carries the HTTP status
-    if llm_status in (401, 403):
-        return f"Anahtar yok ya da geçersiz ({llm_status})"
+    # An LLMError carries the HTTP status; a task's error string only has "HTTP 401: {...}".
+    llm_status = getattr(error, "status", None)
+    if llm_status is None and (sent := _HTTP_PREFIX.match(raw)):
+        llm_status = int(sent.group(1))
+    if llm_status == 401:
+        return "Giriş ya da anahtar geçersiz (401)"
+    if llm_status == 403:
+        return "Yetki reddedildi (403) · model erişimi ya da bölge kısıtı olabilir"
     if isinstance(status, int):
         if status in (401, 403):
             return f"Yetki reddedildi ({status})"
@@ -736,6 +744,7 @@ KIND_EFFORT = "Düşünme seviyesi"
 KIND_PROVIDER = "Sağlayıcı"
 KIND_ANATOMY = "Katman paketi"
 KIND_LAYER = "Katman"
+ANATOMY_LAYER_USAGE = "Katman adı yaz · örnek: `/anatomy +loop_guard` ya da `/anatomy -loop_guard`"
 KIND_PERMISSION = "İzin kipi"
 KIND_THEME = "Tema"
 KIND_PANEL = "Panel"
@@ -1850,23 +1859,6 @@ def send_failed(label: str, detail: str) -> str:
 # --- demo ----------------------------------------------------------------------------------------
 DEMO_TASK = "Bu proje hangi Python sürümünü istiyor, bağımlılıkları neler?"
 DEMO_PROVIDER_LABEL = "Sahte model"
-DEMO_PYPROJECT = """\
-[project]
-name = "ornek-proje"
-version = "0.1.0"
-description = "Demo için örnek proje"
-requires-python = ">=3.12"
-dependencies = [
-    "httpx>=0.28",
-    "pydantic>=2.13",
-    "rich>=15.0",
-    "typer>=0.15",
-]
-
-[build-system]
-requires = ["uv-build>=0.12"]
-build-backend = "uv_build"
-"""
 DEMO_REPLY_FIRST = "Önce proje ayarlarına bakayım."
 DEMO_REPLY_RETRY = "Dosya yok. Python projelerinde ayar dosyası pyproject.toml olur."
 DEMO_REPLY_FINAL = (

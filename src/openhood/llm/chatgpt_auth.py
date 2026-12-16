@@ -99,8 +99,8 @@ def load_credentials(path: Path = DEFAULT_PATH) -> Credentials:
             return Credentials.model_validate_json(path.read_text(encoding="utf-8"))
         except (OSError, ValueError, ValidationError) as e:
             raise AuthError(
-                f"The saved ChatGPT login ({path}) is unreadable or corrupt. "
-                "Sign in again: openhood login"
+                f"Kayıtlı ChatGPT girişi ({path}) okunamıyor ya da bozuk · "
+                "yeniden giriş: `/connect` ya da `openhood login`"
             ) from e
     # Host ID kişisel bilgi taşımaz: rastgele bir UUID, bu kurulumu tanıtır.
     return Credentials(host_id=f"urn:uuid:{uuid.uuid4()}")
