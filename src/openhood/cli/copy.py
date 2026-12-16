@@ -3299,6 +3299,7 @@ WINDOW_OF = {
     "ay": "aylık pencerenin",
 }
 QUOTA_UNKNOWN_SHORT = "kota bilinmiyor"
+QUOTA_UNKNOWN_CHATGPT = "kota bilinmiyor: ChatGPT girişi plan kotasını bildirmiyor"
 GATE_NOT_APPLIED = "kapı uygulanmadı: plan kapasitesi bilinmiyor"
 GATE_MARK_REFUSED = "kapıdan geçmezdi"
 ADVISE_APPLY_NOTHING = "Uygulanacak öneri yok."
@@ -3411,7 +3412,9 @@ def _advise_why(item: "RoleAdvice", plan: tuple[str, str] | None = None) -> str:
     if item.used is not None:
         parts.append(f"{_window_name(item.used_label)} %{item.used:.0f} dolu {tag('provider')}")
     else:
-        parts.append(f"{QUOTA_UNKNOWN_SHORT} {tag('unknown')}")
+        chatgpt = item.target.provider == "chatgpt"
+        unknown = QUOTA_UNKNOWN_CHATGPT if chatgpt else QUOTA_UNKNOWN_SHORT
+        parts.append(f"{unknown} {tag('unknown')}")
     if item.verdict.capacity is None and item.role == "main":
         parts.append(GATE_NOT_APPLIED)
     if plan is not None and item.target.provider == "chatgpt":

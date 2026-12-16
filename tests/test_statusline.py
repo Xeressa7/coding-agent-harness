@@ -115,6 +115,20 @@ def test_codex_headers_and_window_names() -> None:
     assert window_label(1440) == "gün" and window_label(45) == "45 dk"
 
 
+def test_codex_limits_with_live_chatgpt_headers_is_empty() -> None:
+    # Masked headers of a real api.openai.com/v1/responses call with a ChatGPT login
+    # (2026-12-16): no x-codex quota headers come back, so no window is invented.
+    live = {
+        "date": "Wed, 16 Dec 2026 12:28:58 GMT",
+        "server": "cloudflare",
+        "x-openai-proxy-wasm": "v0.1",
+        "x-codex-turn-state": "***",
+        "x-models-etag": 'W/"***"',
+        "x-oai-request-id": "req_***",
+    }
+    assert codex_limits(live) == []
+
+
 async def test_opencode_go_usage_endpoint(monkeypatch: pytest.MonkeyPatch) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.url.path.endswith("/v1/usage")

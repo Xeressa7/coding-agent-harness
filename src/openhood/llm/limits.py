@@ -11,6 +11,9 @@ Her sağlayıcı bunu farklı yerden verir (araştırma: `.memory/facts/marka-ar
   `percent` ve `resetsAt` (canlı doğrulandı).
 - ChatGPT planı: her yanıtın `x-codex-{primary,secondary}-{used-percent,window-minutes,reset-at}`
   başlıkları (Codex CLI'nin "5h limit" göstergesi); adaptör son yanıttan okur (`codex_limits`).
+  Canlı gözlem (2026-12-16, `chatgpt.tokens.use.direct` girişi, api.openai.com): yanıtta
+  bu başlıklar da, akışta kota olayı da yok; chatgpt.com uç noktaları bu belirteci reddeder (401).
+  Kota gelmezse liste boş kalır, hiçbir şey tahmin edilmez.
 - OpenRouter: `GET /api/v1/key` → `limit`, `limit_remaining`, `usage` (kredi).
 - DeepSeek: `GET /user/balance` → `balance_infos[].total_balance`.
 
