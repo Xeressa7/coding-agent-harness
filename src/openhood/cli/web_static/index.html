@@ -510,7 +510,9 @@ ws.onopen = () => {
   sendButton.disabled = false;
 };
 ws.onclose = () => {
-  connStatus.textContent = "bağlantı kesildi";
+  connStatus.textContent = pageToken
+    ? "bağlantı kesildi"
+    : "Terminalde basılan #token= adresini aç";
   connDot.className = "dot off";
   sendButton.disabled = true;
 };

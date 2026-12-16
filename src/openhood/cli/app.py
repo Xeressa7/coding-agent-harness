@@ -1902,7 +1902,6 @@ def sidecar(
     if not token:
         raise typer.BadParameter(copy.DESKTOP_TOKEN_MISSING, param_hint="OPENHOOD_SIDECAR_TOKEN")
     listener = socket.socket(socket.AF_INET6 if ":" in host else socket.AF_INET)
-    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     try:
         listener.bind((host, port))
     except OSError as exc:

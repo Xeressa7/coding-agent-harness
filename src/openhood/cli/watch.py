@@ -14,7 +14,6 @@ cookie), and opens only .jsonl files under the given folder.
 import json
 import threading
 import time
-from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.resources import files
 from pathlib import Path
@@ -132,9 +131,9 @@ def _handler(folder: Path, token: str) -> type[BaseHTTPRequestHandler]:
                 and origin_ok(self.headers.get("Origin"), port)
             ):
                 return False
-            cookies = SimpleCookie(self.headers.get("Cookie", ""))
-            morsel = cookies.get(self._cookie_name())
-            given = (query.get("token") or [None])[0] or (morsel.value if morsel else None)
+            given = (query.get("token") or [None])[0] or _cookie_value(
+                self.headers.get("Cookie", ""), self._cookie_name()
+            )
             return same_token(given, token)
 
         def do_GET(self) -> None:
@@ -206,6 +205,16 @@ def _handler(folder: Path, token: str) -> type[BaseHTTPRequestHandler]:
                 return  # the tab closed
 
     return Handler
+
+
+def _cookie_value(header: str, name: str) -> str | None:
+    """One cookie by name. Parsed by hand: every cookie 127.0.0.1 ever got (from any port) is in
+    this header, and a malformed one must not hide ours."""
+    for part in header.split(";"):
+        key, _, value = part.strip().partition("=")
+        if key == name:
+            return value
+    return None
 
 
 def _inside(folder: Path, relative: str) -> Path | None:

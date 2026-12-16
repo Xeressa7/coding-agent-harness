@@ -162,3 +162,20 @@ def test_a_rebound_host_name_or_a_foreign_origin_is_refused(
             client.get("api/sessions", headers={"Origin": "http://evil.example"}).status_code == 403
         )
         assert client.get("api/sessions").status_code == 200
+
+
+@pytest.mark.parametrize("bad", ["a=;", "a=x y", 'a={"x":1}', "a=ä", "=;;", "broken"])
+def test_a_malformed_cookie_from_another_port_does_not_hide_ours(
+    panel: tuple[WatchServer, Path], bad: str
+) -> None:
+    server, _ = panel
+    name, token = next(iter(cookie_for(server).items()))
+    headers = {"Cookie": f"{bad}; {name}={token}".encode()}
+    assert httpx.get(server.base + "api/sessions", headers=headers).status_code == 200
+    headers = {"Cookie": f"{name}={token}; {bad}".encode()}
+    assert httpx.get(server.base + "api/sessions", headers=headers).status_code == 200
+
+
+def test_the_panel_page_drops_the_token_from_the_address_bar() -> None:
+    page = (Path(__file__).parents[1] / "src/openhood/cli/watch.html").read_text(encoding="utf-8")
+    assert 'searchParams.delete("token")' in page

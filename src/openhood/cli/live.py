@@ -25,6 +25,7 @@ from openhood.cli import copy
 from openhood.cli.headless import result_object
 from openhood.core.events import Event, TaskFinished
 from openhood.environments.live_client import (
+    REQUEST_LIMIT,
     LiveEntry,
     new_live_id,
     remove_entry,
@@ -36,7 +37,6 @@ REQUEST_SECONDS = 10.0  # a connection must send its request line within this ti
 REFRESH_SECONDS = 1.0  # registry file follows /new and /resume
 FLUSH_SECONDS = 0.15  # last replies leave before the loop stops
 SENDER_LIMIT = 40
-REQUEST_LIMIT = 64 * 1024  # the request line is read before the token is checked
 MAX_CONNECTIONS = 32
 _SENDER_JUNK = re.compile(r"[^\w .-]")
 

@@ -517,6 +517,16 @@ async def test_an_oversized_first_line_is_refused_before_the_token_check(
     assert reply["type"] == "error"
 
 
+async def test_the_client_refuses_a_message_the_server_would_not_read(
+    servers: Callable[..., LiveServer], run_home: Path
+) -> None:
+    entry = entry_of(servers(), run_home)
+    reply = await send_message(entry, "x" * REQUEST_LIMIT)
+    assert reply.kind == "error" and "1 MB" in reply.reason
+    ok = await send_message(entry, "x" * (REQUEST_LIMIT // 2))
+    assert ok.kind == "result"
+
+
 async def test_connections_beyond_the_limit_are_dropped(
     servers: Callable[..., LiveServer], run_home: Path
 ) -> None:

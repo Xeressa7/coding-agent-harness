@@ -348,3 +348,10 @@ def test_the_page_passes_the_fragment_token_to_the_socket() -> None:
         encoding="utf-8"
     )
     assert 'location.hash.slice(1)).get("token")' in page and "/ws" in page
+
+
+def test_the_page_tells_a_tokenless_visitor_where_the_address_is() -> None:
+    page = (Path(__file__).parents[1] / "src/openhood/cli/web_static/index.html").read_text(
+        encoding="utf-8"
+    )
+    assert "Terminalde basılan #token= adresini aç" in page
