@@ -35,7 +35,8 @@ import httpx
 
 from openhood.core.config import OPENHOOD_HOME
 from openhood.core.instructions import prompt_text
-from openhood.llm import pricing
+from openhood.core.roles import PROFILES
+from openhood.llm import plans, pricing
 from openhood.llm.base import LLMClient
 from openhood.messages import SystemMessage, TokenUsage, UserMessage
 from openhood.tools.base import ToolError
@@ -151,6 +152,16 @@ class Candidate(NamedTuple):
     @property
     def label(self) -> str:
         return f"{self.provider}/{self.model}"
+
+
+def candidates_for(connected: Sequence[str]) -> list[Candidate]:
+    """Models worth a scorecard line: the tiers and plan allowances of the connected providers."""
+    found: list[Candidate] = []
+    for provider in connected:
+        names = list(dict.fromkeys(PROFILES.get(provider, {}).values()))
+        names += [m for m in plans.ALLOWANCE_USD.get(provider, {}) if m not in names]
+        found += [Candidate(provider, m) for m in names]
+    return list(dict.fromkeys(found))[:MAX_CANDIDATES]
 
 
 # -- model names ---------------------------------------------------------------------------
@@ -622,13 +633,15 @@ async def refresh(
 ) -> Refresh:
     """Downloads the pages, has `llm` extract rows, keeps only the verified ones, stores them.
 
+    `on_progress` gets the step code: fetch, extract, verify.
+
     `price_of`: (provider, model) the call is priced as. When no page can be read at all the
     stored card (even an expired one) comes back with `from_cache`: no network, no card change.
     """
     moment = now or datetime.now(UTC)
     wanted = list(dict.fromkeys(candidates))[:MAX_CANDIDATES]
     say = on_progress or (lambda _: None)
-    say(f"{len(sources)} kaynak")
+    say("fetch")
     pages, reads = await fetch_pages(sources, transport)
     if not pages:
         stored = load_cache(path)
@@ -657,7 +670,7 @@ async def refresh(
     usage: TokenUsage | None = None
     answers: list[Any] = []
     if parts:
-        say("model karneyi çıkarıyor")
+        say("extract")
         request = (
             SystemMessage(text=prompt_text("model_scorecard.md")),
             UserMessage(text=build_input(wanted, parts)),
@@ -683,7 +696,7 @@ async def refresh(
             )
         answers = parsed
 
-    say("satırlar sayfa metniyle doğrulanıyor")
+    say("verify")
     verified: list[Score] = []
     dropped: list[Dropped] = []
     for raw in answers:

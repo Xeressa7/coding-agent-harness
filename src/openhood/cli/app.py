@@ -81,6 +81,7 @@ from openhood.cli.safe_text import safe_display
 from openhood.cli.themes import palette_for, rich_theme
 from openhood.cli.tool_rows import call_target
 from openhood.cli.watch import WatchServer
+from openhood.core import model_scorecard
 from openhood.core.advisor import parse_advisor_config
 from openhood.core.agent import Agent
 from openhood.core.anatomy import (
@@ -1359,6 +1360,54 @@ def models(
         row.append(", ".join(e.name for e in m.efforts) or copy.EMPTY_VALUE)
         table.add_row(*row, *([short(m.description, 40)] if notes else []))
     console.print(table)
+
+
+@app.command(help=copy.HELP_CMD_SCORECARD)
+def scorecard(
+    refresh: Annotated[
+        bool, typer.Option("--refresh", help=copy.HELP_OPT_SCORECARD_REFRESH)
+    ] = False,
+) -> None:
+    """Model scorecard: the stored one while fresh, else rebuilt on the saved main model."""
+    settings = load_settings()
+    current = get_provider(settings.provider)
+    ready = [p.name for p in PROVIDERS.values() if not p.local and readiness(p)[0]]
+    candidates = model_scorecard.candidates_for(ready)
+    if not candidates:
+        console.print(copy.SCORECARD_NO_CANDIDATES)
+        return
+    card = None if refresh else model_scorecard.cached(candidates)
+    notice = ""
+    if card is None:
+
+        async def build() -> model_scorecard.Refresh:
+            async with httpx.AsyncClient(timeout=120) as http:
+                llm = make_llm(current, settings.model, settings.effort, http)
+                with console.status(copy.SCORECARD_FETCHING) as busy:
+                    steps = {
+                        "fetch": copy.SCORECARD_FETCHING,
+                        "extract": copy.SCORECARD_EXTRACTING,
+                        "verify": copy.SCORECARD_VERIFYING,
+                    }
+                    return await model_scorecard.refresh(
+                        llm,
+                        candidates,
+                        extractor=f"{current.name}/{settings.model}",
+                        price_of=(current.name, settings.model),
+                        on_progress=lambda code: busy.update(Text(f"{steps[code]}…")),
+                    )
+
+        done = run_async(build)
+        if done.card is None:
+            errors.print(Text(f"{copy.SCORECARD_NO_CARD}: {done.error}", style="h.error"))
+            raise typer.Exit(1)
+        card = done.card
+        notice = f"{copy.SCORECARD_OFFLINE}: {done.error}" if done.from_cache else done.error
+        console.print(Markdown(safe_display(copy.scorecard_panel(card, notice))))
+        if not done.from_cache:
+            console.print(copy.scorecard_cost(done))
+        return
+    console.print(Markdown(safe_display(copy.scorecard_panel(card))))
 
 
 def show_live_sessions() -> None:

@@ -33,6 +33,7 @@ from openhood.cli.safe_text import safe_display
 from openhood.cli.themes import THEME_FILE, available, palette_for, theme_name
 from openhood.cli.watch import WatchServer
 from openhood.core import capacity as gate
+from openhood.core import model_scorecard as scorecard
 from openhood.core.advisor import Advice, AdvisorConfig, AdvisorInputs, advise
 from openhood.core.agent import Agent
 from openhood.core.anatomy import (
@@ -745,7 +746,7 @@ class ChatSession:
             case "/context":
                 return CommandReply(await self._context())
             case "/model":
-                return await self._model(argument)
+                return await self._model(argument, on_progress)
             case "/effort":
                 return await self._effort(argument)
             case "/connect":
@@ -969,12 +970,14 @@ class ChatSession:
             if other.api_key_env == provider.api_key_env or other.name == provider.name:
                 self._models.pop(other.name, None)
 
-    async def _model(self, argument: str) -> CommandReply:
+    async def _model(
+        self, argument: str, on_progress: Callable[[str], None] | None = None
+    ) -> CommandReply:
         if not argument:
             return CommandReply(picker=await self._model_picker())
         word, *rest = argument.split()
         if word.casefold() == "advise":
-            return await self._advise(rest)
+            return await self._advise(rest, on_progress)
         return await self._select_model(argument, ask_effort=False)
 
     async def _model_picker(self, only: Provider | None = None) -> Picker:
@@ -1084,9 +1087,62 @@ class ChatSession:
         found = self._chatgpt_plan() if self._chatgpt_plan is not None else None
         return (found, "token") if found else None
 
-    async def _advise(self, args: list[str]) -> CommandReply:
+    async def _scorecard(self, on_progress: Callable[[str], None] | None) -> CommandReply:
+        """`/model advise --yenile`: reads the benchmark pages again and rebuilds the scorecard
+        on the cheap `refine` role model (the main model when the role stays home)."""
+        ready = [p.name for p in PROVIDERS.values() if not p.local and self.roles.ready(p.name)[0]]
+        candidates = scorecard.candidates_for(ready)
+        if not candidates:
+            return CommandReply(copy.SCORECARD_NO_CANDIDATES)
+        acquired = self.roles.acquire("refine")
+        for event in self.roles.take_events():
+            self.log.write(event)
+        target = acquired.route.model
+        steps = {
+            "fetch": copy.SCORECARD_FETCHING,
+            "extract": copy.SCORECARD_EXTRACTING,
+            "verify": copy.SCORECARD_VERIFYING,
+        }
+        if on_progress is not None:
+            on_progress(copy.SCORECARD_FETCHING)
+        done = await scorecard.refresh(
+            acquired.llm or self.agent.llm,
+            candidates,
+            extractor=target.label,
+            price_of=(target.provider, target.model),
+            now=datetime.now(UTC),
+            on_progress=(lambda code: on_progress(steps[code])) if on_progress else None,
+        )
+        if done.usage is not None:
+            self.roles.record(acquired, done.usage)
+        if done.card is None:
+            reason = f"{copy.SCORECARD_NO_CARD}: {done.error}" if done.error else ""
+            return CommandReply(reason or copy.SCORECARD_EMPTY)
+        if done.event:
+            self.log.write(
+                HarnessIntervened(
+                    step=0,
+                    layer="model_roles",
+                    action="scorecard",
+                    summary=copy.scorecard_summary(done.event),
+                    data=dict(done.event),
+                    timestamp=datetime.now(UTC),
+                )
+            )
+        notice = f"{copy.SCORECARD_OFFLINE}: {done.error}" if done.from_cache else done.error
+        text = copy.scorecard_panel(done.card, notice)
+        if not done.from_cache:
+            text += f"\n{copy.scorecard_cost(done)}"
+        return CommandReply(text, view="panel", title=copy.SCORECARD_TITLE)
+
+    async def _advise(
+        self, args: list[str], on_progress: Callable[[str], None] | None = None
+    ) -> CommandReply:
         """`/model advise`: shows a role map. `apply` writes it (and with `main` switches the
-        main model); the harness never applies it on its own."""
+        main model); the harness never applies it on its own. `--yenile` rebuilds the
+        benchmark scorecard instead."""
+        if len(args) == 1 and args[0].casefold() in ("--yenile", "--refresh"):
+            return await self._scorecard(on_progress)
         action = args[0].casefold() if args else ""
         if action not in ("", "apply") or (action == "apply" and args[1:] not in ([], ["main"])):
             return CommandReply(copy.ADVISE_USAGE)
