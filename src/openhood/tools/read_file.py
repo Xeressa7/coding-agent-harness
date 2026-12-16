@@ -82,6 +82,7 @@ class ReadFile(Tool[ReadFileParams]):
         read = await asyncio.to_thread(_stream, path, params.path, start, params.end_line)
         self._tracker.record(path)
         total, shown = read.total, read.rows
+        shown_total = str(total) if read.exact else f"{total}+"
         if total == 0:
             return ToolOutput(
                 "(file is empty)",
@@ -114,10 +115,10 @@ class ReadFile(Tool[ReadFileParams]):
         cut = last < end
         if cut:  # budget spent: say where the rest is rather than let the model guess
             content += (
-                f"\n\n[showing lines {start}-{last} of {total}; "
+                f"\n\n[showing lines {start}-{last} of {shown_total}; "
                 f"continue with start_line={last + 1}]"
             )
-        partial = f" / {total}" if len(rows) < total else ""
+        partial = f" / {shown_total}" if len(rows) < total else ""
         return ToolOutput(
             content,
             summary=f"{len(rows)} satır{partial}" + (" · bütçe doldu" if cut else ""),
@@ -125,6 +126,7 @@ class ReadFile(Tool[ReadFileParams]):
                 "path": params.path,
                 "lines": len(rows),
                 "total_lines": total,
+                "total_exact": read.exact,
                 "start": start,  # the range actually shown, not the one asked for: map strip
                 "end": last,
                 "cut": cut,
@@ -138,10 +140,14 @@ class _Read:
     def __init__(self) -> None:
         self.rows: list[tuple[int, str]] = []
         self.total = 0
+        self.exact = (
+            True  # False: `total` is a lower bound (a huge file was not scanned to the end)
+        )
 
 
 _LINE_READ_BYTES = 1 << 20  # a longer line is read in pieces; only its start is kept
 _COUNT_CHUNK = 1 << 22
+_COUNT_LIMIT = 1 << 26  # past this many bytes the line total is given as "N+"
 
 
 def _shorten(line: str, extra: int) -> str:
@@ -200,15 +206,22 @@ def _stream(path: Path, shown: str, start: int, end: int | None) -> _Read:
             read.total = number
             return read
         # stopped early: count the remaining lines without decoding them
-        read.total = number + _count_rest(stream)
+        rest, read.exact = _count_rest(stream)
+        read.total = number + rest
     return read
 
 
-def _count_rest(stream: BinaryIO) -> int:
-    """Lines left in the stream, counted by newline (a last line without one counts too)."""
+def _count_rest(stream: BinaryIO) -> tuple[int, bool]:
+    """Lines left in the stream, counted by newline (a last line without one counts too).
+
+    Stops after _COUNT_LIMIT bytes; the flag is False then and the count a lower bound."""
     count = 0
     last = b"\n"
+    scanned = 0
     while chunk := stream.read(_COUNT_CHUNK):
         count += chunk.count(b"\n")
         last = chunk[-1:]
-    return count + (0 if last == b"\n" else 1)
+        scanned += len(chunk)
+        if scanned >= _COUNT_LIMIT:
+            return count, False
+    return count + (0 if last == b"\n" else 1), True

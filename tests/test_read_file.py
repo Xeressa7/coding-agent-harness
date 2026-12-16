@@ -113,3 +113,21 @@ async def test_a_binary_file_says_so(tmp_path: Path) -> None:
 
     with pytest.raises(ToolError, match="not a UTF-8 text file"):
         await ReadFile(tmp_path).run(ReadFileParams(path="blob.bin"))
+
+
+async def test_a_huge_file_is_not_scanned_to_the_end_for_its_line_total(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import openhood.tools.read_file as read_file_module
+
+    monkeypatch.setattr(read_file_module, "_COUNT_CHUNK", 100)
+    monkeypatch.setattr(read_file_module, "_COUNT_LIMIT", 1000)
+    put(tmp_path, "big.log", "x\n" * 5000)
+
+    out = await ReadFile(tmp_path).run(ReadFileParams(path="big.log", end_line=5))
+    small = await ReadFile(tmp_path).run(ReadFileParams(path="big.log", start_line=4990))
+
+    assert out.details["total_exact"] is False
+    assert out.details["total_lines"] < 5000
+    assert out.summary.startswith("5 satır / ") and out.summary.endswith("+")
+    assert small.details["total_lines"] == 5000 and small.details["total_exact"] is True
