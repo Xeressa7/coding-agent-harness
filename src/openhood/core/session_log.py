@@ -7,9 +7,10 @@ Kayıt, çekirdeğin ürettiği olayların kendisidir: her satır bir olay. Bu y
 kayıt geri okunup aynı ön yüzle yeniden oynatılabilir.
 """
 
+import errno
 import json
+import os
 import secrets
-import shutil
 import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -32,7 +33,13 @@ from openhood.core.events import (
 )
 from openhood.core.finish_check import note as finish_note
 from openhood.core.history import close_open_calls
-from openhood.core.private_files import open_private, private_dir
+from openhood.core.private_files import (
+    FILE_MODE,
+    open_private,
+    private_dir,
+    write_flags,
+    write_private_bytes,
+)
 from openhood.messages import AssistantMessage, Message, SystemMessage, UserMessage
 
 _EVENT = TypeAdapter[Event](Event)
@@ -60,11 +67,20 @@ class SessionLogger:
         False when another process holds it: two writers would break the delta contexts."""
         if self._lock is not None:
             return True
-        handle = self.path.open("ab")
-        if not _try_lock(handle):
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            descriptor = os.open(self.path, write_flags(append=True), FILE_MODE)
+        except OSError:
+            return True  # not writable: nothing to protect here, resume stays read-only
+        handle = os.fdopen(descriptor, "ab")
+        held = _try_lock(handle)
+        if held is False:
             handle.close()
             return False
-        self._lock = handle
+        if held:
+            self._lock = handle
+        else:
+            handle.close()  # locking unsupported here: carry on without
         return True
 
     def release(self) -> None:
@@ -85,8 +101,11 @@ class SessionLogger:
             f.write(_EVENT.dump_json(stored).decode() + "\n")
 
 
-def _try_lock(handle: IO[bytes]) -> bool:
-    """Non-blocking exclusive lock on the open log file; released with the handle."""
+def _try_lock(handle: IO[bytes]) -> bool | None:
+    """Non-blocking exclusive lock on the open log file; released with the handle.
+
+    False: another process holds it. None: this file system cannot lock (carry on unlocked)."""
+    busy = {errno.EAGAIN, errno.EWOULDBLOCK, errno.EACCES, errno.EDEADLK}
     try:
         if sys.platform == "win32":
             import msvcrt
@@ -97,15 +116,17 @@ def _try_lock(handle: IO[bytes]) -> bool:
             import fcntl
 
             fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        return False
+    except OSError as e:
+        return False if e.errno in busy else None
     return True
 
 
 def fork_session(path: Path) -> Path:
     """A copy of the log under a new name; the copy is a consistent prefix (append-only file)."""
     target = path.with_name(f"{path.stem}-fork-{secrets.token_hex(3)}{path.suffix}")
-    shutil.copyfile(path, target)
+    data = path.read_bytes()
+    data = data[: data.rfind(b"\n") + 1]  # the other process may be mid-line
+    write_private_bytes(target, data)
     return target
 
 

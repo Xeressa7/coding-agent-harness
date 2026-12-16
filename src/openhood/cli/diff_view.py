@@ -4,8 +4,10 @@ The file on disk is read before the tool runs, so the diff is what the call is a
 Content styles are theme variables (`$success`, `$error`, `$text-muted`), not literals.
 """
 
+import bisect
 import difflib
 import json
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
@@ -64,17 +66,9 @@ def _read(path: Path) -> _Current:
 def diff_lines(old: str, new: str, *, context: int = CONTEXT) -> list[DiffLine]:
     """Changed hunks with `context` unchanged lines around them; "gap" rows between hunks.
 
-    Matching is quadratic, so a huge change is shown as one block of removed then added lines."""
+    Matching is quadratic; a very large change is matched with autojunk to bound the time."""
     before, after = split_lines(old), split_lines(new)
-    head = 0
-    while head < min(len(before), len(after)) and before[head] == after[head]:
-        head += 1
-    tail = 0
-    while tail < min(len(before), len(after)) - head and before[-1 - tail] == after[-1 - tail]:
-        tail += 1
-    if max(len(before), len(after)) - head - tail > MAX_MATCH_LINES:
-        return _block(before, after, head, tail, context)
-    matcher = difflib.SequenceMatcher(None, before, after, autojunk=False)
+    matcher = _Matcher(before, after)
     rows: list[DiffLine] = []
     for index, group in enumerate(matcher.get_grouped_opcodes(context)):
         if index:
@@ -90,18 +84,103 @@ def diff_lines(old: str, new: str, *, context: int = CONTEXT) -> list[DiffLine]:
     return rows
 
 
-def _block(
-    before: list[str], after: list[str], head: int, tail: int, context: int
-) -> list[DiffLine]:
-    start = max(0, head - context)
-    rows = [DiffLine("ctx", k + 1, after[k]) for k in range(start, head)]
-    rows += [DiffLine("del", k + 1, before[k]) for k in range(head, len(before) - tail)]
-    rows += [DiffLine("add", k + 1, after[k]) for k in range(head, len(after) - tail)]
-    rows += [
-        DiffLine("ctx", k + 1, after[k])
-        for k in range(len(after) - tail, min(len(after), len(after) - tail + context))
-    ]
-    return rows
+def _common_edges(before: list[str], after: list[str]) -> int:
+    """Lines shared at the start and the end of both texts."""
+    shortest = min(len(before), len(after))
+    head = 0
+    while head < shortest and before[head] == after[head]:
+        head += 1
+    tail = 0
+    while tail < shortest - head and before[-1 - tail] == after[-1 - tail]:
+        tail += 1
+    return head + tail
+
+
+Opcode = tuple[str, int, int, int, int]
+
+
+class _Matcher(difflib.SequenceMatcher[str]):
+    """SequenceMatcher that stays fast on big changes: lines unique to both texts anchor the
+    alignment (like patience diff) and only the stretches between anchors are matched."""
+
+    def __init__(self, before: list[str], after: list[str]) -> None:
+        super().__init__(None, before, after, autojunk=False)
+        self._before, self._after = before, after
+
+    def get_opcodes(self) -> list[Opcode]:
+        before, after = self._before, self._after
+        if max(len(before), len(after)) - _common_edges(before, after) <= MAX_MATCH_LINES:
+            return super().get_opcodes()
+        ops: list[Opcode] = []
+        start_i = start_j = 0
+        for i, j in [*self._anchors(), (len(before), len(after))]:
+            ops += self._between(start_i, i, start_j, j)
+            if i < len(before):
+                ops.append(("equal", i, i + 1, j, j + 1))
+            start_i, start_j = i + 1, j + 1
+        merged: list[Opcode] = []
+        for op in ops:
+            if merged and merged[-1][0] == op[0] == "equal":
+                merged[-1] = ("equal", merged[-1][1], op[2], merged[-1][3], op[4])
+            else:
+                merged.append(op)
+        return merged
+
+    def _anchors(self) -> list[tuple[int, int]]:
+        """(old, new) positions of lines that occur once in each text, in matching order."""
+        where_old = {line: i for i, line in enumerate(self._before)}
+        counts_old = Counter(self._before)
+        counts_new = Counter(self._after)
+        pairs = [
+            (where_old[line], j)
+            for j, line in enumerate(self._after)
+            if counts_old.get(line) == 1 and counts_new[line] == 1
+        ]
+        # longest increasing run of old positions (pairs are already ordered by new position)
+        tails: list[int] = []
+        chain: list[int] = []
+        previous: list[int] = []
+        for k, (i, _) in enumerate(pairs):
+            at = bisect.bisect_left(_Keys(pairs, tails), i)
+            previous.append(tails[at - 1] if at else -1)
+            if at == len(tails):
+                tails.append(k)
+            else:
+                tails[at] = k
+        k = tails[-1] if tails else -1
+        while k >= 0:
+            chain.append(k)
+            k = previous[k]
+        return [pairs[k] for k in reversed(chain)]
+
+    def _between(self, i1: int, i2: int, j1: int, j2: int) -> list[Opcode]:
+        if i1 == i2 and j1 == j2:
+            return []
+        if i1 == i2:
+            return [("insert", i1, i2, j1, j2)]
+        if j1 == j2:
+            return [("delete", i1, i2, j1, j2)]
+        if max(i2 - i1, j2 - j1) > MAX_MATCH_LINES:
+            return [("replace", i1, i2, j1, j2)]
+        inner = difflib.SequenceMatcher(
+            None, self._before[i1:i2], self._after[j1:j2], autojunk=False
+        )
+        return [
+            (tag, a1 + i1, a2 + i1, b1 + j1, b2 + j1) for tag, a1, a2, b1, b2 in inner.get_opcodes()
+        ]
+
+
+class _Keys:
+    """The old positions of the chain tails, for bisect without building a list per step."""
+
+    def __init__(self, pairs: list[tuple[int, int]], tails: list[int]) -> None:
+        self._pairs, self._tails = pairs, tails
+
+    def __len__(self) -> int:
+        return len(self._tails)
+
+    def __getitem__(self, index: int) -> int:
+        return self._pairs[self._tails[index]][0]
 
 
 def edit_diff(call: ToolCall, root: Path) -> list[DiffLine] | None:

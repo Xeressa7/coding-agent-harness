@@ -248,7 +248,7 @@ class Search(Tool[SearchParams]):
         if params.output_mode == "content":
             return await self._rg_content(params, base, pcre, run.files, allowed)
         run.counts.sort(key=lambda item: _path_key(item[0]))
-        files = sort_newest_first(self._root, run.files)
+        files = [_shown(f) for f in sort_newest_first(self._root, run.files)]
         return _result(params, run.hits, files, run.counts)
 
     async def _rg_content(
@@ -328,16 +328,19 @@ class Search(Tool[SearchParams]):
     ) -> "_RgRun":
         run = _RgRun(hits or _Hits(cap=params.offset + params.head_limit + _SCAN_EXTRA))
         content = "--files-with-matches" not in args and "--count" not in args
+        counting = "--count" in args
         async with rg_process(rg, args, self._root) as (proc, stderr_task):
             assert proc.stdout is not None
             async for raw in proc.stdout:
-                line = raw.decode("utf-8", errors="replace").rstrip("\r\n")
+                # file names that are not UTF-8 survive as surrogates for the second pass
+                errors = "replace" if content or counting else "surrogateescape"
+                line = raw.decode("utf-8", errors=errors).rstrip("\r\n")
                 if content:
                     _parse_content(line, run.hits, allowed)
                     if run.hits.full:
                         break
                 elif "--files-with-matches" in args:
-                    if allowed is None or clean_path(line) in allowed:
+                    if allowed is None or _shown(clean_path(line)) in allowed:
                         run.files.append(clean_path(line))
                 else:
                     path, _, number = line.partition("\0")
@@ -415,6 +418,11 @@ class Search(Tool[SearchParams]):
 
 
 # ------------------------------------------------------------------------------ helpers
+
+
+def _shown(path: str) -> str:
+    """A path as the model sees it: bytes that are not UTF-8 become U+FFFD."""
+    return path.encode("utf-8", errors="surrogateescape").decode("utf-8", errors="replace")
 
 
 def _path_key(path: str) -> tuple[str, ...]:

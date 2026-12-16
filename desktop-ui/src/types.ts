@@ -1,7 +1,7 @@
 // Shapes of what the sidecar returns (cli/desktop/service.py builds them).
 
 export interface DiffRow {
-  kind: "add" | "del" | "ctx" | "gap" | "note";
+  kind: "add" | "del" | "ctx" | "gap";
   number: number;
   text: string;
 }

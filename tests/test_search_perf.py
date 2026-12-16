@@ -1,5 +1,7 @@
 """search: no single-threaded `--sort path`, rg's path order kept, real PCRE errors, ReDoS bound."""
 
+import os
+import sys
 import time
 from pathlib import Path
 
@@ -105,3 +107,20 @@ async def test_the_python_fallback_cannot_be_frozen_by_a_catastrophic_regex(
         await Search(tmp_path, rg=None).run(SearchParams(pattern=r"(a+)+$"))
 
     assert time.monotonic() - started < 10
+
+
+@needs_rg
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX file names are bytes")
+async def test_content_search_finds_files_whose_names_are_not_utf8(tmp_path: Path) -> None:
+    bad = os.fsencode(tmp_path) + b"/caf\xe9.txt"  # Latin-1 name
+    with open(bad, "wb") as handle:
+        handle.write(b"needle here\n")
+    put(tmp_path, "plain.txt", "needle too\n")
+
+    out = await Search(tmp_path, rg=RG).run(SearchParams(pattern="needle"))
+    listed = await Search(tmp_path, rg=RG).run(
+        SearchParams(pattern="needle", output_mode="files_with_matches")
+    )
+
+    assert out.content.count("needle") == 2
+    assert "caf\ufffd.txt" in out.content and "caf\ufffd.txt" in listed.content

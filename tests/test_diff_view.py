@@ -111,3 +111,27 @@ def test_a_file_that_cannot_be_read_is_not_shown_as_missing(tmp_path: Path) -> N
     assert rows is not None and rows[0].kind == "note"
     assert rows[0].text == copy.diff_replaced_file(9)
     assert [r.kind for r in rows[1:]] == ["add"]
+
+
+def test_a_far_apart_change_in_a_big_file_stays_a_small_diff() -> None:
+    lines = [f"line {i}" for i in range(9200)]
+    edited = list(lines)
+    edited[10], edited[9190] = "X", "Y"
+
+    rows = diff_lines("\n".join(lines), "\n".join(edited))
+
+    assert diff_stat(rows) == (2, 2)
+    assert [r.number for r in rows if r.kind == "add"] == [11, 9191]
+
+
+def test_a_big_file_with_many_scattered_changes_is_diffed_fast_and_correctly() -> None:
+    import time
+
+    lines = [f"line {i}" for i in range(9200)]
+    edited = [f"chg {i}" if i % 5 == 0 else line for i, line in enumerate(lines)]
+
+    started = time.perf_counter()
+    rows = diff_lines("\n".join(lines), "\n".join(edited))
+
+    assert time.perf_counter() - started < 1
+    assert diff_stat(rows) == (1840, 1840)

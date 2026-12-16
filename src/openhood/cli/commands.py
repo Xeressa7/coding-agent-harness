@@ -1866,15 +1866,18 @@ class ChatSession:
         except (OSError, ValueError) as exc:
             return CommandReply(copy.resume_unreadable(copy.error_text(exc)))
 
-        current = self.log if self.log.path == path else None  # resuming the open log: no rival
+        previous = self.log
+        current = previous if previous.path == path else None  # the open log: no rival
         if current is None:
-            self.log.release()
+            previous.release()
         self.log = current or SessionLogger(path)
         forked = not self.log.lock()
         if forked:  # another window writes this log: continue on a copy
             try:
                 self.log = SessionLogger(fork_session(path))
             except OSError as exc:
+                self.log = previous
+                previous.lock()
                 return CommandReply(copy.resume_unreadable(copy.error_text(exc)))
             self.log.lock()
         self.permissions = self._new_permissions()

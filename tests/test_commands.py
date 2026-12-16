@@ -834,6 +834,7 @@ async def test_anatomy_layer_hint_without_a_name_shows_the_usage(tmp_path: Path)
     for argument in ("-", "+-loop_guard", "+"):
         assert (await session.run(f"/anatomy {argument}")).text == copy.ANATOMY_LAYER_USAGE
 
+
 async def test_resuming_a_session_another_window_writes_continues_on_a_copy(
     tmp_path: Path,
 ) -> None:

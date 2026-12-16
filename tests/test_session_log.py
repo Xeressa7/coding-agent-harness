@@ -347,3 +347,43 @@ def test_a_second_logger_cannot_take_a_log_the_first_holds(tmp_path: Path) -> No
     assert not second.lock()
     del first
     assert second.lock()
+
+
+def test_the_lock_creates_the_log_owner_only_and_a_fork_is_cut_at_the_last_newline(
+    tmp_path: Path,
+) -> None:
+    import stat
+    import sys
+
+    from openhood.core.session_log import fork_session
+
+    path = tmp_path / "s.jsonl"
+    logger = SessionLogger(path)
+    assert logger.lock()
+    if sys.platform != "win32":
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    path.write_bytes(b'{"a": 1}\n{"half"')
+
+    forked = fork_session(path)
+
+    assert forked.read_bytes() == b'{"a": 1}\n'
+    if sys.platform != "win32":
+        assert stat.S_IMODE(forked.stat().st_mode) == 0o600
+
+
+def test_a_lock_error_other_than_busy_carries_on_unlocked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import errno
+    import sys
+
+    if sys.platform == "win32":
+        pytest.skip("flock is POSIX")
+    import fcntl
+
+    def no_locks(*_: object) -> None:
+        raise OSError(errno.ENOLCK, "no locks")
+
+    monkeypatch.setattr(fcntl, "flock", no_locks)
+
+    assert SessionLogger(tmp_path / "s.jsonl").lock()

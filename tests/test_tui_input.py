@@ -480,3 +480,14 @@ def test_a_huge_paste_is_not_written_to_the_history_file(tmp_path: Path) -> None
 
     assert path.read_text(encoding="utf-8").splitlines() == ['"small"']
     assert history.entries[0] == "x" * 10_000
+
+
+def test_a_rewrite_keeps_long_pastes_that_only_live_in_memory(tmp_path: Path) -> None:
+    history = PromptHistory(tmp_path / "h.jsonl", cap=3)
+    history.add("a")
+    history.add("L" * 5000)
+    history.add("b")
+    history.add("c")  # cap reached: the file is rewritten
+
+    assert "L" * 5000 in history.entries
+    assert history.search("c")[0] == "c"
