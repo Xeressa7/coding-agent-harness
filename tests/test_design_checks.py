@@ -627,3 +627,12 @@ def test_decisions_and_terms_of_the_card_are_product_language_too(tmp_path: Path
     clean = dc.sanitize_card(card, tmp_path)
     assert [d.text for d in clean.decisions] == ["Tek veritabanı"]
     assert [t.name for t in clean.terms] == ["Hakedis"]
+
+
+def test_a_long_package_summary_is_clipped_not_refused() -> None:
+    text = "PAKET ÖZETİ\nPaket: a\nNe yapar: " + "çok uzun bir cümle. " * 80 + "\nKavramlar: x"
+
+    summary = dc.parse_package_summary(text)
+
+    assert summary.known and len(summary.does) <= dc.MAX_SUMMARY_CHARS
+    assert dc.summary_problems(summary, 3) == []

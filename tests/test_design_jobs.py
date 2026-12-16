@@ -160,3 +160,48 @@ def test_the_card_is_markdown_with_paragraphs_a_list_and_turkish_type_names() ->
     assert "\n\n- Amaç: Amaç x\n- Kullanıcı: Kullanıcı y\n- Ana akış: Akış z\n" in text
     assert "- Tür: bilinmiyor" in text and "unknown" not in text.replace("web-service", "")
     assert 'model "web servisi" önerdi' in text
+
+
+# --- open questions, diagrams, generated blocks ---------------------------------------------------
+
+QUESTIONS = (
+    "## 1. A\n\nAçık soru: Kim kullanır?\n\n| Rol | Not |\n|---|---|\n"
+    "| a | Açık soru: İletişim kanalı nedir? |\n| b | Açık soru: İletişim kanalı nedir? |\n\n"
+    "## 2. B\n\nAçık soru: Kim kullanır?\n\n"
+    "Açık soru: Birinci?\nAçık soru: İkinci?\nAçık soru: Üçüncü?\n"
+    "Açık soru: Dördüncü?\nAçık soru: Beşinci?\n"
+    "\n<!-- gen:g -->\nAçık soru: Üretilen?\n<!-- /gen:g -->\n"
+)
+
+
+def test_repeated_and_too_many_open_questions_are_trimmed_not_the_owned_ones() -> None:
+    doc, removed = sections.trim_open(QUESTIONS, protect=[{"dorduncu"}])
+
+    assert doc.count("Kim kullanır") == 1  # the repeat in section 2 is gone
+    assert doc.count("İletişim kanalı") == 1 and "| b | — |" in doc  # a cell becomes a dash
+    assert "Birinci" in doc and "Dördüncü" in doc  # a ledger-owned question stays past the cap
+    assert "Beşinci" not in doc and "Üçüncü" in doc  # 3 per section, the rest goes
+    assert "Üretilen" in doc  # generated text is untouched
+    assert removed == 3  # the repeat, the cell, and the fifth
+
+
+def test_an_arrow_the_check_refused_takes_its_diagram_with_it() -> None:
+    doc = (
+        "## 6. Akış\n\n```mermaid\nsequenceDiagram\n    A->>B: gizli\n```\n\n"
+        "```mermaid\nflowchart LR\n    X-->Y\n```\n"
+    )
+    errors = ["diyagram: `A->>B: gizli`: `a` ile `b` arasında import yok"]
+
+    new, dropped = sections.drop_diagrams(doc, errors)
+
+    assert dropped == 1 and "gizli" not in new and "X-->Y" in new
+    assert sections.DIAGRAM_GAP in new
+    assert sections.section_of_check_error(doc, errors[0]) == "6. Akış"
+
+
+def test_text_replaced_outside_generated_blocks_only() -> None:
+    doc = "a (doldur)\n<!-- gen:x -->\n(doldur)\n<!-- /gen:x -->\nb (doldur)"
+
+    new = sections.replace_outside_gen(doc, "(doldur)", "BOŞ")
+
+    assert new == "a BOŞ\n<!-- gen:x -->\n(doldur)\n<!-- /gen:x -->\nb BOŞ"

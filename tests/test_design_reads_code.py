@@ -627,3 +627,75 @@ async def test_unattended_runs_keep_the_hard_limit_and_never_ask(
 
     assert not [q for q in events if isinstance(q, QuestionAsked) and q.call_id.endswith("overrun")]
     assert "token sınırı" in state_of(repo)["stop_reason"]
+
+
+def new_guide(root: Path) -> dg.DesignGuide:
+    skill = dg.builtin_skill()
+    assert skill is not None
+    return dg.DesignGuide(root, request=TASK, skill=skill, ask_tool=True)
+
+
+async def test_repairs_never_touch_generated_blocks(tmp_path: Path) -> None:
+    make_monorepo(tmp_path)
+    guide = new_guide(tmp_path)
+    doc = (
+        "## 1. A\n\n<!-- gen:glossary -->\n| Terim (belge) | 1 |\n<!-- /gen:glossary -->\n\n"
+        "Söz. (belge)\n"
+    )
+    guide._write_doc(doc)  # pyright: ignore[reportPrivateUsage]
+    guide._gen_snapshot = dc.gen_bodies(doc)  # pyright: ignore[reportPrivateUsage]
+
+    await guide._repair()  # pyright: ignore[reportPrivateUsage]
+
+    after = (tmp_path / dc.DOC).read_text(encoding="utf-8")
+    assert "| Terim (belge) | 1 |" in after  # the script's own tag stays
+    assert "Söz. (çıkarım)" in after  # the model's bare tag is weakened
+    assert not dc.changed_blocks(guide._gen_snapshot, after)  # pyright: ignore[reportPrivateUsage]
+
+
+def test_each_open_ledger_row_goes_to_one_section_and_answers_to_all(tmp_path: Path) -> None:
+    make_monorepo(tmp_path)
+    guide = new_guide(tmp_path)
+    guide.ledger = [
+        dg.LedgerEntry("hikâye", "Kart doğru mu?", "Doğru", "answered", "d"),
+        dg.LedgerEntry("paydaş", "Kimler kullanıyor?", None, "open", "d"),
+        dg.LedgerEntry("kalite", "Hangi hedef?", None, "open", "d"),
+        dg.LedgerEntry("karar", "Neden?", None, "open", "d"),
+    ]
+
+    first = guide._ledger_text(["Bu doküman hakkında", "0. Tur", "1. Giriş"])  # pyright: ignore
+    quality = guide._ledger_text(["8. Kesişen", "9. Kararlar", "10. Kalite"])  # pyright: ignore
+
+    assert "Kimler kullanıyor?" in first and "Hangi hedef?" not in first
+    assert "Hangi hedef?" in quality and "Neden?" in quality and "Kimler" not in quality
+    assert "answered «Doğru»" in first and "answered «Doğru»" in quality
+
+
+async def test_diagram_sections_get_the_real_dependency_edges(tmp_path: Path) -> None:
+    make_monorepo(tmp_path)
+    guide = new_guide(tmp_path)
+    guide.facts = (
+        "# Olgular\n\n## Bileşenler ve bağımlılıklar\n- app (5 modül) → —\n"
+        "- app.api (7 modül) → app, app.services\n\n## Modüller\n- x.py (1)\n"
+    )
+    guide._write_doc("## 2. B\n\ntext\n\n## 5. Yapı taşları\n\ntext\n")  # pyright: ignore
+
+    plain = guide._group_job(["2. B"])  # pyright: ignore[reportPrivateUsage]
+    drawing = guide._group_job(["5. Yapı taşları"])  # pyright: ignore[reportPrivateUsage]
+
+    assert plain is not None and drawing is not None
+    assert "app.api (7 modül) → app, app.services" in drawing.prompt
+    assert "needs `A → B` below" in drawing.prompt and "Components of the code" not in plain.prompt
+
+
+async def test_a_package_summary_longer_than_the_old_limit_is_not_lost(repo: Path) -> None:
+    long = "Sipariş işlerini yürütür, " + "ayrıntılı bir cümle. " * 40
+    model = MonorepoModel(repo, summary_does=long)
+
+    events = await drive(agent_for(repo, model, max_steps=200), TASK)  # type: ignore[arg-type]
+
+    state = state_of(repo)
+    assert all(p["known"] for p in state["packages"])
+    assert not [n for n in notes(events, "degrade") if "özetlenemedi" in n.summary]
+    [story] = [q for q in events if isinstance(q, QuestionAsked)]
+    assert "Özetlenemeyen" not in story.question

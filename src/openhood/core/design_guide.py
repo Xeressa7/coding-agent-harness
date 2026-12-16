@@ -92,6 +92,16 @@ SECTION_GROUPS = (
 )
 GROUP_LEVELS = ("brief", "brief", "full", "brief", "concepts", "concepts")  # summaries each sees
 SUMMARY_TOKENS = {"brief": 700, "concepts": 1_800, "full": 3_500}
+# The ledger slot an open row belongs to: the one section that writes its question.
+SLOT_SECTION = {
+    "hikâye": "Bu doküman hakkında",
+    "amaç": "1.",
+    "paydaş": "1.",
+    "kalite": "10.",
+    "kısıt": "2.",
+    "karar": "9.",
+    "terim": "12.",
+}
 SECTION_BASE_TOKENS = 3_000  # rules, card, ledger and scaffolding of one section job
 PACKAGE_CALLS = 1.8  # calls per reading job, measured: 1 to 3, about 2 on average
 # The guide's own state lives outside the project; `.openhood/` is the harness's (tool output).
@@ -427,6 +437,11 @@ question asks for a measure (seconds, days, percent). If there is no answer, do 
 When the questions are \
 done, reply "GÖRÜŞME BİTTİ".
 {language}"""
+EDGES_NOTE = (
+    "Components of the code and what each depends on (the import graph). A diagram arrow "
+    "`A->>B` needs `A → B` below; draw no return arrows between components and no pair that is "
+    'not listed. When unsure, write an "Açık soru:" line instead of a diagram:\n{edges}\n'
+)
 SECTION_SYSTEM = (
     "You write one section of a Turkish architecture document (arc42) for a software project, "
     "from analysis notes, in one answer, without tools. Answer with ONLY the sections in "
@@ -442,7 +457,11 @@ FILL_RULES = (
     'real call; if unsure write an "Açık soru:" line instead of drawing. '
     'Where you cannot fill, one line only: "Açık soru: <question?>" (someone could '
     'answer, nobody did now; optionally "(tahmin: …)") or "Bu bölüm için bilgi yok: <why>" '
-    "(the project has no such thing; not allowed in sections 1, 9, 10). Do not pad with general "
+    "(the project has no such thing; not allowed in sections 1, 9, 10). Write at most 3 "
+    '"Açık soru:" lines per section, only for what the code cannot answer and this section '
+    "needs, never the same question twice, and never one in every table row: put one line below "
+    'the table and write "—" in the cells nobody can know. Interview-ledger questions belong '
+    "only to the section they are given to. Do not pad with general "
     'knowledge or filler adjectives; no "(doldur)" left; do not copy the template hints; '
     "sentences that come from the template itself (the legend, the stakeholder and notation "
     "tables) need no tag: leave them as they are. In sections 1 and 10 a quality word needs a "
@@ -460,7 +479,7 @@ Package summaries (the reading; a package line ends with the files it rests on):
 {summaries}
 Structure analysis (code, trustworthy):
 {digest}
-Type views: {views}.
+{edges}Type views: {views}.
 {rules}
 {tags}
 The sections to write, as they are now. Keep every line `<<gen:NAME>>` exactly where it is \
@@ -756,6 +775,7 @@ class DesignGuide:
                 "card": self._card_text() if self.card.found or "card" in self._cache else "",
                 "summaries": self._summaries_text() if self.summaries or self._cache else "",
                 "digest": self._digest(),
+                "edges": self._edges(),
             },
             "tokens": (self.tokens or 0) + self.job_tokens,
             "story": {"status": self.story_status, "text": self.story_text},
@@ -1362,6 +1382,14 @@ class DesignGuide:
             blocks.append(line)
         return "\n".join(blocks)
 
+    def _edges(self) -> str:
+        """The component dependency lines of the facts: the only calls a diagram may show."""
+        if not self.facts and "edges" in self._cache:
+            return self._cache["edges"]
+        part = self.facts.split("## Bileşenler ve bağımlılıklar", 1)[-1].split("\n## ", 1)[0]
+        lines = [ln for ln in part.splitlines() if ln.startswith("- ")]
+        return _clip("\n".join(lines), 2_500) if "## Bileşenler" in self.facts else ""
+
     def _digest(self) -> str:
         if not self.structure and "digest" in self._cache:
             return self._cache["digest"]
@@ -1551,9 +1579,19 @@ class DesignGuide:
         notes.append(Note("skip", f"rehber durdu: {reason}"))
         return self._move(notes, STOPPED.format(reason=reason))
 
-    def _ledger_text(self) -> str:
+    def _owns(self, slot: str, titles: list[str] | None) -> bool:
+        if titles is None:
+            return True
+        prefix = SLOT_SECTION.get(slot, "1.")
+        return any(t.startswith(prefix) for t in titles)
+
+    def _ledger_text(self, titles: list[str] | None = None) -> str:
+        """The interview rows a job needs: every answered one (tags), and the open ones of the
+        sections it writes (each question is written once, by its owner section)."""
         lines: list[str] = []
         for number, e in enumerate(self.ledger, 1):
+            if e.status != "answered" and not self._owns(e.slot, titles):
+                continue
             if e.status == "answered":
                 what = f"answered «{e.answer}» -> tag (kullanıcı #{number}, {e.day})"
             elif e.status == "unanswered":
@@ -1633,6 +1671,8 @@ class DesignGuide:
         if not found:
             return None
         level = self._level_of(found)
+        diagrams = any(t.startswith(("Bu doküman", "0.", "5.", "6.")) for t in found)
+        edges = EDGES_NOTE.format(edges=self._edges()) if diagrams and self._edges() else ""
         wide = level == "full" or any(t.startswith("7.") for t in found)
         views = ", ".join(
             f"{v.number} {v.title}: {v.hint}"
@@ -1642,11 +1682,12 @@ class DesignGuide:
         prompt = SECTION_PROMPT.format(
             title=" + ".join(found),
             request=self.request,
-            ledger=self._ledger_text(),
+            ledger=self._ledger_text(found),
             correction=self._correction(),
             card=self._card_text(),
             summaries=self._summaries_text(level),
             digest=_clip(self._digest(), 3_000 if wide else 1_200),
+            edges=edges,
             views=views or "none",
             rules=FILL_RULES,
             tags=TAG_RULES,
@@ -1723,13 +1764,20 @@ class DesignGuide:
             code, _ = await self._run("write", DOC, ".")
             if code == 0:
                 doc = checks.set_interview_block(self._read_doc(), self._interview_rows())
+                self._gen_snapshot = checks.gen_bodies(doc)
                 done.append("gen blokları yeniden üretildi")
-        doc, users = checks.repair_user_tags(doc, self._answered_rows())
+        masked, blocks = sections.mask(doc)  # a tag inside generated text is the script's own
+        masked, users = checks.repair_user_tags(masked, self._answered_rows())
         if users:
             done.append(f"{users} karşılıksız (kullanıcı) etiketi (çıkarım) yapıldı")
-        doc, docs = checks.repair_doc_tags(doc, self.root)
+        masked, docs = checks.repair_doc_tags(masked, self.root)
         if docs:
             done.append(f"{docs} olmayan (belge) etiketi (çıkarım) yapıldı")
+        doc = sections.unmask(masked, blocks)
+        protect = [_words(e.question) for e in self.ledger if e.status != "answered"]
+        doc, trimmed = sections.trim_open(doc, protect)
+        if trimmed:
+            done.append(f"{trimmed} tekrar eden ya da fazla açık soru kaldırıldı")
         doc, empty = checks.fill_empty(doc)
         if empty:
             done.append(f"{empty} boş bölüme Açık soru yazıldı")
@@ -2033,7 +2081,7 @@ class DesignGuide:
         self.type_info = saved.get("type") or self.type_info
         self.type_name = str(self.type_info.get("type", "unknown"))
         self._views = checks.required_views(self.type_name)
-        self._cache = {k: str(resume.get(k, "")) for k in ("card", "summaries", "digest")}
+        self._cache = {k: str(resume.get(k, "")) for k in ("card", "summaries", "digest", "edges")}
         self.ledger = [LedgerEntry(**e) for e in saved.get("ledger", [])]
         story = saved.get("story") or {}
         self.story_status, self.story_text = story.get("status", "unanswered"), story.get("text")
@@ -2059,6 +2107,14 @@ class DesignGuide:
         """No more model turns: repair, check once more, warn if it still fails, report."""
         await self._repair()
         code, errors = await self._check()
+        if code != 0 and any(e.startswith("diyagram") for e in errors):
+            doc, dropped = sections.drop_diagrams(self._read_doc(), errors)
+            if dropped:
+                self._write_doc(doc)
+                notes.append(
+                    Note("degrade", f"{dropped} doğrulanamayan diyagram açık soruya döndü")
+                )
+                code, errors = await self._check()
         self.check_errors = errors
         self.remaining = [v.render() for v in self.honesty(self._read_doc())]
         if code != 0:

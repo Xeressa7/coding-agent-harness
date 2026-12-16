@@ -634,7 +634,7 @@ def set_warning(doc: str, errors: int, day: str) -> str:
 
 # --- package summary ------------------------------------------------------------------------------
 
-MAX_SUMMARY_CHARS = 400
+MAX_SUMMARY_CHARS = 700
 _SUMMARY_FIELDS = (
     ("does", "Ne yapar"),
     ("concepts", "Kavramlar"),
@@ -684,7 +684,7 @@ def parse_package_summary(text: str) -> PackageSummary:
                 values[key] = rest.strip()
     return PackageSummary(
         package=package,
-        does=values.get("does", ""),
+        does=values.get("does", "").strip("* ")[:MAX_SUMMARY_CHARS],  # clipped, never refused
         concepts=_items(values.get("concepts", "")),
         surface=values.get("surface", ""),
         depends=_items(values.get("depends", "")),
@@ -700,8 +700,6 @@ def summary_problems(summary: PackageSummary, read_count: int) -> list[str]:
     problems: list[str] = []
     if not summary.does:
         problems.append("Ne yapar: missing")
-    elif len(summary.does) > MAX_SUMMARY_CHARS:
-        problems.append(f"Ne yapar: longer than {MAX_SUMMARY_CHARS} characters")
     if read_count == 0:
         problems.append("you read no file of this package: read its start files first")
     return problems

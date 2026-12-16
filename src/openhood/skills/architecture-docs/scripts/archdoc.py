@@ -51,6 +51,10 @@ SKIP_DIRS = {
     ".eggs",
     ".idea",
     ".vscode",
+    "wt",
+    "worktrees",
+    "vendor",
+    "arastirma",
 }
 TEST_DIRS = {"tests", "test", "testing"}
 DEPLOY_PATTERNS = (
@@ -2445,22 +2449,25 @@ DATA_DEPS = ("pandas", "torch", "tensorflow", "scikit-learn", "pyspark", "airflo
 DATA_DEPS += ("prefect", "dagster", "dbt-core")
 
 
-def _type_files(root: Path) -> list[Path]:
-    """Project root and one level below (skipped folders left out)."""
+def _type_files(root: Path, depth: int = 3) -> list[Path]:
+    """Project root and up to `depth` folders below (skipped and hidden folders left out): a
+    monorepo keeps its manifests at `server/backend` and `client/frontend`."""
     found: list[Path] = []
-    try:
-        entries = sorted(root.iterdir())
-    except OSError:
-        return found
-    for entry in entries:
-        if entry.name in SKIP_DIRS:
-            continue
-        found.append(entry)
-        if entry.is_dir():
+    level = [root]
+    for _ in range(depth + 1):
+        nxt: list[Path] = []
+        for folder in level:
             try:
-                found += [c for c in sorted(entry.iterdir()) if c.name not in SKIP_DIRS]
+                entries = sorted(folder.iterdir())[:400]
             except OSError:
                 continue
+            for entry in entries:
+                if entry.name in SKIP_DIRS or entry.name.startswith("."):
+                    continue
+                found.append(entry)
+                if entry.is_dir():
+                    nxt.append(entry)
+        level = nxt
     return found
 
 

@@ -235,7 +235,13 @@ async def test_the_card_and_reading_list_reach_the_model_prompts(project: Path) 
         and "1. Giriş ve hedefler" in p.split("\n")[0]
     )
     assert "Amaç: Ofiste tek dongle'ı sırayla açar (belge: README.md)" in s4
-    assert "[kalite]" in s4 and 'as "Açık soru:' in s4
+    assert "[paydaş]" in s4 and "[kalite]" not in s4 and 'as "Açık soru:' in s4  # each row once
+    s10 = next(
+        p
+        for p in prompts
+        if p.startswith("[design_guide S4 · section ") and "10. Kalite" in p.split("\n")[0]
+    )
+    assert "[kalite]" in s10 and "[paydaş]" not in s10
     assert "app: Ofiste tek dongle" in s4 and "<<<SECTION" in s4  # summaries and the skeleton
 
 
@@ -619,7 +625,7 @@ def wrong_diagram(history: Any) -> AssistantMessage:
     return say(text)
 
 
-async def test_a_diagram_that_never_passes_check_leaves_a_warning_and_kaldi(
+async def test_a_diagram_the_check_refuses_is_asked_again_once_then_becomes_an_open_question(
     project: Path,
 ) -> None:
     llm = ReactiveLLM(
@@ -628,7 +634,7 @@ async def test_a_diagram_that_never_passes_check_leaves_a_warning_and_kaldi(
             say(SUMMARY),
             say(CARD),
             *[wrong_diagram] * sections_count(),
-            wrong_diagram,  # the one rewrite: only the sections the error names are asked
+            wrong_diagram,  # the one rewrite: only the section holding the arrow is asked
             say("Rapor iletildi."),
         ]
     )
@@ -636,12 +642,14 @@ async def test_a_diagram_that_never_passes_check_leaves_a_warning_and_kaldi(
     events = await drive(agent_for(project, llm), TASK)
 
     rounds = [s for s in summaries(events, "reprompt") if s.startswith("S5 deneme")]
-    assert len(rounds) == 1  # a section is rewritten once, then the problem is shown
+    assert len(rounds) == 1  # a section is rewritten once
     doc = doc_of(project)
-    assert "> Uyarı: doğrulama KALDI (" in doc
-    assert "gizli_islem()" in doc  # the model's work stays; the problem is shown, not hidden
-    assert "Doğrulama (archdoc check): KALDI" in last_prompt(llm)
-    assert state_of(project)["check"]["status"] == "KALDI"
+    assert "gizli_islem()" not in doc  # the diagram the code does not back is gone
+    assert "Bu diyagramdaki çağrılar koddan doğrulanamadı" in doc
+    assert "> Uyarı: doğrulama KALDI" not in doc
+    assert "Doğrulama (archdoc check): GEÇTİ" in last_prompt(llm)
+    assert state_of(project)["check"]["status"] == "GEÇTİ"
+    assert any("doğrulanamayan diyagram" in s for s in summaries(events, "degrade"))
     fixes = [p for p in job_prompts(llm, "[design_guide S4 · section ") if "archdoc check:" in p]
     assert len(fixes) == 1  # one job, not one per section
 
