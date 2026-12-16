@@ -8,7 +8,7 @@ harness puts the blocks back, so a model can never edit generated content.
 import re
 from dataclasses import dataclass
 
-from openhood.core.design_checks import fold
+from openhood.core.design_checks import asks_reason, fold, human_question
 
 _HEAD = re.compile(r"^## (.+?)\s*$", re.MULTILINE)
 _GEN = re.compile(r"<!-- gen:([\w-]+) -->.*?<!-- /gen:\1 -->", re.DOTALL)
@@ -170,29 +170,58 @@ def replace_outside_gen(doc: str, old: str, new: str) -> str:
 
 
 OPEN = "Açık soru:"
-DIAGRAM_GAP = (
-    f"{OPEN} Bu diyagramdaki çağrılar koddan doğrulanamadı; hangi bileşenin hangisini "
-    "çağırdığı yazılmadı. (çıkarım)"
-)
+DIAGRAM_GAP = "_Not: bu diyagramdaki çağrılar koddan doğrulanamadığı için çizilmedi._ (çıkarım)"
+_ANY_FENCE = re.compile(r"```.*?```", re.DOTALL)
 _FENCE = re.compile(r"```mermaid\n.*?```", re.DOTALL)
+_OPEN_SPAN = re.compile(
+    rf"{OPEN}[^|\n]*?(?=\s*\((?:çıkarım|tahmin|kullanıcı|belge)|\s*\||\s*$)", re.MULTILINE
+)
 
 
-def drop_diagrams(doc: str, errors: list[str]) -> tuple[str, int]:
-    """Mermaid blocks holding an arrow the check refused become an open question: a diagram the
-    code does not back must not stay in the document."""
+def flow_diagram(steps: list[dict[str, str]]) -> str:
+    """A sequence diagram of real imports, entry first: the participants are modules of the
+    code, each arrow is an import that exists."""
+    modules = [s["module"] for s in steps]
+    lines = ["```mermaid", "sequenceDiagram"]
+    lines += [f"    participant {m}" for m in modules]
+    lines += [f"    {a}->>{b}: çağırır" for a, b in zip(modules, modules[1:], strict=False)]
+    return "\n".join([*lines, "```"])
+
+
+def drop_diagrams(
+    doc: str, errors: list[str], replacements: list[str] | None = None
+) -> tuple[str, int]:
+    """Mermaid blocks holding an arrow the check refused go: a diagram the code does not back
+    must not stay. They are replaced by the next of `replacements` (diagrams made from the real
+    import chain), else by a note."""
     arrows = [
         m.group(1) for e in errors if e.startswith("diyagram") and (m := re.search(r"`([^`]+)`", e))
     ]
+    pool = list(replacements or [])
     dropped = 0
 
     def swap(match: re.Match[str]) -> str:
         nonlocal dropped
         if any(a in match.group(0) for a in arrows):
             dropped += 1
-            return DIAGRAM_GAP
+            return pool[(dropped - 1) % len(pool)] if pool else DIAGRAM_GAP
         return match.group(0)
 
     return _FENCE.sub(swap, doc), dropped
+
+
+def ensure_flow(doc: str, diagram: str) -> tuple[str, bool]:
+    """The `### 0.2` main-flow subsection always has a sequence diagram: one made from the real
+    imports goes in when it has none (whatever the model wrote there instead stays under it)."""
+    found = re.search(r"^### 0\.2 [^\n]*\n", doc, re.MULTILINE)
+    if found is None:
+        return doc, False
+    nxt = re.search(r"^#{1,3} ", doc[found.end() :], re.MULTILINE)
+    end = found.end() + nxt.start() if nxt else len(doc)
+    if "sequenceDiagram" in doc[found.end() : end]:
+        return doc, False
+    note = "Ana akış, koddaki gerçek import zincirinden üretildi. (çıkarım)"
+    return doc[: found.end()] + f"\n{diagram}\n\n{note}\n" + doc[found.end() :], True
 
 
 def _key(text: str) -> set[str]:
@@ -208,86 +237,54 @@ def _question(text: str) -> str:
 
 
 def trim_open(
-    doc: str, protect: list[set[str]], per_section: int = 3, total: int = 14, cap: int = 16
+    doc: str, protect: list[set[str]], per_section: int = 3, cap: int = 16
 ) -> tuple[str, int]:
-    """Open questions that repeat are dropped (a table cell becomes "—", a line goes) and each
-    section keeps at most `per_section` standalone ones, `total` in all. A question a ledger row
-    owns (`protect`: its word sets) is never dropped as too many, only as a repeat."""
+    """The document's open questions, cleaned: a question no person can answer (the code, git
+    or the document's own making does) goes, a reason is asked only in section 9, one that
+    repeats goes (the whole document is compared), each section keeps `per_section` lines and the
+    document `cap` questions. A line is deleted, a question in a table cell or a sentence becomes
+    "—". A question a ledger row owns (`protect`: its word sets) stays unless it repeats."""
     masked, blocks = mask(doc)
+    fences = [(m.start(), m.end()) for m in _ANY_FENCE.finditer(masked)]
+    heads = [(m.start(), m.group(1)) for m in _HEAD.finditer(masked)]
+    spans = [
+        m for m in _OPEN_SPAN.finditer(masked) if not any(a <= m.start() < b for a, b in fences)
+    ]
     seen: list[set[str]] = []
-    out: list[str] = []
-    in_fence = False
-    count = used = removed = 0
-    for line in masked.split("\n"):
-        if line.startswith("```"):
-            in_fence = not in_fence
-        if in_fence or line.startswith("```"):
-            out.append(line)
+    kept = 0
+    per: dict[str, int] = {}
+    drop: list[re.Match[str]] = []
+    for span in spans:
+        question = _question(span.group(0))
+        key = _key(question)
+        title = next((h for pos, h in reversed(heads) if pos <= span.start()), "")
+        line_start = masked.rfind("\n", 0, span.start()) + 1
+        standalone = bool(re.fullmatch(r"[\s>*\-\d.)]*", masked[line_start : span.start()]))
+        owned = any(_same(key, p) for p in protect)
+        remove = any(_same(key, s) for s in seen)
+        if not remove and not owned:
+            remove = (
+                not human_question(question)
+                or (asks_reason(question) and not title.startswith("9."))
+                or (standalone and per.get(title, 0) >= per_section)
+                or kept >= cap
+            )
+        if remove:
+            drop.append(span)
             continue
-        if line.startswith("## "):
-            count = 0
-        bare = re.sub(r"^[\s>*\-\d.)]*", "", line).lstrip("*_ ")
-        if bare.startswith(OPEN):
-            key = _key(_question(bare))
-            keep = not any(_same(key, s) for s in seen)
-            owned = any(_same(key, p) for p in protect)
-            if keep and not owned and (count >= per_section or used >= total):
-                keep = False
-            if not keep:
-                removed += 1
-                continue
-            seen.append(key)
-            count += 1
-            used += 1
-        elif line.lstrip().startswith("|") and OPEN in line:
-            cells = line.split("|")
-            for index, cell in enumerate(cells):
-                if cell.strip().startswith(OPEN):
-                    key = _key(_question(cell.strip()))
-                    if any(_same(key, s) for s in seen):
-                        cells[index] = " — "
-                        removed += 1
-                    else:
-                        seen.append(key)
-            line = "|".join(cells)
-        out.append(line)
-    text, more = _cap_open(
-        "\n".join(out),
-        protect,
-        cap,
-    )
-    for name, block in blocks.items():
-        text = text.replace(f"<<gen:{name}>>", block, 1)
-    return text, removed + more
-
-
-_ANY_FENCE = re.compile(r"```.*?```", re.DOTALL)
-_OPEN_SPAN = re.compile(
-    rf"{OPEN}[^|\n]*?(?=\s*\((?:çıkarım|tahmin|kullanıcı|belge)|\s*\||\s*$)", re.MULTILINE
-)
-
-
-def _cap_open(text: str, protect: list[set[str]], cap: int) -> tuple[str, int]:
-    """Past `cap` open questions in all, the last ones that no ledger row owns go: a line is
-    deleted, a question inside a sentence or table cell becomes "—"."""
-    fences = [(m.start(), m.end()) for m in _ANY_FENCE.finditer(text)]
-    spans = [m for m in _OPEN_SPAN.finditer(text) if not any(a <= m.start() < b for a, b in fences)]
-    excess = len(spans) - cap
-    removed = 0
-    for match in reversed(spans):
-        if excess <= 0:
-            break
-        key = _key(match.group(0))
-        if any(_same(key, p) for p in protect):
-            continue
-        line_start = text.rfind("\n", 0, match.start()) + 1
-        line_end = text.find("\n", match.end())
+        seen.append(key)
+        kept += 1
+        if standalone:
+            per[title] = per.get(title, 0) + 1
+    text = masked
+    for span in reversed(drop):
+        line_start = text.rfind("\n", 0, span.start()) + 1
+        line_end = text.find("\n", span.end())
         line_end = len(text) if line_end < 0 else line_end
-        lead = text[line_start : match.start()]
-        if re.fullmatch(r"[\s>*\-\d.)]*", lead) and not text[match.end() : line_end].strip(" *_"):
+        if re.fullmatch(r"[\s>*\-\d.)]*", text[line_start : span.start()]):
             text = text[:line_start] + text[min(line_end + 1, len(text)) :]
         else:
-            text = text[: match.start()] + "—" + text[match.end() :]
-        excess -= 1
-        removed += 1
-    return text, removed
+            text = text[: span.start()] + "—" + text[span.end() :]
+    for name, block in blocks.items():
+        text = text.replace(f"<<gen:{name}>>", block, 1)
+    return text, len(drop)

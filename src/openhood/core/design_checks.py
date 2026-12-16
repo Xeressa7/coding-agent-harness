@@ -197,15 +197,39 @@ def open_question_count(doc: str, template: str) -> int:
     return sum(u.text.count(OPEN_QUESTION) for u in iter_units(doc) if _plain(u.text) not in stock)
 
 
+# What the code, git, the harness or the document's own making can answer is no question for a
+# person: files, tests, commands, versions, diagrams, modules, methods, protocols, directions.
+_NOT_HUMAN = re.compile(
+    r"\b(?:kod\w*|test\w*|dosya\w*|diyagram\w*|commit\w*|surum\w*|modul\w*|metot\w*|"
+    r"klasor\w*|dizin\w*|sinif\w*|fonksiyon\w*|komut\w*|import\w*|yol(?:lar\w*)?|"
+    r"protokol\w*|bicim\w*)\b|algilanamad|dogrulanamad|uretildigi|^yon\??$"
+)
+_REASON = re.compile(r"\b(?:neden\w*|gerekce\w*)\b")
+
+
+def human_question(question: str) -> bool:
+    """A question only a person (product owner, team) can answer."""
+    return _NOT_HUMAN.search(fold(question)) is None
+
+
+def asks_reason(question: str) -> bool:
+    return _REASON.search(fold(question)) is not None
+
+
 def open_questions(doc: str, template: str, limit: int = 3) -> list[str]:
+    """The questions the document asks, as clean text: only those a person can answer, tags and
+    guesses cut off."""
     stock = boilerplate(template)
     found: list[str] = []
     for unit in iter_units(doc):
         if _plain(unit.text) in stock:
             continue
         for part in unit.text.split(OPEN_QUESTION)[1:]:
-            found.append(part.split("(tahmin:")[0].strip(" |*_`").strip())
-    return [q for q in found if q][:limit]
+            question = re.split(r"\(tahmin:|\(çıkarım|\(kullanıcı|\(belge", part)[0]
+            question = question.split("|")[0].strip(" |*_`").strip()
+            if question and human_question(question):
+                found.append(question)
+    return found[:limit]
 
 
 # --- violations -------------------------------------------------------------------------------

@@ -227,3 +227,20 @@ async def test_a_used_up_plan_is_found_by_the_error_class_not_by_words(root: Pat
     result = await run_job(Words(), registry(root), job())  # type: ignore[arg-type]
 
     assert result.error and not result.quota  # not a plan error: the guide must not stop on it
+
+
+def test_a_reason_is_asked_in_section_nine_only_and_repeats_across_sections_go() -> None:
+    doc = (
+        "## 4. Strateji\n\nAçık soru: Katmanlı yapı neden seçildi? (tahmin: x)\n\n"
+        "## 9. Kararlar\n\nAçık soru: Katmanlı yapı neden seçildi?\n\n"
+        "Açık soru: Bu dokümanın üretildiği commit nedir?\n\n"
+        "- test yolu: Açık soru: Test dosyaları nerede? (çıkarım)\n\n"
+        "Açık soru: Paydaşlarla iletişim kanalı nedir?\n"
+    )
+
+    new, removed = sections.trim_open(doc, protect=[])
+
+    assert new.count("Katmanlı yapı") == 1 and "## 9. Kararlar\n\nAçık soru: Katmanlı" in new
+    assert "commit" not in new and "Test dosyaları" not in new
+    assert "- test yolu: —" in new  # an inline question becomes a dash, the line stays
+    assert "Paydaşlarla" in new and removed == 3

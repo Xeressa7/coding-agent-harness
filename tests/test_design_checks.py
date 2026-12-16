@@ -690,3 +690,47 @@ def test_list_numbers_and_numbers_in_paths_are_no_invented_figures() -> None:
     )
 
     assert dc.unbacked_user_tags(doc, refs) == []
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Bu dokümanın üretildiği commit ve tarih nedir?",
+        "Birincil akışın sıralama diyagramı hangi modül/sınıf metotlarıyla çizilmeli?",
+        "Bu değişikliklerin test dosyaları hangi yollarda?",
+        "Çalıştırma/test komutu algılanamadı",
+        "Bu diyagramdaki çağrılar koddan doğrulanamadı",
+        "protokol/biçim?",
+        "yön?",
+    ],
+)
+def test_questions_the_code_or_the_document_itself_answers_are_no_questions(
+    question: str,
+) -> None:
+    assert not dc.human_question(question)
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Paydaşlarla iletişim kanalları nedir?",
+        "Tasarımı sınırlayan organizasyon kısıtı var mı (süre, ekip, lisans, platform)?",
+        "Hangi kalite hedefi hangi ölçüyle önemli (ör. süre, kesintisiz çalışma)?",
+        "Kapsam dışında bırakılan işlev var mı?",
+        "Kiracı izolasyonu kararının nedeni nedir?",
+    ],
+)
+def test_questions_only_a_person_can_answer_stay(question: str) -> None:
+    assert dc.human_question(question)
+
+
+def test_the_report_lists_clean_questions_not_instruction_text(tmp_path: Path) -> None:
+    doc = (
+        "## 1. G\n\nAçık soru: Hangi kalite hedefi önemli? (tahmin: 2 sn)\n\n"
+        "Açık soru: Bu değişikliklerin test dosyaları hangi yollarda?\n\n"
+        "| x | y | z |\n|---|---|---|\n| a | Açık soru: Kim kullanır? (çıkarım) | b |\n"
+    )
+
+    found = dc.open_questions(doc, "", limit=10)
+
+    assert found == ["Hangi kalite hedefi önemli?", "Kim kullanır?"]

@@ -1327,9 +1327,9 @@ def _cell(command: str) -> str:
     return command.replace("`", "").replace("|", "\\|")
 
 
-def run_block(facts: Facts) -> str:
-    """How to install, run and test, read from manifests, Makefile targets and the README."""
-    root = facts.root
+def _run_rows(root: Path, readme: bool = True) -> list[tuple[str, str, str]]:
+    """Install, run and test commands of one folder, from its manifests and Makefile (and, for
+    the project root, the README)."""
     rows: list[tuple[str, str, str]] = []
 
     def has(name: str) -> bool:
@@ -1392,7 +1392,46 @@ def run_block(facts: Facts) -> str:
         return re.sub(r"^(?:uv run|poetry run)\s+", "", cmd)
 
     have = {bare(cmd) for _, cmd, _ in rows}
-    rows += [("README", cmd, "README.md") for cmd in readme_commands(root) if bare(cmd) not in have]
+    if readme:
+        rows += [
+            ("README", cmd, "README.md") for cmd in readme_commands(root) if bare(cmd) not in have
+        ]
+    return rows
+
+
+SUB_MANIFESTS = ("pyproject.toml", "requirements.txt", "package.json", "Makefile", "pom.xml")
+
+
+def sub_projects(root: Path, depth: int = 3) -> list[Path]:
+    """Folders below the root (skipped ones left out) that hold a project manifest."""
+    found: list[Path] = []
+    level = [root]
+    for _ in range(depth):
+        nxt: list[Path] = []
+        for folder in level:
+            try:
+                children = sorted(p for p in folder.iterdir() if p.is_dir())
+            except OSError:
+                continue
+            for child in children:
+                if child.name in SKIP_DIRS or child.name.startswith("."):
+                    continue
+                nxt.append(child)
+                if any((child / m).is_file() for m in SUB_MANIFESTS):
+                    found.append(child)
+        level = nxt
+    return found[:6]
+
+
+def run_block(facts: Facts) -> str:
+    """How to install, run and test, read from manifests, Makefile targets and the README; a
+    monorepo's sub-projects each get their own rows, run from their folder."""
+    root = facts.root
+    rows = _run_rows(root)
+    for folder in sub_projects(root):
+        rel = folder.relative_to(root).as_posix()
+        for purpose, cmd, src in _run_rows(folder, readme=False):
+            rows.append((purpose, f"cd {rel} && {cmd}", f"{rel}/{src}"))
     if not rows:
         return "_Çalıştırma/test komutu algılanamadı: README'ye bak ya da `Açık soru:` yaz._"
     lines = ["| Amaç | Komut | Kaynak |", "|---|---|---|"]

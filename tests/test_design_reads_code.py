@@ -10,11 +10,14 @@ from typing import Any
 
 import pytest
 from design_support import (
+    FLOW_CARD,
+    FlowModel,
     MonorepoModel,
     ReactiveLLM,
     agent_for,
     call,
     drive,
+    make_flow_project,
     make_monorepo,
     say,
     use,
@@ -941,3 +944,54 @@ def sections_find(doc: str, title: str) -> str:
     found = ds.find(doc, title)
     assert found is not None
     return doc[found.start : found.end]
+
+
+async def test_a_refused_diagram_is_replaced_by_one_made_from_the_real_imports(
+    tmp_path: Path,
+) -> None:
+    root = make_flow_project(tmp_path)
+    model = FlowModel(root, card=FLOW_CARD)
+
+    events = await drive(agent_for(root, model, max_steps=200), TASK)  # type: ignore[arg-type]
+
+    doc = (root / dc.DOC).read_text(encoding="utf-8")
+    assert "app.api.routes->>app.store.db" not in doc  # the model's arrow is gone
+    tour = doc.split("### 0.2", 1)[1].split("### 0.3", 1)[0]
+    assert "sequenceDiagram" in tour and "app.main->>app.api.routes: çağırır" in tour
+    assert state_of(root)["check"]["status"] == "GEÇTİ"  # the check backs every arrow
+    assert any("koddan üretilenle değişti" in n.summary for n in notes(events, "degrade"))
+    assert "Açık soru: Bu diyagram" not in doc
+
+
+def test_every_flow_the_modelless_analysis_finds_is_a_real_chain(tmp_path: Path) -> None:
+    root = make_flow_project(tmp_path)
+    skill = dg.builtin_skill()
+    assert skill is not None
+    guide = dg.DesignGuide(root, request=TASK, skill=skill, ask_tool=True)
+    guide.structure = json.loads(_structure(root))
+
+    [first] = guide._flow_diagrams()  # pyright: ignore[reportPrivateUsage]
+
+    assert first.count("participant") == 4 and first.startswith("```mermaid\nsequenceDiagram")
+
+
+def test_the_version_line_is_the_templates_whatever_the_model_wrote(tmp_path: Path) -> None:
+    make_monorepo(tmp_path)
+    guide = new_guide(tmp_path)
+    doc = "### Amaç\n\n**Sürüm:** Açık soru: Bu dokümanın commit ve tarihi nedir?\n\nSon.\n"
+
+    fixed = guide._fixed_lines(doc)  # pyright: ignore[reportPrivateUsage]
+
+    assert "**Sürüm:** koddan üretildi satırındaki commit ve tarih (kod)." in fixed
+    assert "Açık soru" not in fixed and "Son." in fixed
+
+
+def test_warnings_for_the_user_are_short_turkish_with_no_model_instruction() -> None:
+    violation = dc.Violation(
+        "Y1", 783, "- Kiracı izolasyonu", 'quality goal without a number: write "Açık soru: <x?>"'
+    )
+
+    assert dg.user_warning(violation) == "kalite hedefinde sayı ve birim yok (satır 783)"
+    assert dg.user_warning(dc.Violation("blocks", 0, "", "english text")) == (
+        "üretilen blok elle değişmiş"
+    )

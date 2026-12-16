@@ -543,7 +543,7 @@ def build(root: Path) -> dict[str, object]:
         for p in prisma
         for m in PRISMA_MODEL.findall(_read(p))
     ]
-    return _assemble(root, sources, manifests, test_counts, extra_models)
+    return _assemble(root, sources, manifests, test_counts, extra_models, names)
 
 
 def _prisma_files(root: Path) -> list[str]:
@@ -562,6 +562,7 @@ def _assemble(
     manifests: dict[str, str],
     test_counts: Counter[str],
     extra_models: list[dict[str, str]],
+    module_of: dict[str, str],
 ) -> dict[str, object]:
     by_project: dict[str, list[str]] = defaultdict(list)
     for rel, src in sources.items():
@@ -633,6 +634,7 @@ def _assemble(
         for path, name in sorted(manifests.items())
         if by_project.get(path)
     ]
+    entry_list = _entry_points(root, sources, manifests)
     return {
         "root": root.name,
         "languages": dict(Counter(s.lang for s in sources.values())),
@@ -640,7 +642,8 @@ def _assemble(
         "files": len(sources),
         "projects": projects,
         "packages": packages[:MAX_GROUPS],
-        "entry_points": _entry_points(root, sources, manifests),
+        "entry_points": entry_list,
+        "flows": _flows(sources, fan_in, group_of, module_of, entry_list),
         "counts": {
             "api_endpoints": sum(len(s.endpoints) for s in sources.values()),
             "data_models": sum(len(s.models) for s in sources.values()) + len(extra_models),
@@ -736,6 +739,62 @@ def _outline(src: Source, limit: int = 40) -> list[str]:
             if match:
                 found.append(f"L{number} {next(g for g in match.groups() if g)}")
     return found[:limit]
+
+
+FLOW_STEPS = 4
+FLOW_ENTRIES = 2
+
+
+def _flows(
+    sources: dict[str, Source],
+    fan_in: Counter[str],
+    group_of: dict[str, str],
+    names: dict[str, str],
+    entry_list: list[dict[str, str]],
+) -> list[dict[str, object]]:
+    """The main call chains of Python entry files: from an entry through the import that leads
+    to a package not seen yet and that others depend on most (entry, api, service, data). Only
+    real imports; the guide draws them as a sequence diagram when a model's own cannot be
+    backed."""
+    kinds = {"web-app": 0, "script": 1, "main": 2, "spring-boot": 3}
+    entries = sorted(
+        (e["file"] for e in entry_list if e["kind"] in kinds and e["file"] in names),
+        key=lambda r: (
+            next(kinds[e["kind"]] for e in entry_list if e["file"] == r),
+            -len(sources[r].imports),
+            r,
+        ),
+    )
+    found: list[dict[str, object]] = []
+    for entry in entries[:FLOW_ENTRIES]:
+        chain = [entry]
+        seen = {str(Path(entry).parent)}
+        current = entry
+        for _ in range(FLOW_STEPS):
+            options = [
+                c
+                for c in sources[current].imports
+                if c in names
+                and (str(Path(c).parent) not in seen or Path(current).stem == "__init__")
+                and sources[c].lines >= 40
+                and (not Path(c).stem.startswith("_") or Path(c).stem == "__init__")
+                and not any(h in Path(c).stem.lower() for h in HELPER_NAMES)
+            ]
+            if not options:
+                break
+
+            first = len(chain) == 1
+
+            def rank(c: str, first: bool = first) -> tuple[bool, int, str]:
+                door = bool(re.search(r"api|route|view|controller|handler", str(Path(c).parent)))
+                return (door and first, fan_in[c] + len(sources[c].imports), c)
+
+            current = max(options, key=rank)
+            chain.append(current)
+            seen.add(str(Path(current).parent))
+        if len(chain) >= 2:
+            found.append({"steps": [{"file": c, "module": names[c]} for c in chain]})
+    return found
 
 
 def _flat(sources: dict[str, Source], attr: str) -> list[dict[str, object]]:

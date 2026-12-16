@@ -576,7 +576,8 @@ async def test_dishonest_text_is_sent_back_once_then_repaired_not_extended(proje
     assert not dc.USER_TAG.findall(dc.strip_generated(doc))  # weakened, nothing new claimed
     assert "Hedef 30 sn. (çıkarım)" in doc and "Kaynak yok. (çıkarım)" in doc
     assert "docs/adr/001.md" not in doc
-    assert "Dürüstlük uyarıları: [Y1]" in last_prompt(llm)
+    assert "Dürüstlük uyarıları: kalite hedefinde sayı ve birim yok (satır " in last_prompt(llm)
+    assert "the user gave" not in last_prompt(llm) and "<what is" not in last_prompt(llm)
 
 
 async def test_a_generated_block_a_model_forges_never_reaches_the_document(project: Path) -> None:
@@ -645,7 +646,7 @@ async def test_a_diagram_the_check_refuses_is_asked_again_once_then_becomes_an_o
     assert len(rounds) == 1  # a section is rewritten once
     doc = doc_of(project)
     assert "gizli_islem()" not in doc  # the diagram the code does not back is gone
-    assert "Bu diyagramdaki çağrılar koddan doğrulanamadı" in doc
+    assert "koddan doğrulanamadığı için çizilmedi" in doc and "Açık soru: Bu diyagram" not in doc
     assert "> Uyarı: doğrulama KALDI" not in doc
     assert "Doğrulama (archdoc check): GEÇTİ" in last_prompt(llm)
     assert state_of(project)["check"]["status"] == "GEÇTİ"
@@ -1278,3 +1279,26 @@ async def test_unattended_print_runs_use_the_localized_guide_texts(project: Path
     doc = doc_of(project)
     assert "Hikâye kartı doğru mu?" in doc and "Is the story card right?" not in doc
     assert "Mimari doküman:" in last_prompt(llm)  # the report is Turkish too
+
+
+def make_flow_project(root: Path) -> Path:
+    """An entry that imports an api module that imports a service that imports a store: real
+    imports across four packages, every file long enough to count."""
+    body = "\n".join(f"def f{i}():\n    return {i}" for i in range(24))
+    files = {
+        "pyproject.toml": '[project]\nname = "flow"\n[project.scripts]\nflow = "app.main:main"\n',
+        "app/__init__.py": "",
+        "app/main.py": "from app.api import routes\n\n\ndef main():\n    return routes\n\n" + body,
+        "app/api/__init__.py": "",
+        "app/api/routes.py": "from app.services import billing\n\n" + body,
+        "app/services/__init__.py": "",
+        "app/services/billing.py": "from app.store import db\n\n" + body,
+        "app/store/__init__.py": "",
+        "app/store/db.py": body,
+    }
+    for name, text in files.items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    (root / "README.md").write_text("# Flow\n", encoding="utf-8")
+    return root

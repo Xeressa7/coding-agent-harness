@@ -460,7 +460,13 @@ FILL_RULES = (
     'real call; if unsure write an "Açık soru:" line instead of drawing. '
     'Where you cannot fill, one line only: "Açık soru: <question?>" (someone could '
     'answer, nobody did now; optionally "(tahmin: …)") or "Bu bölüm için bilgi yok: <why>" '
-    "(the project has no such thing; not allowed in sections 1, 9, 10). Write at most 3 "
+    "(the project has no such thing; not allowed in sections 1, 9, 10). "
+    'An "Açık soru:" is only for what a person (the product owner, the team) can answer: '
+    "the business purpose, who it is "
+    "for, organisation limits, quality targets with their measure, the reason of a decision (the "
+    "reason of a decision is asked in section 9 only). Never ask what the code, git or this "
+    "document's own making can answer: files, tests, commands, versions, commits, modules, "
+    "methods, protocols, directions, diagrams. Write at most 3 "
     '"Açık soru:" lines per section, only for what the code cannot answer and this section '
     "needs, never the same question twice, and never one in every table row: put one line below "
     'the table and write "—" in the cells nobody can know. Interview-ledger questions belong '
@@ -553,6 +559,26 @@ def doc_state(root: Path) -> Literal["none", "empty", "filled"]:
 def _inside(path: str | Path, root: str | Path) -> bool:
     a, b = os.path.normcase(os.path.realpath(path)), os.path.normcase(os.path.realpath(root))
     return os.path.commonpath([a, b]) == b
+
+
+WARNING_TR = {
+    "Y1": "kalite hedefinde sayı ve birim yok",
+    "Y2": "(kullanıcı) etiketi kullanıcının söylemediği bir cümlede",
+    "Y3": "gerekçe kaynaksız yazılmış",
+    "Y4": "yer tutucu ya da şablon yazısı kalmış",
+    "Y5": "olmayan bir belge yoluna dayanıyor",
+    "blocks": "üretilen blok elle değişmiş",
+    "tags": "kaynak etiketi eksik",
+    "ledger": "açık soru sayısı görüşme kaydıyla uyuşmuyor",
+    "view": "zorunlu görünüm boş",
+    "headings": "şablon başlığı eksik",
+}
+
+
+def user_warning(violation: Violation) -> str:
+    """A violation for the user's report: Turkish, short, never the instruction text to a model."""
+    where = f" (satır {violation.line})" if violation.line else ""
+    return WARNING_TR.get(violation.code, "dürüstlük denetimi uyardı") + where
 
 
 SECTION_COUNT = 14  # the template's `##` sections (see `section_count`)
@@ -1846,15 +1872,36 @@ class DesignGuide:
         if docs:
             done.append(f"{docs} olmayan (belge) etiketi (çıkarım) yapıldı")
         doc = sections.unmask(masked, blocks)
+        doc = self._fixed_lines(doc)
         protect = [_words(e.question) for e in self.ledger if e.status != "answered"]
         doc, trimmed = sections.trim_open(doc, protect)
         if trimmed:
-            done.append(f"{trimmed} tekrar eden ya da fazla açık soru kaldırıldı")
+            done.append(
+                f"{trimmed} tekrar eden, fazla ya da insanın cevaplayamayacağı soru kaldırıldı"
+            )
+        diagrams = self._flow_diagrams()
+        if diagrams:
+            doc, added = sections.ensure_flow(doc, diagrams[0])
+            if added:
+                done.append("ana akış diyagramı gerçek import zincirinden üretildi")
         doc, empty = checks.fill_empty(doc)
         if empty:
             done.append(f"{empty} boş bölüme Açık soru yazıldı")
         self._write_doc(doc)
         return done
+
+    def _fixed_lines(self, doc: str) -> str:
+        """Lines the template owns (the version) go back as they were: the header holds the
+        commit and date, nobody asks them."""
+        template = re.search(r"^\*\*Sürüm:\*\*.*$", self.template, re.MULTILINE)
+        if template is None:
+            return doc
+        return re.sub(r"^\*\*Sürüm:\*\*.*$", lambda _m: template.group(0), doc, count=1, flags=re.M)
+
+    def _flow_diagrams(self) -> list[str]:
+        """Sequence diagrams of the real import chains from the entry files (modelless)."""
+        flows = self.structure.get("flows") or []
+        return [sections.flow_diagram(f["steps"]) for f in flows if len(f.get("steps", [])) >= 2]
 
     async def _check(self) -> tuple[int, list[str]]:
         code, out = await self._run("check", DOC, ".")
@@ -2201,15 +2248,15 @@ class DesignGuide:
         await self._repair()
         code, errors = await self._check()
         if code != 0 and any(e.startswith("diyagram") for e in errors):
-            doc, dropped = sections.drop_diagrams(self._read_doc(), errors)
+            doc, dropped = sections.drop_diagrams(self._read_doc(), errors, self._flow_diagrams())
             if dropped:
                 self._write_doc(doc)
                 notes.append(
-                    Note("degrade", f"{dropped} doğrulanamayan diyagram açık soruya döndü")
+                    Note("degrade", f"{dropped} doğrulanamayan diyagram koddan üretilenle değişti")
                 )
                 code, errors = await self._check()
         self.check_errors = errors
-        self.remaining = [v.render() for v in self.honesty(self._read_doc())]
+        self.remaining = [user_warning(v) for v in self.honesty(self._read_doc())]
         if code != 0:
             self._write_doc(checks.set_warning(self._read_doc(), len(errors), self.day))
         return await self._finish(notes, passed=code == 0)
@@ -2356,7 +2403,7 @@ class DesignGuide:
     async def _finish(self, notes: list[Note], *, passed: bool) -> Move:
         self.check_status = "GEÇTİ" if passed else "KALDI"
         if passed:
-            self.remaining = [v.render() for v in self.honesty(self._read_doc())]
+            self.remaining = [user_warning(v) for v in self.honesty(self._read_doc())]
         notes.append(self._goto("render", f"S5 {self.check_status} → S6 rapor"))
         args = ["render", DOC, "--project", self.root.name]
         if self.pdf:

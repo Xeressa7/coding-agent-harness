@@ -183,3 +183,24 @@ def test_representatives_are_the_business_files_not_tiny_helpers(tmp_path: Path)
     assert names[0] == "billing.py" and "error.py" not in names[:5]
     outline = next(r["outline"] for r in reps if r["file"].endswith("billing.py"))
     assert outline[0].startswith("L3 def f0") and len(outline) > 20
+
+
+def test_each_sub_project_gets_its_own_install_and_test_commands(tmp_path: Path) -> None:
+    make_monorepo(tmp_path)
+    (tmp_path / "server/pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    (tmp_path / "client/package.json").write_text(
+        '{"name": "client", "scripts": {"dev": "vite", "test": "vitest"}}', encoding="utf-8"
+    )
+    doc = tmp_path / "doc.md"
+
+    subprocess.run(
+        [sys.executable, str(SCRIPT), "write", str(doc), str(tmp_path)],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+    run = doc.read_text(encoding="utf-8").split("<!-- gen:run -->")[1].split("<!-- /gen:run -->")[0]
+    assert "`cd server && pip install -r requirements.txt`" in run
+    assert "`cd server && pytest`" in run
+    assert "`cd client && npm run test`" in run and "algılanamadı" not in run

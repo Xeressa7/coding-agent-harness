@@ -404,3 +404,58 @@ class MonorepoModel:
             f"PAKET ÖZETİ\nPaket: {package}\nNe yapar: {self.summary_does}\n"
             f"Kavramlar: sipariş; fatura\nArayüz: uçlar\nBağımlılık: yok\nOkunan: -"
         )
+
+
+WRONG_FLOW = """### 0.2 Ana akış tek resimde
+
+```mermaid
+sequenceDiagram
+    participant app.api.routes
+    participant app.store.db
+    app.api.routes->>app.store.db: gizli
+```
+
+Akış bu. (çıkarım)
+"""
+FLOW_CARD = """HİKÂYE KARTI
+Amaç: Faturaları keser (çıkarım: app/services/billing.py)
+Kullanıcı: Muhasebe çalışanları (çıkarım: app/api/routes.py)
+Ana akış: Çalışan isteği gönderir, sistem faturayı keser ve kaydeder (çıkarım: app/main.py)
+Kısıt: Her fatura tek kayıt olarak saklanır (çıkarım: app/store/db.py)
+Tür: web-service (kod)
+"""
+
+
+def make_flow_project(root: Path) -> Path:
+    """An entry that imports an api module that imports a service that imports a store: real
+    imports across four packages, every file long enough to count."""
+    body = "\n".join(f"def f{i}():\n    return {i}" for i in range(24))
+    files = {
+        "pyproject.toml": '[project]\nname = "flow"\n[project.scripts]\nflow = "app.main:main"\n',
+        "app/__init__.py": "",
+        "app/main.py": "from app.api import routes\n\n\ndef main():\n    return routes\n\n" + body,
+        "app/api/__init__.py": "",
+        "app/api/routes.py": "from app.services import billing\n\n" + body,
+        "app/services/__init__.py": "",
+        "app/services/billing.py": "from app.store import db\n\n" + body,
+        "app/store/__init__.py": "",
+        "app/store/db.py": body,
+    }
+    for name, text in files.items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    (root / "README.md").write_text("# Flow\n", encoding="utf-8")
+    return root
+
+
+class FlowModel(MonorepoModel):
+    """The honest scripted model, except that its main-flow diagram draws an import that is not."""
+
+    def _on_prompt(self, text: str) -> AssistantMessage:
+        reply = super()._on_prompt(text)
+        if text.startswith("[design_guide S4 · section") and "### 0.2 Ana akış" in reply.text:
+            start = reply.text.index("### 0.2 Ana akış tek resimde")
+            end = reply.text.index("### 0.3")
+            return say(reply.text[:start] + WRONG_FLOW + "\n" + reply.text[end:])
+        return reply
