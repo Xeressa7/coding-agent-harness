@@ -17,13 +17,11 @@ from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
 from contextlib import aclosing
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, Union
 
 import httpx
-from anthropic import AsyncAnthropic
 from pydantic import BaseModel, ConfigDict
 
-from openhood.llm.anthropic_messages import AnthropicLLM
 from openhood.llm.base import Effort, LLMError, ModelInfo, default_effort
 from openhood.llm.chat_completions import StreamingChatCompletionsLLM
 from openhood.llm.responses import ResponsesLLM
@@ -34,6 +32,9 @@ from openhood.messages import (
     TextDelta,
     ToolSpec,
 )
+
+if TYPE_CHECKING:
+    from openhood.llm.anthropic_messages import AnthropicLLM
 
 ZEN_URL = "https://opencode.ai/inference"
 GO_URL = "https://opencode.ai/inference/go"
@@ -204,7 +205,7 @@ class StaticToken:
         return self._key
 
 
-Adapter = ResponsesLLM | AnthropicLLM | StreamingChatCompletionsLLM
+Adapter = Union[ResponsesLLM, "AnthropicLLM", StreamingChatCompletionsLLM]  # noqa: UP007
 
 
 class OpenCodeLLM:
@@ -256,6 +257,10 @@ class OpenCodeLLM:
                     namespace=None,
                 )
             case "messages":
+                from anthropic import AsyncAnthropic  # heavy SDK: loaded when used
+
+                from openhood.llm.anthropic_messages import AnthropicLLM
+
                 client = AsyncAnthropic(
                     api_key=self._api_key,
                     base_url=f"{self._root}/anthropic",
@@ -284,7 +289,7 @@ class OpenCodeLLM:
 
     async def aclose(self) -> None:
         """Closes the Messages SDK client built here (the shared httpx client is not ours)."""
-        if isinstance(self._adapter, AnthropicLLM):
+        if self._adapter is not None and self.route == "messages":
             await self._adapter.aclose()
 
     async def complete(

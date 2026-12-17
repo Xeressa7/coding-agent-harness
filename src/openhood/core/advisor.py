@@ -4,30 +4,82 @@ Advisory, never automatic: this module only computes a recommendation; the user 
 changes or delegates it. Pure function, no LLM and no I/O: every number comes from code
 (`llm/plans.py`, `llm/pricing.py`, the plan windows the caller read).
 
-The leader is the first connected provider in `LEADER_ORDER` whose leader model passes the
-capacity gate (`core/capacity.py`) and whose plan is not nearly full. Side roles (compact,
+The leader is the first connected provider in the leader order (the user's `advisor.leader_order`
+setting, else the plan table's) whose leader model passes the capacity gate (`core/capacity.py`)
+and whose plan is not nearly full. Side roles (compact,
 refine, subagent) go to the cheapest model that passes the gate across ALL connected
 providers: quota share on plans with per-model allowances first (that quota is otherwise
-unused), then list price (DeepSeek's own API doubled at peak hours).
+unused), then list price (DeepSeek's own API doubled at peak hours). Local providers join only
+when the user turns `advisor.local_side` on: they cost nothing and have no quota, but a small
+local model may be too weak for a side job, so the default is off.
+
+A connected provider the plan table cannot place is never dropped silently: tiers are derived
+from its served models and the price table when possible, else it is listed in `Advice.unplanned`.
+Plan data (tiers, allowances, subscriptions, leader order) comes from `llm/plan_table.py`.
 """
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
-from typing import Any
+from datetime import UTC, date, datetime
+from typing import Any, Literal, cast
 
 from openhood.core import capacity as gate
-from openhood.core.roles import PROFILES, PlanConfig, Target
-from openhood.llm import plans, pricing
+from openhood.core.provider_limits import ProviderLimit
+from openhood.core.roles import PROFILES, ROLES, PlanConfig, Target
+from openhood.llm import catalog, plan_table, plans, pricing
 from openhood.llm.limits import LimitWindow
+from openhood.llm.providers import PROVIDERS
 
-SIDE_ROLES = ("compact", "refine", "subagent")
-# Order of preference for the leader: flat-rate subscriptions and frontier APIs first. A choice
-# of the product owner's setup (ChatGPT plan leads, Go is spent on side jobs), not a measurement.
-LEADER_ORDER = ("chatgpt", "anthropic", "openai", "opencode-go", "deepseek")
-# Plans already paid for by the month: side jobs go there before any metered API.
-SUBSCRIPTIONS = ("chatgpt", "opencode-go")
-DATA_DATE = "2026-12-15"  # date of the plan-limit and price tables
+SIDE_ROLES = ROLES
+
+
+def __getattr__(name: str) -> Any:
+    """Live views of the active plan table, for callers that read the old module constants."""
+    table = plan_table.active().table
+    values: dict[str, Any] = {
+        "LEADER_ORDER": table.leader_order,
+        "SUBSCRIPTIONS": table.subscriptions(),
+        "DATA_DATE": table.updated,
+    }
+    if name in values:
+        return values[name]
+    raise AttributeError(name)
+
+
+LeaderSource = Literal["settings", "plans_file", "default"]
+
+
+@dataclass(frozen=True)
+class AdvisorConfig:
+    """The `advisor` setting: leader order and whether local providers may take side roles."""
+
+    leader_order: tuple[str, ...] = ()  # empty: the plan table's order
+    local_side: bool = False
+    problems: tuple[str, ...] = ()
+
+
+def parse_advisor_config(raw: Any) -> AdvisorConfig:
+    """Validates the `advisor` setting; never raises. A bad entry is dropped and listed."""
+    problems: list[str] = []
+    if not isinstance(raw, dict):
+        return AdvisorConfig(problems=(() if not raw else ("advisor: expected a table",)))
+    order: tuple[str, ...] = ()
+    local = False
+    for key, value in cast(dict[str, Any], raw).items():
+        if key == "leader_order":
+            items = cast(list[Any], value) if isinstance(value, list) else None
+            if items is not None and all(isinstance(v, str) and v for v in items):
+                order = tuple(dict.fromkeys(cast(list[str], items)))
+            else:
+                problems.append("advisor.leader_order: expected a list of provider names")
+        elif key == "local_side":
+            if isinstance(value, bool):
+                local = value
+            else:
+                problems.append("advisor.local_side: expected true or false")
+        else:
+            problems.append(f"advisor.{key}: unknown field")
+    return AdvisorConfig(order, local, tuple(problems))
 
 
 @dataclass(frozen=True)
@@ -43,6 +95,10 @@ class AdvisorInputs:
     plan: PlanConfig = field(default_factory=PlanConfig)
     now: datetime = field(default_factory=lambda: datetime.now(UTC))
     served: Mapping[str, Sequence[str]] = field(default_factory=lambda: {})  # provider -> ids
+    local: tuple[str, ...] = ()  # local providers that are ready (no key, no quota)
+    config: AdvisorConfig = field(default_factory=AdvisorConfig)
+    # provider -> refusal still in force (allowance or balance used up): never recommended
+    limited: Mapping[str, ProviderLimit] = field(default_factory=lambda: {})
 
 
 @dataclass(frozen=True)
@@ -54,6 +110,7 @@ class RoleAdvice:
     used_label: str = ""
     list_usd: float | None = None  # reference task at list price (peak included)
     peak: bool = False
+    free: bool = False  # a local model: no cost, no quota
 
     @property
     def label(self) -> str:
@@ -68,6 +125,45 @@ class PeakNote:
 
 
 @dataclass(frozen=True)
+class Unplanned:
+    """A connected provider the advisor could not place, and how the user can define it."""
+
+    provider: str
+    # no_list: no tiers in the table and the model list could not be read; no_prices: models
+    # are served but none is a priced candidate; local_off: a local provider, setting off
+    reason: Literal["no_list", "no_prices", "local_off"]
+    key: str  # where to define it: a plans.toml key, or the `advisor` setting for local_off
+
+
+@dataclass(frozen=True)
+class Unverified:
+    """A current model of a plan with allowances whose quota share is not documented: the user
+    may pick it by hand, the advisor never recommends it."""
+
+    provider: str
+    model: str
+
+
+@dataclass(frozen=True)
+class ProviderInfo:
+    provider: str
+    kind: str | None  # subscription | metered | local; None: not in the plan table
+    tiers: Mapping[str, str] | None
+    tiers_source: Literal["table", "quota", "price"] | None
+    notes: str = ""
+
+
+@dataclass(frozen=True)
+class StaleNote:
+    """Prices and context windows are not fresh: `cache` is the last catalog fetched (the
+    refresh failed), `fallback` the small built-in table (no catalog was ever fetched)."""
+
+    source: Literal["cache", "fallback"]
+    age_days: int | None  # None: unknown
+    problem: str = ""  # why the catalog could not be fetched, when known
+
+
+@dataclass(frozen=True)
 class Advice:
     leader: RoleAdvice | None
     roles: Mapping[str, RoleAdvice]
@@ -76,6 +172,15 @@ class Advice:
     peak: PeakNote | None
     inputs: Mapping[str, Any]
     chatgpt_plan: tuple[str, str] | None = None
+    providers: tuple[ProviderInfo, ...] = ()  # every connected provider the advice covers
+    unplanned: tuple[Unplanned, ...] = ()
+    unverified: tuple[Unverified, ...] = ()
+    leader_order: tuple[str, ...] = ()
+    leader_order_source: LeaderSource = "default"
+    stale: StaleNote | None = None
+    table_problems: tuple[str, ...] = ()  # plans.toml and `advisor` setting problems
+    measured: Mapping[str, Mapping[str, float]] = field(default_factory=lambda: {})
+    limited: tuple[ProviderLimit, ...] = ()  # connected providers kept out: refused for a limit
 
     def role_map(self) -> dict[str, str]:
         """The `roles` setting this advice stands for."""
@@ -101,24 +206,94 @@ def _used(windows: Sequence[LimitWindow]) -> tuple[float | None, str]:
     return top.percent, top.label
 
 
-def _pool(provider: str) -> list[str]:
-    """Models worth judging on a provider: its profile and its plan allowances."""
-    names = list(dict.fromkeys(PROFILES.get(provider, {}).values()))
+def _pool(provider: str, tiers: Mapping[str, str] | None, listed: Sequence[str]) -> list[str]:
+    """Models worth judging on a provider: its tiers and its plan allowances, and, when the
+    provider's own list is known, only what it serves."""
+    names = list(dict.fromkeys((tiers or {}).values()))
     names += [m for m in plans.ALLOWANCE_USD.get(provider, {}) if m not in names]
     names += [
         m
         for p, m in pricing.PRICES
-        if p == provider and pricing.is_deprecated(p, m) and m not in names
+        if p == provider and pricing.is_deprecated(p, m) and m not in names and m in listed
     ]
-    return names
+    return [m for m in names if not listed or plans.served_id(m, listed) in listed]
+
+
+def _stale(table_date: str, now: datetime) -> StaleNote | None:
+    state = catalog.state()
+    if state.source == "live":
+        return None
+    if state.source == "cache":
+        return StaleNote("cache", state.age_days(now.timestamp()), state.problem)
+    age = (now.astimezone(UTC).date() - date.fromisoformat(table_date)).days
+    return StaleNote("fallback", age, state.problem)
 
 
 def advise(inputs: AdvisorInputs) -> Advice:
     plan, now = inputs.plan, inputs.now
-    connected = [p for p in inputs.connected if p in PROFILES or plans.has_allowances(p)]
+    loaded = plan_table.active()
+    table = loaded.table
+    subscriptions = table.subscriptions()
+    if inputs.config.leader_order:
+        order, order_source = inputs.config.leader_order, "settings"
+    else:
+        order = table.leader_order
+        order_source = "plans_file" if loaded.leader_order_is_user else "default"
+
+    # -- place every connected provider: table tiers, quota shares, derived from prices, or listed
+    tiers_of: dict[str, Mapping[str, str]] = {}
+    infos: list[ProviderInfo] = []
+    unplanned: list[Unplanned] = []
+    unverified: list[Unverified] = []
+    connected: list[str] = []
+    for provider in inputs.connected:
+        entry = table.providers.get(provider)
+        listed = inputs.served.get(provider, ())
+        source: Literal["table", "quota", "price"] | None = None
+        if entry and entry.tiers:  # the tier table (built-in or the user's correction)
+            tiers = {
+                t: plans.current_of(provider, m, listed) for t, m in entry.tiers.as_dict().items()
+            }
+            source = "table"
+        elif plans.has_allowances(provider):  # documented quota share only
+            tiers = plans.derive_tiers(provider, served=listed)
+            source = "quota" if tiers else None
+            unverified += [Unverified(provider, m) for m in plans.unverified(provider, listed)]
+        else:  # from the provider's own list; no list, no tiers
+            tiers = plans.derive_tiers_from_prices(provider, listed) if listed else None
+            source = "price" if tiers else None
+            if tiers is None:
+                reason = "no_prices" if listed else "no_list"
+                unplanned.append(Unplanned(provider, reason, f"providers.{provider}.tiers"))
+                continue
+        connected.append(provider)
+        if tiers:
+            tiers_of[provider] = tiers
+        kind = entry.kind if entry else None
+        infos.append(ProviderInfo(provider, kind, tiers, source, entry.notes if entry else ""))
+
+    # Local providers: no cost, no quota; side roles only when the user allows it.
+    free: dict[str, str] = {}
+    for provider in inputs.local:
+        if not inputs.config.local_side:
+            unplanned.append(Unplanned(provider, "local_off", "advisor.local_side"))
+            continue
+        listed = inputs.served.get(provider, ())
+        tiers = PROFILES.get(provider)
+        model = (tiers or {}).get("cheap") or next(
+            (m for m in listed if not plans.is_specialized(m)), None
+        )
+        model = model or (PROVIDERS[provider].default_model if provider in PROVIDERS else "")
+        if model:
+            free[provider] = model
+            entry = table.providers.get(provider)
+            infos.append(ProviderInfo(provider, "local", tiers, "table" if tiers else None,
+                                      entry.notes if entry else ""))  # fmt: skip
+
+    live = {p: gate.live_windows(ws, now) for p, ws in inputs.windows.items()}
 
     def used_of(provider: str) -> dict[str, float]:
-        return gate.used_by_label(inputs.windows.get(provider, ()))
+        return gate.used_by_label(live.get(provider, ()))
 
     def verdict(provider: str, model: str, leader: bool = False) -> gate.Verdict:
         key = gate.history_key(provider, model)
@@ -134,7 +309,7 @@ def advise(inputs: AdvisorInputs) -> Advice:
         )
 
     def advice(role: str, provider: str, model: str, v: gate.Verdict) -> RoleAdvice:
-        used, label = _used(inputs.windows.get(provider, ()))
+        used, label = _used(live.get(provider, ()))
         cost = plans.reference_cost(provider, model)
         factor = pricing.peak_factor(provider, now)
         served = plans.served_id(model, inputs.served.get(provider, ()))
@@ -148,15 +323,21 @@ def advise(inputs: AdvisorInputs) -> Advice:
             factor > 1,
         )
 
-    # -- leader
+    def rank(provider: str) -> int:
+        return order.index(provider) if provider in order else len(order)
+
+    # -- leader: only providers the order names
     leader: RoleAdvice | None = None
-    for provider in sorted(connected, key=_leader_rank):
-        tiers = PROFILES.get(provider)
-        if not tiers:
+    for provider in sorted(connected, key=rank):
+        tiers = tiers_of.get(provider)
+        if not tiers or provider not in order or provider in inputs.limited:
+            continue
+        want = "strong" if plans.has_allowances(provider) else "balanced"
+        if want not in tiers:
             continue
         model = tiers["strong" if plans.has_allowances(provider) else "balanced"]
         found = verdict(provider, model, leader=True)
-        used, _ = _used(inputs.windows.get(provider, ()))
+        used, _ = _used(live.get(provider, ()))
         if used is not None and used >= plan.cheap_only:
             found = gate.Verdict(
                 provider,
@@ -172,8 +353,14 @@ def advise(inputs: AdvisorInputs) -> Advice:
     # -- side roles: cheapest passing model across all connected providers
     options: list[tuple[tuple[int, int, float], RoleAdvice]] = []
     excluded: list[gate.Verdict] = []
+    for provider, model in free.items():
+        local = RoleAdvice("side", Target(provider, model), gate.Verdict(provider, model, None),
+                           None, "", 0.0, False, True)  # fmt: skip
+        options.append(((-1, 0, 0.0), local))
     for provider in connected:
-        for model in _pool(provider):
+        if provider in inputs.limited:
+            continue
+        for model in _pool(provider, tiers_of.get(provider), inputs.served.get(provider, ())):
             found = verdict(provider, model)
             if not found.ok:
                 excluded.append(found)
@@ -181,7 +368,7 @@ def advise(inputs: AdvisorInputs) -> Advice:
             item = advice("side", provider, model, found)
             # Prepaid plans before metered APIs; inside a group, models with a known quota share
             # first (their quota is otherwise idle; a ChatGPT window also feeds the leader).
-            tier = 0 if provider in SUBSCRIPTIONS else 1
+            tier = 0 if provider in subscriptions else 1
             if found.capacity is not None and found.capacity.month_pct is not None:
                 key = (tier, 0, found.capacity.month_pct)
             elif item.list_usd is not None:
@@ -195,13 +382,13 @@ def advise(inputs: AdvisorInputs) -> Advice:
         best = options[0][1]
         for role in SIDE_ROLES:
             roles[role] = RoleAdvice(role, best.target, best.verdict, best.used, best.used_label,
-                                     best.list_usd, best.peak)  # fmt: skip
+                                     best.list_usd, best.peak, best.free)  # fmt: skip
 
     # -- hand picks for a hard task: strongest passing model of each connected provider
     hard: list[RoleAdvice] = []
     for provider in connected:
-        tiers = PROFILES.get(provider)
-        if not tiers:
+        tiers = tiers_of.get(provider)
+        if not tiers or "strong" not in tiers or provider in inputs.limited:
             continue
         model = tiers["strong"]
         found = verdict(provider, model)
@@ -212,11 +399,13 @@ def advise(inputs: AdvisorInputs) -> Advice:
     if "deepseek" in connected and pricing.in_peak("deepseek", now):
         peak = PeakNote("deepseek", pricing.PEAK_MULTIPLIER, pricing.peak_ends("deepseek", now))
 
+    held = {p: inputs.limited[p] for p in connected if p in inputs.limited}
+    stale = _stale(table.updated, now)
+    problems = (*loaded.problems, *inputs.config.problems)
     snapshot = {
-        "connected": list(connected),
+        "connected": [*connected, *free],
         "windows": {
-            p: [{"label": w.label, "percent": w.percent} for w in ws]
-            for p, ws in inputs.windows.items()
+            p: [{"label": w.label, "percent": w.percent} for w in ws] for p, ws in live.items()
         },
         "history_tasks": {k: len(v) for k, v in inputs.history.items()},
         "side_history_tasks": {k: len(v) for k, v in inputs.side_history.items()},
@@ -225,10 +414,29 @@ def advise(inputs: AdvisorInputs) -> Advice:
         "gate_window_pct": plan.gate_window_pct,
         "min_tasks": plan.min_tasks,
         "now": now.astimezone(UTC).isoformat(timespec="minutes"),
-        "tables_dated": DATA_DATE,
+        "tables_dated": table.updated,
+        "leader_order": list(order),
+        "leader_order_source": order_source,
+        "unplanned": [u.provider for u in unplanned],
+        "limited": {p: r.expected_open.isoformat(timespec="minutes") for p, r in held.items()},
+        "stale": stale is not None,
+        "catalog_problem": stale.problem if stale else "",
     }
-    return Advice(leader, roles, tuple(excluded), tuple(hard), peak, snapshot, inputs.chatgpt_plan)
-
-
-def _leader_rank(provider: str) -> int:
-    return LEADER_ORDER.index(provider) if provider in LEADER_ORDER else len(LEADER_ORDER)
+    return Advice(
+        leader,
+        roles,
+        tuple(excluded),
+        tuple(hard),
+        peak,
+        snapshot,
+        inputs.chatgpt_plan,
+        tuple(infos),
+        tuple(unplanned),
+        tuple(unverified),
+        tuple(order),
+        order_source,  # pyright: ignore[reportArgumentType]
+        stale,
+        problems,
+        {p: dict(v) for p, v in inputs.learned.items() if v},
+        tuple(held.values()),
+    )

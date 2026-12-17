@@ -42,7 +42,7 @@ def test_should_start_ignores_other_tasks(task: str) -> None:
 CARD = """HİKÂYE KARTI
 Amaç: Dongle'ları toplar (belge: README.md)
 Kullanıcı: Çalışanlar (çıkarım: app/core.py)
-Ana akış: `panel` → `Servis` → token (çıkarım: app/core.py)
+Ana akış: Çalışan panelden girer, sistem kimliğini doğrular (çıkarım: app/core.py)
 Kısıt: Aynı anda tek dongle (belge: README.md)
 Tür: device-agent (kod)
 Kararlar:
@@ -200,7 +200,7 @@ def test_story_verdicts() -> None:
 
 def test_a_well_formed_question_has_no_problems() -> None:
     asked = dc.parse_question(
-        "[karar] Kalıcı durum `/var/lib` altında JSON; neden?",
+        "[karar] Kalıcı durum /var/lib altında JSON; neden?",
         ["Tek makine", "Bağımlılık azlığı", "Geçici"],
     )
 
@@ -217,16 +217,16 @@ def test_gate_catches_format_problems() -> None:
     assert any("longer than" in p for p in long.problems)
 
     noevidence = dc.parse_question("[karar] Neden JSON?", ["a", "b"])
-    assert any("backticks" in p for p in noevidence.problems)
+    assert not noevidence.problems
 
     quality = dc.parse_question("[kalite] Ne kadar hızlı olmalı?", ["hızlı", "çok hızlı"])
     assert any("measure" in p for p in quality.problems)
-    good = dc.parse_question("[kalite] `giris` kaç sn sürmeli?", ["30 sn", "90 sn"])
+    good = dc.parse_question("[kalite] giris kaç sn sürmeli?", ["30 sn", "90 sn"])
     assert not good.problems
 
 
 def test_the_model_cannot_offer_its_own_skip_option() -> None:
-    asked = dc.parse_question("[amaç] `x` ne işe yarar?", ["A", "B", "Bilmiyorum"])
+    asked = dc.parse_question("[amaç] x ne işe yarar?", ["A", "B", "Bilmiyorum"])
 
     assert asked.options == ("A", "B")
 
@@ -514,3 +514,223 @@ def test_changed_blocks_detects_edits() -> None:
     assert dc.changed_blocks(before, "<!-- gen:tour -->\na\n<!-- /gen:tour -->") == []
     assert dc.changed_blocks(before, "<!-- gen:tour -->\nb\n<!-- /gen:tour -->") == ["tour"]
     assert dc.changed_blocks(before, "nothing") == ["tour"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "kum_hazir_mi neden kapalı?",
+        "lo_kum modülü ne işe yarar?",
+        "kaynak_siniri=True ne demek?",
+        "Service.open kaç sn sürmeli?",
+        "app.belge.common neden var?",
+    ],
+)
+def test_unquoted_code_names_are_caught(text: str) -> None:
+    asked = dc.parse_question(f"[amaç] {text}", ["a", "b"])
+
+    assert any("product language" in p for p in asked.problems)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["Node.js ile mi çalışıyor?", "Vue.js arayüzü kimler için?", "README.md'deki amaç doğru mu?"],
+)
+def test_product_and_format_names_are_not_code(text: str) -> None:
+    assert dc.code_names(text) == []
+
+
+def test_option_texts_are_checked_for_code_names() -> None:
+    asked = dc.parse_question("[kalite] Açılış kaç sn sürmeli?", ["30 sn", "`wait_open` ile 90 sn"])
+
+    assert any("product language" in p for p in asked.problems)
+
+
+def test_a_package_summary_parses_and_is_judged() -> None:
+    text = (
+        "PAKET ÖZETİ\nPaket: app/services\nNe yapar: Siparişleri işler.\n"
+        "Kavramlar: sipariş; fatura\nArayüz: `open`, uçlar\nBağımlılık: app/models, yok\n"
+        "Okunan: app/services/a.py, app/services/b.py"
+    )
+
+    summary = dc.parse_package_summary(text)
+
+    assert summary.package == "app/services" and summary.known
+    assert summary.concepts == ("sipariş", "fatura") and summary.depends == ("app/models",)
+    assert summary.read == ("app/services/a.py", "app/services/b.py")
+    assert dc.summary_problems(summary, 2) == []
+    assert any("read no file" in p for p in dc.summary_problems(summary, 0))
+    assert dc.summary_problems(dc.parse_package_summary("merhaba"), 3)
+
+
+def test_the_card_may_name_a_conflict_and_keeps_product_language(tmp_path: Path) -> None:
+    (tmp_path / "README.md").write_text("x", encoding="utf-8")
+    card = dc.parse_card(
+        "HİKÂYE KARTI\nAmaç: Sipariş alır (bilinmiyor)\nKullanıcı: Çalışanlar (bilinmiyor)\n"
+        "Ana akış: Sipariş girilir (bilinmiyor)\nKısıt: Tek kasa (bilinmiyor)\nTür: t (kod)\n"
+        "Çelişki: README bir mobil uygulama diyor, kodda yok (belge: README.md)\n"
+    )
+
+    assert card.conflict.kind == "belge" and "mobil" in card.conflict.text
+    assert not dc.card_problems(card, tmp_path)
+    bad = dc.parse_card(
+        "HİKÂYE KARTI\nAmaç: `orders.py` sipariş alır (bilinmiyor)\nKullanıcı: x (bilinmiyor)\n"
+        "Ana akış: y (bilinmiyor)\nKısıt: z (bilinmiyor)\nTür: t (kod)\n"
+    )
+    assert any("product language" in p for p in dc.card_problems(bad, tmp_path))
+    assert dc.sanitize_card(bad, tmp_path).purpose == dc.NOT_FOUND
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "`advisory_lock` ile eşzamanlılık kararının nedeni?",
+        "OkunamadiSatiri terimi ne anlama geliyor?",
+        "getUserName neden çağrılıyor?",
+        "MAX_RETRY değeri kaç olmalı?",
+        "app/belge/common neden ayrı?",
+    ],
+)
+def test_camel_pascal_constant_and_path_names_are_code(text: str) -> None:
+    assert dc.code_names(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "e-devlet.gov.tr üzerinden mi giriliyor?",
+        "destek@yapit.com.tr adresine mi yazılıyor?",
+        "YDS.gov kaydı gerekli mi?",
+        "Socket.io ve Angular.js kullanılıyor mu?",
+        "YouTube, GitHub ve PostgreSQL ile bağlantı var mı?",
+        "ve/veya seçimi nasıl yapılıyor?",
+    ],
+)
+def test_domains_mails_and_brands_are_not_code(text: str) -> None:
+    assert dc.code_names(text) == []
+
+
+def test_decisions_and_terms_of_the_card_are_product_language_too(tmp_path: Path) -> None:
+    text = (
+        "HİKÂYE KARTI\nAmaç: Sipariş alır (bilinmiyor)\nKullanıcı: Çalışanlar (bilinmiyor)\n"
+        "Ana akış: Sipariş girilir (bilinmiyor)\nKısıt: Tek kasa (bilinmiyor)\nTür: t (kod)\n"
+        "Kararlar:\n- `advisory_lock` ile kilit — neden: bilinmiyor\n"
+        "- Tek veritabanı — neden: bilinmiyor\n"
+        "Terimler:\n- OkunamadiSatiri — bilinmiyor\n- Hakedis — bilinmiyor\n"
+    )
+    card = dc.parse_card(text)
+
+    problems = dc.card_problems(card, tmp_path)
+
+    assert any("advisory_lock" in p or "karar" in p for p in problems)
+    assert any("OkunamadiSatiri" in p for p in problems)
+    clean = dc.sanitize_card(card, tmp_path)
+    assert [d.text for d in clean.decisions] == ["Tek veritabanı"]
+    assert [t.name for t in clean.terms] == ["Hakedis"]
+
+
+def test_a_long_package_summary_is_clipped_not_refused() -> None:
+    text = "PAKET ÖZETİ\nPaket: a\nNe yapar: " + "çok uzun bir cümle. " * 80 + "\nKavramlar: x"
+
+    summary = dc.parse_package_summary(text)
+
+    assert summary.known and len(summary.does) <= dc.MAX_SUMMARY_CHARS
+    assert dc.summary_problems(summary, 3) == []
+
+
+CARD_REF = (
+    "Hikâye kartı doğru mu? Doğru Amaç: Kamu inşaat işlerini tek yerde toplar. "
+    "Kısıt: Sunucu kamu sistemine doğrudan erişemez; veri istemci bağlantısından gelir"
+)
+DAY = "2026-12-16"
+
+
+def test_a_user_tag_must_sit_on_a_sentence_the_user_confirmed() -> None:
+    same = "Sunucu kamu sistemine doğrudan erişemez; veri istemci bağlantısından gelir"
+    figure = (
+        "Dış bağımlılık: sunucudan YDS'ye doğrudan bağlantı 0; veri istemci bağlantısından gelir"
+    )
+    detail = "Her firmanın verisi satır düzeyi güvenlik kuralıyla ayrılır, kiracı oturumdan alınır"
+    doc = (
+        f"## 1. Giriş\n\n{same} (kullanıcı #1, {DAY}).\n\n"
+        f"{figure} (kullanıcı #1, {DAY}).\n\n{detail} (kullanıcı #1, {DAY}).\n"
+    )
+
+    found = dc.unbacked_user_tags(doc, {1: CARD_REF})
+
+    assert [line for line, _t, _row in found] == [5, 7]  # an invented figure; an extended detail
+    fixed, count = dc.repair_unbacked_user_tags(doc, {1: CARD_REF})
+    assert count == 2 and fixed.count("(kullanıcı #1") == 1 and fixed.count("(çıkarım)") == 2
+    assert not dc.unbacked_user_tags(fixed, {1: CARD_REF})
+
+
+def test_a_real_answer_backs_its_own_sentence() -> None:
+    refs = {2: "Dongle açılışı kaç sn sürmeli? 30 sn"}
+    doc = f"## 1. G\n\nDongle açılışı 30 sn sürmeli (kullanıcı #2, {DAY}).\n"
+
+    assert dc.unbacked_user_tags(doc, refs) == []
+    assert dc.unbacked_user_tags(doc.replace("30", "90"), refs)  # a different number is not it
+
+
+def test_a_stakeholder_with_maintainer_in_the_name_is_no_quality_goal() -> None:
+    row = "| Yeni geliştirici ve bakımcı | Sistemi okuyup anlamak | Açık soru: kanal? |"
+    assert not dc._unmeasured(dc.Unit(1, "1", row, table=True))  # pyright: ignore
+    bare = dc.Unit(2, "10", "- Güvenlik → kiracı verisi sızıntısı: 0 kayıt (çıkarım)", item=True)
+    assert not dc._unmeasured(bare)  # pyright: ignore[reportPrivateUsage]
+    slow = dc.Unit(3, "10", "- Bakım kolaylığı önemli (çıkarım)", item=True)
+    assert dc._unmeasured(slow)  # pyright: ignore[reportPrivateUsage]
+
+
+def test_list_numbers_and_numbers_in_paths_are_no_invented_figures() -> None:
+    refs = {1: "Sunucu kamu sistemine doğrudan erişemez; veri istemci bağlantısından gelir"}
+    doc = (
+        "## 1. G\n\n"
+        f"1. Sunucu kamu sistemine doğrudan erişemez (kullanıcı #1, {DAY}).\n"
+        f"2. Veri istemci bağlantısından gelir (çıkarım: server/v2/app.py) (kullanıcı #1, {DAY}).\n"
+    )
+
+    assert dc.unbacked_user_tags(doc, refs) == []
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Bu dokümanın üretildiği commit ve tarih nedir?",
+        "Birincil akışın sıralama diyagramı hangi modül/sınıf metotlarıyla çizilmeli?",
+        "Bu değişikliklerin test dosyaları hangi yollarda?",
+        "Çalıştırma/test komutu algılanamadı",
+        "Bu diyagramdaki çağrılar koddan doğrulanamadı",
+        "protokol/biçim?",
+        "yön?",
+    ],
+)
+def test_questions_the_code_or_the_document_itself_answers_are_no_questions(
+    question: str,
+) -> None:
+    assert not dc.human_question(question)
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Paydaşlarla iletişim kanalları nedir?",
+        "Tasarımı sınırlayan organizasyon kısıtı var mı (süre, ekip, lisans, platform)?",
+        "Hangi kalite hedefi hangi ölçüyle önemli (ör. süre, kesintisiz çalışma)?",
+        "Kapsam dışında bırakılan işlev var mı?",
+        "Kiracı izolasyonu kararının nedeni nedir?",
+    ],
+)
+def test_questions_only_a_person_can_answer_stay(question: str) -> None:
+    assert dc.human_question(question)
+
+
+def test_the_report_lists_clean_questions_not_instruction_text(tmp_path: Path) -> None:
+    doc = (
+        "## 1. G\n\nAçık soru: Hangi kalite hedefi önemli? (tahmin: 2 sn)\n\n"
+        "Açık soru: Bu değişikliklerin test dosyaları hangi yollarda?\n\n"
+        "| x | y | z |\n|---|---|---|\n| a | Açık soru: Kim kullanır? (çıkarım) | b |\n"
+    )
+
+    found = dc.open_questions(doc, "", limit=10)
+
+    assert found == ["Hangi kalite hedefi önemli?", "Kim kullanır?"]

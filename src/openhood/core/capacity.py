@@ -19,6 +19,7 @@ there is no capacity and no gate: nothing is invented.
 import statistics
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Literal, NamedTuple, Protocol
 
 from openhood.llm import plans, pricing
@@ -101,6 +102,17 @@ def history_key(provider: str, model: str) -> str:
     return f"{provider}/{pricing.base_id(model)}"
 
 
+def live_windows(windows: Sequence[LimitWindow], now: datetime) -> list[LimitWindow]:
+    """Windows with a known percentage whose reset time has not passed: a window that has reset
+    describes a plan period that is over."""
+    return [
+        w
+        for w in windows
+        if w.percent is not None
+        and (w.resets_at is None or w.resets_at.replace(tzinfo=w.resets_at.tzinfo or UTC) > now)
+    ]
+
+
 def used_by_label(windows: Sequence[LimitWindow]) -> dict[str, float]:
     return {w.label: w.percent for w in windows if w.percent is not None}
 
@@ -138,7 +150,10 @@ def capacity(
         return None
     usd, source = estimate
     shares = {label: 100 * usd / total for label, total in window_usd.items()}
-    base = next(label for label in BASE_ORDER if label in shares)
+    # An unknown label (a provider's own window name): the largest budget, i.e. the smallest share.
+    base = next((label for label in BASE_ORDER if label in shares), None) or min(
+        shares, key=lambda label: shares[label]
+    )
     share = shares[base]
     left = max(0.0, 100 - used.get(base, 0.0)) / share if share > 0 else float("inf")
     full = 100 / share if share > 0 else float("inf")

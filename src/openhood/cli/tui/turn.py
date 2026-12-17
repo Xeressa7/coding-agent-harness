@@ -31,9 +31,11 @@ from openhood.cli.summary import elapsed
 from openhood.cli.tool_rows import (
     call_target,
     finished_view,
+    is_blocked,
     output_excerpt,
     row_glyph,
     row_text,
+    shorten,
 )
 from openhood.cli.tui.commands_ui import CommandsMixin
 from openhood.cli.tui.composer import attachment_note
@@ -60,6 +62,11 @@ from openhood.core.events import (
     ToolStarted,
 )
 from openhood.messages import ImageAttachment
+
+# Layers whose lines stay in the flow panel: the step limit has its own closing note, retries and
+# output limits fire often and say little. A checkpoint is not an intervention at all.
+FLOW_ONLY_LAYERS = frozenset({"step_limit", "retry", "output_limit", "output_spill"})
+NOTE_CHARS = 200  # a harness note stays one dim line
 
 
 class TurnMixin(CommandsMixin):
@@ -201,12 +208,18 @@ class TurnMixin(CommandsMixin):
             case CodeBlocksSaved():
                 await self.add_flow(f"{g.OK} {code_blocks_summary(event)}")
             case HarnessIntervened():
-                note = intervention_summary(event)
-                await self.add_flow(f"{g.INTERVENTION} {copy.APP_NAME} · {note}")
+                note = f"{copy.APP_NAME} · {intervention_summary(event)}"
+                await self.add_flow(f"{g.INTERVENTION} {note}")
+                if (
+                    event.is_intervention
+                    and event.layer not in FLOW_ONLY_LAYERS
+                    and not (event.layer == "loop_guard" and event.action == "block")  # row says it
+                ):
+                    await self.show_harness_note(shorten(note, NOTE_CHARS))
             case ContextCompacted():
-                await self.add_flow(
-                    f"{g.INTERVENTION} {copy.APP_NAME} · {compaction_summary(event)}"
-                )
+                note = f"{copy.APP_NAME} · {compaction_summary(event)}"
+                await self.add_flow(f"{g.INTERVENTION} {note}")
+                await self.show_harness_note(note)
             case TaskFinished():
                 await self.on_task_finished(event, events_seen)
             case ContextAssembled():
@@ -251,6 +264,9 @@ class TurnMixin(CommandsMixin):
         self._thought.append(event.text)
 
     async def on_replied(self, event: ModelReplied) -> None:
+        if event.side:  # a job's call: counted by the infobar, nothing to show
+            self.refresh_infobar()
+            return
         if self._thought is None and event.reasoning:
             # No streaming: the summary comes with the reply.
             self._thought = self.new_thought(event.reasoning, done=True)
@@ -306,7 +322,7 @@ class TurnMixin(CommandsMixin):
             return None  # no answer: the model states its own assumption
         await self.add_flow(f"{g.ASK} {event.question}")
         self.alert(copy.ACTIVITY_WAITING_ANSWER)
-        answer = await self.ask_inline(event.question, event.options)
+        answer = await self.ask_inline(event.question, event.options, event.why or "")
         self.restore_status()
         return answer
 
@@ -336,10 +352,10 @@ class TurnMixin(CommandsMixin):
         line.set_view(view)
         if isinstance(line, ToolRow) and group is None and (result.is_error or not line.has_detail):
             line.set_detail(Content(output_excerpt(result.content, root)))
-        line.set_class(result.is_error, "tool-error")
+        line.set_class(result.is_error and not is_blocked(event), "tool-error")
         line.set_class(row_glyph(event) == g.WARN, "tool-warn")
         if group is not None:
-            group.errors += result.is_error
+            group.errors += result.is_error and not is_blocked(event)
             group.last = time.monotonic()
             group.refresh_title()
         if call.name == "bash":

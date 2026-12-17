@@ -106,3 +106,15 @@ def test_windows_without_powershell_is_none(monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setattr(clipboard.subprocess, "run", boom)
     assert clipboard.image_type() is None
     assert clipboard.paste_image() is None
+
+
+def test_windows_paste_asks_powershell_for_utf8_and_drops_a_bom(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(clipboard.sys, "platform", "win32")
+    monkeypatch.setattr(clipboard.shutil, "which", found)
+    run = FakeRun(stdout="\ufeffşğı\r\nçö".encode())
+    monkeypatch.setattr(clipboard.subprocess, "run", run)
+
+    assert clipboard.paste_text() == "şğı\nçö"
+    assert "OutputEncoding" in run.calls[-1][-1] and "UTF8" in run.calls[-1][-1]

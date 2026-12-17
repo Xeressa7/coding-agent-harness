@@ -69,7 +69,10 @@ async def test_shift_tab_cycles_the_permission_mode_and_shows_a_badge(tmp_path: 
         assert app.session.permissions.mode is PermissionMode.DEFAULT
 
 
-async def test_welcome_is_quiet_and_the_panel_says_what_the_session_is(tmp_path: Path) -> None:
+async def test_welcome_is_quiet_and_the_panel_says_what_the_session_is(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("openhood.cli.tui.app.readiness", lambda provider: (True, ""))
     app = make_app(ScriptedLLM([]), tmp_path, permission_mode=PermissionMode.BYPASS)
     async with app.run_test(size=(120, 36)) as pilot:
         await until(
@@ -80,15 +83,20 @@ async def test_welcome_is_quiet_and_the_panel_says_what_the_session_is(tmp_path:
         welcome = str(app.query_one("#welcome", Static).render())
         assert welcome.startswith(f"{copy.APP_NAME}\n")
         assert "bypass" not in welcome.lower() and "›" not in welcome
-        assert "@" in welcome and welcome.count("\n") == 1  # two quiet lines
+        quiet = welcome.split("\n\n")[0]
+        assert "@" in welcome and quiet.count("\n") == 1  # two quiet lines, then the examples
+        assert copy.WELCOME_EXAMPLES[0] in welcome
         panel = str(app.query_one("#summary", Static).render())
         assert copy.SESSION_TITLE in panel and "test-model" in panel
         assert copy.PERM_BYPASS in panel and "bypass" not in panel.lower()
         assert "TUR" not in panel and "OTURUM" not in panel
 
 
-async def test_permission_dialog_shows_a_numbered_colored_diff_for_edits(tmp_path: Path) -> None:
+async def test_permission_dialog_shows_a_numbered_colored_diff_for_edits(
+    tmp_path: Path, mark_read: Callable[..., None]
+) -> None:
     (tmp_path / "a.py").write_text("a = 1\nb = 2\nc = 3\n", encoding="utf-8")
+    mark_read("a.py")
     edit = calls(
         ("e1", "edit_file", {"path": "a.py", "old_text": "b = 2", "new_text": "b = 20"}),
     )
@@ -278,3 +286,35 @@ async def test_stopped_task_closes_with_a_warning_note_and_no_time(tmp_path: Pat
             lambda: [n.plain for n in app.query(TurnNote)] == [f"{g.WARN} {copy.STOPPED}"],
             "the stopped note",
         )
+
+
+async def test_welcome_points_to_connect_when_the_provider_is_not_connected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("openhood.cli.tui.app.readiness", lambda provider: (False, "yok"))
+    app = make_app(ScriptedLLM([]), tmp_path)
+    async with app.run_test(size=(120, 36)):
+        welcome = str(app.query_one("#welcome", Static).render())
+        assert copy.WELCOME_NO_PROVIDER in welcome
+
+
+async def test_welcome_follows_the_connection_after_a_command_reply(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from openhood.cli.commands import CommandReply
+
+    state = {"ready": False}
+    monkeypatch.setattr("openhood.cli.tui.app.readiness", lambda provider: (state["ready"], ""))
+    app = make_app(ScriptedLLM([]), tmp_path)
+    async with app.run_test(size=(120, 36)):
+        assert copy.WELCOME_NO_PROVIDER in str(app.query_one("#welcome", Static).render())
+        state["ready"] = True
+        await app.show_reply(CommandReply("bağlandı"))
+        assert copy.WELCOME_NO_PROVIDER not in str(app.query_one("#welcome", Static).render())
+
+
+def test_the_scripted_demo_provider_counts_as_connected() -> None:
+    from openhood.cli.app import DEMO_PROVIDER
+    from openhood.llm.providers import readiness
+
+    assert readiness(DEMO_PROVIDER)[0]

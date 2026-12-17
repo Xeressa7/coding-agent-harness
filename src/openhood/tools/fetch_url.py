@@ -10,6 +10,7 @@ her çağrıyı sorar.
 import asyncio
 import ipaddress
 import socket
+from dataclasses import dataclass
 from html.parser import HTMLParser
 from urllib.parse import urlparse
 
@@ -34,6 +35,27 @@ class FetchUrlParams(StrictParams):
     )
 
 
+@dataclass(frozen=True)
+class Download:
+    """One fetched response: the raw body (cut at `limit` bytes) and how it arrived."""
+
+    url: str
+    status: int
+    kind: str  # content type without parameters, "" when the server sent none
+    body: bytes
+    encoding: str | None
+    clipped: bool
+    limit: int
+
+    @property
+    def size(self) -> int:
+        return len(self.body)
+
+    @property
+    def text(self) -> str:
+        return self.body.decode(self.encoding or "utf-8", errors="replace")
+
+
 class FetchUrl(Tool[FetchUrlParams]):
     name = "fetch_url"
     description = (
@@ -51,23 +73,53 @@ class FetchUrl(Tool[FetchUrlParams]):
         return short(params.url, 70)
 
     async def run(self, params: FetchUrlParams) -> ToolOutput:
-        parsed = urlparse(params.url)
+        got = await self.download(params.url)
+        text = got.text
+        if "html" in got.kind:
+            text = html_to_text(text)
+        cut = len(text) > params.max_chars
+        body = text[: params.max_chars]
+        header = f"URL: {got.url}\nStatus: {got.status} · {got.kind or '?'} · {got.size} bytes"
+        note = f"\n\n… (+{len(text) - params.max_chars} characters cut)" if cut else ""
+        if got.clipped:
+            note += f"\n\n… (download stopped after {got.limit:,} bytes)"
+        if got.status >= 400:
+            raise ToolError(f"{header}\n\n{body}{note}")
+        return ToolOutput(
+            f"{header}\n\n{body}{note}",
+            summary=f"{got.status} · {len(body)} karakter"
+            + (" (kesildi)" if cut or got.clipped else ""),
+            details={
+                "status": got.status,
+                "content_type": got.kind or "?",
+                "bytes": got.size,
+                "chars": len(body),
+                "truncated": cut or got.clipped,
+            },
+        )
+
+    async def download(self, url: str, max_bytes: int = _MAX_BYTES) -> "Download":
+        """GET `url` with every guard of the tool (public addresses only, pinned connection,
+        hand-followed redirects, text only, size cap). Raises ToolError."""
+        parsed = urlparse(url)
         if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-            raise ToolError(f"{params.url}: only http/https URLs can be fetched.")
-        url = params.url
+            raise ToolError(f"{url}: only http/https URLs can be fetched.")
+        origin = url
         try:
+            # trust_env=False: no proxy from the environment (it would reach internal hosts).
             async with httpx.AsyncClient(
-                transport=self._transport, timeout=20, follow_redirects=False
+                transport=self._transport, timeout=20, follow_redirects=False, trust_env=False
             ) as http:
                 for _ in range(_MAX_REDIRECTS + 1):
-                    await self._refuse_non_public(url)
+                    target, headers, extensions = await self._pinned_request(url)
+                    headers["User-Agent"] = "openhood/0.1"
                     async with http.stream(
-                        "GET", url, headers={"User-Agent": "openhood/0.1"}
+                        "GET", target, headers=headers, extensions=extensions
                     ) as response:
                         location = response.headers.get("location")
                         if response.is_redirect and location:
                             # Followed by hand: every hop is checked, not only the first URL.
-                            url = str(response.url.join(location))
+                            url = str(httpx.URL(url).join(location))
                             continue
                         kind = (
                             response.headers.get("content-type", "").split(";")[0].strip().lower()
@@ -82,84 +134,96 @@ class FetchUrl(Tool[FetchUrlParams]):
                         clipped = False
                         async for chunk in response.aiter_bytes():  # stop early: no huge body
                             raw += chunk
-                            if len(raw) > _MAX_BYTES:
-                                del raw[_MAX_BYTES:]
+                            if len(raw) > max_bytes:
+                                del raw[max_bytes:]
                                 clipped = True
                                 break
                         status = response.status_code
-                        final_url, encoding = response.url, response.encoding
+                        final_url, encoding = httpx.URL(url), response.encoding
                         break
                 else:
-                    raise ToolError(
-                        f"{params.url}: more than {_MAX_REDIRECTS} redirects, giving up."
-                    )
+                    raise ToolError(f"{origin}: more than {_MAX_REDIRECTS} redirects, giving up.")
         except httpx.HTTPError as e:
-            raise ToolError(f"{params.url}: download failed ({type(e).__name__}: {e}).") from e
+            raise ToolError(f"{origin}: download failed ({type(e).__name__}: {e}).") from e
         if not kind and b"\x00" in raw[:8192]:
-            raise ToolError(f"{params.url}: the response is binary, not text.")
-        text = bytes(raw).decode(encoding or "utf-8", errors="replace")
-        if "html" in kind:
-            text = html_to_text(text)
-        cut = len(text) > params.max_chars
-        body = text[: params.max_chars]
-        header = f"URL: {final_url}\nStatus: {status} · {kind or '?'} · {len(raw)} bytes"
-        note = f"\n\n… (+{len(text) - params.max_chars} characters cut)" if cut else ""
-        if clipped:
-            note += f"\n\n… (download stopped after {_MAX_BYTES:,} bytes)"
-        if status >= 400:
-            raise ToolError(f"{header}\n\n{body}{note}")
-        return ToolOutput(
-            f"{header}\n\n{body}{note}",
-            summary=f"{status} · {len(body)} karakter" + (" (kesildi)" if cut or clipped else ""),
-            details={
-                "status": status,
-                "content_type": kind or "?",
-                "bytes": len(raw),
-                "chars": len(body),
-                "truncated": cut or clipped,
-            },
-        )
+            raise ToolError(f"{origin}: the response is binary, not text.")
+        return Download(str(final_url), status, kind, bytes(raw), encoding, clipped, max_bytes)
 
-    async def _refuse_non_public(self, url: str) -> None:
-        """Refuses a URL whose host resolves to a private, loopback or link-local address.
+    async def _pinned_request(self, url: str) -> tuple[str, dict[str, str], dict[str, str]]:
+        """(URL to connect to, headers, request extensions) for one hop.
 
-        Without this, the model could reach the user's own services (localhost admin
-        panels, cloud metadata at 169.254.169.254) through fetch_url. Tests inject a
-        transport and skip the lookup (no DNS, no real network); a DNS failure is left
-        to the request itself so the tool reports the real download error.
-        """
+        The host is resolved once, every address must be public, and the connection goes to
+        that address: the check and the connection cannot see different DNS answers
+        (rebinding). Host header and TLS SNI/certificate check keep the real host name.
+        Tests inject a transport and skip the lookup (no DNS, no real network)."""
         if self._transport is not None:
-            return
-        host = urlparse(url).hostname or ""
-        blocked = await asyncio.to_thread(_blocked_address, host)
-        if blocked:
+            return url, {}, {}
+        parsed = httpx.URL(url)
+        host = parsed.raw_host.decode("ascii")  # IDN names as punycode: Host and SNI are ASCII
+        address = await asyncio.to_thread(_public_address, host, parsed.port or _port(parsed))
+        if isinstance(address, _Blocked):
             raise ToolError(
-                f"{url}: {host} resolves to a non-public address ({blocked}); "
-                "fetch_url reads public web pages only."
+                f"{url}: {host} {address.reason}; fetch_url reads public web pages only."
             )
+        authority = host if parsed.port is None else f"{host}:{parsed.port}"
+        if ":" in host:
+            authority = f"[{host}]" + ("" if parsed.port is None else f":{parsed.port}")
+        pinned = parsed.copy_with(host=address)
+        extensions = {"sni_hostname": host} if parsed.scheme == "https" else {}
+        return str(pinned), {"Host": authority}, extensions
 
 
-def _blocked_address(host: str) -> str | None:
-    """The first non-public IP `host` resolves to; None when it is public (or does not resolve)."""
+class _Blocked:
+    def __init__(self, reason: str) -> None:
+        self.reason = reason
+
+
+def _port(url: httpx.URL) -> int:
+    return 443 if url.scheme == "https" else 80
+
+
+_NAT64 = ipaddress.ip_network("64:ff9b::/96")
+_6TO4 = ipaddress.ip_network("2002::/16")
+
+
+def _embedded_ipv4(address: ipaddress.IPv6Address) -> ipaddress.IPv4Address | None:
+    """The IPv4 address an IPv6 one carries: ::ffff:a.b.c.d, NAT64 (64:ff9b::/96), 6to4."""
+    if address.ipv4_mapped is not None:
+        return address.ipv4_mapped
+    if address in _NAT64:
+        return ipaddress.IPv4Address(int(address) & 0xFFFFFFFF)
+    if address in _6TO4:
+        return ipaddress.IPv4Address((int(address) >> 80) & 0xFFFFFFFF)
+    return None
+
+
+def _non_public(address: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """Not a globally routable unicast address: private, loopback, link-local, CGNAT
+    (100.64.0.0/10, Tailscale), reserved, multicast, unspecified."""
+    if isinstance(address, ipaddress.IPv6Address):
+        embedded = _embedded_ipv4(address)
+        if embedded is not None:
+            return _non_public(embedded)
+    return not address.is_global or address.is_multicast or address.is_unspecified
+
+
+def _public_address(host: str, port: int) -> str | _Blocked:
+    """The address to connect to; a _Blocked when `host` does not resolve or any address it
+    resolves to is non-public."""
     try:
-        infos = socket.getaddrinfo(host, None)
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     except OSError:
-        return None
+        return _Blocked("could not be resolved")
+    chosen: str | None = None
     for info in infos:
         try:
             address = ipaddress.ip_address(str(info[4][0]).split("%", 1)[0])
         except ValueError:
             continue
-        if (
-            address.is_private
-            or address.is_loopback
-            or address.is_link_local
-            or address.is_reserved
-            or address.is_multicast
-            or address.is_unspecified
-        ):
-            return str(address)
-    return None
+        if _non_public(address):
+            return _Blocked(f"resolves to a non-public address ({address})")
+        chosen = chosen or str(address)
+    return chosen if chosen is not None else _Blocked("could not be resolved")
 
 
 def _is_text(kind: str) -> bool:

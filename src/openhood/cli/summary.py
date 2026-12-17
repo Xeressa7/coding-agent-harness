@@ -14,6 +14,7 @@ from rich.text import Text
 from openhood.cli import copy
 from openhood.cli import glyphs as g
 from openhood.cli.render import plan_lines
+from openhood.cli.tool_rows import is_blocked
 from openhood.core.events import (
     ContextCompacted,
     Event,
@@ -50,7 +51,7 @@ def cost_text(cost: float) -> str:
 def _compact(count: int | None) -> str:
     if count is None:
         return "—"
-    return f"{count / 1000:.1f}k" if count >= 1000 else str(count)
+    return f"{copy.decimal(count / 1000)}k" if count >= 1000 else str(count)
 
 
 def _path_of(arguments: str) -> str | None:
@@ -101,7 +102,7 @@ class WorkSummary:
                 self.started = time.monotonic()
             case ModelStarted(step=step):
                 self.step = step
-            case ModelReplied(usage=usage, cost_usd=cost):
+            case ModelReplied(usage=usage, cost_usd=cost, side=side):
                 self.model_calls += 1
                 if cost is not None:
                     self.cost = (self.cost or 0.0) + cost
@@ -109,7 +110,7 @@ class WorkSummary:
                     self.usage_seen = True
                     self.input_tokens += usage.input_tokens or 0
                     self.output_tokens += usage.output_tokens or 0
-                    if usage.input_tokens is not None:
+                    if usage.input_tokens is not None and not side:  # a job's own small context
                         self.last_context = usage.input_tokens
                         self.last_output = usage.output_tokens
             case ContextCompacted(tokens_after=after, cost_usd=cost):
@@ -122,7 +123,7 @@ class WorkSummary:
             case ToolFinished(call=call, result=result, details=details):
                 self.tool_calls += 1
                 if result.is_error:
-                    self.tool_errors += 1
+                    self.tool_errors += not is_blocked(event)  # a stopped call is no failure
                     return
                 if call.name == "update_plan":
                     self.plan = plan_lines(details)
@@ -161,7 +162,13 @@ class WorkSummary:
                 else ""
             )
             header = copy.summary_header(self.turn, took, self.last_finish)
-        text.append(header + "\n", style="bold")
+        if len(header) > width and " · " in header:
+            # Too long for the panel: the duration gets its own line instead of wrapping.
+            head, _, tail = header.rpartition(" · ")
+            text.append(head + "\n", style="bold")
+            text.append(tail + "\n", style="dim")
+        else:
+            text.append(header + "\n", style="bold")
         if self.plan:
             text.append(f"\n{copy.SECTION_PLAN}\n", style="bold")
             for line in self.plan:
@@ -182,8 +189,8 @@ class WorkSummary:
             errors = f" · {self.tool_errors} {copy.ERRORS_UNIT}" if self.tool_errors else ""
             rows.append((copy.ROW_TOOLS, f"{self.tool_calls}{errors}"))
         if self.usage_seen and (self.input_tokens or self.output_tokens):
-            tokens = f"↑{_compact(self.input_tokens)} ↓{_compact(self.output_tokens)}"
-            rows.append((copy.ROW_TOKENS, tokens))
+            rows.append((copy.ROW_TOKENS_IN, _compact(self.input_tokens)))
+            rows.append((copy.ROW_TOKENS_OUT, _compact(self.output_tokens)))
         if self.last_context:
             rows.append((copy.ROW_CONTEXT, _compact(self.last_context)))
         if self.cost is not None and self.cost > 0:
@@ -191,7 +198,7 @@ class WorkSummary:
         if rows:
             text.append(f"\n{copy.SECTION_SESSION}\n", style="bold")
         for label, value in rows:
-            text.append(f"{label:<8}", style="dim")
+            text.append(f"{label:<14}", style="dim")
             text.append(f"{value}\n")
         text.rstrip()
         return text

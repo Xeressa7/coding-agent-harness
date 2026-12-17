@@ -508,16 +508,18 @@ async def test_tools_status_and_usage_describe_the_session(tmp_path: Path) -> No
     assert (await session.run("/usage")).text == copy.USAGE_NO_TASKS
 
     tools = (await session.run("/tools")).text
-    assert "| `read_file` |" in tools and copy.TOOL_DESCRIPTIONS["read_file"] in tools
+    assert "read_file" in tools and copy.TOOL_DESCRIPTIONS["read_file"] in tools
+    assert "|" not in tools
     assert copy.TOOLS_ALLOWED in tools and copy.TOOLS_ASKS in tools
     await turn(session, "selam")
     status = (await session.run("/status")).text
     assert "chatgpt" in status and "`luna`" in status and f"`{tmp_path.name}`" in status
-    assert str(tmp_path) not in status and str(session.log.path) not in status
-    assert status.count("\n") + 1 <= 5  # model, effort, permission, folder (+ layers)
+    assert str(session.log.path) in status  # where the session record lives
+    assert copy.STATUS_CONNECTION in status and copy.STATUS_OPEN_LAYERS in status
+    assert str(tmp_path) not in status.replace(str(session.log.path), "")  # no full project path
     usage = (await session.run("/cost")).text  # alias
-    assert f"| {copy.USAGE_TASKS} | 1 |" in usage
-    assert f"| {copy.USAGE_MODEL_CALLS} | 1 |" in usage
+    assert f"- **{copy.USAGE_TASKS}:** 1" in usage
+    assert f"- **{copy.USAGE_MODEL_CALLS}:** 1" in usage
     assert copy.USAGE_INPUT not in usage  # the fake model reports no counts; no zero shown
 
 
@@ -545,13 +547,13 @@ def test_usage_shows_the_cache_share_and_harness_interventions() -> None:
 
     guard = HarnessIntervened(step=2, layer="loop_guard", action="warn", summary="read_file 3. kez")
     text = usage_text([TaskStarted(task="t"), reply(1, 0), reply(2, 750), guard])
-    assert f"| {copy.USAGE_CACHED} | 750 (%38) |" in text
+    assert f"  - {copy.USAGE_CACHED}: 750 (%38)" in text
     layer = copy.LAYER_TITLES["loop_guard"]
-    assert f"| {copy.USAGE_INTERVENTIONS} | 1 ({layer} ×1) |" in text
+    assert f"- **{copy.USAGE_INTERVENTIONS}:** 1 ({layer} ×1)" in text
     assert "loop_guard" not in text
     # Bir çağrı sayım vermediyse yüzde uydurulmaz.
     partial = usage_text([TaskStarted(task="t"), reply(1, None), reply(2, 750)])
-    assert f"{copy.USAGE_AT_LEAST} 750 |" in partial and "%" not in partial
+    assert f"{copy.USAGE_AT_LEAST} 750" in partial and "%" not in partial
 
 
 async def test_info_commands_open_a_panel_and_confirmations_are_notes(tmp_path: Path) -> None:
@@ -814,3 +816,124 @@ def test_help_is_short_and_has_no_stale_sentences() -> None:
     assert all(";" not in c.summary and ":" not in c.summary for c in COMMANDS)
     assert {c.group for c in COMMANDS} <= set(copy.GROUP_TITLES)
     assert all(len(c.summary.split()) <= 7 for c in COMMANDS)
+
+
+async def test_anatomy_plus_layer_hint_adds_a_layer_to_the_current_anatomy(tmp_path: Path) -> None:
+    session, _ = make_session(tmp_path)
+    await session.run("/anatomy +design_guide")
+    assert session.anatomy.design_guide and session.anatomy.name == "files+design_guide"
+    await session.run("/anatomy +model_roles")
+    assert session.anatomy.design_guide and session.anatomy.model_roles
+    await session.run("/anatomy -design_guide")
+    assert not session.anatomy.design_guide and session.anatomy.model_roles
+    assert (await session.run("/anatomy +uydurma")).text == copy.not_found(
+        copy.KIND_LAYER, "uydurma", "/anatomy"
+    )
+
+
+async def test_anatomy_layer_hint_without_a_name_shows_the_usage(tmp_path: Path) -> None:
+    session, _ = make_session(tmp_path)
+    for argument in ("-", "+-loop_guard", "+"):
+        assert (await session.run(f"/anatomy {argument}")).text == copy.ANATOMY_LAYER_USAGE
+
+
+async def test_resuming_a_session_another_window_writes_continues_on_a_copy(
+    tmp_path: Path,
+) -> None:
+    first, _ = make_session(tmp_path)
+    await turn(first, "ilk pencere görevi")
+    original = first.log.path
+    second, _ = make_session(tmp_path)
+
+    reply = await second.run("/resume 1")
+
+    assert reply.text.endswith(copy.RESUME_FORKED)
+    assert second.log.path != original and "-fork-" in second.log.path.name
+    await turn(second, "ikinci pencere görevi")
+    await turn(first, "ilk pencere devam")
+    tasks = [e.task for e in read_session(original) if isinstance(e, TaskStarted)]
+    assert tasks == ["ilk pencere görevi", "ilk pencere devam"]  # the rival never wrote here
+    forked = [e.task for e in read_session(second.log.path) if isinstance(e, TaskStarted)]
+    assert forked == ["ilk pencere görevi", "ikinci pencere görevi"]
+
+
+async def test_resuming_the_log_this_window_already_holds_does_not_fork(tmp_path: Path) -> None:
+    session, _ = make_session(tmp_path)
+    await turn(session, "görev")
+    original = session.log.path
+
+    reply = await session.run("/resume 1")
+
+    assert not reply.text.endswith(copy.RESUME_FORKED) and session.log.path == original
+
+
+def test_list_sessions_skips_a_failed_attempt_without_any_model_reply(tmp_path: Path) -> None:
+    failed = SessionLogger(tmp_path / "failed.jsonl")
+    failed.write(TaskStarted(task="anahtarsız"))
+    failed.write(TaskFinished(reason="error", steps=0, error="HTTP 401"))
+    worked = SessionLogger(tmp_path / "worked.jsonl")
+    worked.write(TaskStarted(task="çalıştı"))
+    worked.write(ModelReplied(step=1, text="tamam"))
+    worked.write(TaskFinished(reason="error", steps=1, error="sonradan hata"))
+    cancelled = SessionLogger(tmp_path / "cancelled.jsonl")
+    cancelled.write(TaskStarted(task="iptal"))
+    cancelled.write(TaskFinished(reason="cancelled", steps=0))
+    names = {s.first_task for s in list_sessions(tmp_path)}
+    assert names == {"çalıştı", "iptal"}
+
+
+def test_resume_and_continue_still_see_a_failed_first_attempt(tmp_path: Path) -> None:
+    failed = SessionLogger(tmp_path / "failed.jsonl")
+    failed.write(TaskStarted(task="anahtarsız"))
+    failed.write(TaskFinished(reason="error", steps=0, error="HTTP 401"))
+    assert list_sessions(tmp_path) == []
+    (summary,) = list_sessions(tmp_path, keep_failed=True)
+    assert summary.failed and summary.first_task == "anahtarsız"
+    assert copy.SESSION_FAILED in copy.session_detail("12:00", 1, None, None, True)
+    assert copy.SESSION_FAILED not in copy.session_detail("12:00", 1, None, None)
+
+
+async def test_model_advise_refresh_rebuilds_the_scorecard_and_logs_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datetime import UTC, datetime
+
+    from openhood.core import model_scorecard as ms
+
+    session, _ = make_session(tmp_path)
+    cand = ms.Candidate("chatgpt", "gpt-6.3-astra")
+    score = ms.Score(
+        "gpt-6.3-astra", "Terminal-Bench 4.1", 68.18, "percent", "https://x/", "2026-08-14",
+        "entry", "GPT-6.3 Astra", "terminal-bench", "coding", "Codex",
+    )  # fmt: skip
+    card = ms.Scorecard(
+        datetime(2026, 12, 16, tzinfo=UTC), (cand.label,), (score,), (), dropped_total=2
+    )
+    calls: list[object] = []
+
+    async def fake_refresh(llm: object, candidates: object, **kwargs: Any) -> ms.Refresh:
+        calls.append(candidates)
+        kwargs["on_progress"]("extract")
+        return ms.Refresh(card, event={"rows_verified": 1, "rows_dropped": 2})
+
+    monkeypatch.setattr(ms, "refresh", fake_refresh)
+    monkeypatch.setattr(ms, "candidates_for", lambda advice: [cand])
+    steps: list[str] = []
+    reply = await session.run("/model advise --yenile", on_progress=steps.append)
+
+    assert calls == [[cand]] and copy.SCORECARD_EXTRACTING in steps
+    assert "gpt-6.3-astra" in reply.text and "%68,18" in reply.text and "Codex" in reply.text
+    assert "2 satır doğrulanamadı" in reply.text and reply.title == copy.SCORECARD_TITLE
+    logged = [e for e in read_session(session.log.path) if getattr(e, "action", "") == "scorecard"]
+    assert logged and logged[0].data == {"rows_verified": 1, "rows_dropped": 2}
+
+
+async def test_model_advise_refresh_without_candidates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from openhood.core import model_scorecard as ms
+
+    session, _ = make_session(tmp_path)
+    monkeypatch.setattr(ms, "candidates_for", lambda advice: [])
+
+    assert (await session.run("/model advise --yenile")).text == copy.SCORECARD_NO_CANDIDATES

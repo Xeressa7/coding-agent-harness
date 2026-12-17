@@ -92,7 +92,7 @@ def work_stats(events: Sequence[Event]) -> WorkStats:
     first = last = None
     peak: int | None = None
     for event in events:
-        if isinstance(event, ModelReplied):
+        if isinstance(event, ModelReplied) and not event.side:
             steps += 1
             used = event.usage.input_tokens if event.usage else None
             if used is not None:

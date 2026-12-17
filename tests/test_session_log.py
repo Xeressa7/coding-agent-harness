@@ -57,9 +57,7 @@ def test_events_survive_a_round_trip_through_the_log(tmp_path: Path) -> None:
 def test_demo_runs_end_to_end_and_can_be_replayed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Demo, çalıştığı klasördeki pyproject.toml'u okur ve kaydı oraya yazar.
-    project_file = Path(__file__).parent.parent / "pyproject.toml"
-    (tmp_path / "pyproject.toml").write_text(project_file.read_text(encoding="utf-8"), "utf-8")
+    # Demo kendi örnek projesini kurar: boş klasörde de aynı cevabı verir.
     monkeypatch.chdir(tmp_path)
     runner = CliRunner()
 
@@ -68,6 +66,7 @@ def test_demo_runs_end_to_end_and_can_be_replayed(
     assert result.exit_code == 0, result.output
     assert copy.DONE in result.output
     assert "no such file" in result.output
+    assert "requires-python" in result.output and "dosya bulunamadı" not in result.output
 
     (log_path,) = (tmp_path / "harness-sessions").rglob("*.jsonl")
     replayed = runner.invoke(app, ["replay", str(log_path)])
@@ -339,3 +338,52 @@ def test_a_broken_line_in_the_middle_is_still_an_error(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError):
         read_session(path)
+
+
+def test_a_second_logger_cannot_take_a_log_the_first_holds(tmp_path: Path) -> None:
+    first, second = SessionLogger(tmp_path / "s.jsonl"), SessionLogger(tmp_path / "s.jsonl")
+
+    assert first.lock() and first.lock()
+    assert not second.lock()
+    del first
+    assert second.lock()
+
+
+def test_the_lock_creates_the_log_owner_only_and_a_fork_is_cut_at_the_last_newline(
+    tmp_path: Path,
+) -> None:
+    import stat
+    import sys
+
+    from openhood.core.session_log import fork_session
+
+    path = tmp_path / "s.jsonl"
+    logger = SessionLogger(path)
+    assert logger.lock()
+    if sys.platform != "win32":
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    path.write_bytes(b'{"a": 1}\n{"half"')
+
+    forked = fork_session(path)
+
+    assert forked.read_bytes() == b'{"a": 1}\n'
+    if sys.platform != "win32":
+        assert stat.S_IMODE(forked.stat().st_mode) == 0o600
+
+
+def test_a_lock_error_other_than_busy_carries_on_unlocked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import errno
+    import sys
+
+    if sys.platform == "win32":
+        pytest.skip("flock is POSIX")
+    import fcntl
+
+    def no_locks(*_: object) -> None:
+        raise OSError(errno.ENOLCK, "no locks")
+
+    monkeypatch.setattr(fcntl, "flock", no_locks)
+
+    assert SessionLogger(tmp_path / "s.jsonl").lock()

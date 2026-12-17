@@ -165,7 +165,7 @@ async def test_a_valid_token_needs_no_lock_or_request(tmp_path: Path) -> None:
 async def test_a_corrupt_login_file_is_an_auth_error(tmp_path: Path) -> None:
     path = tmp_path / "chatgpt.json"
     path.write_text("{bad", encoding="utf-8")
-    with pytest.raises(AuthError, match="harness login"):
+    with pytest.raises(AuthError, match="openhood login"):
         await ChatGPTTokens(rotating_server([]), path).access_token()
 
 

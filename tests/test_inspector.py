@@ -33,7 +33,7 @@ def test_unknown_usage_is_not_zero_and_zero_is_not_missing() -> None:
     assert missing["Hız (token/sn)"] == "—"
     zero = dict(summary_items(turn(TokenUsage(input_tokens=0, output_tokens=0))))
     assert zero["Girdi tokeni"] == "0" and zero["Çıktı tokeni"] == "0"
-    assert zero["Hız (token/sn)"] == "0.00"
+    assert zero["Hız (token/sn)"] == "0,00"
 
 
 def test_totals_and_rate_do_not_add_subsets_and_reject_partial_counts() -> None:
@@ -43,7 +43,7 @@ def test_totals_and_rate_do_not_add_subsets_and_reject_partial_counts() -> None:
     totals = dict(summary_items(events))
     assert totals["Girdi tokeni"] == "100"
     assert totals["Çıktı tokeni"] == "20"
-    assert totals["Hız (token/sn)"] == "10.00"
+    assert totals["Hız (token/sn)"] == "10,00"
     events.insert(2, ModelReplied(step=2, text="Kullanım yok", duration_seconds=1))
     assert dict(summary_items(events))["Çıktı tokeni"] == "—"
     assert dict(summary_items(events))["Hız (token/sn)"] == "—"
@@ -92,7 +92,7 @@ def test_untrusted_text_and_tool_data_never_become_html() -> None:
 
 def test_turns_are_separate_even_when_step_and_call_ids_repeat() -> None:
     html = render_report([*turn(), *turn()], "two.jsonl")
-    assert "Tur 1" in html and "Tur 2" in html
+    assert "Görev 1" in html and "Görev 2" in html
     assert html.count("Dosyayı incele") == 2
     assert "Bu kayıtta henüz olay yok" in render_report([], "empty.jsonl")
 
@@ -177,5 +177,5 @@ def test_turn_start_lists_the_instruction_sections_in_order() -> None:
     html = render_report([TaskStarted(task="t", instructions=sections)], "c.jsonl")
 
     assert "Talimat bölümleri" in html
-    assert html.index("taban") < html.index("proje") < html.index("settings.language")
+    assert html.index("taban") < html.index("proje") < html.index("ayarlardaki dil")
     assert "1.200" in html

@@ -14,18 +14,30 @@ düşünce (reasoning block), izin (permission; never "onay"), bitti / durduruld
 (the four ways a task or call ends).
 """
 
+import json
 import os
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 from openhood.cli import glyphs as g
+from openhood.cli.safe_text import safe_display
 from openhood.core import capacity as gate
-from openhood.core.advisor import Advice, RoleAdvice
 from openhood.core.design_guide import GuideTexts, ReportData, StoryView
-from openhood.llm import pricing
-from openhood.llm.base import CUT_OFF_PREFIX
+from openhood.llm import plan_table, pricing
+from openhood.llm.base import (
+    CUT_OFF_PREFIX,
+    UsageLimitError,
+    limit_from_error,
+    limit_from_text,
+)
+
+if TYPE_CHECKING:  # advisor pulls in the provider registry; only the annotations need it
+    from openhood.core.advisor import Advice, RoleAdvice, StaleNote, Unplanned
+    from openhood.core.model_scorecard import Refresh, Score, Scorecard
+    from openhood.core.provider_limits import ProviderLimit
 
 # --- Glossary: how things end ---------------------------------------------------------------
 TASK = "Görev"
@@ -147,6 +159,16 @@ TOOL_VERBS = {
 _FORMS = ("done", "running", "ask", "failed")
 
 
+TOOL_BLOCKED = "Engellendi"  # a call the harness stopped before it ran
+
+
+def blocked_outcome(repeats: object) -> str:
+    """Why the loop guard did not run a call: built here from `details["repeats"]`."""
+    if isinstance(repeats, int):
+        return f"aynı çağrı art arda {repeats}. kez, çalıştırılmadı"
+    return "aynı çağrı art arda tekrarlandı, çalıştırılmadı"
+
+
 def tool_verb(name: str, form: str = "done") -> str:
     """`form` is "done", "running", "ask" (permission title) or "failed"."""
     verbs = TOOL_VERBS.get(name)
@@ -176,6 +198,95 @@ def activity_line(activity: str, took: str, stop_key: str) -> str:
 
 # --- Units and hints ----------------------------------------------------------------------------
 UNIT_SECONDS = "sn"
+
+
+def decimal(value: float, digits: int = 1) -> str:
+    """A number with the Turkish decimal comma, for every figure the user reads."""
+    return f"{value:.{digits}f}".replace(".", ",")
+
+
+# --- Turkish suffixes after numbers: the ending follows how the number is read -----------------
+# Last spoken word of a number -> (last vowel as 4-way harmony class, ends in a vowel, ends in a
+# voiceless consonant).
+_Word = tuple[str, bool, bool]
+_ONES: dict[int, _Word] = {
+    0: ("ı", False, False),  # sıfır
+    1: ("i", False, False),  # bir
+    2: ("i", True, False),  # iki
+    3: ("ü", False, True),  # üç
+    4: ("ü", False, True),  # dört
+    5: ("i", False, True),  # beş
+    6: ("ı", True, False),  # altı
+    7: ("i", True, False),  # yedi
+    8: ("i", False, False),  # sekiz
+    9: ("u", False, False),  # dokuz
+}
+_TENS: dict[int, _Word] = {
+    1: ("u", False, False),  # on
+    2: ("i", True, False),  # yirmi
+    3: ("u", False, False),  # otuz
+    4: ("ı", False, True),  # kırk
+    5: ("i", True, False),  # elli
+    6: ("ı", False, True),  # altmış
+    7: ("i", False, True),  # yetmiş
+    8: ("i", False, False),  # seksen
+    9: ("ı", False, False),  # doksan
+}
+_BIG: dict[int, _Word] = {  # yüz, bin, milyon, milyar, trilyon
+    2: ("ü", False, False),
+    3: ("i", False, False),
+    6: ("u", False, False),
+    9: ("ı", False, False),
+    12: ("u", False, False),
+}
+_NUMBER_END = re.compile(r"\d[\d.]*(?:,\d+)?$")
+
+
+def _last_word(number: int) -> _Word:
+    if number == 0:
+        return _ONES[0]
+    zeros = len(str(number)) - len(str(number).rstrip("0"))
+    for size in (12, 9, 6, 3, 2):
+        if zeros >= size:
+            return _BIG[size]
+    last = number % 100
+    return _TENS[last // 10] if last % 10 == 0 else _ONES[last % 10]
+
+
+def number_suffix(text: str, kind: str = "possessive") -> str:
+    """Apostrophe + ending for the number that ends `text` ("%16" -> "'sı").
+
+    `kind` is "possessive" (-i/-si: "yüzde on altısı"), "accusative" (-i/-yi) or "locative"
+    (-de/-da/-te/-ta). The number is in Turkish form: dot groups thousands, comma starts
+    decimals; a decimal takes its ending from the digits read after the comma."""
+    found = _NUMBER_END.search(text)
+    if found is None:
+        raise ValueError(f"no number at the end of {text!r}")
+    whole, _, fraction = found.group().replace(".", "").partition(",")
+    vowel, open_end, voiceless = _last_word(int(fraction) if fraction else int(whole))
+    if kind == "locative":
+        return "'" + ("t" if voiceless else "d") + ("e" if vowel in "iü" else "a")
+    glue = "s" if kind == "possessive" else "y"
+    return f"'{glue if open_end else ''}{vowel}"
+
+
+def with_suffix(text: str, kind: str = "possessive") -> str:
+    """`text` followed by the ending its closing number asks for: "%32" -> "%32'si"."""
+    return text + number_suffix(text, kind)
+
+
+def percent(value: float) -> str:
+    """A percentage the user reads: two decimals under 1, one under 10, whole above."""
+    # Compare the rounded value: 9.96 shows as "%10", not "%10,0".
+    if round(value, 1) >= 10:
+        shown = f"{value:.0f}"
+    elif round(value, 2) >= 1:
+        shown = f"{value:.1f}"
+    else:
+        shown = f"{value:.2f}"
+    return "%" + shown.replace(".", ",")
+
+
 UNIT_MINUTES = "dk"
 HINT_PICK = "↑↓ gez · Enter seç · Esc vazgeç"  # lists you choose from
 HINT_VIEW = "↑↓ kaydır · Esc kapat"  # read-only windows
@@ -228,6 +339,10 @@ def reason_text(reason: str, action: str = "") -> str:
     return reason
 
 
+def diff_replaced_file(size: int) -> str:
+    return f"mevcut {size} baytlık dosya tamamen değişecek"
+
+
 def more_lines(count: int) -> str:
     return f"… +{count} satır"
 
@@ -268,6 +383,7 @@ def relativize(text: str, root: Path | None) -> str:
 
     On Windows both separators and any drive-letter case match; a backslash path is only
     converted up to its first space, and `\\n`, `\\r`, `\\t` text is left alone."""
+    text = safe_display(text)
     flags = re.IGNORECASE if os.name == "nt" else 0
     if root is not None:
         base = _path_pattern(root)
@@ -278,12 +394,101 @@ def relativize(text: str, root: Path | None) -> str:
     return re.sub(_path_pattern(Path.home()), "~", text, flags=flags)
 
 
+_HTTP_PREFIX = re.compile(r"HTTP (401|403)\b")
+
+
+PROVIDER_FALLBACK = "Sağlayıcı"
+LIMIT_QUOTA_HEAD = "kullanım sınırı doldu"
+LIMIT_BALANCE_HEAD = "bakiyesi boş"
+LIMIT_QUOTA_HEAD_YOU = "Kullanım sınırın doldu"
+LIMIT_BALANCE_HEAD_YOU = "Bakiyen boş"
+LIMIT_HELD_WAY = "yanlışsa /model ile seç, başarılı yanıt kaydı siler"
+LIMIT_SWITCH = "şimdilik /model ile başka bir modele geç"
+LIMIT_ZEN_BALANCE = (
+    "bu model Go aboneliğinde değil, bakiyeden faturalanır · "
+    "/model ile opencode-go modeline geç ya da bakiye ekle"
+)
+LIMIT_BALANCE_OTHER = "/model ile başka bir modele geç ya da bakiye ekle"
+MODEL_BILLED_BALANCE = "bakiye ile faturalanır"
+MODEL_BALANCE_EMPTY = "bakiye boş"
+
+
+def provider_label(provider: str, plan: str = "") -> str:
+    """Short provider name for messages: `ChatGPT Plus`, `OpenCode Zen`; unknown stays as is."""
+    name = DESKTOP_CONN_NAMES.get(provider, provider)
+    return f"{name} {plan.capitalize()}" if plan and provider == "chatgpt" else name
+
+
+def _moment(moment: datetime) -> str:
+    """Local clock time, with the day when it is not today."""
+    local = moment.astimezone()
+    today = datetime.now().astimezone().date()
+    return f"{local:%H:%M}" if local.date() == today else f"{local:%d.%m %H:%M}"
+
+
+def usage_limit_text(error: UsageLimitError, plan: str = "") -> str:
+    """A refusal for a used-up allowance or empty balance, in plain words with the way on."""
+    who = provider_label(error.provider, plan or error.plan) if error.provider else ""
+    if error.kind == "balance":
+        head = f"{who} {LIMIT_BALANCE_HEAD}" if who else LIMIT_BALANCE_HEAD_YOU
+        way = LIMIT_ZEN_BALANCE if error.provider == "opencode" else LIMIT_BALANCE_OTHER
+        return f"{head} · {way}"
+    head = f"{who} {LIMIT_QUOTA_HEAD}" if who else LIMIT_QUOTA_HEAD_YOU
+    when = f" ({_moment(error.resets_at)})" if error.resets_at else ""
+    return f"{head} · sıfırlanınca devam eder{when}, {LIMIT_SWITCH}"
+
+
+def limit_held_line(item: "ProviderLimit") -> str:
+    """Advisor reason for a provider kept out because it refused for a limit."""
+    hit = _moment(item.hit_at)
+    if item.kind == "balance":
+        return f"bakiye boş (saat {hit}), bakiye ekleyip /model ile seçince açılır"
+    opens = _moment(item.expected_open)
+    return f"kullanım sınırı doldu (saat {hit}), tahmini açılış {opens} · {LIMIT_HELD_WAY}"
+
+
+def advise_limited_note(item: "ProviderLimit") -> str:
+    who = provider_label(item.provider, item.plan)
+    return f"{g.WARN} {who}: {limit_held_line(item)}"
+
+
+def select_limit_warning(label: str, item: "ProviderLimit") -> str:
+    """One line at selection time: the chosen model's provider already refused for a limit."""
+    return f"{g.WARN} {label} · {limit_held_line(item)}"
+
+
+def select_gate_warning(label: str, verdict: gate.Verdict) -> str:
+    """One line at selection time: what the capacity gate would have said about the choice."""
+    return f"{g.WARN} {label} kapıdan geçmezdi: {_reasons_text(verdict)}"
+
+
+def model_in_go(slug: str) -> str:
+    return f"bu model Go aboneliğinde de var: opencode-go/{slug}"
+
+
+def model_limited(item: "ProviderLimit") -> str:
+    return limit_held_line(item)
+
+
+def statusline_limit(item: "ProviderLimit") -> str:
+    if item.kind == "balance":
+        return MODEL_BALANCE_EMPTY
+    return f"sınır doldu → {_moment(item.expected_open)}"
+
+
 def error_text(error: BaseException | str, root: Path | None = None) -> str:
     """Short classified message for a failed task: what did not work, with the host if known.
 
     Paths become root-relative before the line is cut, so a cut never leaves `~/…` behind.
     """
+    if code := getattr(error, "refused_code", None):
+        return login_refused(code)  # a full explanation: never cut
     raw = relativize(str(error), root)
+    limit = limit_from_error(error) if isinstance(error, BaseException) else None
+    if limit is None and not isinstance(error, BaseException):
+        limit = limit_from_text(str(error))  # a task's error string keeps only the text
+    if limit is not None:
+        return usage_limit_text(limit)
     if (cut := _CUT_OFF.match(raw)) and cut.group(1) in CUT_OFF_TEXTS:
         return CUT_OFF_TEXTS[cut.group(1)]  # also reached from a task's error string
     name = type(error).__name__ if isinstance(error, BaseException) else ""
@@ -291,6 +496,14 @@ def error_text(error: BaseException | str, root: Path | None = None) -> str:
     where = f" ({host})" if host else ""
     status = getattr(getattr(error, "response", None), "status_code", None)
     lowered = raw.lower()
+    # An LLMError carries the HTTP status; a task's error string only has "HTTP 401: {...}".
+    llm_status = getattr(error, "status", None)
+    if llm_status is None and (sent := _HTTP_PREFIX.match(raw)):
+        llm_status = int(sent.group(1))
+    if llm_status == 401:
+        return "Giriş ya da anahtar geçersiz (401)"
+    if llm_status == 403:
+        return "Yetki reddedildi (403) · model erişimi ya da bölge kısıtı olabilir"
     if isinstance(status, int):
         if status in (401, 403):
             return f"Yetki reddedildi ({status})"
@@ -308,8 +521,22 @@ def error_text(error: BaseException | str, root: Path | None = None) -> str:
         or "name or service" in lowered
     ):
         return f"Bağlantı kurulamadı{where}"
+    if isinstance(error, OSError) and (reason := _file_error(error)):
+        return reason
     first = _ERRNO.sub("", next((x for x in raw.splitlines() if x.strip()), "")).strip()
     return (first[:90].rstrip() + "…" if len(first) > 90 else first) or "Beklenmeyen hata"
+
+
+def _file_error(error: OSError) -> str:
+    """A file problem in plain Turkish; empty when the error is something else."""
+    target = f": {error.filename}" if error.filename else ""
+    if isinstance(error, FileNotFoundError):
+        return f"Dosya bulunamadı{target}"
+    if isinstance(error, PermissionError):
+        return f"Dosyaya erişim izni yok{target}"
+    if isinstance(error, IsADirectoryError):
+        return f"Dosya yerine klasör verildi{target}"
+    return ""
 
 
 def _host(error: BaseException | str, raw: str) -> str:
@@ -333,9 +560,10 @@ SUMMARY_EMPTY = "Henüz görev yok"
 SECTION_PLAN = "Plan"
 SECTION_FILES = "Dosyalar"
 SECTION_SESSION = "Oturum"
-ROW_MODEL = "model"
-ROW_TOOLS = "araç"
-ROW_TOKENS = "token"
+ROW_MODEL = "model çağrısı"
+ROW_TOOLS = "araç çağrısı"
+ROW_TOKENS_IN = "girdi token"
+ROW_TOKENS_OUT = "çıktı token"
 ROW_CONTEXT = "bağlam"
 ROW_COST = "maliyet"
 ERRORS_UNIT = "hata"
@@ -368,19 +596,26 @@ def plain_finished(label: str, steps: int) -> str:
 
 # --- Layers, instruction sections, usage rows (shared by the TUI, plain flow and the report) -----
 LAYER_NAMES = {
-    "loop_guard": "Takılma uyarısı",
+    "loop_guard": "Döngü koruması",
     "output_limit": "Çıktı sınırı",
-    "agents_md": "Proje talimatı",
+    "agents_md": "AGENTS.md",
     "memory": "Hafıza",
-    "test_guard": "Test koruyucusu",
+    "test_guard": "Test koruması",
     "context_prune": "Bağlam budama",
     "compaction": "Bağlam özeti",
     "retry": "Yeniden deneme",
-    "checkpoint": "Kontrol noktası",
+    "checkpoint": "Geri alma noktası",
     "finish_check": "Bitiş kontrolü",
-    "prompt_refine": "Netleştirme",
+    "prompt_refine": "İstek netleştirme",
     "empty_reply": "Boş yanıt",
     "design_guide": "Mimari rehber",
+    "hooks": "Kancalar",
+    "skills": "Skill'ler",
+    "model_roles": "Model rolleri",
+    "tool_call_fallback": "Metindeki araç çağrısı",
+    "output_spill": "Uzun çıktı dosyası",
+    "step_limit": "Adım sınırı",
+    "code_blocks": "Kod blokları",
 }
 ACTIONS = {
     "warn": "modele hatırlatıldı",
@@ -392,6 +627,8 @@ ACTIONS = {
     "prune": "eski araç sonuçları çıkarıldı",
     "start": "özetleniyor",
     "wait": "bekleniyor",
+    "compact": "oturum özetlendi",
+    "recover": "metinden araç çağrısı çıkarıldı",
     "save": "alındı · /undo ile geri dönülür",
     "rewrite": "mesaj yeniden yazıldı",
     "keep": "mesaj aynen gitti",
@@ -429,6 +666,45 @@ SECTION_SOURCES = {
     "caller": "çağıran kod",
     "settings.language": "ayarlardaki dil",
 }
+
+
+REPORT_TASK_FINDINGS = "Bu görevde ne oldu?"
+
+
+def report_task_heading(number: int) -> str:
+    return f"Görev {number}"
+
+
+def report_timeline_title(number: int) -> str:
+    return f"{report_task_heading(number)} zaman çizelgesi"
+
+
+def section_name(kind: str, name: str) -> str:
+    """An instruction section's name in Turkish where the code names it in English."""
+    if kind == "layer":
+        return label_of(LAYER_TITLES, name)
+    if kind == "style":
+        return label_of(STYLE_LABELS, name)
+    return SECTION_NAMES.get((kind, name), name)
+
+
+def section_texts_json() -> str:
+    """Section kind, name and source labels for the pages that draw them in the browser."""
+    names = {f"{kind}|{name}": section_name(kind, name) for kind, name in SECTION_NAMES}
+    names.update({f"layer|{name}": title for name, title in LAYER_TITLES.items()})
+    names.update({f"style|{name}": label for name, label in STYLE_LABELS.items()})
+    return json.dumps(
+        {
+            "kinds": SECTION_KINDS,
+            "names": names,
+            "sources": SECTION_SOURCES,
+            "layers": LAYER_NAMES,
+            "actions": ACTIONS,
+        },
+        ensure_ascii=False,
+    )
+
+
 ITEM_STATUS = "Durum"
 ITEM_TASK_TIME = "Görev süresi"
 ITEM_MODEL_TIME = "Model süresi"
@@ -438,14 +714,14 @@ ITEM_INPUT_TOKENS = "Girdi tokeni"
 ITEM_OUTPUT_TOKENS = "Çıktı tokeni"
 ITEM_CACHED = "Önbellekten gelen"
 ITEM_INTERVENTIONS = "Müdahale"
-ITEM_REREAD = "Yinelenen okuma"
+ITEM_REREAD = "Tekrar okunan satır"
 ITEM_FIRST_EDIT = "İlk düzenleme"
-ITEM_AFTER_LAST_EDIT = "Son düzenlemeden sonra"
+ITEM_AFTER_LAST_EDIT = "Son düzenlemeden sonraki çağrı"
 ITEM_PEAK_CONTEXT = "En yüksek bağlam"
 ITEM_SPEED = "Hız (token/sn)"
 UNFINISHED = "Yarım kaldı"
 NO_EDIT = "düzenleme yok"
-_EMPTY_VALUES = {"—", "0", "0 / 0", "%0", "0.0 sn", "0.00"}
+_EMPTY_VALUES = {"—", "0", "0 / 0", "%0", "0,0 sn", "0,00"}
 
 
 def is_meaningful(value: str) -> bool:
@@ -466,12 +742,21 @@ def chars(count: int) -> str:
     return f"{count:,} karakter".replace(",", ".")
 
 
-def call_number(step: int) -> str:
-    return f"{step}. çağrı"
+def first_edit_text(step: int, total: int) -> str:
+    return f"{step}. model çağrısında (toplam {total})"
 
 
 def call_count(count: int) -> str:
-    return f"{count} çağrı"
+    return f"{count} model çağrısı"
+
+
+def reread_text(ratio: float, again: int, total: int) -> str:
+    """ "%26 (230 satırın 60'ı)": the share of read lines that had been read before."""
+    return f"%{ratio * 100:.0f} ({thousands(total)} satırın {with_suffix(thousands(again))})"
+
+
+def context_peak_text(tokens: int) -> str:
+    return f"{thousands(tokens)} token"
 
 
 # ======== Full-screen TUI ========
@@ -499,9 +784,21 @@ HISTORY_TITLE = "Geçmiş"
 SHORTCUTS_TITLE = "Kısayollar"
 
 
-def welcome_markup() -> str:
+WELCOME_EXAMPLES_TITLE = "Örnek istemler"
+WELCOME_EXAMPLES = (
+    "Bu projenin yapısını kısaca anlat",
+    "Başarısız testleri bul ve düzelt",
+    "README'ye kurulum bölümü ekle",
+)
+WELCOME_NO_PROVIDER = "Sağlayıcı bağlı değil · /connect"
+
+
+def welcome_markup(*, connected: bool = True) -> str:
     """Opening screen: the name and the keys the footer does not show."""
-    return f"[b]{APP_NAME}[/]\n[$text-muted]@ dosya · Ctrl+J yeni satır · Shift+Tab izin kipi[/]"
+    text = f"[b]{APP_NAME}[/]\n[$text-muted]@ dosya · Ctrl+J yeni satır · Shift+Tab izin kipi[/]"
+    examples = "\n".join(f"[$text-muted]  {g.BULLET} {line}[/]" for line in WELCOME_EXAMPLES)
+    text += f"\n\n[$text-muted]{WELCOME_EXAMPLES_TITLE}[/]\n{examples}"
+    return text if connected else f"{text}\n[$warning]{WELCOME_NO_PROVIDER}[/]"
 
 
 def key_dialog_title(provider: str) -> str:
@@ -728,6 +1025,8 @@ KIND_MODEL = "Model"
 KIND_EFFORT = "Düşünme seviyesi"
 KIND_PROVIDER = "Sağlayıcı"
 KIND_ANATOMY = "Katman paketi"
+KIND_LAYER = "Katman"
+ANATOMY_LAYER_USAGE = "Katman adı yaz · örnek: `/anatomy +loop_guard` ya da `/anatomy -loop_guard`"
 KIND_PERMISSION = "İzin kipi"
 KIND_THEME = "Tema"
 KIND_PANEL = "Panel"
@@ -760,11 +1059,12 @@ COMMAND_SUMMARIES = {
     "/sessions": "Geçmiş oturumları gez",
     "/resume": "Oturuma devam et",
     "/new": "Yeni oturum başlat",
-    "/undo": "Son görevin dosya değişikliğini geri al",
+    "/undo": "Son görevin değişikliğini geri al",
     "/compact": "Oturumu özetleyip bağlamı küçült",
     "/export": "Oturumu dışa aktar",
     "/copy": "Son cevabı panoya kopyala",
     "/status": "Durumu göster",
+    "/context": "Modele giden bağlamı göster",
     "/usage": "Kullanımı göster",
     "/diff": "Değişiklikleri göster",
     "/deps": "Bağımlılıkları denetle",
@@ -776,13 +1076,13 @@ COMMAND_SUMMARIES = {
     "/help": "Komutları listele",
     "/exit": "Çık",
 }
-HELP_HEADER = "| Komut | Açıklama |\n|---|---|\n"
 HELP_FOOTER = "Argümansız komut liste açar. `/` + Enter: tüm komutlar."
 
 # Windows that hold a command's answer.
 WINDOW_TITLES = {
     "/help": "Komutlar",
     "/status": "Durum",
+    "/context": "Bağlam",
     "/tools": "Araçlar",
     "/usage": "Kullanım",
     "/diff": "Değişiklikler",
@@ -821,6 +1121,12 @@ def pick_theme(custom_file: str) -> str:
 # --- Model and effort ----------------------------------------
 MODEL_GROUP_OFFLINE = "Bağlı değil"
 MODEL_UNREACHABLE = "ulaşılamadı"
+
+
+def model_reconnect(provider: str) -> str:
+    return f"yeniden bağlan: /connect {provider}"
+
+
 EFFORT_DEFAULT = "varsayılan"  # shown for "no explicit level"
 EFFORT_DEFAULT_LABEL = "Varsayılan"
 EFFORT_DEFAULT_DETAIL = "Modelin kendi seçimi"
@@ -908,7 +1214,21 @@ def login_done(email: str | None) -> str:
     return "ChatGPT girişi yapıldı" + (f" · {email}" if email else "")
 
 
+LOGIN_REFUSED_HEAD = "ChatGPT girişi tamamlanamadı"
+
+
+def login_refused(code: str) -> str:
+    """OpenAI refused the login token exchange (free accounts, reused or expired code)."""
+    return (
+        f"{LOGIN_REFUSED_HEAD} · OpenAI izni vermedi ({code}). Bu bağlantı ücretli bir ChatGPT "
+        "planı (Plus, Pro, Team) ister; ücretsiz hesapta çalışmayabilir. Ayrıca: yetkilendirme "
+        "kodu tek kullanımlıktır, dönüş sayfasını yenileme ve izni birkaç dakika içinde ver."
+    )
+
+
 def login_failed(detail: str) -> str:
+    if detail.startswith(LOGIN_REFUSED_HEAD):
+        return detail  # already says it is a login failure
     return f"Giriş yapılamadı · {detail}"
 
 
@@ -1165,9 +1485,27 @@ STATUS_EFFORT = "Düşünme"
 STATUS_PERMISSION = "İzin"
 STATUS_FOLDER = "Klasör"
 STATUS_LAYERS = "Katmanlar"
+STATUS_OPEN_LAYERS = "Açık katmanlar"
+STATUS_CONNECTION = "Bağlantı"
+STATUS_LOG = "Oturum kaydı"
+STATUS_NONE = "yok"
+
+
+def connection_text(ready: bool, how: str) -> str:
+    """Provider state from `readiness` (no network): `bağlı · giriş yapılmış` or what is missing."""
+    return f"bağlı · {how}" if ready else f"bağlı değil · {how}"
+
+
 STATUS_STYLE = "Üslup"
 STATUS_ROLES = "Roller"
-ROLE_LABELS = {"compact": "Bağlam özeti", "refine": "İstek netleştirme", "subagent": "Alt ajan"}
+_ROLE_NAMES = {
+    "main": "Lider",
+    "compact": "Bağlam özeti",
+    "refine": "İstek netleştirme",
+    "subagent": "Alt ajan",
+}
+SIDE_ROLES = ("compact", "refine", "subagent")  # same ids and order as core/roles.py ROLES
+ROLE_LABELS = {role: _ROLE_NAMES[role] for role in SIDE_ROLES}
 TIER_LABELS = {"strong": "güçlü", "balanced": "dengeli", "cheap": "ucuz"}
 QUOTA_SOURCES = {"provider": "sağlayıcı bildirdi", "ledger": "yerel defter, oturum içi"}
 PRICE_UNKNOWN = "fiyat bilinmiyor"
@@ -1231,12 +1569,12 @@ def capacity_numbers(cap: gate.Capacity) -> str:
     """One task's share of the plan and how many tasks the plan holds, each with its source."""
     # A learned budget was measured in this session: say so, whatever the task cost is.
     mark = tag("measured" if cap.learned else cap.source)
-    share = gate.fmt_pct(cap.window_pct[cap.base])
+    share = percent(cap.window_pct[cap.base])
     if cap.base == "ay":
-        text = f"görev başı ~%{share} aylık {mark}, ayda ~{cap.tasks_full:.0f} görev {mark}"
+        text = f"görev başı ~{share} aylık {mark}, ayda ~{cap.tasks_full:.0f} görev {mark}"
     else:
         window = WINDOW_NAMES.get(cap.base, f"{cap.base} penceresi")
-        text = f"görev başı ~%{share} {window} {mark}, pencerede ~{cap.tasks_full:.0f} görev {mark}"
+        text = f"görev başı ~{share} {window} {mark}, pencerede ~{cap.tasks_full:.0f} görev {mark}"
     return f"{text} ({LEARNED_BUDGET})" if cap.learned else text
 
 
@@ -1251,7 +1589,6 @@ def status_role_problem(text: str) -> str:
 
 
 # --- /tools ----------------------------------------
-TOOLS_HEADER = "| Araç | Açıklama | İzin |\n|---|---|---|\n"
 TOOLS_ALLOWED = "sormaz"
 TOOLS_ASKS = "sorar"
 TOOLS_DENIED = "kapalı"
@@ -1278,21 +1615,58 @@ TOOL_DESCRIPTIONS = {
 }
 TOOL_DESCRIPTION_FALLBACK = "—"
 
+# --- /context ----------------------------------------
+CONTEXT_TOTAL = "Sonraki çağrıda modele giden bağlam"
+CONTEXT_COUNTED = "sağlayıcı sayımı"
+CONTEXT_ESTIMATED = "tahmini"
+CONTEXT_WINDOW = "pencere"
+CONTEXT_FULL = "dolu"
+CONTEXT_ITEM = "Kalem"
+CONTEXT_TOKENS = "Tahmini token"
+CONTEXT_SHARE = "Pay"
+CONTEXT_INSTRUCTIONS = "Talimat"
+CONTEXT_MESSAGES = "Mesajlar"
+CONTEXT_NOTE = (
+    "Kalemler karakter sayısından tahmin edilir. Katman ekleri talimatta `katman` satırları, "
+    "araç sonuçlarına eklenen notlar mesajlardadır."
+)
+
+
+def context_tools(count: int) -> str:
+    return f"Araç şemaları · {count} araç"
+
+
+def context_users(count: int) -> str:
+    return f"Senin mesajların · {count}"
+
+
+def context_replies(count: int) -> str:
+    return f"Modelin cevapları ve çağrıları · {count}"
+
+
+def context_results(count: int) -> str:
+    return f"Araç sonuçları · {count}"
+
+
 # --- /design ----------------------------------------
 DESIGN_OFF = "Mimari rehber katmanı kapalı · aç: `/anatomy +design_guide`"
 DESIGN_TASK = "Bu projenin mimari dokümanını hazırla."
 DESIGN_OFFER = (
-    "Mimari doküman rehberini başlatayım mı? En çok 7 soru sorar, "
-    "`docs/architecture/README.md` yazar."
+    "Mimari doküman rehberini başlatayım mı? Projeyi paket paket okur, sana soru sormadan "
+    "`docs/architecture/README.md` yazar. Kodun cevaplayamadığı konular sonda tek listede çıkar."
 )
 DESIGN_OFFER_OPTIONS = ("Evet", "Hayır, normal devam")
-DESIGN_STORY_OPTIONS = ("Doğru", "Kısmen: düzelteceğim", "Yanlış: anlatayım")
+DESIGN_STORY_OPTIONS = ("Doğru", "Düzelt", "Geç")
 DESIGN_STORY_FIX = "Neyin düzelmesi gerekiyor? Kısaca yaz."
 DESIGN_STORY_ROW = "Hikâye kartı doğru mu?"
 DESIGN_SKIP_OPTION = "Bilmiyorum / atla"
 DESIGN_BLOCKED = "rehber engelledi"
 # Where the meaning of an action differs from the general list (see ACTIONS).
-GUIDE_ACTIONS = {"skip": "rehber devreden çıktı", "done": "rehber bitti"}
+GUIDE_ACTIONS = {
+    "skip": "rehber devreden çıktı",
+    "done": "rehber bitti",
+    "read": "paket özeti çıkarıldı",
+}
 
 
 def action_label(layer: str, action: str) -> str:
@@ -1301,41 +1675,152 @@ def action_label(layer: str, action: str) -> str:
     return ACTIONS.get(action, action)
 
 
+DESIGN_TYPES = {
+    "web-service": "web servisi",
+    "web-frontend": "web arayüzü",
+    "full-stack": "sunucu ve arayüz birlikte",
+    "cli-tool": "komut satırı aracı",
+    "library": "kütüphane",
+    "data-ml": "veri ve makine öğrenmesi",
+    "device-agent": "cihaz ajanı",
+    "game-tooling": "oyun araçları",
+    "unknown": "bilinmiyor",
+}
+
+
+def design_type(name: str) -> str:
+    return DESIGN_TYPES.get(name, name)
+
+
 def design_story(view: StoryView) -> str:
-    lines = [
-        "Projeyi şöyle anladım:",
-        f"{g.BULLET} Amaç: {view.purpose}",
-        f"{g.BULLET} Kullanıcı: {view.user}",
-        f"{g.BULLET} Ana akış: {view.flow}",
-        f"{g.BULLET} En önemli kısıt: {view.constraint}",
-        f"{g.BULLET} Tür: {view.type_name}",
+    """Markdown: paragraphs apart, the card as a list (a single newline would run together)."""
+    names = ", ".join(view.packages[:5]) + (" ..." if len(view.packages) > 5 else "")
+    basis = (
+        f"Dayanak: {len(view.packages)} paket özeti ({names}), {view.files_read} dosya okundu, "
+        f"{view.modules} modül analiz edildi."
+    )
+    if view.unreadable:
+        basis += f" Özetlenemeyen: {', '.join(view.unreadable)}."
+    if view.skipped_packages:
+        basis += f" Okunmayan küçük paket: {view.skipped_packages}."
+    notes = [
+        *(
+            [
+                f"Not: README koddan {view.readme_days} gün eski; yalnız ipucu olarak "
+                "kullandım, koda göre yazdım."
+            ]
+            if view.readme_days is not None
+            else []
+        ),
+        *([f"Çelişki: {view.conflict}"] if view.conflict else []),
+    ]
+    card = [
+        f"- Amaç: {view.purpose}",
+        f"- Kullanıcı: {view.user}",
+        f"- Ana akış: {view.flow}",
+        f"- En önemli kısıt: {view.constraint}",
+        f"- Tür: {design_type(view.type_name)}",
     ]
     if view.proposed_type:
-        lines.append(f'  (Betik "{view.type_name}" dedi, model "{view.proposed_type}" önerdi.)')
-    return "\n".join([*lines, "Doğru mu?"])
+        card.append(
+            f'- Betik "{design_type(view.type_name)}" dedi, model '
+            f'"{design_type(view.proposed_type)}" önerdi.'
+        )
+    parts = ["Projeyi şöyle anladım:", basis, *notes, "\n".join(card)]
+    return "\n\n".join([*parts, "Doğru mu? Doğruysa devam ederim, değilse düzeltebilirsin."])
+
+
+DESIGN_WHY = {
+    "amaç": "Neden soruluyor: kod ne yaptığını gösterir, ne için yapıldığını göstermez.",
+    "paydaş": "Neden soruluyor: kimin neyi beklediği kodda yazmaz.",
+    "kalite": "Neden soruluyor: hedef değer bir iş kararıdır, koddan çıkarılamaz.",
+    "kısıt": "Neden soruluyor: süre, ekip ve lisans sınırları kodda görünmez.",
+    "karar": "Neden soruluyor: bir kararın gerekçesi yalnız onu verenler tarafından bilinir.",
+    "terim": "Neden soruluyor: terimin iş anlamı kodda yazmaz.",
+}
+
+
+def design_why(slot: str) -> str:
+    return DESIGN_WHY.get(slot, "")
 
 
 def design_report(data: ReportData) -> str:
     scope = "denetlenemedi (git yok)" if data.scope is None else ", ".join(data.scope[:5]) or "yok"
     rendered = data.render_path or f"üretilemedi ({data.render_error})"
     lines = [
-        f"Mimari doküman: {data.doc}",
-        f"Doğrulama (archdoc check): {'GEÇTİ' if data.passed else 'KALDI'}"
+        f"- Mimari doküman: {data.doc}",
+        f"- Doğrulama (archdoc check): {'GEÇTİ' if data.passed else 'KALDI'}"
         + (f" · {data.check_errors} hata" if data.check_errors else ""),
-        f"Kaynak etiketi oranı: %{data.tag_percent} · Açık soru: {data.open_count} · "
+        f"- Kaynak etiketi oranı: %{data.tag_percent} · Açık soru: {data.open_count} · "
         f"(kullanıcı) etiketi: {data.user_tags}",
-        f"Görüşme: {data.asked} soru sorulandı, {data.answered} cevaplandı.",
+        f"- Okuma: {data.packages} paket, {data.files_read} dosya · "
+        f"{minutes(data.seconds)} · {data.model_calls} model çağrısı"
+        + (f" · ~{data.tokens // 1000}k token" if data.tokens else ""),
+        *(
+            [f"- Yarım kaldı: {data.stop_reason}. `/design` ile kaldığı yerden devam edebilirsin."]
+            if data.stop_reason
+            else []
+        ),
+        f"- Görüşme: {data.asked} soru soruldu, {data.answered} cevaplandı.",
     ]
     if data.open_questions:
         lines.append(
-            "Açık sorular: " + " · ".join(f"{i}. {q}" for i, q in enumerate(data.open_questions, 1))
+            "- Açık sorular: "
+            + " · ".join(f"{i}. {q}" for i, q in enumerate(data.open_questions, 1))
         )
     lines += [
-        f"Rapor: {rendered}",
-        "Dürüstlük uyarıları: " + (" | ".join(data.warnings[:5]) or "yok"),
-        f"Kapsam ihlali: {scope}",
+        f"- Rapor: {rendered}",
+        "- Dürüstlük uyarıları: " + (" | ".join(data.warnings[:5]) or "yok"),
+        f"- Kapsam ihlali: {scope}",
     ]
     return "\n".join(lines)
+
+
+def minutes(value: float) -> str:
+    """2 dk 05 sn / 37 sn."""
+    if value < 60:
+        return f"{value:.0f} {UNIT_SECONDS}"
+    whole, rest = divmod(int(value), 60)
+    return f"{whole} {UNIT_MINUTES} {rest:02d} {UNIT_SECONDS}"
+
+
+def design_open_offer(count: int, total: int) -> str:
+    return (
+        f"Raporda {total} açık soru var, bunlardan {count} tanesini sade dille sorabilirim. "
+        "Şimdi cevaplamak ister misin?"
+    )
+
+
+def design_progress(index: int, total: int, name: str) -> str:
+    return f"Paketler okunuyor {index}/{total}: {name} …"
+
+
+DESIGN_OPEN_OPTIONS = ("Cevaplayayım", "Geç")
+DESIGN_BUDGET_OPTIONS = ("Devam", "Vazgeç")
+DESIGN_OVERRUN_OPTIONS = ("Devam", "Burada bitir")
+
+
+def design_overrun(used: int, estimate: int, more: int) -> str:
+    return (
+        f"Tahmin aşıldı ({used // 1000} bin / {estimate // 1000} bin token). Devam edersem "
+        f"kalan işler için yaklaşık {more // 1000} bin token daha harcanır; tahminin iki "
+        f"katında ({2 * estimate // 1000} bin) yine de dururum. Burada bitirirsem yazılan kısım "
+        "tutarlı kalır, kalanı açık soru olur ve `/design` ile sonra tamamlanır. "
+        "Devam edeyim mi?"
+    )
+
+
+def design_budget(tokens: int, calls: int, sections: int) -> str:
+    return (
+        f"Tahmini maliyet: yaklaşık {tokens // 1000} bin token, {calls} model çağrısı "
+        f"(paket okuma, kart ve {sections} bölüm). Bağlı planın kotasını bilmiyorum, bu yüzden "
+        "yalnız token yazdım. Tahminin 1,3 katını aşarsam sana sorarım, iki katında ise sorusuz "
+        "dururum: o ana kadar yazılan tutarlı kalır ve `/design` ile kaldığı yerden devam "
+        "edersin. Başlayayım mı?"
+    )
+
+
+DESIGN_OPEN_WHY = "Neden soruluyor: bunu kod söylemiyor, cevabı yalnız sen biliyorsun."
 
 
 DESIGN_TEXTS = GuideTexts(
@@ -1348,6 +1833,15 @@ DESIGN_TEXTS = GuideTexts(
     skip_option=DESIGN_SKIP_OPTION,
     blocked_label=DESIGN_BLOCKED,
     report=design_report,
+    why=design_why,
+    open_offer=design_open_offer,
+    open_options=DESIGN_OPEN_OPTIONS,
+    open_why=DESIGN_OPEN_WHY,
+    budget=design_budget,
+    budget_options=DESIGN_BUDGET_OPTIONS,
+    overrun=design_overrun,
+    overrun_options=DESIGN_OVERRUN_OPTIONS,
+    progress=design_progress,
 )
 
 # --- /skills ----------------------------------------
@@ -1367,15 +1861,18 @@ USAGE_UNREADABLE = "Kayıt okunamadı"
 USAGE_TASKS = "Görev"
 USAGE_MODEL_CALLS = "Model çağrısı"
 USAGE_INPUT = "Girdi (token)"
-USAGE_CACHED = "  önbellekten"
+USAGE_CACHED = "önbellekten"
 USAGE_OUTPUT = "Çıktı (token)"
-USAGE_REASONING = "  düşünme"
+USAGE_REASONING = "düşünme"
 USAGE_MODEL_TIME = "Model süresi"
 USAGE_TOOL_CALLS = "Araç çağrısı"
-USAGE_REREAD = "Tekrar okuma"
+USAGE_MEASURES = "Ölçümler"
+USAGE_MEASURES_NOTE = (
+    "Ajanın çabasını nereye harcadığını gösterir: aynı satırları yeniden okumak, düzenlemeye geç "
+    "başlamak ve son düzenlemeden sonra çok çağrı yapmak maliyeti artırır."
+)
 USAGE_INTERVENTIONS = "Katman müdahalesi"
 USAGE_AT_LEAST = "en az"
-USAGE_HEADER = "| | |\n|---|---|\n"
 USAGE_UNKNOWN = "—"
 
 
@@ -1393,8 +1890,15 @@ SESSION_LAST = "son"
 RESUME_NONE = "Devam edilecek oturum yok · yenisi açıldı"
 
 
-def session_detail(when: str, tasks: int, model: str | None, last: str | None) -> str:
+SESSION_FAILED = "başarısız"
+
+
+def session_detail(
+    when: str, tasks: int, model: str | None, last: str | None, failed: bool = False
+) -> str:
     parts = [when, f"{tasks} görev"]
+    if failed:
+        parts.append(SESSION_FAILED)
     if model:
         parts.append(model)
     if last:
@@ -1408,6 +1912,9 @@ def new_session(label: str) -> str:
 
 def resumed(first_task: str, label: str) -> str:
     return f"Devam: {first_task} · {label}" if first_task else f"Devam · {label}"
+
+
+RESUME_FORKED = "\n\nOturum başka pencerede açık: kopyasından devam ediliyor."
 
 
 def resume_unreadable(detail: str) -> str:
@@ -1608,9 +2115,12 @@ HELP_CMD_CHAT = "Eski ad: komutsuz openhood ile aynı"
 HELP_CMD_ASK = "Eski ad: openhood -p ile aynı"
 HELP_CMD_MODELS = "Sağlayıcının modelleri ve düşünme seviyeleri"
 HELP_CMD_SESSIONS = "Bu projenin oturumlarını listele"
+HELP_CMD_SCORECARD = "Modellerin açık kodlama benchmark karnesi (sayfa metniyle doğrulanır)"
+HELP_OPT_SCORECARD_REFRESH = "Önbelleğe bakmadan benchmark sayfalarını yeniden oku"
 HELP_CMD_SEND = "Açık oturuma mesaj yolla"
 HELP_CMD_LOGIN = "ChatGPT hesabıyla giriş yap"
 HELP_CMD_LOGOUT = "ChatGPT girişini sil"
+HELP_CMD_TRUST_HOOKS = "Proje kancalarına izin ver"
 HELP_CMD_DEMO = "Hazır senaryoyu sahte modelle çalıştır"
 HELP_CMD_REPLAY = "Oturum kaydını yeniden oynat"
 HELP_CMD_EVAL = "Görevleri model ve katman paketi varyantlarıyla koş, gizli testlerle puanla"
@@ -1621,13 +2131,112 @@ HELP_CMD_WATCH = "Oturum kayıtlarını tarayıcıda canlı izle"
 HELP_CMD_SERVE = "Oturumu tarayıcıda aç"
 HELP_CMD_INSPECT = "Oturum kaydından inceleme sayfası üret"
 
+# Texts Typer prints itself (help screen, parse errors). Typer looks the first group up with
+# gettext by English message id; cli/localize.py swaps them in. Placeholders stay as they are.
+CLI_FRAMEWORK_TEXTS = {
+    "Options": "Seçenekler",
+    "Arguments": "Argümanlar",
+    "Commands": "Komutlar",
+    "Error": "Hata",
+    "Aborted!": "İptal edildi.",
+    "Aborted.": "İptal edildi.",
+    "Try [blue]'{command_path} {help_option}'[/] for help.": (
+        "Yardım için [blue]'{command_path} {help_option}'[/] yaz."
+    ),
+    "[default: {}]": "[varsayılan: {}]",
+    "[env var: {}]": "[ortam değişkeni: {}]",
+    "[required]": "[zorunlu]",
+    "(deprecated) ": "(kalkıyor) ",
+    "default: {default}": "varsayılan: {default}",
+    "env var: {var}": "ortam değişkeni: {var}",
+    "required": "zorunlu",
+    "(dynamic)": "(dinamik)",
+    "Missing command.": "Komut eksik.",
+    "No such command {name!r}.": "Böyle bir komut yok: {name!r}.",
+}
+CLI_USAGE_PREFIX = "Kullanım: "
+CLI_USAGE_PIECES = {"[OPTIONS]": "[SEÇENEKLER]", "COMMAND [ARGS]...": "KOMUT [ARGÜMANLAR]..."}
+CLI_HELP_OPTION = "Bu yardımı göster ve çık."
+# Typer's bundled Click has fixed English messages; these patterns (named groups) rewrite them.
+CLI_ERROR_PATTERNS = (
+    (r"^Missing argument (?P<hint>.+)\.$", "Eksik argüman {hint}."),
+    (r"^Missing option (?P<hint>.+)\.$", "Eksik seçenek {hint}."),
+    (r"^Missing parameter (?P<hint>.+)\.$", "Eksik parametre {hint}."),
+    (r"^Missing parameter: (?P<hint>.+)$", "Eksik parametre: {hint}"),
+    (r"^Invalid value for (?P<hint>.+?): (?P<rest>.+)$", "{hint} için geçersiz değer: {rest}"),
+    (r"^Invalid value: (?P<rest>.+)$", "Geçersiz değer: {rest}"),
+    (r"^No such option: (?P<name>[^ ]+)$", "Böyle bir seçenek yok: {name}"),
+    (
+        r"^No such option: (?P<name>[^ ]+) \(Possible options: (?P<possible>.+)\)$",
+        "Böyle bir seçenek yok: {name} (Olası seçenekler: {possible})",
+    ),
+    (r"^Option (?P<name>.+) does not take a value\.$", "{name} seçeneği değer almaz."),
+    (r"^Option (?P<name>.+) requires an argument\.$", "{name} seçeneği bir değer ister."),
+    (r"^Option (?P<name>.+) requires (?P<n>\d+) arguments\.$", "{name} seçeneği {n} değer ister."),
+    (r"^Got unexpected extra argument\(s\) \((?P<args>.+)\)$", "Fazladan argüman verildi: {args}"),
+    (r"^(?P<value>.+) is not a valid UUID\.$", "{value} geçerli bir UUID değil."),
+    (
+        r"^(?P<value>.+) is not a valid boolean\. Recognized values: (?P<states>.+)$",
+        "{value} evet ya da hayır değil. Kabul edilenler: {states}",
+    ),
+    (r"^(?P<value>.+) is not in the range (?P<range>.+)\.$", "{value} aralığın dışında: {range}."),
+    (
+        r"^(?P<value>.+) does not match the formats? (?P<formats>.+)\.$",
+        "{value} şu biçime uymuyor: {formats}.",
+    ),
+    (
+        r"^(?P<n>\d+) values are required, but (?P<m>\d+) given\.$",
+        "{n} değer gerekir, {m} değer verildi.",
+    ),
+    (r"^Takes (?P<n>\d+) values but (?P<m>\d+) given\.$", "{n} değer gerekir, {m} değer verildi."),
+    # Last: the type name is looked up in CLI_TYPE_NAMES.
+    (r"^(?P<value>.+) is not a valid (?P<kind>[^.]+)\.$", "{value} geçerli bir {kind} değil."),
+)
+# Value type names (typer's bundled Click) shown as `<str>` and in "is not a valid {kind}".
+CLI_TYPE_NAMES = {
+    "str": "metin",
+    "int": "tam sayı",
+    "int range": "tam sayı",
+    "integer": "tam sayı",
+    "integer range": "tam sayı",
+    "float": "ondalıklı sayı",
+    "float range": "ondalıklı sayı",
+    "path": "yol",
+    "file": "dosya",
+    "directory": "klasör",
+    "filename": "dosya",
+}
+# `[x>=1]` after a number option: how a range reads.
+CLI_RANGE_PATTERNS = (
+    (r"^x>=(?P<low>.+)$", "en az {low}"),
+    (r"^x<=(?P<high>.+)$", "en çok {high}"),
+    (r"^(?P<low>.+)<=x<=(?P<high>.+)$", "{low} ile {high} arası"),
+)
+# Argument names in the usage line and the argument panel.
+META_QUESTION = "SORU"
+META_PROVIDER = "SAĞLAYICI"
+META_LIVE_ID = "OTURUM"
+META_MESSAGE = "MESAJ"
+META_LOG = "KAYIT"
+META_TASKS_DIR = "GÖREV_KLASÖRÜ"
+META_FOLDER = "KLASÖR"
+CLI_COMPLETION_HELP = {
+    "Install completion for the current shell.": "Kabuk tamamlamasını bu kabuğa kur.",
+    "Show completion for the current shell, to copy it or customize the installation.": (
+        "Kabuk tamamlama betiğini göster, kopyalamak ya da kurulumu özelleştirmek için."
+    ),
+}
+
 
 def help_opt_anatomy(presets: Iterable[str]) -> str:
-    return f"Katman paketi: {', '.join(presets)}"
+    return f"Katman paketi: {', '.join(presets)}. Katman eklemek için `+ad`: bash+loop_guard"
 
 
 def help_opt_eval_anatomy(presets: Iterable[str]) -> str:
-    return f"Katman paketi (tekrarlanabilir): {', '.join(presets)}"
+    return (
+        f"Katman paketi (tekrarlanabilir): {', '.join(presets)}. "
+        "Katman eklemek için `+ad`: bash+loop_guard"
+    )
 
 
 def help_opt_permission_mode(modes: dict[str, str]) -> str:
@@ -1694,8 +2303,26 @@ def failure_line(error: BaseException | str) -> str:
     return f"{FAILED}: {error_text(error)}"
 
 
+LOG_BROKEN = "Kayıt biçimi bozuk"
+
+
+def log_error_text(error: BaseException) -> str:
+    """Why a log or result file could not be read: the file problem, else a broken format."""
+    if isinstance(error, ValueError | TypeError) and not isinstance(error, OSError):
+        return LOG_BROKEN
+    return error_text(error)
+
+
 def report_failed(error: BaseException | str) -> str:
-    return f"{REPORT_LABEL} oluşturulamadı: {error_text(error)}"
+    reason = log_error_text(error) if isinstance(error, BaseException) else error_text(error)
+    return f"{REPORT_LABEL} oluşturulamadı: {reason}"
+
+
+REPLAY_EMPTY = "Kayıtta oynatılacak olay yok"
+
+
+def replay_failed(error: BaseException) -> str:
+    return f"Kayıt oynatılamadı: {log_error_text(error)}"
 
 
 def report_line(path: object) -> str:
@@ -1717,6 +2344,9 @@ def provider_not_ready(provider: str, why: str) -> str:
 def run_label(provider: str, model: str, effort: str | None) -> str:
     """Header of a run: "provider · model" plus the effort only when one is set."""
     return " · ".join(part for part in (provider, model, effort) if part)
+
+
+HOME_FOLDER_REFUSED = "Ev klasöründe çalışmaz. Bir proje klasörüne geç ve yeniden başlat"
 
 
 def start_line(label: str, root: object) -> str:
@@ -1797,9 +2427,13 @@ LOGIN_BROWSER_OPENING = "Tarayıcıda ChatGPT girişi açılıyor…"
 LOGOUT_DONE = "Çıkış yapıldı"
 LOGOUT_NONE = "Giriş yok"
 
+TRUST_HOOKS_DONE = "Proje kancalarına izin verildi"
+TRUST_HOOKS_NONE = "Projede kanca yok"
+TRUST_HOOKS_SCRIPTS = "Kancaların çağırdığı betik dosyaları bu izne dahil değil, onlara ayrıca bak"
+
 
 def login_error(error: BaseException | str) -> str:
-    return f"Giriş yapılamadı · {error_text(error)}"
+    return login_failed(error_text(error))
 
 
 def login_succeeded(email: str | None) -> str:
@@ -1856,7 +2490,8 @@ EVAL_INTERRUPTED = f"{STOPPED} · biten koşular kayıtlı"
 
 
 def eval_unreadable(error: BaseException | str) -> str:
-    return f"Deney okunamadı · {error_text(error)}"
+    reason = log_error_text(error) if isinstance(error, BaseException) else error_text(error)
+    return f"Deney okunamadı · {reason}"
 
 
 def eval_plan(tasks: int, variants: int, repeat: int, total: int) -> str:
@@ -1883,6 +2518,13 @@ def panel_open_failed(error: BaseException | str) -> str:
 # --- serve ---------------------------------------------------------------------------------------
 def serve_open(url: str) -> str:
     return f"Tarayıcıda aç: {url}"
+
+
+def serve_open_network(host: str) -> str:
+    return (
+        f"Uyarı: {host} yerel makine dışına açık. Adresi bilen herkes bu makinede komut "
+        "çalıştırabilir; yalnız güvendiğin bir ağda kullan."
+    )
 
 
 # ======== Dependencies, eval, desktop window, attachments, live channel ========
@@ -2046,25 +2688,47 @@ EVAL_COST_COLUMNS = ("Varyant", "Model", "Maliyet")
 HEADROOM_TITLE = "Yönlendirme payı (her görev için en ucuz geçen varyant)"
 HEADROOM_ROWS = (
     "Karşılaştırılan görev",
+    "En az tekrar (hücre başına)",
     "En iyi tek varyant",
     "Geçme oranı: en iyi tek varyant",
-    "Geçme oranı: oracle",
+    "Geçme oranı: görev başına en iyi seçim",
     "Maliyet: en iyi tek varyant",
-    "Maliyet: oracle",
+    "Maliyet: görev başına en iyi seçim",
     "Geçme kazancı (puan)",
+    "Geçme kazancı aralığı (puan)",
     "Maliyet tasarrufu",
     "Karşılaştırmadan çıkan görev",
 )
 HEADROOM_CAPTION = (
-    "Bir görev-varyant hücresi, tekrarların en az yarısı geçtiyse geçmiş sayılır · "
-    "maliyet tekrarların ortalaması · yalnız her varyantın koştuğu görevler karşılaştırılır"
+    "Seçim tekrarların bir yarısında, ölçüm öbüründe yapılır (iki yönde ortalama) · bir "
+    "hücre, yarısındaki tekrarların en az yarısı geçtiyse geçmiş sayılır · maliyet ortalama · "
+    "yalnız her varyantın koştuğu görevler · aralık görevler üzerinden bootstrap"
 )
-HEADROOM_JUSTIFIED = "Karar: yönlendirme yatırımı değebilir, kazanç eşiği aşıldı"
+HEADROOM_JUSTIFIED = "Karar: yönlendirme yatırımı değebilir, eşik aşıldı, aralık sıfırın üstünde"
 HEADROOM_NOT_JUSTIFIED = (
-    "Karar: yönlendirme yatırımı haklı değil, kazanç 10 puanın ve maliyet tasarrufu %30'un altında"
+    "Karar: yönlendirme yatırımı haklı değil, kazanç 10 puanın ve maliyet tasarrufu %30'un "
+    "altında, ya da aralık sıfırı içeriyor"
 )
 HEADROOM_NOTHING = "Karşılaştırılacak veri yok: her varyantın koştuğu ortak görev bulunamadı"
 HEADROOM_COST_UNKNOWN = "Maliyet bilinmiyor: yalnız geçme kazancına bakıldı"
+
+
+def headroom_insufficient(repeats: int) -> str:
+    return (
+        f"Yetersiz veri: en az bir görev-varyant hücresi {repeats} tekrarla koşmuş; seçimi ve "
+        "ölçümü ayırmak için her hücrede en az 2 tekrar gerekir, karar verilmedi"
+    )
+
+
+def headroom_mixed_arms(label: str) -> str:
+    return (
+        f"“{label}” adı altında farklı ayarlarla koşmuş sonuçlar var (parmak izi farklı); "
+        "kollar birleştirilmez. Sonuç dosyalarını ayrı ver ya da kolları yeniden adlandır"
+    )
+
+
+def headroom_interval(low: float, high: float) -> str:
+    return f"{low:+.0f} ile {high:+.0f} (%95 aralık)"
 
 
 def headroom_dropped(tasks: Sequence[str]) -> str:
@@ -2179,6 +2843,8 @@ DESKTOP_TREE_TAB_TREE = "Dosyalar"
 DESKTOP_TREE_TAB_LOG = "Git geçmişi"
 DESKTOP_TREE_PICK = "Soldan bir dosya seç."
 DESKTOP_TREE_BINARY = "Bu dosya metin değil, gösterilmiyor."
+DESKTOP_TOKEN_MISSING = "Jeton gerekli: OPENHOOD_SIDECAR_TOKEN ortam değişkenini ver."
+DESKTOP_TREE_SECRET = "Bu dosya gizli bilgi taşıyabilir, gösterilmiyor."
 DESKTOP_TREE_NO_GIT = "Bu klasör bir git deposu değil, geçmiş yok."
 DESKTOP_TREE_NO_COMMITS = "Henüz commit yok."
 DESKTOP_NAV_PROJECTS = "Çalışma klasörleri"
@@ -2410,7 +3076,7 @@ DESKTOP_TASKS_FILTERS = {
 }
 DESKTOP_TASKS_SEARCH = "Görevlerde ara"
 DESKTOP_TASKS_NO_MATCH = "Eşleşen görev yok."
-DESKTOP_REVIEW_OFF = "Bu oturumda değişiklikler izlenmiyor (kontrol noktası kapalı)."
+DESKTOP_REVIEW_OFF = "Bu oturumda değişiklikler izlenmiyor (geri alma noktası kapalı)."
 DESKTOP_REVIEW_RUNNING = "Görev sürerken inceleme yapılmaz. Görev bitince değişiklikler burada."
 DESKTOP_REVIEW_REVERTING = "Bir dosya geri alınıyor. Bitince görevi yeniden başlat."
 DESKTOP_REVIEW_PICK = "Soldan bir dosya seç."
@@ -2716,8 +3382,16 @@ def desktop_plan_progress(done: int, total: int) -> str:
     return f"{done}/{total} adım tamam"
 
 
+def clock_suffix(clock: str, kind: str = "locative") -> str:
+    """ "14:30" -> "14:30'da", "15:00" -> "15:00'te": the ending follows how the time is read
+    (the minutes, or the hour on the hour)."""
+    hour, _, minute = clock.partition(":")
+    spoken = hour if not minute or int(minute) == 0 else minute
+    return clock + number_suffix(str(int(spoken)), kind)
+
+
 def desktop_resets(when: str) -> str:
-    return f"{when}'de sıfırlanır"
+    return f"{clock_suffix(when)} sıfırlanır"
 
 
 def desktop_memory_line(action: str, summary: str) -> str:
@@ -2801,7 +3475,10 @@ WATCH_NOT_FOUND = "Bulunamadı"
 
 # --- /model advise ----------------------------------------
 ADVISE_TITLE = "Model önerisi"
-ADVISE_USAGE = "Kullanım: `/model advise` önerir, `/model advise apply` roller ayarını yazar."
+ADVISE_USAGE = (
+    "Kullanım: `/model advise` önerir, `/model advise apply` roller ayarını yazar, "
+    "`/model advise --yenile` benchmark karnesini tazeler."
+)
 ADVISE_NOTHING = "Bağlı sağlayıcı yok. `/connect` ile bir plan ya da anahtar ekle."
 ADVISE_NO_LEADER = "Lider için uygun model yok."
 ADVISE_NO_SIDE = "Yan işler için uygun model yok."
@@ -2811,8 +3488,48 @@ ADVISE_HEAD_EXCLUDED = "Önerilmedi"
 ADVISE_HOW = (
     "Uygula: `/model advise apply` (roller) · `/model advise apply main` (ana model dahil)."
 )
-ADVISE_LAYER_OFF = "Model rolleri katmanı kapalı. `/anatomy` ile aç, yoksa roller çalışmaz."
-ADVISE_ROLE_LABELS = {"main": "Lider", **ROLE_LABELS}
+ADVISE_LAYER_OFF = "Model rolleri katmanı kapalı. /anatomy ile aç, yoksa roller çalışmaz."
+ADVISE_ROLE_LABELS = {"main": _ROLE_NAMES["main"], **ROLE_LABELS}
+ADVISE_HEAD_UNPLANNED = "Planı bilinmeyen sağlayıcılar"
+ADVISE_ORDER_SOURCES = {
+    "settings": "senin ayarın",
+    "plans_file": "senin plans.toml dosyan",
+    "default": "varsayılan",
+}
+ADVISE_LOCAL_NOTE = "yerel model: maliyetsiz, kota yok"
+ADVISE_PROBLEMS_HEAD = "Ayar sorunları (yok sayıldı)"
+ADVISE_HEAD_UNVERIFIED = "Kotası bilinmiyor, önerilmedi"
+ADVISE_UNVERIFIED_NOTE = "kota payı bilinmiyor, istersen elle seç"
+
+
+def advise_order_note(order: tuple[str, ...], source: str) -> str:
+    where = ADVISE_ORDER_SOURCES.get(source, source)
+    return f"lider sırası: {' > '.join(order)} ({where})"
+
+
+def advise_unplanned(item: "Unplanned") -> str:
+    how = {
+        "no_list": (
+            f"kademe bilinmiyor · liste alınamadı, kademeleri `plans.toml` içinde "
+            f"`{item.key}` ile tanımla"
+        ),
+        "no_prices": (
+            f"sunduğu modellerin fiyatı katalogda yok, kademeleri `plans.toml` içinde "
+            f"`{item.key}` ile tanımla"
+        ),
+        "local_off": f"yerel sağlayıcı, yan rollere kapalı, açmak için ayarlarda `{item.key}`",
+    }[item.reason]
+    return f"- `{item.provider}` · {how}"
+
+
+def advise_stale(note: "StaleNote") -> str:
+    age = "" if note.age_days is None else f" ({note.age_days} gün eski)"
+    why = f" [{note.problem}]" if note.problem else ""
+    if note.source == "cache":
+        return f"fiyat ve bağlam verisi eski{age}: katalog alınamadı, son önbellek kullanıldı{why}"
+    return f"fiyat verisi yerleşik yedek tablodan{age}: katalog hiç alınamadı{why}"
+
+
 WINDOW_NAMES = {"5 saat": "5 saatlik pencere", "hafta": "haftalık pencere", "ay": "aylık pencere"}
 WINDOW_OF = {
     "5 saat": "5 saatlik pencerenin",
@@ -2820,6 +3537,7 @@ WINDOW_OF = {
     "ay": "aylık pencerenin",
 }
 QUOTA_UNKNOWN_SHORT = "kota bilinmiyor"
+QUOTA_UNKNOWN_CHATGPT = "kota bilinmiyor: ChatGPT girişi plan kotasını bildirmiyor"
 GATE_NOT_APPLIED = "kapı uygulanmadı: plan kapasitesi bilinmiyor"
 GATE_MARK_REFUSED = "kapıdan geçmezdi"
 ADVISE_APPLY_NOTHING = "Uygulanacak öneri yok."
@@ -2843,7 +3561,7 @@ def _window_name(label: str) -> str:
 
 
 def _ratio(value: float) -> str:
-    return f"{value:.0f}" if value >= 10 else f"{value:.1f}"
+    return f"{value:.0f}" if value >= 10 else decimal(value)
 
 
 def _stamp(moment: datetime) -> str:
@@ -2859,18 +3577,17 @@ def advise_reason(reason: gate.Reason, verdict: gate.Verdict, *, lead: bool = Tr
         case "window":
             month = ""
             if lead and cap is not None and cap.month_pct is not None:
-                month = f"tek görev ≈ aylık %{gate.fmt_pct(cap.month_pct)} {tag(cap.source)}, "
+                month = f"tek görev ≈ aylık {percent(cap.month_pct)} {tag(cap.source)}, "
             elif lead:
                 month = "tek görev "
             area = WINDOW_OF.get(reason.window, f"{reason.window} penceresinin")
             return (
-                f"{month}{area} %{gate.fmt_pct(reason.value)}'i "
-                f"(eşik %{gate.fmt_pct(reason.limit)})"
+                f"{month}{area} {with_suffix(percent(reason.value))} (eşik {percent(reason.limit)})"
             )
         case "unknown":
             return (
-                f"kota bilinmiyor ve tek görev ≈ aylık %{gate.fmt_pct(reason.value)} "
-                f"(bilinmeyende en çok %{gate.fmt_pct(reason.limit)})"
+                f"kota bilinmiyor ve tek görev ≈ aylık {percent(reason.value)} "
+                f"(bilinmeyende en çok {percent(reason.limit)})"
             )
         case "leader":
             return (
@@ -2914,9 +3631,11 @@ def gate_marks(verdict: gate.Verdict) -> str:
     return " · ".join(parts)
 
 
-def _advise_why(item: RoleAdvice, plan: tuple[str, str] | None = None) -> str:
+def _advise_why(item: "RoleAdvice", plan: tuple[str, str] | None = None) -> str:
     cap = item.verdict.capacity
     parts: list[str] = []
+    if item.free:
+        return ADVISE_LOCAL_NOTE
     if cap is not None:
         parts.append(capacity_numbers(cap))
     elif item.list_usd is not None:
@@ -2931,7 +3650,9 @@ def _advise_why(item: RoleAdvice, plan: tuple[str, str] | None = None) -> str:
     if item.used is not None:
         parts.append(f"{_window_name(item.used_label)} %{item.used:.0f} dolu {tag('provider')}")
     else:
-        parts.append(f"{QUOTA_UNKNOWN_SHORT} {tag('unknown')}")
+        chatgpt = item.target.provider == "chatgpt"
+        unknown = QUOTA_UNKNOWN_CHATGPT if chatgpt else QUOTA_UNKNOWN_SHORT
+        parts.append(f"{unknown} {tag('unknown')}")
     if item.verdict.capacity is None and item.role == "main":
         parts.append(GATE_NOT_APPLIED)
     if plan is not None and item.target.provider == "chatgpt":
@@ -2940,26 +3661,31 @@ def _advise_why(item: RoleAdvice, plan: tuple[str, str] | None = None) -> str:
     return " · ".join(parts)
 
 
-def advise_panel(advice: Advice, when: datetime, layer_on: bool) -> str:
+def advise_panel(advice: "Advice", when: datetime, layer_on: bool) -> str:
     lines = [
-        f"**{ADVISE_TITLE}** · {when.astimezone():%d.%m} {_stamp(when)}",
+        f"{when.astimezone():%d.%m} {_stamp(when)}",
         "",
         f"**{ADVISE_HEAD_ROLES}**",
     ]
+    if advice.limited:
+        lines[:0] = [advise_limited_note(i) for i in advice.limited] + [""]
+    if not layer_on:
+        lines[:0] = [f"{g.WARN} {ADVISE_LAYER_OFF}", ""]
     rows: list[tuple[str, RoleAdvice | None]] = [("main", advice.leader)]
-    rows += [(role, advice.roles.get(role)) for role in ("compact", "refine", "subagent")]
+    rows += [(role, advice.roles.get(role)) for role in SIDE_ROLES]
     for role, item in rows:
         label = ADVISE_ROLE_LABELS[role]
         if item is None:
             missing = ADVISE_NO_LEADER if role == "main" else ADVISE_NO_SIDE
             lines.append(f"- {label}: {missing}")
         else:
-            lines.append(
-                f"- {label} {g.CURRENT} `{item.label}` · {_advise_why(item, advice.chatgpt_plan)}"
-            )
+            why = _advise_why(item, advice.chatgpt_plan)
+            if role == "main" and advice.leader_order:
+                why += f" · {advise_order_note(advice.leader_order, advice.leader_order_source)}"
+            lines.append(f"- {label} {g.CURRENT} `{item.label}` · {why}")
     if advice.peak is not None:
         flash = pricing.price_of("deepseek", "deepseek-flash")
-        end = f"{_stamp(advice.peak.ends)}'e kadar " if advice.peak.ends else ""
+        end = f"{_stamp(advice.peak.ends)} saatine kadar " if advice.peak.ends else ""
         prices = (
             f": flash ${flash.input * advice.peak.multiplier:.2f}/"
             f"${flash.output * advice.peak.multiplier:.2f} {tag('docs')}"
@@ -2974,13 +3700,34 @@ def advise_panel(advice: Advice, when: datetime, layer_on: bool) -> str:
     if advice.hard:
         lines += ["", f"**{ADVISE_HEAD_HARD}**"]
         lines += [f"- `{h.label}` · {_advise_why(h, advice.chatgpt_plan)}" for h in advice.hard]
-    if advice.excluded:
+    if advice.excluded or advice.limited:
         lines += ["", f"**{ADVISE_HEAD_EXCLUDED}**"]
+        lines += [f"- `{i.provider}` · {limit_held_line(i)}" for i in advice.limited]
         lines += [f"- `{v.label}` · {_reasons_text(v)}" for v in advice.excluded]
-    lines += ["", advise_sources(str(advice.inputs["tables_dated"])), ADVISE_HOW]
-    if not layer_on:
-        lines.append(f"{g.WARN} {ADVISE_LAYER_OFF}")
+    if advice.unplanned:
+        lines += ["", f"**{ADVISE_HEAD_UNPLANNED}**"]
+        lines += [advise_unplanned(u) for u in advice.unplanned]
+    if advice.unverified:
+        lines += ["", f"**{ADVISE_HEAD_UNVERIFIED}**"]
+        lines += [
+            f"- `{u.provider}/{u.model}` · {ADVISE_UNVERIFIED_NOTE}" for u in advice.unverified
+        ]
+    if advice.table_problems:
+        lines += ["", f"**{ADVISE_PROBLEMS_HEAD}**"]
+        lines += [f"- {p}" for p in advice.table_problems]
+    lines += ["", advise_sources(str(advice.inputs["tables_dated"]))]
+    if advice.stale is not None:
+        lines.append(f"{g.WARN} {advise_stale(advice.stale)}")
+    lines.append(ADVISE_HOW)
     return "\n".join(lines)
+
+
+def split_warning(text: str) -> tuple[str, str]:
+    """Splits a leading warning line (`! ...`) off a window text so a front end can color it."""
+    first, _, rest = text.partition("\n")
+    if first.startswith(f"{g.WARN} "):
+        return first, rest.lstrip("\n")
+    return "", text
 
 
 def advise_applied(roles: Mapping[str, str], main: str | None) -> str:
@@ -2991,6 +3738,115 @@ def advise_applied(roles: Mapping[str, str], main: str | None) -> str:
 def advise_summary(choice: str, leader: str, roles: Mapping[str, str]) -> str:
     """Log line of an advice: what was done, the leader and each role's model."""
     return f"öneri {choice} · lider {leader} · " + ", ".join(f"{r} {m}" for r, m in roles.items())
+
+
+# --- /model advise --yenile (model scorecard) ----------------------------------------
+SCORECARD_TITLE = "Model karnesi"
+SCORECARD_FETCHING = "Benchmark sayfaları okunuyor"
+SCORECARD_EXTRACTING = "Model karneyi çıkarıyor"
+SCORECARD_VERIFYING = "Satırlar sayfa metniyle doğrulanıyor"
+SCORECARD_EMPTY = "Doğrulanmış satır yok: sayfalarda adaylar bulunamadı."
+SCORECARD_NO_CANDIDATES = "Karne için aday model yok. `/connect` ile bir sağlayıcı ekle."
+SCORECARD_OFFLINE = "Sayfalar okunamadı, kayıtlı karne gösteriliyor"
+SCORECARD_NO_CARD = "Sayfalar okunamadı ve kayıtlı karne yok"
+SCORECARD_MODEL_FAILED = "Model karneyi çıkaramadı"
+SCORECARD_MODEL_FAILED_NO_CARD = "Model karneyi çıkaramadı ve kayıtlı karne yok"
+SCORECARD_NONE = "Kayıtlı karne yok. `openhood scorecard --refresh` ile oluştur."
+SCORECARD_STALE = "Karne eski ya da eksik, `--refresh` ile tazele"
+SCORECARD_HOW = "Karne danışmanın fiyat ve kota kararına girmez, yalnız kanıt olarak gösterilir."
+SCORECARD_GENERAL = "genel endeks, kodlamaya özgü değil"
+SCORECARD_UNVERIFIED = "model adı ya da skor sayfada birlikte geçmediği için atıldı"
+SCORECARD_SKIPPED = "okunmadı"
+SCORECARD_FAILED = "okunamadı"
+SCORECARD_WHY_NOT = {
+    "swe-bench": "4 MB'lık tek dosyada tüm tablo varyantları, en yeni kayıt 2026-02",
+    "livecodebench": "tabloyu JavaScript çiziyor, ham veri soru başına ve 2025-04'te bitiyor",
+    "aa-coding-agent-index": "grafiği JavaScript çiziyor, sayfa metninde model başına sayı yok",
+}
+SCORECARD_NO_MATCH = "adayların hiçbiri yok"
+SCORECARD_NO_ROWS = "kayıtlı veri yok"
+
+
+def _scorecard_value(score: "Score") -> str:
+    shown = decimal(score.score, 2 if score.score != round(score.score, 1) else 1)
+    return f"%{shown}" if score.unit == "percent" else shown
+
+
+def _scorecard_note(score: "Score") -> str:
+    parts = [score.agent] if score.agent else []
+    parts.append(score.as_of if score.as_of_kind == "entry" else f"okundu {score.as_of}")
+    if score.domain == "general":
+        parts.append(SCORECARD_GENERAL)
+    return ", ".join(parts)
+
+
+def scorecard_panel(card: "Scorecard", notice: str = "") -> str:
+    when = card.generated_at
+    lines = [f"**{SCORECARD_TITLE}** · {when.astimezone():%d.%m} {_stamp(when)}"]
+    if notice:
+        lines += ["", f"{g.WARN} {notice}"]
+    lines.append("")
+    for label in card.candidates:
+        provider, _, model = label.partition("/")
+        found = card.lookup(provider, model)
+        if not found:
+            lines.append(f"- `{label}` · {SCORECARD_NO_ROWS}")
+            continue
+        shown = " · ".join(
+            f"{s.benchmark} {_scorecard_value(s)} ({_scorecard_note(s)})" for s in found
+        )
+        lines.append(f"- `{label}` · {shown}")
+    lines += ["", "**Kaynaklar**"]
+    for src in card.sources:
+        state = {
+            "ok": f"{src.excerpt_chars} karakter okundu",
+            "no_candidates": SCORECARD_NO_MATCH,
+            "skipped": f"{SCORECARD_SKIPPED}: {SCORECARD_WHY_NOT.get(src.id, src.detail)}",
+            "failed": f"{SCORECARD_FAILED}: {src.detail}",
+        }.get(src.status, src.status)
+        lines.append(f"- {src.id} · {state}")
+    if card.dropped_total:
+        lines += ["", f"{g.WARN} {card.dropped_total} satır doğrulanamadı: {SCORECARD_UNVERIFIED}."]
+    lines += ["", SCORECARD_HOW]
+    return "\n".join(lines)
+
+
+def scorecard_notice(done: "Refresh") -> str:
+    """The warning line above a card that is not the fresh result of this run."""
+    if not done.error:
+        return ""
+    if done.failed == "model":
+        return f"{SCORECARD_MODEL_FAILED}, kayıtlı karne gösteriliyor: {done.error}"
+    if done.from_cache:
+        return f"{SCORECARD_OFFLINE}: {done.error}"
+    return done.error
+
+
+def scorecard_failure(done: "Refresh") -> str:
+    head = SCORECARD_MODEL_FAILED_NO_CARD if done.failed == "model" else SCORECARD_NO_CARD
+    return f"{head}: {done.error}" if done.error else SCORECARD_EMPTY
+
+
+def scorecard_cost(refresh: "Refresh") -> str:
+    usage = refresh.usage
+    tokens = (
+        f"{usage.input_tokens or 0} girdi, {usage.output_tokens or 0} çıktı token"
+        if usage
+        else "çağrı yok"
+    )
+    cost = pricing.format_cost(refresh.cost_usd)
+    if refresh.cost_usd is None:
+        provider = str(refresh.event.get("extractor") or "").partition("/")[0]
+        if plan_table.active().table.kind_of(provider) == "subscription":
+            cost = SUBSCRIPTION_NOTE
+    return f"Maliyet: {cost} ({tokens})"
+
+
+def scorecard_summary(event: Mapping[str, Any]) -> str:
+    return (
+        f"karne yenilendi · {event.get('rows_verified', 0)} doğrulandı, "
+        f"{event.get('rows_dropped', 0)} atıldı"
+    )
 
 
 def desktop_greeting(hour: int) -> str:

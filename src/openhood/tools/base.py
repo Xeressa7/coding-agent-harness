@@ -80,13 +80,42 @@ class ToolOutcome:
 OUTSIDE_ROOT_ALLOWED: ContextVar[bool] = ContextVar("outside_root_allowed", default=False)
 
 
-# Credential files in the user's home: no file tool reads or writes them (bash cannot be stopped).
-_CREDENTIAL_NAMES = ("auth.json", "chatgpt.json")
+# Credential files and folders in the user's home: no file tool reads or writes them (bash
+# cannot be stopped). Paths are relative to the home folder.
+_CREDENTIAL_FILES = (
+    ".openhood/auth.json",
+    ".openhood/chatgpt.json",
+    ".claude/.credentials.json",
+    ".netrc",
+    "_netrc",
+    ".pgpass",
+    ".git-credentials",
+    ".npmrc",
+    ".pypirc",
+    ".docker/config.json",
+    ".config/gh/hosts.yml",
+    ".config/gcloud/credentials.db",
+    ".config/gcloud/application_default_credentials.json",
+)
+_CREDENTIAL_DIRS = (".ssh", ".aws", ".gnupg", ".kube", ".azure")
 
 
 def credential_files() -> frozenset[Path]:
-    home = Path.home() / ".openhood"
-    return frozenset((home / name).resolve() for name in _CREDENTIAL_NAMES)
+    home = Path.home()
+    return frozenset((home / name).resolve() for name in _CREDENTIAL_FILES)
+
+
+def credential_dirs() -> frozenset[Path]:
+    home = Path.home()
+    return frozenset((home / name).resolve() for name in _CREDENTIAL_DIRS)
+
+
+def is_credential_path(path: Path) -> bool:
+    """True for a known credential file or anything inside a known credential folder."""
+    resolved = path.resolve()
+    return resolved in credential_files() or any(
+        resolved.is_relative_to(folder) for folder in credential_dirs()
+    )
 
 
 def resolve_inside(root: Path, raw: str, *, follow_link: bool = True) -> Path:
@@ -104,7 +133,7 @@ def resolve_inside(root: Path, raw: str, *, follow_link: bool = True) -> Path:
         path = joined.resolve()
     if not OUTSIDE_ROOT_ALLOWED.get() and not path.is_relative_to(root):
         raise ToolError(f"{raw}: outside the working directory.")
-    if path.resolve() in credential_files():
+    if is_credential_path(path):
         raise ToolError(f"{raw}: a credentials file; the file tools do not open it.")
     return path
 
@@ -148,6 +177,12 @@ class Tool[P: BaseModel](ABC):
     def describe(self, params: P) -> str:
         """Çağrının insan diliyle kısa anlatımı (ör. "README.md · satır 1–40")."""
         return ""
+
+    def precheck(self, params: P) -> str | None:
+        """Side-effect-free check of what `run` would refuse up front (a file never read, a path
+        that is missing). The agent asks it before it asks for permission: a message here goes
+        to the model as the tool error and the user is never asked. None: nothing to report."""
+        return None
 
     def spec(self) -> ToolSpec:
         """Aracın modele tanıtımı: ad, açıklama, girdilerin JSON Schema'sı."""
@@ -193,6 +228,25 @@ class ToolRegistry:
         except ValidationError:
             return tool.category, ""
         return tool.category, tool.describe(params)
+
+    def precheck(self, call: ToolCall) -> str | None:
+        """The error `execute` would return before running the tool (invalid arguments, a
+        failed `Tool.precheck`), or None. Unknown tools are left to `execute`."""
+        tool = self._tools.get(call.name)
+        if tool is None:
+            return None
+        try:
+            params = tool.params_model.model_validate_json(call.arguments)
+        except ValidationError as e:
+            return validation_message(tool.params_model, e)
+        if unknown := _unknown_parameters(tool.params_model, call.arguments):
+            return _unknown_message(tool.params_model, unknown)
+        try:
+            return tool.precheck(params)
+        except ToolError as e:
+            return str(e)
+        except Exception:  # an odd argument (NUL byte): `execute` reports it, as before
+            return None
 
     async def call(self, call: ToolCall) -> ToolResult:
         """İsteği çalıştırır. Ne olursa olsun bir ToolResult döner, istisna fırlatmaz."""

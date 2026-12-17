@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, cast
 
 RUN_DIR = Path.home() / ".openhood" / "run"
+REQUEST_LIMIT = 1024 * 1024  # a request line; the server refuses more before the token check
 LINE_LIMIT = 16 * 1024 * 1024  # one JSON line; results can carry long answers
 CONNECT_SECONDS = 2.0
 
@@ -192,6 +193,8 @@ async def send_message(
     request: dict[str, Any] = {"type": "message", "text": text, "wait": wait}
     if sender:
         request["from"] = sender
+    if len(json.dumps(request, ensure_ascii=False).encode("utf-8")) > REQUEST_LIMIT - 1024:
+        return LiveReply("error", reason="Mesaj çok büyük: en çok 1 MB gönderilebilir.")
     try:
         async with aclosing(exchange(entry, request)) as replies:
             async for reply in replies:

@@ -5,6 +5,7 @@ import time
 from pathlib import Path
 
 from textual.containers import VerticalScroll
+from textual.widgets import Static
 
 from openhood.cli import copy
 from openhood.cli import glyphs as g
@@ -30,6 +31,7 @@ READ_ONLY_COMMANDS = {
     "/quit",
     "/q",
     "/status",
+    "/context",
     "/tools",
     "/usage",
     "/cost",
@@ -179,6 +181,7 @@ class CommandsMixin(PermissionMixin):
                 await self.push_screen(InfoScreen(reply.title or copy.APP_NAME, reply.text))
             else:
                 self.notify(note_text(reply.text), title=copy.APP_NAME, timeout=8, markup=False)
+        self.query_one("#welcome", Static).update(self.welcome_text())  # connection may change
         self.refresh_infobar()
         self.restore_status()
         self.pump_idle()

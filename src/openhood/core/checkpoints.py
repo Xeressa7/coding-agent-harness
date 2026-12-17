@@ -22,6 +22,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
 
+from openhood.core.private_files import open_private, private_dir
+from openhood.environments.git import GIT_SAFE_ARGS, git_environment
+
 CHECKPOINTS_HOME = Path.home() / ".openhood" / "checkpoints"
 GIT_TIMEOUT_SECONDS = 60  # büyük ve .gitignore'suz klasörde ilk görüntü uzun sürebilir
 # Görüntü baytı baytına aynı kalsın; Türkçe dosya adları kaçışsız gelsin; bakım çalışmasın.
@@ -43,7 +46,7 @@ _GITLINK_MODE = "160000"  # a nested git repository: no file content to show or 
 _ABSENT_MODE = "000000"
 _TREE_ID = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")  # sha-1 or sha-256 object id
 POINTS_VERSION = 1
-MAX_STORED_POINTS = 500  # a longer list is not a timeline anyone made by hand: it is not read back
+MAX_STORED_POINTS = 500  # only the newest points are written and read back
 
 
 # Chats of one process that work in the same folder share one shadow repo (one index file): a
@@ -144,11 +147,14 @@ class Checkpoints:
         now = self._snapshot()
         try:
             while self._points:
-                point = self._points.pop()
+                point = self._points[-1]
                 changes = self._diff(point.tree, now)
                 if not changes:
+                    self._points.pop()
                     continue
-                return self._put_back(point, changes)
+                restored = self._put_back(point, changes)
+                self._points.pop()  # forgotten only once the folder is really back
+                return restored
             return None
         finally:
             self._store()
@@ -192,12 +198,15 @@ class Checkpoints:
             return
         data = {
             "version": POINTS_VERSION,
-            "points": [{"tree": p.tree, "label": p.label, "at": p.at} for p in self._points],
+            "points": [
+                {"tree": p.tree, "label": p.label, "at": p.at}
+                for p in self._points[-MAX_STORED_POINTS:]
+            ],
         }
         try:
-            path.parent.mkdir(parents=True, exist_ok=True)
             temp = path.with_suffix(".tmp")
-            temp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+            with open_private(temp) as stream:
+                stream.write(json.dumps(data, ensure_ascii=False))
             temp.replace(path)
         except OSError:
             pass
@@ -247,8 +256,8 @@ class Checkpoints:
         if not isinstance(found, list):
             return None
         items = cast("list[object]", found)
-        if len(items) > MAX_STORED_POINTS:
-            return None
+        written = len(items)
+        items = items[-MAX_STORED_POINTS:]  # the newest ones: the oldest are the least useful
         points: list[_Point] = []
         for item in items:  # a bad record is skipped, the good ones stay
             if not isinstance(item, dict):
@@ -263,7 +272,7 @@ class Checkpoints:
                 and not isinstance(at, bool)
             ):
                 points.append(_Point(tree, _short(label), float(at)))
-        return points, len(items)
+        return points, written
 
     def _known_trees(self, trees: list[str]) -> set[str]:
         """Which of these snapshot ids the shadow repo still has."""
@@ -326,9 +335,10 @@ class Checkpoints:
             now = self._snapshot_locked()
             point = self._points[index]
             changes = self._diff(point.tree, now)
-            del self._points[index:]
+            restored = self._put_back(point, changes) if changes else None
+            del self._points[index:]  # forgotten only once the folder is really back
             self._store()
-            return self._put_back(point, changes) if changes else None
+            return restored
 
     # ---------------------------------------------------------------- review
 
@@ -431,7 +441,10 @@ class Checkpoints:
 
     def _snapshot_locked(self) -> str:
         if not (self._git_dir / "HEAD").is_file():
-            self._git_dir.mkdir(parents=True, exist_ok=True)
+            try:
+                private_dir(self._git_dir)
+            except OSError as e:
+                raise CheckpointUnavailable(f"görüntü klasörü yazılamadı: {e}") from e
             self._git("init", "--quiet")
         self._git("add", "--all", "--", ".")
         return self._git("write-tree").strip()
@@ -444,10 +457,10 @@ class Checkpoints:
         ]
 
     def _git(self, *args: str, stdin: bytes | None = None) -> str:
-        env = {**os.environ, "GIT_DIR": str(self._git_dir), "GIT_WORK_TREE": str(self.root)}
+        env = {**git_environment(), "GIT_DIR": str(self._git_dir), "GIT_WORK_TREE": str(self.root)}
         try:
             done = subprocess.run(
-                ["git", *_GIT_CONFIG, *args],
+                ["git", *GIT_SAFE_ARGS, *_GIT_CONFIG, *args],
                 cwd=self.root,
                 env=env,
                 input=stdin,
@@ -463,6 +476,8 @@ class Checkpoints:
                 f"görüntü {GIT_TIMEOUT_SECONDS} sn'de alınamadı (klasör çok büyük olabilir; "
                 ".gitignore ile büyük klasörleri dışarıda bırak)."
             ) from e
+        except (OSError, subprocess.SubprocessError) as e:
+            raise CheckpointUnavailable(f"git çalıştırılamadı: {e}") from e
         if done.returncode != 0:
             error = done.stderr.decode("utf-8", "replace").strip().splitlines()
             raise CheckpointUnavailable(f"git {args[0]}: {error[-1] if error else 'hata'}")

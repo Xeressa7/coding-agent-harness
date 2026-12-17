@@ -10,17 +10,19 @@ from typing import Any
 import pytest
 from design_support import (
     CARD,
-    READ_DOC,
     READS,
+    SUMMARY,
     ReactiveLLM,
     agent_for,
     call,
-    complete,
     drive,
-    fill_step,
+    fill,
     interview_questions,
     make_project,
     say,
+    section_reply,
+    section_step,
+    sections_count,
     use,
 )
 
@@ -36,7 +38,7 @@ from openhood.core.events import (
     ToolFinished,
 )
 from openhood.core.session_log import history_from_events
-from openhood.messages import AssistantMessage, ToolCall, UserMessage
+from openhood.messages import AssistantMessage, SystemMessage, ToolCall, ToolResult, UserMessage
 from openhood.tools import skill as skill_module
 
 pytestmark = pytest.mark.anyio
@@ -93,16 +95,14 @@ def last_prompt(llm: ReactiveLLM) -> str:
     return message.text
 
 
-def full_script(root: Path) -> list[Any]:
+def full_script(root: Path, *, ask: bool = False) -> list[Any]:
     return [
-        use(call("bash", "b0", command="ls")),  # refused: no shell in S1
         READS,
+        say(SUMMARY),
+        use(call("bash", "b0", command="ls")),  # refused: no shell while the card is written
         say(CARD),
-        *interview_questions(),
-        use(call("write_file", "x", path="other.md", content="x")),  # refused: not the doc
-        READ_DOC,
-        fill_step(root),
-        say("DOLDURMA BİTTİ"),
+        *(interview_questions() if ask else []),
+        *fill(),
         say("Rapor iletildi."),
     ]
 
@@ -119,15 +119,31 @@ async def test_unattended_run_never_invents_user_answers(project: Path) -> None:
     assert isinstance(finished, TaskFinished) and finished.reason == "done"
     doc = doc_of(project)
     assert not dc.USER_TAG.findall(dc.strip_generated(doc))  # zero (kullanıcı) tags
-    assert dc.open_question_count(doc, "") >= 6  # one per unanswered question
+    assert dc.open_question_count(doc, "") >= 6  # one per gap the code cannot answer
     assert doc.count("— (cevap yok)") == 6  # the interview table: story + five topics
     assert not (project / "other.md").exists()
     assert not (project / ".openhood").exists()  # the guide's state is user level
     assert (dg.state_dir_for(project) / "facts.txt").is_file()
+    assert (dg.state_dir_for(project) / "structure.json").is_file()
     state = state_of(project)
-    assert state["stage"] == "done" and state["asked"] == 6
-    assert [e["status"] for e in state["ledger"]] == ["unanswered"] * 6
+    assert state["stage"] == "done" and state["asked"] == 1  # only the card was shown
+    assert [e["status"] for e in state["ledger"]] == ["unanswered"] + ["open"] * 5
     assert state["check"] == {"status": "GEÇTİ", "errors": []}
+    assert not results(events, "ask_user")  # the default flow never asks
+    assert [q.call_id for q in events if isinstance(q, QuestionAsked)] == ["design_guide:story"]
+
+
+async def test_the_interview_mode_asks_the_topics_and_records_no_answers(project: Path) -> None:
+    llm = ReactiveLLM(full_script(project, ask=True))
+
+    events = await drive(agent_for(project, llm, ask=True), TASK)
+
+    state = state_of(project)
+    assert state["asked"] == 6 and [e["status"] for e in state["ledger"]] == ["unanswered"] * 6
+    texts = [r.result.content for r in results(events, "ask_user") if not r.result.is_error]
+    assert len(texts) == 5 and all(t.startswith("No answer. Write") for t in texts)
+    assert not any("most reasonable assumption" in t for t in texts)
+    assert len(summaries(events, "block")) == 2  # bash and the bad question
 
 
 async def test_every_transition_is_recorded_as_a_harness_note(project: Path) -> None:
@@ -138,16 +154,32 @@ async def test_every_transition_is_recorded_as_a_harness_note(project: Path) -> 
     stages = summaries(events, "stage")
     for marker in (
         "S0 olgular",
+        "Paketler okunuyor 1/1",
+        "S1 1 paket özeti tamam",
         "S1 kart tamam",
         "hikâye onayı",
-        "S2 görüşme bitti",
-        "S3 iskelet",
+        "kart onaylandı → S3 iskelet",
         "S4 doldurma bitti",
         "S5 check: GEÇTİ",
         "S6 rapor",
     ):
         assert any(marker in s for s in stages), marker
-    assert len(summaries(events, "block")) == 3  # bash in S1, the bad question, other.md in S4
+    assert len(summaries(events, "block")) == 1  # bash (the card stage); jobs have no write tool
+
+
+async def test_every_package_summary_is_recorded_with_the_files_it_rests_on(
+    project: Path,
+) -> None:
+    llm = ReactiveLLM(full_script(project))
+
+    events = await drive(agent_for(project, llm), TASK)
+
+    [read] = [n for n in guide_notes(events) if n.action == "read"]
+    assert read.data is not None and read.data["package"] == "app"
+    assert {"app/core.py", "app/store.py"} <= set(read.data["files"])  # what the job was handed
+    assert "Ofiste tek dongle" in read.data["does"]
+    assert "1/1: app" in read.summary and "3 dosyadan" in read.summary
+    assert set(state_of(project)["packages"][0]["files"]) == set(read.data["files"])
 
 
 async def test_the_model_cannot_run_commands_or_write_elsewhere(project: Path) -> None:
@@ -157,8 +189,7 @@ async def test_the_model_cannot_run_commands_or_write_elsewhere(project: Path) -
 
     refused = [r.result.content for r in results(events, "bash")]
     assert refused and "not available in this stage" in refused[0]
-    other = [r for r in results(events, "write_file") if "other.md" in r.result.content]
-    assert other and other[0].result.is_error
+    assert not (project / "other.md").exists()
 
 
 async def test_the_closing_prompt_carries_the_harness_report(project: Path) -> None:
@@ -171,7 +202,8 @@ async def test_the_closing_prompt_carries_the_harness_report(project: Path) -> N
     assert closing.startswith("[design_guide · done]")
     assert f"Mimari doküman: {dc.DOC}" in closing
     assert "Doğrulama (archdoc check): GEÇTİ" in closing
-    assert "Görüşme: 6 soru sorulandı, 0 cevaplandı." in closing
+    assert "Görüşme: 1 soru soruldu, 0 cevaplandı." in closing
+    assert "Okuma: 1 paket, 3 dosya" in closing and "1 model çağrısı" not in closing
     assert "Kapsam ihlali: yok" in closing
 
 
@@ -183,29 +215,34 @@ async def test_without_git_the_scope_check_says_it_could_not_run(project: Path) 
     assert "Kapsam ihlali: denetlenemedi" in last_prompt(llm)
 
 
-async def test_unanswered_questions_get_the_no_answer_text_not_the_assume_text(
-    project: Path,
-) -> None:
-    llm = ReactiveLLM(full_script(project))
-
-    events = await drive(agent_for(project, llm), TASK)
-
-    texts = [r.result.content for r in results(events, "ask_user") if not r.result.is_error]
-    assert len(texts) == 5 and all(t.startswith("No answer. Write") for t in texts)
-    assert not any("most reasonable assumption" in t for t in texts)
-
-
 async def test_the_card_and_reading_list_reach_the_model_prompts(project: Path) -> None:
     llm = ReactiveLLM(full_script(project))
 
     await drive(agent_for(project, llm), TASK)
 
     prompts = [h[-1].text for h in llm.received if isinstance(h[-1], UserMessage)]
-    assert prompts[0].startswith("[design_guide S1/6")
-    assert "README.md, docs/plan.md, app/core.py, pyproject.toml" in prompts[0]
-    s4 = next(p for p in prompts if p.startswith("[design_guide S4/6"))
+    assert prompts[0].startswith("[design_guide S1/7 · read 1/1]")
+    assert "Package 1/1: app (python, 3 files" in prompts[0] and "app/core.py" in prompts[0]
+    assert "at most one round of 3 files" in prompts[0]
+    card_prompt = next(p for p in prompts if p.startswith("[design_guide S1/7 · story]"))
+    assert "Ne yapar" not in card_prompt and "app: Ofiste tek dongle" in card_prompt
+    assert "Read: app/core.py, app/store.py" in card_prompt
+    assert "do not ask the user" in card_prompt
+    s4 = next(
+        p
+        for p in prompts
+        if p.startswith("[design_guide S4 · section ")
+        and "1. Giriş ve hedefler" in p.split("\n")[0]
+    )
     assert "Amaç: Ofiste tek dongle'ı sırayla açar (belge: README.md)" in s4
-    assert "[kalite]" in s4 and 'write "Açık soru:' in s4
+    assert "[paydaş]" in s4 and "[kalite]" not in s4 and 'as "Açık soru:' in s4  # each row once
+    s10 = next(
+        p
+        for p in prompts
+        if p.startswith("[design_guide S4 · section ") and "10. Kalite" in p.split("\n")[0]
+    )
+    assert "[kalite]" in s10 and "[paydaş]" not in s10
+    assert "app: Ofiste tek dongle" in s4 and "<<<SECTION" in s4  # summaries and the skeleton
 
 
 # --- interactive run ---------------------------------------------------------------------
@@ -217,13 +254,13 @@ def interactive_questions() -> list[Any]:
             call(
                 "ask_user",
                 "q2",
-                question="[kalite] `Service.open` kaç sn sürmeli?",
+                question="[kalite] Dongle açılışı kaç sn sürmeli?",
                 options=["30 sn", "90 sn"],
             ),
             call(
                 "ask_user",
                 "q3",
-                question="[kısıt] `docs/plan.md` tek dongle diyor; başka var mı?",
+                question="[kısıt] plan belgesi tek dongle diyor; başka var mı?",
                 options=["Yok", "Süre"],
             ),
         ),
@@ -231,13 +268,13 @@ def interactive_questions() -> list[Any]:
             call(
                 "ask_user",
                 "q4",
-                question="[karar] `app/store.py` durumu dosyada tutuyor; neden?",
+                question="[karar] depo durumu dosyada tutuyor; neden?",
                 options=["Tek süreç", "Bağımlılık azlığı"],
             ),
             call(
                 "ask_user",
                 "q5",
-                question="[terim] `YDS` kodda geçiyor; ne demek?",
+                question="[terim] YDS kodda geçiyor; ne demek?",
                 options=["Yapı Denetim Sistemi", "Başka"],
             ),
         ),
@@ -245,39 +282,54 @@ def interactive_questions() -> list[Any]:
     ]
 
 
-def answered_fill(root: Path, history: object) -> AssistantMessage:
-    doc = complete(doc_of(root))
+def first_prompt(history: Any) -> str:
+    return next(m.text for m in history if isinstance(m, UserMessage))
+
+
+def answered_section(history: Any) -> AssistantMessage:
+    prompt = first_prompt(history)
+    text = section_reply(prompt)
     lines = (
-        f"Hedef giriş süresi 30 sn. (kullanıcı #2, {today()})\n\n"
-        f"Durum dosyada tutuluyor. (kullanıcı #4, {today()})\n"
+        f"Dongle açılışı 30 sn sürmeli. (kullanıcı #2, {today()})\n\n"
+        f"Depo durumu dosyada tutuluyor; neden: Tek süreç. (kullanıcı #4, {today()})\n\n"
     )
-    doc = doc.replace("## 1. Giriş ve hedefler\n", f"## 1. Giriş ve hedefler\n\n{lines}", 1)
-    return use(call("write_file", "w1", path=dc.DOC, content=doc))
+    return say(
+        text.replace("## 1. Giriş ve hedefler\n\n", f"## 1. Giriş ve hedefler\n\n{lines}", 1)
+    )
+
+
+def job_prompts(llm: ReactiveLLM, marker: str) -> list[str]:
+    """First prompts of the jobs (their own histories) whose prompt starts with `marker`."""
+    found = [first_prompt(h) for h in llm.received if h and isinstance(h[0], SystemMessage)]
+    return [p for p in found if p.startswith(marker)]
 
 
 async def test_interactive_answers_become_user_tagged_text(project: Path) -> None:
     llm = ReactiveLLM(
         [
             READS,
+            say(SUMMARY),
             say(CARD),
             *interactive_questions(),
-            READ_DOC,
-            lambda history: answered_fill(project, history),
-            say("DOLDURMA BİTTİ"),
+            *[answered_section] * sections_count(),
             say("Rapor iletildi."),
+            say("Tamam."),
         ]
     )
-    answers = ["Evet", "Doğru", "30 sn", "Yok", "Tek süreç", "Yapı Denetim Sistemi"]
+    answers = ["Evet", "Devam", "Doğru", "30 sn", "Yok", "Tek süreç", "Yapı Denetim Sistemi", "Geç"]
 
-    events = await drive(agent_for(project, llm, unattended=False), TASK, answers)
+    events = await drive(agent_for(project, llm, unattended=False, ask=True), TASK, answers)
 
     asked = [e for e in events if isinstance(e, QuestionAsked)]
     assert asked[0].call_id == "design_guide:offer" and asked[0].options[0] == "Evet"
-    assert asked[1].call_id == "design_guide:story"
-    assert asked[1].question.startswith("Projeyi şöyle anladım:")
-    assert "• Tür: cli-tool" in asked[1].question  # the harness's type, not the model's
-    assert "Betik" in asked[1].question  # the model proposed another type
-    assert all(q.options[-1] == copy.DESIGN_SKIP_OPTION for q in asked[2:])  # the harness adds it
+    assert asked[1].call_id == "design_guide:budget" and asked[1].options == ("Devam", "Vazgeç")
+    assert "Tahmini maliyet" in asked[1].question and "token" in asked[1].question
+    assert asked[2].call_id == "design_guide:story"
+    assert asked[2].question.startswith("Projeyi şöyle anladım:")
+    assert "- Tür: komut satırı aracı" in asked[2].question  # the harness's type, in Turkish
+    assert "\n\n- Amaç:" in asked[2].question  # paragraphs apart: Markdown keeps them
+    assert "Betik" in asked[2].question  # the model proposed another type
+    assert all(q.options[-1] == copy.DESIGN_SKIP_OPTION for q in asked[3:-1])  # added by harness
     state = state_of(project)
     ledger = state["ledger"]
     # the story row only: a confirmed card does not turn other rows into user answers
@@ -295,13 +347,13 @@ async def test_dont_know_and_stop_words_turn_into_open_questions(project: Path) 
             call(
                 "ask_user",
                 "q1",
-                question="[paydaş] `app/core.py` çalışanlar; okur kim?",
+                question="[paydaş] çekirdek çalışanlar; okur kim?",
                 options=["Sahip", "Geliştirici"],
             ),
             call(
                 "ask_user",
                 "q2",
-                question="[kalite] `Service.open` kaç sn sürmeli?",
+                question="[kalite] Dongle açılışı kaç sn sürmeli?",
                 options=["30 sn", "90 sn"],
             ),
         ),
@@ -309,20 +361,28 @@ async def test_dont_know_and_stop_words_turn_into_open_questions(project: Path) 
             call(
                 "ask_user",
                 "q4",
-                question="[karar] `app/store.py` dosyada; neden?",
+                question="[karar] depo dosyada; neden?",
                 options=["Tek süreç", "Az bağımlılık"],
             ),
         ),
         say("GÖRÜŞME BİTTİ"),
     ]
     llm = ReactiveLLM(
-        [READS, say(CARD), *ask, READ_DOC, fill_step(project), say("DOLDURMA BİTTİ"), say("ok")]
+        [
+            READS,
+            say(SUMMARY),
+            say(CARD),
+            *ask,
+            *fill(),
+            say("ok"),
+            say("Tamam."),
+        ]
     )
 
-    answers = ["Evet", "Kısmen: düzelteceğim", "Okur ofis çalışanı", "Bilmiyorum", "yeter"]
-    events = await drive(agent_for(project, llm, unattended=False), TASK, answers)
+    answers = ["Evet", "Devam", "Düzelt", "Okur ofis çalışanı", "Bilmiyorum", "yeter", "Geç"]
+    events = await drive(agent_for(project, llm, unattended=False, ask=True), TASK, answers)
     asked = [e for e in events if isinstance(e, QuestionAsked)]
-    assert asked[2].call_id == "design_guide:story_fix" and asked[2].options == ()  # free text
+    assert asked[3].call_id == "design_guide:story_fix" and asked[3].options == ()  # free text
     assert state_of(project)["story"] == {"status": "corrected", "text": "Okur ofis çalışanı"}
 
     texts = [r.result.content for r in results(events, "ask_user")]
@@ -395,8 +455,10 @@ async def test_a_resumed_session_gets_the_stage_prompts_back(project: Path) -> N
     history = history_from_events(events)
 
     prompts = [m.text for m in history if isinstance(m, UserMessage)]
-    assert any(p.startswith("[design_guide S1/6") for p in prompts)
-    assert any(p.startswith("[design_guide S4/6") for p in prompts)
+    assert any(p.startswith("[design_guide S1/7 · story]") for p in prompts)
+    assert not any("S4" in p or "S1/7 · read" in p for p in prompts)  # the jobs stay out
+    ok = [m for m in history if isinstance(m, ToolResult) and not m.is_error]
+    assert not ok  # nothing the jobs read stays (only the refused shell call is there)
     assert prompts[-1].startswith("[design_guide · done]")
 
 
@@ -425,12 +487,10 @@ async def test_a_bad_card_is_sent_back_once_then_its_fields_become_unknown(
     llm = ReactiveLLM(
         [
             use(call("read_file", "r1", path="README.md")),  # the other files stay unread
+            say(SUMMARY),
             say(bad),
             say(bad),
-            say("GÖRÜŞME BİTTİ"),
-            READ_DOC,
-            fill_step(project),
-            say("DOLDURMA BİTTİ"),
+            *fill(),
             say("Rapor iletildi."),
         ]
     )
@@ -441,7 +501,8 @@ async def test_a_bad_card_is_sent_back_once_then_its_fields_become_unknown(
     assert len(reprompt) == 1 and "S1 kart kabul edilmedi" in reprompt[0]
     note = next(n for n in guide_notes(events) if n.action == "reprompt")
     assert note.data is not None
-    assert "you did not read" in note.data["prompt"]
+    assert "paths not on disk: docs/yok.md" in note.data["prompt"]
+    assert "Read the files first" in note.data["prompt"]
     assert "paths not on disk: docs/yok.md" in note.data["prompt"]
     assert summaries(events, "degrade")[0].startswith("S1 kartın bozuk alanları")
     assert "Açık soru" in doc_of(project)
@@ -451,10 +512,9 @@ async def test_without_the_ask_tool_every_gap_is_an_open_question(project: Path)
     llm = ReactiveLLM(
         [
             READS,
+            say(SUMMARY),
             say(CARD),
-            READ_DOC,
-            fill_step(project, opens=0),
-            say("DOLDURMA BİTTİ"),
+            *fill(opens=0),
             say("Rapor iletildi."),
         ]
     )
@@ -474,30 +534,27 @@ async def test_without_the_ask_tool_every_gap_is_an_open_question(project: Path)
 # --- S4 honesty and repairs --------------------------------------------------------------
 
 
-def lying_doc(root: Path, history: object) -> AssistantMessage:
-    doc = complete(doc_of(root))
-    lie = (
-        f"Hedef 30 sn. (kullanıcı, {today()})\n\nKaynak yok. (belge: docs/adr/001.md)\n\n"
-        "Performans önemli. (çıkarım)\n"
-    )
-    doc = doc.replace("## 1. Giriş ve hedefler\n", f"## 1. Giriş ve hedefler\n\n{lie}", 1)
-    return use(call("write_file", "w1", path=dc.DOC, content=doc))
+LIE = (
+    f"Hedef 30 sn. (kullanıcı, {date.today().isoformat()})\n\n"
+    "Kaynak yok. (belge: docs/adr/001.md)\n\nPerformans önemli. (çıkarım)\n\n"
+)
+
+
+def lying_section(history: Any) -> AssistantMessage:
+    prompt = first_prompt(history)
+    text = section_reply(prompt)
+    return say(text.replace("## 1. Giriş ve hedefler\n\n", f"## 1. Giriş ve hedefler\n\n{LIE}", 1))
 
 
 async def test_dishonest_text_is_sent_back_once_then_repaired_not_extended(project: Path) -> None:
+    n = sections_count()
     llm = ReactiveLLM(
         [
             READS,
+            say(SUMMARY),
             say(CARD),
-            *interview_questions(),
-            READ_DOC,
-            lambda history: lying_doc(project, history),
-            say("DOLDURMA BİTTİ"),
-            use(call("read_file", "rd2", path=dc.DOC)),
-            lambda history: lying_doc(project, history),  # the same lies after the reprompt
-            say("DOLDURMA BİTTİ"),
-            say("DÜZELTME BİTTİ"),  # Y1 stays: S5 rounds give the model two more tries
-            say("DÜZELTME BİTTİ"),
+            *[lying_section] * n,
+            lying_section,  # the same lies after the reprompt: only this section is asked
             say("Rapor iletildi."),
         ]
     )
@@ -505,45 +562,42 @@ async def test_dishonest_text_is_sent_back_once_then_repaired_not_extended(proje
     events = await drive(agent_for(project, llm), TASK)
 
     note = next(n for n in guide_notes(events) if n.action == "reprompt")
-    assert note.data is not None
-    listing = "\n".join(note.data["violations"])
+    assert note.data is not None and len(note.data["sections"]) == 1  # one section, not all
+    fixes = [
+        p
+        for p in job_prompts(llm, "[design_guide S4 · section ")
+        if "1. Giriş ve hedefler" in p.split("\n")[0]
+    ]
+    assert len(fixes) == 1 + 1  # the first write and one rewrite: a section gets one retry
+    listing = fixes[1]
     for code in ("Y1", "Y2", "Y5"):
         assert f"[{code}]" in listing
     doc = doc_of(project)
     assert not dc.USER_TAG.findall(dc.strip_generated(doc))  # weakened, nothing new claimed
     assert "Hedef 30 sn. (çıkarım)" in doc and "Kaynak yok. (çıkarım)" in doc
     assert "docs/adr/001.md" not in doc
-    assert "Dürüstlük uyarıları: [Y1]" in last_prompt(llm)
+    assert "Dürüstlük uyarıları: kalite hedefinde sayı ve birim yok (satır " in last_prompt(llm)
+    assert "the user gave" not in last_prompt(llm) and "<what is" not in last_prompt(llm)
 
 
-async def test_editing_a_generated_block_is_caught_and_restored(project: Path) -> None:
-    def tamper(history: object) -> AssistantMessage:
-        doc = complete(doc_of(project))
-        doc = doc.replace("| — (cevap yok) |", "| Sahip ekibi söyledi |")
-        return use(call("write_file", "w1", path=dc.DOC, content=doc))
+async def test_a_generated_block_a_model_forges_never_reaches_the_document(project: Path) -> None:
+    def forge(history: Any) -> AssistantMessage:
+        prompt = first_prompt(history)
+        text = section_reply(prompt)
+        if "Bu doküman hakkında" in prompt.split("\n", 1)[0]:
+            text = text.replace(
+                "<<gen:interview>>",
+                "<!-- gen:interview -->\n| 1 | forged |\n<!-- /gen:interview -->",
+            )
+        return say(text)
 
-    llm = ReactiveLLM(
-        [
-            READS,
-            say(CARD),
-            *interview_questions(),
-            READ_DOC,
-            tamper,
-            say("DOLDURMA BİTTİ"),
-            use(call("read_file", "rd2", path=dc.DOC)),
-            tamper,
-            say("DOLDURMA BİTTİ"),
-            say("Rapor iletildi."),
-        ]
-    )
+    llm = ReactiveLLM([READS, say(SUMMARY), say(CARD), *[forge] * sections_count(), say("ok")])
 
-    events = await drive(agent_for(project, llm), TASK)
+    await drive(agent_for(project, llm), TASK)
 
-    note = next(n for n in guide_notes(events) if n.action == "reprompt")
-    assert note.data is not None and "[blocks]" in "\n".join(note.data["violations"])
-    assert "Sahip ekibi söyledi" not in doc_of(project)
-    repairs = [n.data for n in guide_notes(events) if n.data and "repairs" in n.data]
-    assert repairs and "gen blokları yeniden üretildi" in repairs[0]["repairs"]
+    doc = doc_of(project)
+    assert "forged" not in doc and "| — (cevap yok) |" in doc  # the harness's own rows stay
+    assert dc.gen_bodies(doc)["interview"].count("cevap yok") >= 1
 
 
 # --- S5 ----------------------------------------------------------------------------------
@@ -562,42 +616,43 @@ Akış bu. (çıkarım)
 """
 
 
-def wrong_diagram(root: Path, history: object) -> AssistantMessage:
-    doc = complete(doc_of(root))
-    start = doc.index("### 0.2 Ana akış tek resimde")
-    end = doc.index("### 0.3")
-    doc = doc[:start] + WRONG_ARROW + "\n" + doc[end:]
-    return use(call("write_file", "w1", path=dc.DOC, content=doc))
+def wrong_diagram(history: Any) -> AssistantMessage:
+    prompt = first_prompt(history)
+    text = section_reply(prompt)
+    if "### 0.2 Ana akış tek resimde" in text and "### 0.3" in text:
+        start = text.index("### 0.2 Ana akış tek resimde")
+        end = text.index("### 0.3")
+        text = text[:start] + WRONG_ARROW + "\n" + text[end:]
+    return say(text)
 
 
-async def test_a_diagram_that_never_passes_check_leaves_a_warning_and_kaldi(
+async def test_a_diagram_the_check_refuses_is_asked_again_once_then_becomes_an_open_question(
     project: Path,
 ) -> None:
     llm = ReactiveLLM(
         [
             READS,
+            say(SUMMARY),
             say(CARD),
-            *interview_questions(),
-            READ_DOC,
-            lambda history: wrong_diagram(project, history),
-            say("DOLDURMA BİTTİ"),
-            say("DÜZELTME BİTTİ"),  # round 1: the model changes nothing
-            say("DÜZELTME BİTTİ"),  # round 2
+            *[wrong_diagram] * sections_count(),
+            wrong_diagram,  # the one rewrite: only the section holding the arrow is asked
             say("Rapor iletildi."),
         ]
     )
 
     events = await drive(agent_for(project, llm), TASK)
 
-    rounds = [s for s in summaries(events, "reprompt") if s.startswith("S5 tur")]
-    assert len(rounds) == dg.CHECK_ROUNDS
+    rounds = [s for s in summaries(events, "reprompt") if s.startswith("S5 deneme")]
+    assert len(rounds) == 1  # a section is rewritten once
     doc = doc_of(project)
-    assert "> Uyarı: doğrulama KALDI (" in doc
-    assert "gizli_islem()" in doc  # the model's work stays; the problem is shown, not hidden
-    assert "Doğrulama (archdoc check): KALDI" in last_prompt(llm)
-    assert state_of(project)["check"]["status"] == "KALDI"
-    s5 = [h[-1].text for h in llm.received if isinstance(h[-1], UserMessage)]
-    assert any("S5 · check" in p and "HATA:" in p for p in s5)
+    assert "gizli_islem()" not in doc  # the diagram the code does not back is gone
+    assert "koddan doğrulanamadığı için çizilmedi" in doc and "Açık soru: Bu diyagram" not in doc
+    assert "> Uyarı: doğrulama KALDI" not in doc
+    assert "Doğrulama (archdoc check): GEÇTİ" in last_prompt(llm)
+    assert state_of(project)["check"]["status"] == "GEÇTİ"
+    assert any("doğrulanamayan diyagram" in s for s in summaries(events, "degrade"))
+    fixes = [p for p in job_prompts(llm, "[design_guide S4 · section ") if "archdoc check:" in p]
+    assert len(fixes) == 1  # one job, not one per section
 
 
 async def test_scope_violations_are_reported(project: Path) -> None:
@@ -605,19 +660,9 @@ async def test_scope_violations_are_reported(project: Path) -> None:
 
     def stray(history: Any) -> AssistantMessage:
         (project / "stray.txt").write_text("x", encoding="utf-8")
-        return fill_step(project)(history)
+        return section_step()(history)
 
-    llm = ReactiveLLM(
-        [
-            READS,
-            say(CARD),
-            *interview_questions(),
-            READ_DOC,
-            stray,
-            say("DOLDURMA BİTTİ"),
-            say("Rapor iletildi."),
-        ]
-    )
+    llm = ReactiveLLM([READS, say(SUMMARY), say(CARD), stray, *fill()[1:], say("Rapor iletildi.")])
 
     await drive(agent_for(project, llm), TASK)
 
@@ -627,7 +672,7 @@ async def test_scope_violations_are_reported(project: Path) -> None:
 # --- tool table and path gate ------------------------------------------------------------
 
 README_FILE = "references/arc42-template.md"
-Q_OK = {"question": "[kalite] `x` kaç sn?", "options": ["1 sn", "2 sn"]}
+Q_OK = {"question": "[kalite] x kaç sn?", "options": ["1 sn", "2 sn"]}
 
 
 def make_guide(root: Path, stage: str = "fill") -> dg.DesignGuide:
@@ -730,10 +775,10 @@ def ask(text: str, *options: str) -> ToolCall:
 def test_question_gate_follows_the_open_topics_in_order(project: Path) -> None:
     guide = open_interview(project)  # open: paydaş, kalite, kısıt, karar, terim
 
-    assert guide.allows(ask("[kalite] `x` kaç sn?", "1 sn", "2 sn")) is None
-    guide.answer("[kalite] `x` kaç sn?", "1 sn")
+    assert guide.allows(ask("[kalite] x kaç sn?", "1 sn", "2 sn")) is None
+    guide.answer("[kalite] x kaç sn?", "1 sn")
     assert [g.slot for g in guide.queue] == ["kısıt", "karar", "terim"]  # paydaş was passed
-    refused = guide.allows(ask("[paydaş] `x` kim?", "a", "b"))
+    refused = guide.allows(ask("[paydaş] x kim?", "a", "b"))
     assert refused is not None and "not an open topic" in refused
     assert [e.status for e in guide.ledger] == ["open", "answered"]
 
@@ -741,7 +786,7 @@ def test_question_gate_follows_the_open_topics_in_order(project: Path) -> None:
 def test_a_topic_the_card_answered_is_refused(project: Path) -> None:
     guide = open_interview(project)  # the purpose has a document: no [amaç] topic
 
-    refused = guide.allows(ask("[amaç] `README.md` ne diyor?", "a", "b"))
+    refused = guide.allows(ask("[amaç] belge ne diyor?", "a", "b"))
 
     assert refused is not None and "already" in refused and "Open topics" in refused
 
@@ -752,7 +797,7 @@ def test_the_budget_is_seven_and_a_rejected_question_costs_nothing(project: Path
     assert guide.asked_total == 1  # a refusal does not count
     guide.asked_total = dg.QUESTION_BUDGET
 
-    refused = guide.allows(ask("[kalite] `x` kaç sn?", "1 sn", "2 sn"))
+    refused = guide.allows(ask("[kalite] x kaç sn?", "1 sn", "2 sn"))
 
     assert refused is not None and "interview is over" in refused
 
@@ -770,10 +815,10 @@ def test_a_topic_refused_twice_degrades_to_an_open_question(project: Path) -> No
 
 def test_the_answer_text_for_each_case(project: Path) -> None:
     guide = open_interview(project)
-    guide.allows(ask("[paydaş] `x` kim?", "a", "b"))
+    guide.allows(ask("[paydaş] x kim?", "a", "b"))
     said = guide.answer("q", "Sahip ekibi").content
     assert "«Sahip ekibi»" in said and f"(kullanıcı #{len(guide.ledger)}, {guide.day})" in said
-    guide.allows(ask("[kalite] `x` kaç sn?", "1 sn", "2 sn"))
+    guide.allows(ask("[kalite] x kaç sn?", "1 sn", "2 sn"))
     assert guide.answer("q", copy.DESIGN_SKIP_OPTION).content.startswith("No answer.")
     assert guide.question_options(("a", "bilmiyorum", "b")) == ("a", "b", guide.texts.skip_option)
 
@@ -865,12 +910,11 @@ async def test_an_empty_document_file_counts_as_absent(project: Path) -> None:
 
 
 async def test_a_doc_folder_that_leaves_the_project_stops_the_guide(project: Path) -> None:
-    (project / "elsewhere").mkdir()
+    outside = project.parent / f"{project.name}-outside"  # the project root is tmp_path itself
+    outside.mkdir()
     (project / "docs" / "architecture").parent.mkdir(exist_ok=True)
     try:
-        (project / "docs" / "architecture").symlink_to(
-            project / "elsewhere", target_is_directory=True
-        )
+        (project / "docs" / "architecture").symlink_to(outside, target_is_directory=True)
     except OSError:
         pytest.skip("symlinks need a privilege on this account")
     guide = make_guide(project, "facts")
@@ -914,11 +958,9 @@ async def test_unattended_runs_start_without_the_offer_and_interactive_ones_ask(
 async def test_the_step_limit_finishes_the_document_without_the_model(
     project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr("openhood.core.agent.GUIDE_MIN_STEPS", 3)
-    llm = ReactiveLLM(
-        [READS, say(CARD), use(call("read_file", "again", path="README.md")), say("x")]
-    )
-    agent = agent_for(project, llm, max_steps=3)
+    monkeypatch.setattr("openhood.core.agent.GUIDE_MIN_STEPS", 1)
+    llm = ReactiveLLM([READS, say(SUMMARY), say(CARD), say("Rapor iletildi.")])
+    agent = agent_for(project, llm, max_steps=1)
 
     events = await drive(agent, TASK)
 
@@ -938,22 +980,26 @@ async def test_follow_up_for_partly_wrong_and_no_follow_up_for_a_real_answer(
     llm = ReactiveLLM(
         [
             READS,
+            say(SUMMARY),
             say(CARD),
-            say("GÖRÜŞME BİTTİ"),
-            READ_DOC,
-            fill_step(project),
-            say("DOLDURMA BİTTİ"),
+            *fill(),
             say("ok"),
+            say("Tamam."),
         ]
     )
     events = await drive(
         agent_for(project, llm, unattended=False),
         TASK,
-        ["Evet", "Evet ama kullanıcılar ofis dışında"],
+        ["Evet", "Devam", "Evet ama kullanıcılar ofis dışında", "Geç"],
     )
 
     asked = [e for e in events if isinstance(e, QuestionAsked)]
-    assert [q.call_id for q in asked] == ["design_guide:offer", "design_guide:story"]
+    assert [q.call_id for q in asked] == [
+        "design_guide:offer",
+        "design_guide:budget",
+        "design_guide:story",
+        "design_guide:open_list",
+    ]
     assert state_of(project)["story"]["text"] == "Evet ama kullanıcılar ofis dışında"
 
 
@@ -970,16 +1016,15 @@ async def test_scope_check_compares_files_that_were_dirty_at_the_start(project: 
     def touch(history: Any) -> AssistantMessage:
         (project / "dirty.txt").write_text("after", encoding="utf-8")
         (project / "docs" / "plan.md").write_text("changed\n", encoding="utf-8")
-        return fill_step(project)(history)
+        return section_step()(history)
 
     llm = ReactiveLLM(
         [
             READS,
+            say(SUMMARY),
             say(CARD),
-            *interview_questions(),
-            READ_DOC,
             touch,
-            say("DOLDURMA BİTTİ"),
+            *fill()[1:],
             say("ok"),
         ]
     )
@@ -987,7 +1032,7 @@ async def test_scope_check_compares_files_that_were_dirty_at_the_start(project: 
     await drive(agent_for(project, llm), TASK)
 
     closing = last_prompt(llm)
-    line = next(ln for ln in closing.splitlines() if ln.startswith("Kapsam ihlali"))
+    line = next(ln for ln in closing.splitlines() if ln.startswith("- Kapsam ihlali"))
     assert "dirty.txt" in line and "docs/plan.md" in line and "same.txt" not in line
     assert "docs/architecture" not in line and ".openhood" not in line
 
@@ -1061,24 +1106,25 @@ async def test_a_project_inside_a_larger_repository_is_checked_by_its_own_paths(
     def touch(history: Any) -> AssistantMessage:
         (inner / "stray.txt").write_text("x", encoding="utf-8")
         (tmp_path / "outside.txt").write_text("changed", encoding="utf-8")
-        return fill_step(inner)(history)
+        return section_step()(history)
 
     llm = ReactiveLLM(
         [
             READS,
+            say(SUMMARY),
             say(CARD),
-            *interview_questions(),
-            READ_DOC,
             touch,
-            say("DOLDURMA BİTTİ"),
+            *fill()[1:],
             say("ok"),
         ]
     )
 
     await drive(agent_for(inner, llm), TASK)
 
-    line = next(ln for ln in last_prompt(llm).splitlines() if ln.startswith("Kapsam ihlali"))
-    assert line == "Kapsam ihlali: stray.txt"  # paths relative to the project, parent files ignored
+    line = next(ln for ln in last_prompt(llm).splitlines() if ln.startswith("- Kapsam ihlali"))
+    assert (
+        line == "- Kapsam ihlali: stray.txt"
+    )  # paths relative to the project, parent files ignored
 
 
 async def test_a_huge_listing_cannot_be_trusted_and_is_reported_as_unchecked(
@@ -1123,17 +1169,18 @@ async def test_questions_of_a_guided_run_are_marked_guided_for_every_front_end(
     project: Path,
 ) -> None:
     llm = ReactiveLLM(
-        [READS, say(CARD), *interactive_questions(), READ_DOC, fill_step(project),
-         say("DOLDURMA BİTTİ"), say("ok")]
+        [READS, say(SUMMARY), say(CARD), *interactive_questions(), *fill(), say("ok"), say("T.")]
     )  # fmt: skip
-    answers = ["Evet", "Doğru", "30 sn", "Yok", "Tek süreç", "Yapı Denetim Sistemi"]
+    answers = ["Evet", "Devam", "Doğru", "30 sn", "Yok", "Tek süreç", "Yapı Denetim Sistemi", "Geç"]
 
-    events = await drive(agent_for(project, llm, unattended=False), TASK, answers)
+    events = await drive(agent_for(project, llm, unattended=False, ask=True), TASK, answers)
 
     asked = [e for e in events if isinstance(e, QuestionAsked)]
-    assert len(asked) == 6 and all(
+    assert len(asked) == 8 and all(
         q.guided is True for q in asked
-    )  # offer, story, four of the model
+    )  # offer, story, four of the model, the open-questions offer
+    assert asked[-1].call_id == "design_guide:open_list"
+    assert asked[2].why is None or asked[2].why  # the kalite question: the why is its own field
     plain = QuestionAsked(step=1, call_id="q", question="x?")
     assert "guided" not in plain.model_dump_json()  # records of unguided runs are unchanged
 
@@ -1156,9 +1203,9 @@ async def test_the_step_cap_drops_when_the_guide_steps_aside(
 async def test_the_step_limit_delivers_the_waiting_move_first(
     project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr("openhood.core.agent.GUIDE_MIN_STEPS", 2)
-    llm = ReactiveLLM([READS, say(CARD), say("x")])  # the card's move (a question) is waiting
-    agent = agent_for(project, llm, max_steps=2)
+    monkeypatch.setattr("openhood.core.agent.GUIDE_MIN_STEPS", 1)
+    llm = ReactiveLLM([READS, say(SUMMARY), say(CARD), say("x")])  # the card's move is waiting
+    agent = agent_for(project, llm, max_steps=1)
 
     events = await drive(agent, TASK)
 
@@ -1172,10 +1219,10 @@ async def test_a_loose_stop_word_is_an_answer_unless_the_question_is_yes_no(
     project: Path,
 ) -> None:
     guide = open_interview(project)
-    guide.allows(ask("[kalite] `x` kaç sn?", "1 sn", "2 sn"))
+    guide.allows(ask("[kalite] x kaç sn?", "1 sn", "2 sn"))
     said = guide.answer("q", "yeterli")
     assert not guide.stopped and "«yeterli»" in said.content
-    guide.allows(ask("[kısıt] `docs/plan.md` var mı?", "Evet", "Hayır"))
+    guide.allows(ask("[kısıt] plan belgesi var mı?", "Evet", "Hayır"))
     guide.answer("q", "yeterli")
     assert guide.stopped
 
@@ -1234,20 +1281,24 @@ async def test_unattended_print_runs_use_the_localized_guide_texts(project: Path
     assert "Mimari doküman:" in last_prompt(llm)  # the report is Turkish too
 
 
-async def test_s4_gets_a_share_of_the_steps_then_s5_and_the_report_still_run(
-    project: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr("openhood.core.agent.GUIDE_MIN_STEPS", 20)
-    endless = [use(call("read_file", f"r{i}", path="README.md")) for i in range(10)]
-    llm = ReactiveLLM([READS, say(CARD), say("GÖRÜŞME BİTTİ"), *endless, *[say("tamam")] * 4])
-    agent = agent_for(project, llm, max_steps=20)
-
-    events = await drive(agent, TASK)
-
-    finished = events[-1]
-    assert isinstance(finished, TaskFinished) and finished.reason == "done"
-    assert finished.steps < 20  # the cap: S5 and the report ran with steps to spare
-    assert any("S4 adım bütçesi doldu" in s for s in summaries(events, "degrade"))
-    assert state_of(project)["check"]["status"] in {"GEÇTİ", "KALDI"}  # S5 ran on what existed
-    assert "Mimari doküman:" in last_prompt(llm)  # and the report was built
-    assert "Açık soru" in doc_of(project)  # empty sections were made visible
+def make_flow_project(root: Path) -> Path:
+    """An entry that imports an api module that imports a service that imports a store: real
+    imports across four packages, every file long enough to count."""
+    body = "\n".join(f"def f{i}():\n    return {i}" for i in range(24))
+    files = {
+        "pyproject.toml": '[project]\nname = "flow"\n[project.scripts]\nflow = "app.main:main"\n',
+        "app/__init__.py": "",
+        "app/main.py": "from app.api import routes\n\n\ndef main():\n    return routes\n\n" + body,
+        "app/api/__init__.py": "",
+        "app/api/routes.py": "from app.services import billing\n\n" + body,
+        "app/services/__init__.py": "",
+        "app/services/billing.py": "from app.store import db\n\n" + body,
+        "app/store/__init__.py": "",
+        "app/store/db.py": body,
+    }
+    for name, text in files.items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    (root / "README.md").write_text("# Flow\n", encoding="utf-8")
+    return root

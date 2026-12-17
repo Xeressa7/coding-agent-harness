@@ -11,10 +11,13 @@ Provider, model, effort and layer choices are made inside the chat (`/connect`, 
 """
 
 import asyncio
+import contextlib
 import json
 import os
 import queue
 import secrets
+import shutil
+import socket
 import sys
 import threading
 import time
@@ -31,11 +34,12 @@ import typer
 from click import ClickException
 from rich.console import Console
 from rich.markdown import Markdown
+from rich.markup import escape
 from rich.table import Table
 from rich.text import Text
 from rich.theme import ThemeStackError
 
-from openhood.cli import copy
+from openhood.cli import copy, localize
 from openhood.cli import glyphs as g
 from openhood.cli.attachments import AttachmentError, from_file
 from openhood.cli.clipboard import copy_text
@@ -71,10 +75,14 @@ from openhood.cli.inspector import (
     write_report,
 )
 from openhood.cli.live import Incoming, LiveServer, agent_task, turn_result
+from openhood.cli.netguard import is_loopback, new_token
 from openhood.cli.render import ask_message, ask_permission, live_outcome, render
+from openhood.cli.safe_text import safe_display
 from openhood.cli.themes import palette_for, rich_theme
 from openhood.cli.tool_rows import call_target
 from openhood.cli.watch import WatchServer
+from openhood.core import model_scorecard
+from openhood.core.advisor import parse_advisor_config
 from openhood.core.agent import Agent
 from openhood.core.anatomy import (
     DEFAULT_PRESET,
@@ -83,11 +91,18 @@ from openhood.core.anatomy import (
     get_preset,
     is_product_default,
 )
+from openhood.core.budget_store import BudgetStore
 from openhood.core.config import (
+    CATALOG_FILE,
     DEFAULT_SESSIONS_HOME,
+    LEARNED_BUDGETS_FILE,
     OPENHOOD_HOME,
+    PLANS_FILE,
+    PROVIDER_LIMITS_FILE,
+    HomeFolderError,
     Settings,
     find_project_root,
+    is_unsafe_root,
     load_settings,
     migrate_home,
     project_sessions_dir,
@@ -119,7 +134,8 @@ from openhood.core.events import (
     ToolFinished,
     ToolStarted,
 )
-from openhood.core.headroom import headroom
+from openhood.core.headroom import MixedArms, check_arms, headroom
+from openhood.core.hooks import trust_project_hooks
 from openhood.core.instructions import (
     Instructions,
     build_instructions,
@@ -127,8 +143,11 @@ from openhood.core.instructions import (
     user_section,
 )
 from openhood.core.permissions import PermissionMode
-from openhood.core.roles import RoleRouter, Target, parse_config
+from openhood.core.private_files import private_dir
+from openhood.core.provider_limits import LimitStore
+from openhood.core.roles import RoleRouter, Target, activate_plan_table, parse_config, parse_target
 from openhood.core.session_log import SessionLogger, list_sessions, read_session
+from openhood.environments.hardening import make_undumpable
 from openhood.environments.live_client import (
     LiveError,
     LiveReply,
@@ -137,7 +156,10 @@ from openhood.environments.live_client import (
     run_dir,
     send_message,
 )
+from openhood.llm import plan_table
 from openhood.llm.base import LLMClient, LLMError, ModelInfo
+from openhood.llm.catalog import refresh as refresh_catalog
+from openhood.llm.catalog import use_cache as use_catalog_cache
 from openhood.llm.chatgpt_auth import DEFAULT_PATH as CHATGPT_CREDENTIALS
 from openhood.llm.chatgpt_auth import AuthError, login
 from openhood.llm.chatgpt_auth import plan_type as chatgpt_plan_type
@@ -151,12 +173,14 @@ from openhood.llm.providers import (
     make_llm,
     readiness,
 )
+from openhood.llm.retry import RetryingLLM
 from openhood.llm.scripted import ScriptedLLM
 from openhood.messages import AssistantMessage, ImageAttachment, ToolCall
 from openhood.tools.ask_user import pick_answer
 from openhood.tools.base import short
 
 app = typer.Typer(help=copy.HELP_APP, no_args_is_help=False)
+localize.install()
 console = Console(theme=rich_theme(palette_for(None)))
 errors = Console(stderr=True, theme=rich_theme(palette_for(None)))
 
@@ -182,7 +206,29 @@ DEMO_PROVIDER = Provider(
     label=copy.DEMO_PROVIDER_LABEL,
     api="chat_completions",
     default_model="scripted",
+    local=True,  # nothing to connect: the scripted model is always ready
 )
+
+# The demo reads this file from a throwaway project, so it works the same in any folder.
+# Fixed root: one folder keeps demo sessions and checkpoints from piling up.
+DEMO_ROOT = OPENHOOD_HOME / "demo-project"
+DEMO_PYPROJECT = """\
+[project]
+name = "example-project"
+version = "0.1.0"
+description = "Example project for the demo"
+requires-python = ">=3.12"
+dependencies = [
+    "httpx>=0.28",
+    "pydantic>=2.13",
+    "rich>=15.0",
+    "typer>=0.15",
+]
+
+[build-system]
+requires = ["uv-build>=0.12"]
+build-backend = "uv_build"
+"""
 
 # Scripted scenario: asks for a wrong file name, sees the error, fixes it, then answers
 # from the file it read.
@@ -197,7 +243,7 @@ DEMO_SCRIPT = [
             ToolCall(
                 id="c2",
                 name="read_file",
-                arguments='{"path": "pyproject.toml", "start_line": 1, "end_line": 17}',
+                arguments='{"path": "pyproject.toml", "start_line": 1, "end_line": 15}',
             ),
         ),
     ),
@@ -262,8 +308,12 @@ def resolve_config(
     effort: str | None,
     anatomy: str | None,
     permission_mode: str | None = None,
+    *,
+    personal_arm: bool = True,
 ) -> RunConfig:
     """Every choice without a flag comes from the saved settings; flags last for this run only.
+    With `personal_arm=False` (experiments) anatomy and effort are never read from the saved
+    settings: a flag, else the product default, so a run does not depend on who ran it.
 
     `-m` starting with a provider name (`opencode-go/glm-5.3`) also switches the provider;
     OpenRouter's own `/` names take the full path: `openrouter/openai/gpt-oss-120b`.
@@ -275,6 +325,11 @@ def resolve_config(
         if separator and head in PROVIDERS and rest:
             provider_name, model_name = head, rest
         else:
+            if separator and not getattr(PROVIDERS.get(provider_name), "slash_models", True):
+                try:  # `nope/model`: say which provider is unknown instead of a login error
+                    get_provider(head)
+                except ProviderError as exc:
+                    raise typer.BadParameter(str(exc), param_hint="--model") from exc
             model_name = model
     try:
         picked_provider = get_provider(provider_name)
@@ -282,6 +337,8 @@ def resolve_config(
         raise typer.BadParameter(str(exc), param_hint="--model") from exc
     if effort:
         picked_effort = None if effort.casefold() in DEFAULT_EFFORT_WORDS else effort
+    elif not personal_arm:
+        picked_effort = None
     elif (provider_name, model_name) == (settings.provider, settings.model):
         picked_effort = settings.effort
     else:
@@ -290,7 +347,9 @@ def resolve_config(
         provider=picked_provider,
         model=model_name,
         effort=picked_effort,
-        anatomy=pick_anatomy(anatomy or settings.anatomy or DEFAULT_PRESET),
+        anatomy=pick_anatomy(
+            anatomy or (settings.anatomy if personal_arm else None) or DEFAULT_PRESET
+        ),
         permission_mode=pick_permission_mode(permission_mode or settings.permission_mode),
     )
 
@@ -323,15 +382,31 @@ def pick_anatomy(name: str) -> Anatomy:
         raise typer.BadParameter(str(exc), param_hint="--anatomy") from exc
 
 
+def project_root() -> Path:
+    """The project folder of the current directory; the home folder itself is refused."""
+    try:
+        return find_project_root(Path.cwd())
+    except HomeFolderError as exc:
+        errors.print(Text(copy.HOME_FOLDER_REFUSED, style="h.warn"))  # stdout may carry JSON
+        raise typer.Exit(2) from exc
+
+
 def start_session(label: str) -> Path:
     """Finds the project root and prints what runs where."""
-    root = find_project_root(Path.cwd())
+    root = project_root()
     console.print(Text(copy.start_line(label, root), style="h.muted"))
     return root
 
 
 def sessions_dir(root: Path) -> Path:
     return project_sessions_dir(root, SESSIONS_HOME)
+
+
+def observed(llm: LLMClient, limits: LimitStore) -> LLMClient:
+    """Reports the model's used-up allowance (and its recovery) into the stored refusals."""
+    if isinstance(llm, RetryingLLM):
+        llm.observer = limits
+    return llm
 
 
 def chat_session(
@@ -347,13 +422,19 @@ def chat_session(
     `personal=False` (-p): reply language and style are not read from personal settings (the
     language follows the user's message), so a run's instructions do not vary per machine."""
     settings = load_settings()
+    use_catalog_cache(CATALOG_FILE)  # last fetched prices, no network at startup
+    activate_plan_table(plan_table.load(PLANS_FILE))
+    limits = LimitStore(PROVIDER_LIMITS_FILE)
     return ChatSession(
         root=root,
         anatomy=config.anatomy,
         provider=config.provider,
         model=config.model,
         effort=config.effort,
-        make_llm=lambda provider, model, effort: make_llm(provider, model, effort, http),
+        make_llm=lambda provider, model, effort: observed(
+            make_llm(provider, model, effort, http), limits
+        ),
+        limit_store=limits,
         load_models=lambda provider: list_models(provider, http),
         load_limits=lambda provider: fetch_limits(provider, http),
         load_prompt=personal_instructions(settings) if personal else build_instructions,
@@ -372,6 +453,10 @@ def chat_session(
         checkpoints=checkpoints,
         subagent_args=settings.subagent_args,
         role_config=parse_config(settings.roles, settings.role_budgets, settings.plan),
+        advisor_config=parse_advisor_config(settings.advisor),
+        plans_file=PLANS_FILE,
+        refresh_catalog=lambda: refresh_catalog(http, CATALOG_FILE),
+        budget_store=BudgetStore(LEARNED_BUDGETS_FILE),
     )
 
 
@@ -593,7 +678,7 @@ def run_once(
     """One task. `quiet` (-p): the answer goes to stdout, everything else to stderr.
 
     `output_format` json/stream-json: stdout gets JSON only (see headless.py)."""
-    root = find_project_root(Path.cwd()) if quiet else start_session(config.label)
+    root = project_root() if quiet else start_session(config.label)
     if not quiet and config.permission_mode is PermissionMode.BYPASS:
         console.print(Text(BYPASS_WARNING, style="h.warn.strong"))
     if not quiet:
@@ -780,7 +865,9 @@ async def run_turn(
                         and not event.tool_calls
                         and event.text
                     ):
-                        console.print(event.text, markup=False, highlight=False, soft_wrap=True)
+                        console.print(
+                            safe_display(event.text), markup=False, highlight=False, soft_wrap=True
+                        )
                 elif isinstance(event, ModelStarted):
                     streamed_text = ""
                     thought_seen = False
@@ -798,13 +885,15 @@ async def run_turn(
                     if not thought_open:
                         console.print(Text(copy.THOUGHT_PREFIX, style="h.muted"), end="")
                         thought_open = thought_seen = True
-                    console.print(Text(event.text, style="h.thought"), end="", soft_wrap=True)
+                    console.print(
+                        Text(safe_display(event.text), style="h.thought"), end="", soft_wrap=True
+                    )
                 elif isinstance(event, ModelTextDelta) and event.text:
                     status.stop()
                     if not stream_open:
                         console.rule(f"[h.agent]{copy.plain_reply_label(event.step)}", align="left")
                         stream_open = True
-                    console.print(Text(event.text), end="", soft_wrap=True)
+                    console.print(Text(safe_display(event.text)), end="", soft_wrap=True)
                     streamed_text += event.text
                 elif isinstance(event, CodeBlocksSaved):
                     status.stop()
@@ -826,23 +915,27 @@ async def run_turn(
                         # Adapter without streaming: the summary arrives with the full reply.
                         status.stop()
                         console.print(Text(copy.THOUGHT_PREFIX, style="h.muted"), end="")
-                        console.print(Text(event.reasoning, style="h.thought"), soft_wrap=True)
+                        console.print(
+                            Text(safe_display(event.reasoning), style="h.thought"), soft_wrap=True
+                        )
                     if stream_open:
                         # Some providers send the last chunk only in the completed message.
                         if event.text.startswith(streamed_text):
                             console.print(
-                                Text(event.text[len(streamed_text) :]), end="", soft_wrap=True
+                                Text(safe_display(event.text[len(streamed_text) :])),
+                                end="",
+                                soft_wrap=True,
                             )
                         elif event.text:
                             console.print()
                             console.print(Text(copy.PLAIN_FINAL_REPLY, style="h.muted"))
-                            console.print(Markdown(event.text))
+                            console.print(Markdown(safe_display(event.text)))
                         console.print()
                         stream_open = False
                     elif not event.tool_calls and event.text:
                         status.stop()
                         console.rule(f"[h.agent]{copy.plain_reply_label(event.step)}", align="left")
-                        console.print(Markdown(event.text))
+                        console.print(Markdown(safe_display(event.text)))
     finally:
         if stream_open:
             console.print()
@@ -856,13 +949,15 @@ async def run_turn(
 
 
 def tool_trace(event: ToolFinished) -> Text:
-    line = live_outcome(event, find_project_root(Path.cwd()))
+    line = live_outcome(event, project_root())
     return Text(f"  {line}", style="h.warn" if event.result.is_error else "h.muted")
 
 
 def _question(event: QuestionAsked) -> str | None:
     """The model's question; a number picks an option, other text is the answer, empty skips."""
     console.print(Text(f"{copy.AGENT_ASKS} {event.question}", style="h.agent"))
+    if event.why:
+        console.print(Text(f"  {event.why}", style="h.muted"))
     for number, option in enumerate(event.options, 1):
         console.print(Text(f"  {number}. {option}", style="h.muted"))
     hint = copy.plain_ask_hint(bool(event.options))
@@ -943,7 +1038,7 @@ def run_chat(
     if not plain and sys.stdin.isatty() and sys.stdout.isatty():
         from openhood.cli.tui import run_tui
 
-        root = find_project_root(Path.cwd())
+        root = project_root()
 
         def make(http: httpx.AsyncClient) -> ChatSession:
             session = chat_session(root, config, http)
@@ -1067,8 +1162,10 @@ async def plain_loop(session: ChatSession, live_folder: Path | None = None) -> N
                 return
             if incoming.withdrawn:
                 continue
-            console.rule(f"[h.user]{copy.plain_outside_role(incoming.sender)}", align="left")
-            console.print(Text(incoming.text))
+            console.rule(
+                f"[h.user]{escape(copy.plain_outside_role(incoming.sender))}", align="left"
+            )
+            console.print(Text(safe_display(incoming.text)))
             if not live.trusted and not session.permissions.bypass:
                 try:
                     choice = ask_message(console, incoming.sender)
@@ -1195,14 +1292,14 @@ def show_reply(reply: CommandReply) -> None:
         console.print(Text(reply.clipboard))
     for role, text in reply.transcript:
         if role == copy.PLAIN_ROLE_USER:
-            console.print(Text.assemble((f"{g.PROMPT} ", "h.user"), text))
+            console.print(Text.assemble((f"{g.PROMPT} ", "h.user"), safe_display(text)))
         else:
             console.rule(f"[h.agent]{role}", align="left")
-            console.print(Markdown(text))
+            console.print(Markdown(safe_display(text)))
     if reply.text:
         if reply.transcript:
             console.rule(style="h.muted")
-        console.print(Markdown(reply.text))
+        console.print(Markdown(safe_display(reply.text)))
 
 
 @app.command(hidden=True, help=copy.HELP_CMD_CHAT)
@@ -1225,7 +1322,9 @@ def chat(
 
 @app.command(hidden=True, help=copy.HELP_CMD_ASK)
 def ask(
-    question: Annotated[str, typer.Argument(help=copy.HELP_ARG_QUESTION)],
+    question: Annotated[
+        str, typer.Argument(metavar=copy.META_QUESTION, help=copy.HELP_ARG_QUESTION)
+    ],
     model: ModelOption = None,
     effort: EffortOption = None,
     anatomy_name: AnatomyOption = None,
@@ -1253,7 +1352,9 @@ def fetch_models(provider: Provider) -> list[ModelInfo]:
 
 @app.command(help=copy.HELP_CMD_MODELS)
 def models(
-    provider_name: Annotated[str | None, typer.Argument(help=copy.HELP_ARG_PROVIDER)] = None,
+    provider_name: Annotated[
+        str | None, typer.Argument(metavar=copy.META_PROVIDER, help=copy.HELP_ARG_PROVIDER)
+    ] = None,
 ) -> None:
     """Models and effort levels of a provider."""
     settings = load_settings()
@@ -1275,6 +1376,78 @@ def models(
         row.append(", ".join(e.name for e in m.efforts) or copy.EMPTY_VALUE)
         table.add_row(*row, *([short(m.description, 40)] if notes else []))
     console.print(table)
+
+
+@app.command(help=copy.HELP_CMD_SCORECARD)
+def scorecard(
+    refresh: Annotated[
+        bool, typer.Option("--refresh", help=copy.HELP_OPT_SCORECARD_REFRESH)
+    ] = False,
+) -> None:
+    """Model scorecard: shows the stored one; `--refresh` rebuilds it (the only path that
+    reads the web and calls a model, on the `refine` role model when one is set)."""
+    if not refresh:
+        stored = model_scorecard.load_cache()
+        if stored is None:
+            console.print(copy.SCORECARD_NONE)
+            return
+        notice = "" if stored.fresh() else copy.SCORECARD_STALE
+        console.print(Markdown(safe_display(copy.scorecard_panel(stored, notice))))
+        return
+    settings = load_settings()
+    target = refine_target(settings)
+    current = get_provider(target.provider)
+    ready = [p for p in PROVIDERS.values() if not p.local and readiness(p)[0]]
+
+    async def build() -> model_scorecard.Refresh | None:
+        async with httpx.AsyncClient(timeout=120) as http:
+            lists = await asyncio.gather(
+                *(list_models(p, http) for p in ready), return_exceptions=True
+            )
+            served = {
+                p.name: [m.slug for m in found]
+                for p, found in zip(ready, lists, strict=True)
+                if not isinstance(found, BaseException)
+            }
+            candidates = model_scorecard.candidates_from([p.name for p in ready], served)
+            if not candidates:
+                return None
+            llm = make_llm(current, target.model, target.effort, http)
+            with console.status(copy.SCORECARD_FETCHING) as busy:
+                steps = {
+                    "fetch": copy.SCORECARD_FETCHING,
+                    "extract": copy.SCORECARD_EXTRACTING,
+                    "verify": copy.SCORECARD_VERIFYING,
+                }
+                return await model_scorecard.refresh(
+                    llm,
+                    candidates,
+                    extractor=target.label,
+                    price_of=(target.provider, target.model),
+                    on_progress=lambda code: busy.update(Text(f"{steps[code]}…")),
+                )
+
+    done = run_async(build)
+    if done is None:
+        console.print(copy.SCORECARD_NO_CANDIDATES)
+        return
+    if done.card is None:
+        errors.print(Text(copy.scorecard_failure(done), style="h.error"))
+        raise typer.Exit(1)
+    console.print(
+        Markdown(safe_display(copy.scorecard_panel(done.card, copy.scorecard_notice(done))))
+    )
+    if done.usage is not None:
+        console.print(copy.scorecard_cost(done))
+
+
+def refine_target(settings: Settings) -> Target:
+    """The model of the `refine` role when the user named one, else the saved main model."""
+    named = settings.roles.get("refine") if isinstance(settings.roles, dict) else None
+    if isinstance(named, str):
+        with contextlib.suppress(ValueError):
+            return parse_target(named)
+    return Target(settings.provider, settings.model, settings.effort)
 
 
 def show_live_sessions() -> None:
@@ -1306,7 +1479,7 @@ def sessions(
     if live:
         show_live_sessions()
         return
-    root = find_project_root(Path.cwd())
+    root = project_root()
     folder = sessions_dir(root)
     found = list_sessions(folder) if folder.is_dir() else []
     if not found:
@@ -1324,8 +1497,8 @@ def sessions(
 
 @app.command(help=copy.HELP_CMD_SEND)
 def send(
-    live_id: Annotated[str, typer.Argument(help=copy.HELP_ARG_LIVE_ID)],
-    message: Annotated[str, typer.Argument(help=copy.HELP_ARG_MESSAGE)],
+    live_id: Annotated[str, typer.Argument(metavar=copy.META_LIVE_ID, help=copy.HELP_ARG_LIVE_ID)],
+    message: Annotated[str, typer.Argument(metavar=copy.META_MESSAGE, help=copy.HELP_ARG_MESSAGE)],
     no_wait: Annotated[bool, typer.Option("--no-wait", help=copy.HELP_OPT_NO_WAIT)] = False,
     output_format: Annotated[
         str, typer.Option("--output-format", help=copy.HELP_OPT_OUTPUT_FORMAT_SEND)
@@ -1366,6 +1539,20 @@ def send(
 # ---------------------------------------------------------------- login
 
 
+@app.command(name="trust-hooks", help=copy.HELP_CMD_TRUST_HOOKS)
+def trust_hooks_command() -> None:
+    """Approves this project's hooks (path + content digest); a change needs a new grant."""
+    root = project_root()
+    commands = trust_project_hooks(root)
+    if commands:
+        console.print(copy.TRUST_HOOKS_DONE)
+        for command in commands:
+            console.print(Text(f"  {safe_display(command)}"))
+        console.print(Text(copy.TRUST_HOOKS_SCRIPTS, style="h.muted"))
+    else:
+        console.print(copy.TRUST_HOOKS_NONE)
+
+
 @app.command(name="login", help=copy.HELP_CMD_LOGIN)
 def login_command() -> None:
     """ChatGPT login: opens the browser, saves the token once allowed."""
@@ -1397,8 +1584,15 @@ def demo(
     tui: Annotated[bool, typer.Option("--tui", help=copy.HELP_OPT_DEMO_TUI)] = False,
 ) -> None:
     """Runs the scripted scenario on the fake model: loop, tool, error and log together."""
-    root = start_session(DEMO_PROVIDER.label)
+    root = DEMO_ROOT
+    shutil.rmtree(root, ignore_errors=True)
+    root.mkdir(parents=True)
+    (root / "pyproject.toml").write_text(DEMO_PYPROJECT, encoding="utf-8")
+    console.print(Text(copy.start_line(DEMO_PROVIDER.label, root), style="h.muted"))
+    _run_demo(root, delay, tui)
 
+
+def _run_demo(root: Path, delay: float, tui: bool) -> None:
     async def no_models(provider: Provider) -> list[ModelInfo]:
         raise RuntimeError(copy.PLAIN_NO_MODELS)
 
@@ -1442,9 +1636,19 @@ def demo(
 
 
 @app.command(help=copy.HELP_CMD_REPLAY)
-def replay(path: Annotated[Path, typer.Argument(help=copy.HELP_ARG_LOG)]) -> None:
+def replay(
+    path: Annotated[Path, typer.Argument(metavar=copy.META_LOG, help=copy.HELP_ARG_LOG)],
+) -> None:
     """Replays a recorded session on the same screen as live."""
-    events = read_session(path)
+    try:
+        events = read_session(path)
+    except (OSError, ValueError) as exc:
+        console.print(Text(copy.replay_failed(exc), style="h.error"))
+        raise typer.Exit(1) from exc
+    if not events:
+        broken = path.stat().st_size > 0 and bool(path.read_text(encoding="utf-8").strip())
+        console.print(Text(copy.LOG_BROKEN if broken else copy.REPLAY_EMPTY, style="h.error"))
+        raise typer.Exit(1)
     completed_steps: set[tuple[int, int]] = set()
     turn_index = 0
     for event in events:
@@ -1499,10 +1703,25 @@ def show_eval(results: list[TaskResult]) -> None:
         console.print(task_table(results))
 
 
+def locate_tasks_dir(path: Path) -> Path:
+    """A relative task folder that is not under the cwd is looked up next to the source tree,
+    so `openhood eval` works from any folder of a checkout."""
+    if path.is_dir() or path.is_absolute():
+        return path
+    beside = Path(__file__).resolve().parents[3] / path
+    return beside if beside.is_dir() else path
+
+
+def arm_label(config: RunConfig) -> str:
+    """Name of an experiment arm: model, anatomy and (when set) effort."""
+    effort = f" #{config.effort}" if config.effort else ""
+    return f"{config.provider.name}/{config.model} · {config.anatomy.name}{effort}"
+
+
 def role_factory(config: RunConfig, http: httpx.AsyncClient) -> Callable[[], RoleRouter]:
-    """A fresh role router per eval run: its own ledger and spending, the saved role settings."""
-    settings = load_settings()
-    parsed = parse_config(settings.roles, settings.role_budgets, settings.plan)
+    """A fresh role router per eval run: its own ledger and spending. Roles come from the product
+    defaults, never the personal settings, so an arm does not depend on who ran it."""
+    parsed = parse_config({}, {}, {})
     main = Target(config.provider.name, config.model, config.effort)
     return lambda: RoleRouter(
         parsed,
@@ -1521,9 +1740,17 @@ def show_headroom(files: list[Path]) -> None:
         except (OSError, ValueError, TypeError) as exc:
             console.print(Text(copy.headroom_unreadable(path, exc), style="h.error"))
             raise typer.Exit(1) from exc
+    try:
+        check_arms(results)
+    except MixedArms as exc:
+        console.print(Text(copy.headroom_mixed_arms(str(exc)), style="h.error"))
+        raise typer.Exit(1) from exc
     found = headroom(results)
     if found is None:
         console.print(Text(copy.HEADROOM_NOTHING, style="h.warn"))
+        raise typer.Exit(1)
+    if found.insufficient:
+        console.print(Text(copy.headroom_insufficient(found.repeats), style="h.warn"))
         raise typer.Exit(1)
     console.print(headroom_table(found))
     if found.cost_saving is None:
@@ -1534,7 +1761,9 @@ def show_headroom(files: list[Path]) -> None:
 
 @app.command(name="eval", help=copy.HELP_CMD_EVAL, epilog=copy.HELP_CMD_EVAL_EPILOG)
 def eval_command(
-    tasks_dir: Annotated[Path, typer.Argument(help=copy.HELP_ARG_TASKS_DIR)] = Path("tasks"),
+    tasks_dir: Annotated[
+        Path, typer.Argument(metavar=copy.META_TASKS_DIR, help=copy.HELP_ARG_TASKS_DIR)
+    ] = Path("tasks"),
     models: Annotated[
         list[str] | None,
         typer.Option("--model", "-m", help=copy.HELP_OPT_EVAL_MODEL),
@@ -1568,13 +1797,14 @@ def eval_command(
             console.print(Text(copy.eval_unreadable(exc), style="h.error"))
             raise typer.Exit(1) from exc
         return
+    tasks_dir = locate_tasks_dir(tasks_dir)
     if not tasks_dir.is_dir():
         raise typer.BadParameter(copy.not_a_folder(tasks_dir), param_hint=copy.HINT_TASKS_DIR)
     tasks = find_tasks(tasks_dir, only or ())
     if not tasks:
         raise typer.BadParameter(copy.no_tasks(tasks_dir))
     configs = [
-        resolve_config(model, effort, anatomy)
+        resolve_config(model, effort, anatomy, personal_arm=False)
         for model in (models or [None])
         for anatomy in (anatomies or [None])
     ]
@@ -1597,7 +1827,7 @@ def eval_command(
         async with httpx.AsyncClient(timeout=httpx.Timeout(300, connect=15)) as http:
             variants = [
                 Variant(
-                    label=f"{c.provider.name}/{c.model} · {c.anatomy.name}",
+                    label=arm_label(c),
                     anatomy=c.anatomy,
                     make_llm=lambda c=c: make_llm(c.provider, c.model, c.effort, http),
                     system_prompt=build_instructions(c.anatomy),
@@ -1621,7 +1851,10 @@ def eval_command(
         results = run_async(run)
     except KeyboardInterrupt:
         console.print(Text(copy.EVAL_INTERRUPTED, style="h.warn"))
-        results = read_results(out_dir) if (out_dir / "results.jsonl").exists() else []
+        try:
+            results = read_results(out_dir) if (out_dir / "results.jsonl").exists() else []
+        except (OSError, ValueError, TypeError):
+            results = []
     if results:
         show_eval(results)
     console.print(Text(copy.eval_results(out_dir), style="h.muted"))
@@ -1629,7 +1862,9 @@ def eval_command(
 
 @app.command(name="watch", help=copy.HELP_CMD_WATCH)
 def watch_command(
-    folder: Annotated[Path | None, typer.Argument(help=copy.HELP_ARG_WATCH_FOLDER)] = None,
+    folder: Annotated[
+        Path | None, typer.Argument(metavar=copy.META_FOLDER, help=copy.HELP_ARG_WATCH_FOLDER)
+    ] = None,
     evals: Annotated[bool, typer.Option("--evals", help=copy.HELP_OPT_WATCH_EVALS)] = False,
     port: Annotated[int, typer.Option(help=copy.HELP_OPT_WATCH_PORT)] = 0,
     open_browser: Annotated[
@@ -1646,7 +1881,7 @@ def watch_command(
     target = (
         log.parent
         if log is not None
-        else folder or (EVALS_HOME if evals else sessions_dir(find_project_root(Path.cwd())))
+        else folder or (EVALS_HOME if evals else sessions_dir(project_root()))
     )
     panel = WatchServer(target)
     try:
@@ -1719,12 +1954,15 @@ def _web_app_runner(
 
         from openhood.cli.web import create_app
 
+        limits = LimitStore(PROVIDER_LIMITS_FILE)
         async with httpx.AsyncClient(timeout=120) as http:
 
             def llm_factory() -> LLMClient:
                 if demo:
                     return ScriptedLLM(DEMO_SCRIPT)
-                return make_llm(config.provider, config.model, config.effort, http)
+                return observed(
+                    make_llm(config.provider, config.model, config.effort, http), limits
+                )
 
             web_app = create_app(
                 config.anatomy,
@@ -1737,6 +1975,8 @@ def _web_app_runner(
                 effort=None if demo else config.effort,
                 permission_mode=config.permission_mode,
                 token=token,
+                port=port,
+                loopback_only=is_loopback(host),
             )
             uvicorn_config = uvicorn.Config(web_app, host=host, port=port, log_level="warning")
             server = uvicorn.Server(uvicorn_config)
@@ -1760,7 +2000,9 @@ def serve(
     ollama: Annotated[
         bool, typer.Option("--ollama", hidden=True, help=copy.HELP_OPT_OLLAMA)
     ] = False,
-    token: Annotated[str | None, typer.Option("--token", hidden=True)] = None,
+    token: Annotated[
+        str | None, typer.Option("--token", hidden=True, envvar="OPENHOOD_SERVE_TOKEN")
+    ] = None,
     watch_parent: Annotated[bool, typer.Option("--watch-parent", hidden=True)] = False,
 ) -> None:
     """Chat in the browser: one page + WebSocket over the same core loop.
@@ -1779,7 +2021,10 @@ def serve(
         ollama,
         copy.LABEL_WEB,
     )
-    console.print(Text(copy.serve_open(f"http://{host}:{port}"), style="h.ok"))
+    token = token or new_token()
+    if not is_loopback(host):
+        console.print(Text(copy.serve_open_network(host), style="h.warn"))
+    console.print(Text(copy.serve_open(f"http://{host}:{port}/#token={token}"), style="h.ok"))
     box: list[Any] = []
     run = _web_app_runner(config, root, prompt, demo, host, port, box, token)
     if watch_parent:
@@ -1835,7 +2080,7 @@ def _demo_chat_session(http: httpx.AsyncClient, project: Path) -> ChatSession:
 def sidecar(
     host: str = "127.0.0.1",
     port: int = 8765,
-    token: str | None = None,
+    token: Annotated[str | None, typer.Option(envvar="OPENHOOD_SIDECAR_TOKEN")] = None,
     demo: bool = False,
     model: ModelOption = None,
     effort: EffortOption = None,
@@ -1846,13 +2091,26 @@ def sidecar(
 ) -> None:
     """The Python side of the Electron desktop: `DesktopService` behind a token-guarded loopback
     API. The shell starts it, keeps its stdin open and closes it to stop it (so a crashed shell
-    never leaves this process, or the agent's background jobs, behind)."""
+    never leaves this process, or the agent's background jobs, behind). The token comes from
+    `OPENHOOD_SIDECAR_TOKEN` (not argv, which `ps` shows) and is required. With `--port 0` the
+    port is chosen here and printed as `OPENHOOD_SIDECAR_PORT=<n>` on stdout."""
     from openhood.cli.desktop.projects import PROJECTS_FILE, load_projects
     from openhood.cli.desktop.service import DesktopService
     from openhood.cli.desktop.sidebar import PINS_FILE
 
     if project is not None and not project.is_dir():
         raise typer.BadParameter(copy.DESKTOP_PROJECT_MISSING, param_hint="--project")
+    if project is not None and is_unsafe_root(project):
+        raise typer.BadParameter(copy.HOME_FOLDER_REFUSED, param_hint="--project")
+    if not token:
+        raise typer.BadParameter(copy.DESKTOP_TOKEN_MISSING, param_hint="OPENHOOD_SIDECAR_TOKEN")
+    listener = socket.socket(socket.AF_INET6 if ":" in host else socket.AF_INET)
+    try:
+        listener.bind((host, port))
+    except OSError as exc:
+        raise typer.BadParameter(copy.error_text(exc), param_hint="--port") from exc
+    port = listener.getsockname()[1]
+    print(f"OPENHOOD_SIDECAR_PORT={port}", flush=True)
     if demo:
         root = project or start_session(copy.start_label_demo(copy.LABEL_DESKTOP))
         config = None
@@ -1888,13 +2146,16 @@ def sidecar(
             )
             server = uvicorn.Server(
                 uvicorn.Config(
-                    create_desktop_app(service, token), host=host, port=port, log_level="warning"
+                    create_desktop_app(service, token, port),
+                    host=host,
+                    port=port,
+                    log_level="warning",
                 )
             )
             box.append(server)
             await service.reload()
             try:
-                await server.serve()
+                await server.serve(sockets=[listener])
             finally:
                 await service.aclose()
 
@@ -1906,7 +2167,7 @@ def sidecar(
 
 @app.command(name="inspect", help=copy.HELP_CMD_INSPECT)
 def inspect_session(
-    path: Annotated[Path, typer.Argument(help=copy.HELP_ARG_LOG)],
+    path: Annotated[Path, typer.Argument(metavar=copy.META_LOG, help=copy.HELP_ARG_LOG)],
     output: Annotated[Path | None, typer.Option(help=copy.HELP_OPT_INSPECT_OUTPUT)] = None,
     open_browser: Annotated[bool, typer.Option("--open", help=copy.HELP_OPT_INSPECT_OPEN)] = False,
 ) -> None:
@@ -1922,6 +2183,7 @@ def inspect_session(
 
 
 def main() -> None:
+    make_undumpable()  # child commands must not read this process's environment via /proc
     # On Windows, keep Turkish letters intact when output goes to a pipe or file.
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
@@ -1932,4 +2194,6 @@ def main() -> None:
         moved = copy.home_move_failed(exc)
     if moved:
         errors.print(Text(moved, style="h.muted"))
+    with contextlib.suppress(OSError):  # a read-only home must not stop even `--help`
+        private_dir(OPENHOOD_HOME)  # chats and prompts are for the owner only
     app()

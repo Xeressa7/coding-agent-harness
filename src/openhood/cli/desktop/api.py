@@ -8,7 +8,6 @@ socket) and nothing else. Nothing here ever returns an API key; a provider is on
 
 import asyncio
 import contextlib
-import secrets
 from collections.abc import Awaitable, Callable
 from typing import Annotated, Any
 
@@ -17,21 +16,35 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from openhood.cli.desktop.service import JSON, DesktopService
+from openhood.cli.netguard import host_ok, origin_ok, same_token
+
+# The window is a local file: fetch sends the opaque origin "null", a WebSocket "file://".
+WINDOW_ORIGINS = frozenset({"null", "file://"})
 
 Text = Annotated[str, Body(embed=True)]
 
 
-def create_desktop_app(service: DesktopService, token: str | None = None) -> FastAPI:
+def create_desktop_app(service: DesktopService, token: str, port: int | None = None) -> FastAPI:
+    """`token` is required: without it any web page could drive the agent through this loopback
+    port. `Host` must name the loopback address on `port` (None: any port) and a browser's
+    `Origin` must be the window's own."""
+    if not token:
+        raise ValueError("the sidecar needs a token")
     app = FastAPI()
 
     def allowed(given: str | None) -> bool:
-        return token is None or (given is not None and secrets.compare_digest(given, token))
+        return same_token(given, token)
+
+    def ours(headers: Any) -> bool:
+        return host_ok(headers.get("host"), port) and origin_ok(
+            headers.get("origin"), port, WINDOW_ORIGINS
+        )
 
     @app.middleware("http")
     async def guard(
         request: Request, call_next: Callable[[Request], Awaitable[Response]]
     ) -> Response:
-        if not allowed(request.query_params.get("token")):
+        if not ours(request.headers) or not allowed(request.query_params.get("token")):
             return Response(status_code=403)
         return await call_next(request)
 
@@ -281,7 +294,7 @@ def create_desktop_app(service: DesktopService, token: str | None = None) -> Fas
 
     @app.websocket("/api/events")
     async def events(websocket: WebSocket) -> None:
-        if not allowed(websocket.query_params.get("token")):
+        if not ours(websocket.headers) or not allowed(websocket.query_params.get("token")):
             await websocket.close(code=1008)  # policy violation: not our own window
             return
         await websocket.accept()
@@ -307,9 +320,12 @@ def create_desktop_app(service: DesktopService, token: str | None = None) -> Fas
     async def bad_value(_: Request, exc: ValueError) -> JSONResponse:
         return JSONResponse({"error": "bad request"}, status_code=400)
 
-    # The window is a local file, so its origin is "null": the token (not the origin) is what
-    # lets a request in. Added last, so it answers the preflight before the token check does.
+    # Only the window's origin may read answers. Added last, so it answers the preflight (which
+    # carries no token) before the guard does.
     app.add_middleware(
-        CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"]
+        CORSMiddleware,
+        allow_origins=sorted(WINDOW_ORIGINS),
+        allow_methods=["GET", "POST", "DELETE"],
+        allow_headers=["content-type"],
     )
     return app

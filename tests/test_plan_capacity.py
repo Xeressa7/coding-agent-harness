@@ -1,6 +1,7 @@
 """Plan capacity: quota share instead of list price, the gate, model recency, provider-aware
 quota, the DeepSeek peak-hour multiplier, and the advisor (`/model advise`)."""
 
+import re
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -8,17 +9,25 @@ from typing import Any
 import pytest
 
 from openhood.cli import copy
+from openhood.cli import glyphs as g
 from openhood.cli.commands import ChatSession, _GateWords
 from openhood.core import capacity as gate
 from openhood.core.advisor import LEADER_ORDER, AdvisorInputs, advise
 from openhood.core.anatomy import get_preset
 from openhood.core.config import Settings
 from openhood.core.events import HarnessIntervened
-from openhood.core.roles import PROFILES, PlanConfig, RoleRouter, Target, parse_config
-from openhood.llm import plans, pricing
+from openhood.core.roles import (
+    PROFILES,
+    PlanConfig,
+    RoleRouter,
+    Target,
+    activate_plan_table,
+    parse_config,
+)
+from openhood.llm import plan_table, plans, pricing
 from openhood.llm.base import ModelInfo
 from openhood.llm.limits import LimitWindow
-from openhood.llm.providers import get_provider
+from openhood.llm.providers import get_provider, probe_local
 from openhood.llm.scripted import ScriptedLLM
 from openhood.messages import TokenUsage
 
@@ -27,6 +36,11 @@ pytestmark = pytest.mark.anyio
 GO = "opencode-go"
 GATE = {"gate_pct": 20.0, "min_tasks": 30.0}
 NOON = datetime(2026, 12, 15, 12, 0, tzinfo=UTC)  # a Tuesday
+
+
+@pytest.fixture(autouse=True)
+def _classic(classic_world: None) -> None:
+    """These tests describe the advisor on a known world (derivation: test_plan_data.py)."""
 
 
 def go_used(five: float = 0.0, week: float = 0.0, month: float = 0.0) -> dict[str, float]:
@@ -47,12 +61,16 @@ def test_reference_task_matches_the_measured_glm_share() -> None:
 
 
 def test_go_tiers_follow_quota_share_not_list_price() -> None:
-    assert PROFILES[GO] == {
-        "strong": "glm-5.3",
-        "balanced": "deepseek-v4.1-flash",
-        "cheap": "deepseek-v4.1-flash",
-    }
+    activate_plan_table(plan_table.Loaded(plan_table.load_builtin()))  # no pinned tiers
+    # Tiers are derived, not named: strong rests on the documented allowance, the cheaper tiers
+    # may be models only the catalog knows (estimated allowance), never the other way round.
+    assert PROFILES[GO]["strong"] == "glm-5.3"
     assert plans.derive_tiers(GO) == PROFILES[GO]
+    share = {
+        t: plans.month_share_pct(GO, m, plans.reference_cost(GO, m) or 0)
+        for t, m in PROFILES[GO].items()
+    }
+    assert (share["cheap"] or 0) <= (share["balanced"] or 0) <= (share["strong"] or 0)
     assert "deepseek-v4-pro" not in PROFILES[GO].values()  # ~25x flash's share, superseded
     pro = plans.month_share_pct(
         GO, "deepseek-v4-pro", plans.reference_cost(GO, "deepseek-v4-pro") or 0
@@ -116,7 +134,7 @@ def test_capacity_numbers_carry_their_source() -> None:
     v = judge("glm-5.3")
     assert v.capacity is not None
     text = copy.capacity_numbers(v.capacity)
-    assert text == "görev başı ~%1.2 aylık [tahmin], ayda ~83 görev [tahmin]"
+    assert text == "görev başı ~%1,2 aylık [tahmin], ayda ~83 görev [tahmin]"
     measured = judge("glm-5.3", history=[2.0, 2.0, 2.0]).capacity
     assert measured is not None and "[ölçüm]" in copy.capacity_numbers(measured)
 
@@ -180,7 +198,7 @@ def test_superseded_model_is_excluded_with_a_reason_that_names_the_newer_one() -
     assert reason.by == "gpt-6.2-sol" and reason.released == "2026-11-17"
     text = copy.advise_reason(reason, v)
     assert "aynı hatta daha yeni gpt-6.2-sol var (2026-11-17)" in text
-    assert "fiyatı ~1.0× daha düşük [belge]" in text
+    assert "fiyatı ~1,0× daha düşük [belge]" in text
 
 
 def test_deprecated_model_is_excluded() -> None:
@@ -301,7 +319,7 @@ def test_explicit_choice_is_never_blocked_but_carries_the_numbers() -> None:
     rig = Rig({"subagent": f"{GO}/kimi-k3.1-pro", "refine": f"{GO}/deepseek-v4-pro"})
     kimi = rig.router.resolve("subagent")
     assert kimi.target == Target(GO, "kimi-k3.1-pro") and kimi.action == "route"
-    assert "görev başı ~%6.8 aylık [tahmin]" in kimi.marks and "kapıdan geçmezdi" in kimi.marks
+    assert "görev başı ~%6,8 aylık [tahmin]" in kimi.marks and "kapıdan geçmezdi" in kimi.marks
     assert kimi.marks in rig.router.event(kimi).summary
     pro = rig.router.resolve("refine")
     assert pro.target is not None and "kapıdan geçmezdi" in pro.marks
@@ -377,6 +395,13 @@ def test_advice_leader_moves_on_when_the_main_plan_is_nearly_full() -> None:
     assert advice.leader.target.model == "glm-5.3"  # unknown Go windows: gate on the whole plan
 
 
+def test_unknown_chatgpt_quota_says_the_login_does_not_report_it() -> None:
+    advice = advise(owner_inputs(windows={}))
+    assert advice.leader is not None and advice.leader.target.provider == "chatgpt"
+    panel = copy.advise_panel(advice, NOON, layer_on=True)
+    assert f"{copy.QUOTA_UNKNOWN_CHATGPT} [bilinmiyor]" in panel
+
+
 def test_advice_with_unknown_quota_still_recommends_and_says_so() -> None:
     advice = advise(owner_inputs(windows={}))
     assert advice.leader is not None and advice.leader.used is None
@@ -408,14 +433,22 @@ def test_advice_panel_shows_numbers_reasons_sources_and_the_apply_hint() -> None
     assert "referans görev ≈ $3.88 [tahmin] (liste fiyatı, abonelikte faturalanmaz)" in leader
     assert copy.GATE_NOT_APPLIED in leader  # ChatGPT publishes no plan capacity
     assert lines
-    assert "görev başı ~%0.25 aylık [tahmin], ayda ~407 görev [tahmin]" in panel
+    assert "görev başı ~%0,25 aylık [tahmin], ayda ~407 görev [tahmin]" in panel
     assert "aylık pencere %36 dolu [sağlayıcı]" in panel
-    assert "tek görev ≈ aylık %6.8 [tahmin], 5 saatlik pencerenin %34'i (eşik %19)" in panel
+    assert "tek görev ≈ aylık %6,8 [tahmin], 5 saatlik pencerenin %34'ü (eşik %19)" in panel
     assert panel.count("tek görev ≈ aylık %16") == 1  # glm-5.4 fails three windows, one lead
     assert "deepseek-v4-pro" in panel and "aynı hatta" not in panel  # v4-pro: gate, not recency
     assert "OpenCode Go belgeleri, models.dev, DeepSeek fiyat sayfası, 2026-12-15" in panel
     assert "(UTC 12:00)" in panel
     assert "/model advise apply" in panel and copy.ADVISE_LAYER_OFF in panel
+    # The layer warning leads the window, the title is the window's own, decimals use commas.
+    assert panel.startswith(f"{g.WARN} {copy.ADVISE_LAYER_OFF}\n")
+    assert panel.index(copy.ADVISE_LAYER_OFF) < panel.index(f"**{copy.ADVISE_HEAD_ROLES}**")
+    assert copy.ADVISE_TITLE not in panel
+    assert not re.search(r"%\d+\.\d", panel)
+    assert "pencerenin %32'si" in panel and "pencerenin %16'sı" in panel
+    on = copy.advise_panel(advise(owner_inputs()), NOON, layer_on=True)
+    assert copy.ADVISE_LAYER_OFF not in on
 
 
 def test_peak_note_appears_for_the_direct_deepseek_key() -> None:
@@ -424,7 +457,7 @@ def test_peak_note_appears_for_the_direct_deepseek_key() -> None:
     assert advice.peak is not None and advice.peak.ends is not None
     assert advice.roles["compact"].peak
     panel = copy.advise_panel(advice, nine_forty, layer_on=True)
-    assert "(UTC 10:00)'e kadar zirve fiyatında" in panel  # local time, UTC beside it
+    assert "(UTC 10:00) saatine kadar zirve fiyatında" in panel  # local time, UTC beside it
     assert "(UTC 09:40)" in panel.splitlines()[0]
     assert "$0.30/$1.20 [belge]" in panel
     assert advise(AdvisorInputs(("deepseek",), now=NOON)).peak is None
@@ -574,6 +607,7 @@ def advise_session(
     saved: list[Any],
     main: tuple[str, str] = ("chatgpt", "gpt-6.2-sol"),
     models: Any = None,
+    ready: tuple[str, ...] = ("chatgpt", GO),
 ) -> ChatSession:
     reports = {
         "chatgpt": [LimitWindow("5 saat", 12)],
@@ -594,7 +628,7 @@ def advise_session(
         load_prompt=lambda anatomy: "talimat",
         load_limits=load_limits,
         sessions_dir=tmp_path / "logs",
-        role_ready=lambda name: (name in ("chatgpt", GO), ""),
+        role_ready=lambda name: (name in ready, ""),
         save_roles=lambda roles, main: saved.append((roles, main)),
     )
 
@@ -700,15 +734,93 @@ async def test_status_shows_quota_share_and_gate_per_role(tmp_path: Path) -> Non
     session = advise_session(tmp_path, [])
     session.roles.config = parse_config({"compact": f"{GO}/deepseek-v4.1-flash"})
     text = (await session.run("/status")).text
-    assert "görev başı ~%0.25 aylık" in text and "kota bilinmiyor" in text
+    assert "görev başı ~%0,25 aylık" in text and "kota bilinmiyor" in text
     session.roles.config = parse_config({"compact": f"{GO}/kimi-k3.1-pro"})
     assert "kapıdan geçmezdi" in (await session.run("/status")).text
     auto = advise_session(tmp_path, [], main=(GO, "glm-5.3"))  # tier roles on the Go plan
     shown = (await auto.run("/status")).text
-    assert "görev başı ~%0.25 aylık" in shown and copy.GATE_PASSED in shown
+    assert "görev başı ~%0,25 aylık" in shown and copy.GATE_PASSED in shown
 
 
 def _logged(session: ChatSession) -> list[Any]:
     from openhood.core.session_log import read_session
 
     return list(read_session(session.log.path))
+
+
+# --- local providers: shown only when set up or answering on this machine ------------------------
+
+
+def local_unplanned(advice: Any) -> list[str]:
+    return [u.provider for u in advice.unplanned if u.reason == "local_off"]
+
+
+async def test_a_local_provider_that_is_neither_set_up_nor_answering_is_invisible(
+    tmp_path: Path,
+) -> None:
+    session = advise_session(tmp_path, [], ready=("chatgpt", GO, "ollama", "lmstudio"))
+    probed: list[str] = []
+
+    async def silent(provider: Any) -> bool:
+        probed.append(provider.name)
+        return False
+
+    session._probe_local = silent  # pyright: ignore[reportPrivateUsage]
+    advice = await session._advice()  # pyright: ignore[reportPrivateUsage]
+    assert local_unplanned(advice) == [] and sorted(probed) == ["lmstudio", "ollama"]
+    assert "yerel" not in (await session.run("/model advise")).text
+
+
+async def test_a_local_provider_that_answers_on_loopback_is_listed(tmp_path: Path) -> None:
+    session = advise_session(tmp_path, [], ready=("chatgpt", GO, "ollama", "lmstudio"))
+
+    async def only_ollama(provider: Any) -> bool:
+        return provider.name == "ollama"
+
+    session._probe_local = only_ollama  # pyright: ignore[reportPrivateUsage]
+    advice = await session._advice()  # pyright: ignore[reportPrivateUsage]
+    assert local_unplanned(advice) == ["ollama"]
+
+
+async def test_a_configured_local_provider_needs_no_probe(tmp_path: Path) -> None:
+    async def never(provider: Any) -> bool:
+        raise AssertionError("a provider the user set up is not probed")
+
+    # the current model lives on it
+    chosen = advise_session(
+        tmp_path, [], main=("ollama", "qwen3-coder"), ready=("chatgpt", GO, "ollama")
+    )
+    chosen._probe_local = never  # pyright: ignore[reportPrivateUsage]
+    assert local_unplanned(await chosen._advice()) == ["ollama"]  # pyright: ignore[reportPrivateUsage]
+    # a role points at it
+    pointed = advise_session(tmp_path, [], ready=("chatgpt", GO, "lmstudio"))
+    pointed.roles.config = parse_config({"compact": "lmstudio/qwen3-coder"}, {}, {})
+    pointed._probe_local = never  # pyright: ignore[reportPrivateUsage]
+    assert local_unplanned(await pointed._advice()) == ["lmstudio"]  # pyright: ignore[reportPrivateUsage]
+    # their plans.toml names it
+    plans_file = tmp_path / "plans.toml"
+    plans_file.write_text('[providers.ollama]\nkind = "local"\n', encoding="utf-8")
+    written = advise_session(tmp_path, [], ready=("chatgpt", GO, "ollama"))
+    written._plans_file = plans_file  # pyright: ignore[reportPrivateUsage]
+    written._probe_local = never  # pyright: ignore[reportPrivateUsage]
+    assert local_unplanned(await written._advice()) == ["ollama"]  # pyright: ignore[reportPrivateUsage]
+
+
+async def test_the_probe_answers_only_for_a_loopback_server_that_replies() -> None:
+    import asyncio  # noqa: PLC0415
+
+    async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        await reader.readuntil(b"\r\n\r\n")
+        writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
+        await writer.drain()
+        writer.close()
+
+    server = await asyncio.start_server(handle, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    ollama = get_provider("ollama")
+    async with server:
+        assert await probe_local(ollama, {"OLLAMA_HOST": f"127.0.0.1:{port}"})
+        # not loopback: never contacted, so never "present"
+        assert not await probe_local(ollama, {"OLLAMA_HOST": "192.0.2.1:11434"})
+    assert not await probe_local(ollama, {"OLLAMA_HOST": f"127.0.0.1:{port}"})  # closed now
+    assert not await probe_local(get_provider("openai"), {})  # not a local provider

@@ -21,16 +21,9 @@
     running: "Sürüyor", done: "Bitti", step_limit: "Adım sınırı doldu",
     error: "Hata", cancelled: "Durduruldu",
   };
-  const SECTION_KINDS = { base: "taban", layer: "katman", style: "üslup", user: "kullanıcı",
-                          project: "proje", memory: "hafıza", skills: "skill'ler", language: "dil" };
-  const LAYERS = {
-    loop_guard: "Takılma uyarısı", output_limit: "Çıktı sınırı",
-    agents_md: "Proje talimatı", memory: "Hafıza", code_blocks: "Kod blokları",
-    test_guard: "Test koruyucusu", context_prune: "Bağlam budama", compaction: "Bağlam özeti",
-    checkpoint: "Kontrol noktası", finish_check: "Bitiş kontrolü",
-    prompt_refine: "Netleştirme", model_roles: "Model rolleri", design_guide: "Mimari rehber",
-    tool_call_fallback: "Araç çağrısı yakalandı",
-  };
+  const SECTIONS = globalThis.OPENHOOD_SECTIONS || { kinds: {}, names: {}, sources: {}, layers: {}, actions: {} };
+  const LAYERS = SECTIONS.layers;  // names come from cli/copy.py (LAYER_NAMES, ACTIONS)
+  const ACTIONS = SECTIONS.actions;
   const LAYER_HELP = {
     loop_guard: "Aynı araç çağrısı art arda gelince Openhood modeli uyarır ya da çağrıyı durdurur.",
     output_limit: "24.000 karakteri aşan araç çıktısının ortası kesilir; model kesildiğini sonuçtan okur.",
@@ -42,13 +35,8 @@
     compaction: "Konuşma modele özetletilir (pencerenin %85'i, pencere taşması ya da /compact); geçmiş özet + son kullanıcı mesajları olur.",
     context_prune: "Bağlam 60k token'ı aşınca son 5 adım dışındaki araç sonuçları kısa bir notla değiştirilir; seyrek ve toplu, önbellek bir kez kırılsın diye.",
     finish_check: "Model bitirmek isteyince Openhood, model çağırmadan, olaylara bakar: son düzenlemeden sonra komut çalıştı mı, planda yarım adım var mı, test koruyucusunun uyarısı özette cevaplandı mı. Eksik varsa bir kez hatırlatır.",
-    checkpoint: "Sohbette her turdan önce çalışma dizininin görüntüsü ayrı bir gölge git deposuna alınır; /undo dosya değiştiren son turu geri alır. Model bunu görmez.",
+    checkpoint: "Sohbette her görevden önce çalışma dizininin görüntüsü ayrı bir gölge git deposuna alınır; /undo dosya değiştiren son görevi geri alır. Model bunu görmez.",
     tool_call_fallback: "Model araç çağrısını yapılandırılmış alana değil cevap metnine düz JSON olarak yazdığında, bilinen bir araç adı ve o aracın şemasına uyan argüman varsa Openhood bunu araç çağrısı sayar; yoksa dokunmaz.",
-  };
-  const ACTIONS = {
-    warn: "modele hatırlatıldı", block: "çağrı çalıştırılmadı", truncate: "ortası kesildi",
-    inject: "talimata eklendi", recall: "sonuca not eklendi", skip: "bir şey eklemedi",
-    prune: "eski sonuçlar çıkarıldı", compact: "konuşma özetlendi", save: "alındı", recover: "metinden araç çağrısı çıkarıldı",
   };
   // Eski kayıtlarda harness her araç sonucunu 2.000+2.000 karaktere sessizce kesiyordu.
   const OLD_CUT = /… \[\d+ karakter kısaltıldı\] …/;
@@ -66,8 +54,9 @@
     return node;
   };
   const num = (v) => (v == null ? "—" : Number(v).toLocaleString("tr-TR"));
-  const tok = (v) => (v == null ? "—" : v >= 1000 ? (v / 1000).toFixed(1) + "k" : String(v));
-  const dur = (ms) => (ms == null ? "—" : ms < 1000 ? Math.round(ms) + " ms" : ms < 10000 ? (ms / 1000).toFixed(1) + " sn" : Math.round(ms / 1000) + " sn");
+  const dec = (v) => Number(v).toLocaleString("tr-TR", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+  const tok = (v) => (v == null ? "—" : v >= 1000 ? dec(v / 1000) + "k" : String(v));
+  const dur = (ms) => (ms == null ? "—" : ms < 1000 ? Math.round(ms) + " ms" : ms < 10000 ? dec(ms / 1000) + " sn" : Math.round(ms / 1000) + " sn");
   const mmss = (ms) => { const s = Math.max(0, Math.round(ms / 1000)); return `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`; };
   const firstLine = (text, n = 160) => { const line = (text || "").trim().split("\n")[0]; return line.length > n ? line.slice(0, n) + "…" : line; };
   const messageText = (m) => {
@@ -393,12 +382,12 @@
       what.append(el("div", "lg-task", firstLine(tr.task, 220)));
       const anatomy = tr.anatomy ? tr.anatomy.name : "—";
       const elapsed = tr.finish?.duration ?? ((tr.end ?? model.end) - tr.start);
-      what.append(el("div", "meta", [tr.provider, tr.model, tr.effort && "effort " + tr.effort, "anatomi " + anatomy,
-                                      model.turns.length > 1 ? `${model.turns.length}. tur` : null].filter(Boolean).join(" · ")));
+      what.append(el("div", "meta", [tr.provider, tr.model, tr.effort && "düşünme " + tr.effort, "katman paketi " + anatomy,
+                                      model.turns.length > 1 ? `${model.turns.length}. görev` : null].filter(Boolean).join(" · ")));
       if (tr.instructions.length) {
-        const parts = tr.instructions.map((i) => `${SECTION_KINDS[i.kind] || i.kind} ${i.name}`);
+        const parts = tr.instructions.map((i) => `${SECTIONS.kinds[i.kind] || i.kind} ${SECTIONS.names[`${i.kind}|${i.name}`] || i.name}`);
         const line = el("div", "meta", "talimat: " + parts.join(" · "));
-        line.title = tr.instructions.map((i) => `${i.source} · ${i.chars} karakter`).join("\n");
+        line.title = tr.instructions.map((i) => `${SECTIONS.sources[i.source] || i.source} · ${i.chars} karakter`).join("\n");
         what.append(line);
       }
       const facts = el("div", "lg-facts");
@@ -598,7 +587,7 @@
       const shown = new Set(visibleRecords().map((r) => r.id));
       for (const tr of model.turns) {
         const head = el("div", "lg-turn");
-        head.append(el("b", "", model.turns.length > 1 ? `Tur ${tr.index} · ` : ""), document.createTextNode(firstLine(tr.task, 200)));
+        head.append(el("b", "", model.turns.length > 1 ? `Görev ${tr.index} · ` : ""), document.createTextNode(firstLine(tr.task, 200)));
         ledger.append(head);
         const prep = tr.prep.filter((r) => shown.has(r.id));
         if (prep.length) {

@@ -17,12 +17,16 @@ PostToolUse'ta `tool_response`). Araç adları Claude Code'un adlarıdır (Read,
   sonuca not olarak eklenir.
 - Başka çıkış kodu, zaman aşımı ve çalışmayan komut çağrıyı etkilemez; kayda "skip" düşer.
 
-Proje dosyası depodan gelir: kancalar o depoya güvenildiği varsayımıyla çalışır, bu yüzden
-katman varsayılan kapalıdır. Aynı süreç çalıştırıcısını hafıza katmanının `ctx` çağrısı da
+Proje dosyası depodan gelir, yani güvenilmeyen girdidir: projenin kancaları yalnız kullanıcı
+o proje yolu ve kanca içeriği için onay verdiyse (`trust_project_hooks`, `openhood trust-hooks`)
+yüklenir; içerik değişince onay düşer. Kancalar harness'ın kabuk ortamıyla (sağlayıcı
+anahtarları süzülmüş) çalışır. Aynı süreç çalıştırıcısını hafıza katmanının `ctx` çağrısı da
 kullanır (core/project_context.py).
 """
 
 import asyncio
+import contextlib
+import hashlib
 import json
 import os
 import re
@@ -33,6 +37,8 @@ from pathlib import Path
 from typing import Any, cast
 
 from openhood.core.config import OPENHOOD_HOME
+from openhood.environments.local import command_environment
+from openhood.environments.processes import ProcessTree, spawn_options
 from openhood.messages import ToolCall, ToolResult
 
 DEFAULT_TIMEOUT_SECONDS = 60.0
@@ -66,21 +72,33 @@ def run_process(
     timeout: float,
     env: dict[str, str] | None = None,
 ) -> HookRun:
-    """Komutu JSON yükü stdin'e verilerek çalıştırır; `str` kabukla, liste doğrudan çalışır."""
-    done = subprocess.run(
+    """Komutu JSON yükü stdin'e verilerek çalıştırır; `str` kabukla, liste doğrudan çalışır.
+
+    Süreç kendi oturumunda başlar: zaman aşımında kabukla birlikte bütün süreç ağacı ölür."""
+    process = subprocess.Popen(
         argv,
         shell=isinstance(argv, str),
-        input=json.dumps(payload),
-        capture_output=True,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         text=True,
         encoding="utf-8",
         errors="replace",
         cwd=cwd,
-        timeout=timeout,
-        env=env,
-        check=False,
+        env=command_environment() if env is None else env,
+        **spawn_options(),
     )
-    return HookRun(done.returncode, done.stdout, done.stderr)
+    tree = ProcessTree(process.pid)
+    try:
+        out, err = process.communicate(json.dumps(payload), timeout=timeout)
+    except BaseException:
+        tree.kill()
+        with contextlib.suppress(subprocess.TimeoutExpired, OSError, ValueError):
+            process.communicate(timeout=5)
+        raise
+    finally:
+        tree.close()
+    return HookRun(process.returncode, out, err)
 
 
 def json_field(data: object, key: str) -> object:
@@ -169,12 +187,89 @@ def _rules(raw: object, source: str, problems: list[str]) -> list[HookRule]:
     return rules
 
 
+TRUST_FILE = "trusted-hooks.json"
+
+
+def _digest(section: object) -> str | None:
+    """Digest of a `hooks` section; None when it is empty."""
+    if not section:
+        return None
+    canonical = json.dumps(section, sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _trust_table(home: Path) -> dict[str, str]:
+    try:
+        raw: object = json.loads((home / TRUST_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    table = cast("dict[str, object]", raw)
+    return {k: v for k, v in table.items() if isinstance(v, str)}
+
+
+def _project_section(root: Path) -> object:
+    try:
+        data: object = json.loads(
+            (root / ".openhood" / "settings.json").read_text(encoding="utf-8")
+        )
+    except (OSError, ValueError):
+        return None
+    return json_field(data, "hooks")
+
+
+def _commands_of(section: object) -> list[str]:
+    if not isinstance(section, dict):
+        return []
+    table = cast("dict[str, object]", section)
+    rules = [
+        *_rules(table.get("PreToolUse", []), "", []),
+        *_rules(table.get("PostToolUse", []), "", []),
+    ]
+    return [c.command for rule in rules for c in rule.commands]
+
+
+def project_hooks_trusted(root: Path, home: Path = OPENHOOD_HOME) -> bool:
+    """True when the user approved this project path with its current hooks content."""
+    digest = _digest(_project_section(root))
+    return digest is not None and _trust_table(home).get(str(root.resolve())) == digest
+
+
+def trust_project_hooks(root: Path, home: Path = OPENHOOD_HOME) -> list[str]:
+    """Records the user's approval of the project's current hooks and returns the commands
+    approved (empty: the project has no hooks, nothing recorded)."""
+    section = _project_section(root)
+    digest = _digest(section)
+    commands = _commands_of(section)
+    if digest is None or not commands:
+        return []
+    table = _trust_table(home)
+    table[str(root.resolve())] = digest
+    home.mkdir(parents=True, exist_ok=True)
+    target = home / TRUST_FILE
+    temporary = target.with_name(TRUST_FILE + ".tmp")
+    temporary.write_text(json.dumps(table, indent=2, ensure_ascii=False), encoding="utf-8")
+    os.replace(temporary, target)
+    return commands
+
+
+def untrusted_notice(path: Path) -> str:
+    return (
+        f"{path}: proje kancalarına izin verilmediği için yüklenmedi. "
+        "Dosyayı ve çağırdığı betikleri gözden geçirip `openhood trust-hooks` ile izin ver"
+    )
+
+
 def load_hooks(root: Path, home: Path = OPENHOOD_HOME) -> Hooks:
-    """Kullanıcı ayarı önce, proje ayarı sonra; ikisinin kancaları da çalışır."""
+    """Kullanıcı ayarı önce, proje ayarı sonra; proje kancaları yalnız onaylıysa yüklenir.
+
+    Her dosya bir kez okunur: onay denetimi ile yüklenen içerik aynı okumadan gelir."""
     pre: list[HookRule] = []
     post: list[HookRule] = []
     problems: list[str] = []
-    for path in (home / "settings.json", root / ".openhood" / "settings.json"):
+    project = root / ".openhood" / "settings.json"
+    for path in (home / "settings.json", project):
         if not path.is_file():
             continue
         try:
@@ -185,6 +280,11 @@ def load_hooks(root: Path, home: Path = OPENHOOD_HOME) -> Hooks:
         section = json_field(data, "hooks")
         if not isinstance(section, dict):
             continue
+        if path == project:
+            digest = _digest(section)
+            if digest is not None and _trust_table(home).get(str(root.resolve())) != digest:
+                problems.append(untrusted_notice(path))
+                continue
         table = cast("dict[str, object]", section)
         if "PreToolUse" in table:
             pre += _rules(table["PreToolUse"], f"{path} PreToolUse", problems)
@@ -235,7 +335,7 @@ class HookRunner:
         """Eşleşen kancaların (çıktı, hata) çiftleri; çalışmayan kanca için çıktı None."""
         names = (CLAUDE_TOOL_NAMES.get(call.name, call.name), call.name)
         env = {
-            **os.environ,
+            **command_environment(),
             "OPENHOOD_PROJECT_DIR": str(self._root),
             "CLAUDE_PROJECT_DIR": str(self._root),
         }

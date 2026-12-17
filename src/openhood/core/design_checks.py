@@ -197,15 +197,39 @@ def open_question_count(doc: str, template: str) -> int:
     return sum(u.text.count(OPEN_QUESTION) for u in iter_units(doc) if _plain(u.text) not in stock)
 
 
+# What the code, git, the harness or the document's own making can answer is no question for a
+# person: files, tests, commands, versions, diagrams, modules, methods, protocols, directions.
+_NOT_HUMAN = re.compile(
+    r"\b(?:kod\w*|test\w*|dosya\w*|diyagram\w*|commit\w*|surum\w*|modul\w*|metot\w*|"
+    r"klasor\w*|dizin\w*|sinif\w*|fonksiyon\w*|komut\w*|import\w*|yol(?:lar\w*)?|"
+    r"protokol\w*|bicim\w*)\b|algilanamad|dogrulanamad|uretildigi|^yon\??$"
+)
+_REASON = re.compile(r"\b(?:neden\w*|gerekce\w*)\b")
+
+
+def human_question(question: str) -> bool:
+    """A question only a person (product owner, team) can answer."""
+    return _NOT_HUMAN.search(fold(question)) is None
+
+
+def asks_reason(question: str) -> bool:
+    return _REASON.search(fold(question)) is not None
+
+
 def open_questions(doc: str, template: str, limit: int = 3) -> list[str]:
+    """The questions the document asks, as clean text: only those a person can answer, tags and
+    guesses cut off."""
     stock = boilerplate(template)
     found: list[str] = []
     for unit in iter_units(doc):
         if _plain(unit.text) in stock:
             continue
         for part in unit.text.split(OPEN_QUESTION)[1:]:
-            found.append(part.split("(tahmin:")[0].strip(" |*_`").strip())
-    return [q for q in found if q][:limit]
+            question = re.split(r"\(tahmin:|\(çıkarım|\(kullanıcı|\(belge", part)[0]
+            question = question.split("|")[0].strip(" |*_`").strip()
+            if question and human_question(question):
+                found.append(question)
+    return found[:limit]
 
 
 # --- violations -------------------------------------------------------------------------------
@@ -225,11 +249,13 @@ class Violation:
 
 
 _QUALITY_WORD = re.compile(
-    r"performans|güvenilir|ölçeklen|güvenli|kullanılabilir|hızlı|sağlam|esnek|bakım", re.IGNORECASE
+    r"performans|güvenilir|ölçeklen|güvenli|kullanılabilir|hızlı|sağlam|esnek"
+    r"|bakım(?:ı)?\s+(?:kolay|süre|maliyet)",
+    re.IGNORECASE,
 )
 _MEASURE = re.compile(
     r"\d+(?:[.,]\d+)?\s*(?:%|(?:sn|saniye|ms|milisaniye|dk|dakika|saat|gün|hafta|ay|yıl|mb|gb|kb|tb"
-    r"|req|rps|istek|kullanıcı|kişi|adet|kat|satır|byte|kez|defa|s|m|h|d)\b)",
+    r"|req|rps|istek|kullanıcı|kişi|adet|kat|satır|byte|kez|defa|kayıt|hata|ihlal|olay|s|m|h|d)\b)",
     re.IGNORECASE,
 )
 _CAUSAL = re.compile(r"çünkü|nedeniyle|amacıyla|tercih edil|seçil", re.IGNORECASE)
@@ -354,6 +380,59 @@ def user_tag_ok(match: re.Match[str], rows: Mapping[int, str]) -> bool:
     """A `(kullanıcı #N, date)` tag needs answered ledger row N with that date."""
     number = match.group(1)
     return number is not None and rows.get(int(number)) == match.group(2)
+
+
+def _stems(text: str) -> set[str]:
+    """Content words by their first five letters (Turkish suffixes vary): for overlap tests."""
+    plain = re.sub(r"\([^)\n]*\)", " ", text)  # tags and parentheses carry no claim
+    return {w[:5] for w in re.findall(r"\w+", fold(plain)) if len(w) > 3}
+
+
+def _claim_text(text: str) -> str:
+    """The words of a claim: no tags, no paths in parentheses, no list number at the start."""
+    body = re.sub(r"\([^)\n]*\)", " ", text)
+    return re.sub(r"^\s*(?:[-*+]|\d+[.)])\s+", "", body)
+
+
+def unbacked_user_tags(
+    doc: str, refs: Mapping[int, str], threshold: float = 0.75
+) -> list[tuple[int, str, int]]:
+    """(line, text, row) of claims tagged `(kullanıcı #N, …)` whose words are mostly not in what
+    the user actually said or confirmed in row N (`refs`: row -> the answer, or for a confirmed
+    card the card). A technical sentence derived from the card is the model's inference."""
+    found: list[tuple[int, str, int]] = []
+    for unit in iter_units(doc):
+        for match in USER_TAG.finditer(unit.text):
+            if match.group(1) is None or int(match.group(1)) not in refs:
+                continue  # an unbacked row is the other check's business
+            claim = _stems(USER_TAG.sub(" ", unit.text))
+            if not claim:
+                continue
+            ref = refs[int(match.group(1))]
+            shared = len(claim & _stems(ref)) / len(claim)
+            invented = set(re.findall(r"\d+", _claim_text(unit.text))) - set(
+                re.findall(r"\d+", _claim_text(ref))
+            )  # a figure the user never gave
+            if shared < threshold or invented:
+                found.append((unit.line, unit.text, int(match.group(1))))
+                break
+    return found
+
+
+def repair_unbacked_user_tags(doc: str, refs: Mapping[int, str]) -> tuple[str, int]:
+    """Those tags become `(çıkarım)`: the sentence stays, it no longer claims the user said it."""
+    lines = doc.split("\n")
+    changed = 0
+    for line, _text, row in unbacked_user_tags(doc, refs):
+        pattern = re.compile(rf"\(kullanıcı #{row}, \d{{4}}-\d{{2}}-\d{{2}}\)")
+        for index in range(line - 1, len(lines)):
+            if pattern.search(lines[index]):
+                lines[index] = pattern.sub("(çıkarım)", lines[index])
+                changed += 1
+                break
+            if index > line - 1 and not lines[index].strip():
+                break
+    return "\n".join(lines), changed
 
 
 def ledger_violations(
@@ -632,6 +711,79 @@ def set_warning(doc: str, errors: int, day: str) -> str:
     return doc[:at] + f"\n\n{line}" + doc[at:]
 
 
+# --- package summary ------------------------------------------------------------------------------
+
+MAX_SUMMARY_CHARS = 700
+_SUMMARY_FIELDS = (
+    ("does", "Ne yapar"),
+    ("concepts", "Kavramlar"),
+    ("surface", "Arayüz"),
+    ("depends", "Bağımlılık"),
+    ("read", "Okunan"),
+)
+
+
+@dataclass(frozen=True)
+class PackageSummary:
+    package: str = ""
+    does: str = ""
+    concepts: tuple[str, ...] = ()
+    surface: str = ""
+    depends: tuple[str, ...] = ()
+    read: tuple[str, ...] = ()  # what the model says it read (the harness keeps its own list)
+    found: bool = False
+
+    @property
+    def known(self) -> bool:
+        return bool(self.does) and fold(self.does).strip(" .") != "bilinmiyor"
+
+
+def _items(raw: str) -> tuple[str, ...]:
+    parts = re.split(r"\s*[;,]\s*", raw.strip())
+    return tuple(p.strip(" `.") for p in parts if p.strip(" `.") and fold(p) != "yok")
+
+
+def parse_package_summary(text: str) -> PackageSummary:
+    """The `PAKET ÖZETİ` block of a reply; no block gives `PackageSummary(found=False)`."""
+    lines = [ln.rstrip() for ln in text.replace("```", "").split("\n")]
+    start = next((i for i, ln in enumerate(lines) if fold(ln).strip(" *#") == "paket ozeti"), None)
+    if start is None:
+        return PackageSummary()
+    values: dict[str, str] = {}
+    package = ""
+    for line in lines[start + 1 :]:
+        head, sep, rest = line.partition(":")
+        if not sep:
+            continue
+        label = fold(head.strip().strip("*-• "))
+        if label == "paket":
+            package = rest.strip(" `*")
+        for key, name in _SUMMARY_FIELDS:
+            if label == fold(name):
+                values[key] = rest.strip()
+    return PackageSummary(
+        package=package,
+        does=values.get("does", "").strip("* ")[:MAX_SUMMARY_CHARS],  # clipped, never refused
+        concepts=_items(values.get("concepts", "")),
+        surface=values.get("surface", ""),
+        depends=_items(values.get("depends", "")),
+        read=_items(values.get("read", "")),
+        found=True,
+    )
+
+
+def summary_problems(summary: PackageSummary, read_count: int) -> list[str]:
+    """Why a package summary is not acceptable (empty list: accepted)."""
+    if not summary.found:
+        return ["no summary: reply with the block starting at the line 'PAKET ÖZETİ'"]
+    problems: list[str] = []
+    if not summary.does:
+        problems.append("Ne yapar: missing")
+    if read_count == 0:
+        problems.append("you read no file of this package: read its start files first")
+    return problems
+
+
 # --- story card --------------------------------------------------------------------------------
 
 UNKNOWN = "(bilinmiyor)"
@@ -645,6 +797,7 @@ _CARD_FIELDS = (
     ("constraint", "Kısıt"),
     ("type", "Tür"),
 )
+_PRODUCT_FIELDS = frozenset({"purpose", "user", "flow", "constraint"})  # the user reads these
 
 
 @dataclass(frozen=True)
@@ -693,6 +846,7 @@ class Card:
     flow: Tagged = NOT_FOUND
     constraint: Tagged = NOT_FOUND
     type: Tagged = NOT_FOUND
+    conflict: Tagged = NOT_FOUND  # where a document contradicts the code, when it does
     decisions: tuple[Decision, ...] = ()
     terms: tuple[Term, ...] = ()
     present: frozenset[str] = frozenset()  # field keys the reply had
@@ -745,7 +899,9 @@ def parse_card(text: str) -> Card:
                 section = ""
                 break
         else:
-            if label == "kararlar":
+            if label == "celiski":
+                values["conflict"] = parse_tagged(rest)
+            elif label == "kararlar":
                 section = "decisions"
             elif label == "terimler":
                 section = "terms"
@@ -758,7 +914,11 @@ def parse_card(text: str) -> Card:
     )
 
 
-def _tag_problem(name: str, value: Tagged, root: Path, *, allow_code: bool = False) -> str | None:
+def _tag_problem(
+    name: str, value: Tagged, root: Path, *, allow_code: bool = False, product: bool = False
+) -> str | None:
+    if product and (names := code_names(value.text)):
+        return f"{name}: product language only, no code names ({', '.join(names[:3])})"
     if value.kind == "":
         return f"{name}: ends without a tag; use (belge: path), (çıkarım: path) or (bilinmiyor)"
     if value.kind == "kod" and not allow_code:
@@ -780,7 +940,13 @@ def card_problems(card: Card, root: Path) -> list[str]:
     problems = [f"{name}: missing" for key, name in _CARD_FIELDS if key not in card.present]
     for key, name in _CARD_FIELDS:
         if key in card.present:
-            problem = _tag_problem(name, getattr(card, key), root, allow_code=key == "type")
+            problem = _tag_problem(
+                name,
+                getattr(card, key),
+                root,
+                allow_code=key == "type",
+                product=key in _PRODUCT_FIELDS,
+            )
             if problem:
                 problems.append(problem)
     if len(card.decisions) > MAX_LIST:
@@ -788,12 +954,16 @@ def card_problems(card: Card, root: Path) -> list[str]:
     if len(card.terms) > MAX_LIST:
         problems.append(f"Terimler: at most {MAX_LIST}")
     for decision in card.decisions:
+        if code_names(decision.text) or code_names(decision.why.text):
+            problems.append(f"karar '{decision.text[:30]}': product language only, no code names")
         problem = _tag_problem(f"karar '{decision.text[:30]}' neden", decision.why, root)
         if problem and decision.why.kind != "":
             problems.append(problem)
         elif decision.why.kind == "":
             problems.append(f"karar '{decision.text[:30]}': 'neden:' needs a tag or bilinmiyor")
     for term in card.terms:
+        if code_names(term.name) or code_names(term.meaning.text):
+            problems.append(f"terim '{term.name}': product language only, no code names")
         problem = _tag_problem(f"terim '{term.name}'", term.meaning, root)
         if problem:
             problems.append(problem)
@@ -803,17 +973,27 @@ def card_problems(card: Card, root: Path) -> list[str]:
 def sanitize_card(card: Card, root: Path) -> Card:
     """Fields that fail validation become (bilinmiyor): the model's claim is dropped, not fixed."""
 
-    def clean(name: str, value: Tagged, allow_code: bool = False) -> Tagged:
-        return NOT_FOUND if _tag_problem(name, value, root, allow_code=allow_code) else value
+    def clean(name: str, value: Tagged, allow_code: bool = False, product: bool = False) -> Tagged:
+        problem = _tag_problem(name, value, root, allow_code=allow_code, product=product)
+        return NOT_FOUND if problem else value
 
     return Card(
-        purpose=clean("Amaç", card.purpose),
-        user=clean("Kullanıcı", card.user),
-        flow=clean("Ana akış", card.flow),
-        constraint=clean("Kısıt", card.constraint),
+        purpose=clean("Amaç", card.purpose, product=True),
+        user=clean("Kullanıcı", card.user, product=True),
+        flow=clean("Ana akış", card.flow, product=True),
+        constraint=clean("Kısıt", card.constraint, product=True),
         type=clean("Tür", card.type, allow_code=True),
-        decisions=tuple(Decision(d.text, clean("neden", d.why)) for d in card.decisions[:MAX_LIST]),
-        terms=tuple(Term(t.name, clean("terim", t.meaning)) for t in card.terms[:MAX_LIST]),
+        conflict=clean("Çelişki", card.conflict),
+        decisions=tuple(
+            Decision(d.text, clean("neden", d.why))
+            for d in card.decisions[:MAX_LIST]
+            if not (code_names(d.text) or code_names(d.why.text))
+        ),
+        terms=tuple(
+            Term(x.name, clean("terim", x.meaning))
+            for x in card.terms[:MAX_LIST]
+            if not (code_names(x.name) or code_names(x.meaning.text))
+        ),
         present=card.present,
         found=card.found,
     )
@@ -838,6 +1018,15 @@ class Gap:
     slot: str
     subject: str  # what the card says (the model's hint), may be empty
     question: str  # the open question written into the document when nobody answers
+    ask: bool = True  # False: the same source was asked already; it goes to the ledger as open
+
+
+def _names(text: str) -> set[str]:
+    return set(re.findall(r"`([^`\n]+)`", text))
+
+
+def _sources(tagged: Tagged) -> set[str]:
+    return set(tagged.paths) | _names(tagged.text)
 
 
 def compute_gaps(card: Card, *, confirmed: bool) -> list[Gap]:
@@ -866,11 +1055,17 @@ def compute_gaps(card: Card, *, confirmed: bool) -> list[Gap]:
                 "Tasarımı sınırlayan organizasyon kısıtı var mı (süre, ekip, lisans, platform)?",
             )
         )
-    gaps += [
-        Gap("karar", d.text, f"{d.text} kararının nedeni nedir?")
-        for d in card.decisions
-        if d.why.kind != "belge"
-    ]
+    seen = _sources(card.constraint) if card.constraint.kind != "belge" else set()
+    for d in card.decisions:  # one question per source: the constraint's own file is asked once
+        if d.why.kind == "belge":
+            continue
+        keys = _sources(d.why) | _names(d.text)
+        question = f"{d.text} kararının nedeni nedir?"
+        if keys & seen and seen:
+            gaps.append(Gap("karar", d.text, question, ask=False))
+            continue
+        seen |= keys
+        gaps.append(Gap("karar", d.text, question))
     gaps += [
         Gap("terim", t.name, f"{t.name} terimi ne anlama geliyor?")
         for t in card.terms
@@ -940,11 +1135,42 @@ class Asked:
     problems: tuple[str, ...]
 
 
+_CODE_NAME = re.compile(
+    r"`[^`\n]+`"
+    r"|\b[\w/-]+\.(?:py|pyi|ts|tsx|js|jsx|rs|go|java|kt|rb|php|cs|cpp|toml|ya?ml|json|md|sh)\b"
+    r"|\b\w+\(\)"
+    r"|\b[a-z0-9]+_[a-z0-9_]+\b"  # snake_case
+    r"|\b[A-Z0-9]+_[A-Z0-9_]+\b"  # CONSTANT_NAME
+    r"|\b[A-Za-z_]\w*\.[a-z_]\w+\b"  # dotted names: Service.open, app.belge.common
+    r"|\b[a-z]+(?:[A-Z][a-z0-9]+)+\b"  # camelCase
+    r"|\b(?:[A-Z][a-z0-9]+){2,}\b"  # PascalCase with two or more humps
+    r"|[\w.-]+(?:/[\w.-]+){2,}"  # a path of three or more parts
+)
+# Product, brand, domain and mail names that look like code but are plain words for a product
+# owner (checked first, their text is removed before the code patterns run).
+_NOT_CODE = re.compile(
+    r"\b(?:node|vue|next|nuxt|react|express|d3|three|chart|alpine|angular|ember|backbone|socket"
+    r"|knockout|svelte)\.js\b|\breadme\.md\b|\.net\b"
+    r"|[\w.+-]+@[\w-]+(?:\.[\w-]+)+"
+    r"|\b[\w-]+(?:\.[\w-]+)*\.(?:gov|com|org|net|edu|io|dev|co|biz|info)(?:\.[a-z]{2})?\b"
+    r"|\b(?:YouTube|GitHub|GitLab|JavaScript|TypeScript|LinkedIn|WhatsApp|OpenAI|WordPress"
+    r"|PowerPoint|SharePoint|OneDrive|PayPal|iPhone|iPad|eBay|PostgreSQL|MySQL|MongoDB|DevOps"
+    r"|AutoCAD|ArcGIS|OpenStreetMap|FaceTime|LibreOffice|OpenOffice|TeamViewer|AnyDesk)\b",
+    re.IGNORECASE,
+)
+
+
+def code_names(text: str) -> list[str]:
+    """Code-looking names in text meant for a product owner: backticks, files, snake_case,
+    camelCase, PascalCase, constants, dotted names and paths."""
+    return [m.group(0) for m in _CODE_NAME.finditer(_NOT_CODE.sub(" ", text))]
+
+
 _PREFIX = re.compile(r"^\s*\[([^\]]+)\]\s*(.*)$", re.DOTALL)
 
 
 def parse_question(question: str, options: Sequence[str]) -> Asked:
-    """Format of a model-asked interview question (prefix, evidence, length, options)."""
+    """Format of a model-asked interview question (prefix, length, options, product language)."""
     match = _PREFIX.match(question)
     slot = SLOTS.get(fold(match.group(1)).strip(), "") if match else ""
     body = match.group(2).strip() if match else question.strip()
@@ -957,8 +1183,11 @@ def parse_question(question: str, options: Sequence[str]) -> Asked:
         problems.append(f"longer than {MAX_QUESTION_CHARS} characters")
     if not 2 <= len(kept) <= 4:
         problems.append("give 2-4 options that are your guesses from the code (no 'I don't know')")
-    if slot in {"karar", "terim", "kısıt"} and not re.search(r"`[^`\n]+`", body):
-        problems.append("name what you observed in the code or docs in backticks (`name`)")
+    if code_names(question + "\n" + "\n".join(options)):
+        problems.append(
+            "rewrite in product language: no backticked names, file names or function calls; "
+            "the user is a product owner, not the developer"
+        )
     if slot == "kalite" and not re.search(r"\d", question + " ".join(kept)):
         problems.append("a [kalite] question asks for a measure: put numbers and units in options")
     return Asked(slot, body, kept, tuple(problems))

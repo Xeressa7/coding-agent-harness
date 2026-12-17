@@ -8,6 +8,7 @@ from pathlib import Path
 from openhood.cli import copy
 from openhood.cli.themes import report_css
 from openhood.cli.timeline import build_turns, render_turn
+from openhood.cli.tool_rows import is_blocked
 from openhood.core.context import grouped
 from openhood.core.events import (
     CodeBlocksSaved,
@@ -54,11 +55,10 @@ def compaction_summary(event: ContextCompacted) -> str:
 
 
 def reread_text(reading: ReadStats) -> str:
-    """ "%48 (590 / 1.230)": how much of what was read had been read before."""
+    """ "%48 (1.230 satırın 590'ı)": how much of what was read had been read before."""
     if reading.reread_ratio is None:
         return "—"
-    counts = f"{reading.reread_lines:,} / {reading.lines_read:,}".replace(",", ".")
-    return f"%{reading.reread_ratio * 100:.0f} ({counts})"
+    return copy.reread_text(reading.reread_ratio, reading.reread_lines, reading.lines_read)
 
 
 def work_rows(work: WorkStats) -> list[tuple[str, str]]:
@@ -66,8 +66,7 @@ def work_rows(work: WorkStats) -> list[tuple[str, str]]:
     if work.first_edit_step is None:
         first = copy.NO_EDIT if work.steps else "—"
     else:
-        share = work.first_edit_share
-        first = copy.call_number(work.first_edit_step) + (f" (%{share * 100:.0f})" if share else "")
+        first = copy.first_edit_text(work.first_edit_step, work.steps)
     return [
         (copy.ITEM_FIRST_EDIT, first),
         (
@@ -76,7 +75,7 @@ def work_rows(work: WorkStats) -> list[tuple[str, str]]:
         ),
         (
             copy.ITEM_PEAK_CONTEXT,
-            f"{work.peak_context:,}".replace(",", ".") if work.peak_context else "—",
+            copy.context_peak_text(work.peak_context) if work.peak_context else "—",
         ),
     ]
 
@@ -111,24 +110,31 @@ def summary_items(events: Sequence[Event]) -> list[tuple[str, str]]:
         if input_total and cached and all(n is not None for n in cached)
         else None
     )
-    interventions = sum(isinstance(e, HarnessIntervened) for e in events)
+    interventions = sum(isinstance(e, HarnessIntervened) and e.is_intervention for e in events)
     reading = read_stats(events)
     status = copy.label_of(copy.FINISH_LABELS, finish.reason) if finish else copy.UNFINISHED
     return [
         (copy.ITEM_STATUS, status),
         (copy.ITEM_TASK_TIME, seconds(finish.duration_seconds if finish else None)),
         (copy.ITEM_MODEL_TIME, seconds(model_seconds)),
-        (copy.ITEM_MODEL_CALLS, str(len(replies))),
-        (copy.ITEM_TOOL_CALLS, f"{len(tools)} / {sum(e.result.is_error for e in tools)}"),
-        (copy.ITEM_INPUT_TOKENS, str(input_total) if input_total is not None else "—"),
-        (copy.ITEM_OUTPUT_TOKENS, str(output_total) if output_total is not None else "—"),
+        (copy.ITEM_MODEL_CALLS, copy.thousands(len(replies))),
+        (
+            copy.ITEM_TOOL_CALLS,
+            f"{copy.thousands(len(tools))} / "
+            f"{copy.thousands(sum(e.result.is_error and not is_blocked(e) for e in tools))}",
+        ),
+        (copy.ITEM_INPUT_TOKENS, copy.thousands(input_total) if input_total is not None else "—"),
+        (
+            copy.ITEM_OUTPUT_TOKENS,
+            copy.thousands(output_total) if output_total is not None else "—",
+        ),
         (copy.ITEM_CACHED, f"%{cache_share * 100:.0f}" if cache_share is not None else "—"),
-        (copy.ITEM_INTERVENTIONS, str(interventions)),
+        (copy.ITEM_INTERVENTIONS, copy.thousands(interventions)),
         (copy.ITEM_REREAD, reread_text(reading)),
         *work_rows(work_stats(events)),
         (
             copy.ITEM_SPEED,
-            f"{output_total / model_seconds:.2f}"
+            copy.decimal(output_total / model_seconds, 2)
             if output_total is not None and model_seconds and model_seconds > 0
             else "—",
         ),
@@ -141,7 +147,7 @@ def visible_items(events: Sequence[Event]) -> list[tuple[str, str]]:
 
 
 def seconds(value: float | None) -> str:
-    return f"{value:.1f} {copy.UNIT_SECONDS}" if value is not None else "—"
+    return f"{copy.decimal(value)} {copy.UNIT_SECONDS}" if value is not None else "—"
 
 
 def _pre(text: str) -> str:
@@ -168,7 +174,8 @@ def _event_html(event: Event, previous: ContextAssembled | None = None) -> str:
             if sections:
                 rows = "".join(
                     f"<tr><td>{escape(SECTION_KINDS.get(i.kind, i.kind))}</td>"
-                    f"<td>{escape(i.name)}</td><td>{escape(i.source)}</td>"
+                    f"<td>{escape(copy.section_name(i.kind, i.name))}</td>"
+                    f"<td>{escape(copy.label_of(copy.SECTION_SOURCES, i.source))}</td>"
                     f"<td>{grouped(i.chars)}</td></tr>"
                     for i in sections
                 )
@@ -316,7 +323,7 @@ def render_report(events: Sequence[Event], source: str) -> str:
         ]
         sections.append(
             f"<section class='turn' aria-labelledby='turn-{number}'>"
-            f"<h2 id='turn-{number}'>Tur {number}</h2>"
+            f"<h2 id='turn-{number}'>{copy.report_task_heading(number)}</h2>"
             + render_turn(view)
             + "<details class='raw'><summary>Ham olay kaydı ve ölçümler "
             f"({len(visible)} olay)</summary><dl class='metrics'>{metrics}</dl><ol>"
@@ -367,7 +374,10 @@ def write_report(log_path: Path, output: Path | None = None) -> Path:
     üstüne yazılır (oturum başına tek rapor); başka bir dosyaysa yeni bir ad seçilir."""
     if output is not None and output.resolve() == log_path.resolve():
         raise ValueError("Rapor hedefi oturum kaydı olamaz.")
-    html = render_report(read_session(log_path), str(log_path))
+    events = read_session(log_path)
+    if not events:
+        raise ValueError("no events in the log")  # an empty page would hide a broken log
+    html = render_report(events, str(log_path))
     target = output or log_path.with_suffix(".html")
     index = 1
     while True:

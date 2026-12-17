@@ -16,7 +16,9 @@ from datetime import datetime
 from html import escape
 from typing import Any
 
+from openhood.cli import copy
 from openhood.cli import glyphs as g
+from openhood.cli.tool_rows import blocked_text, is_blocked
 from openhood.core.events import (
     CodeBlocksSaved,
     ContextAssembled,
@@ -239,8 +241,12 @@ def _span(event: ToolFinished, start: float | None, at: Any) -> ToolSpan:
     )
     if start is None and end is not None and event.duration_seconds is not None:
         start = max(end - event.duration_seconds, 0.0)
-    outcome = event.outcome or (
-        event.result.content.splitlines()[0][:120] if event.result.is_error else ""
+    blocked = is_blocked(event)
+    outcome = (
+        blocked_text(event)
+        if blocked
+        else event.outcome
+        or (event.result.content.splitlines()[0][:120] if event.result.is_error else "")
     )
     return ToolSpan(
         call=event.call,
@@ -249,7 +255,7 @@ def _span(event: ToolFinished, start: float | None, at: Any) -> ToolSpan:
         outcome=_DENIED if denied else outcome,
         start=start,
         end=end,
-        error=event.result.is_error,
+        error=event.result.is_error and not blocked,
         denied=denied,
         chars=len(event.result.content),
         details=event.details,
@@ -342,7 +348,7 @@ def render_turn(turn: Turn) -> str:
             turn.provider,
             turn.model,
             f"effort {turn.effort}" if turn.effort else None,
-            f"anatomi: {turn.anatomy}" if turn.anatomy else None,
+            f"katman paketi: {turn.anatomy}" if turn.anatomy else None,
         )
         if part
     )
@@ -464,7 +470,7 @@ def _findings(turn: Turn, total: float | None) -> str:
     if not items:
         return ""
     return (
-        "<section class='card'><h3>Bu turda ne oldu?</h3><ul class='findings'>"
+        f"<section class='card'><h3>{copy.REPORT_TASK_FINDINGS}</h3><ul class='findings'>"
         + "".join(f"<li>{item}</li>" for item in items)
         + "</ul></section>"
     )
@@ -526,7 +532,7 @@ def _timeline_svg(turn: Turn, total: float | None) -> str:
     out = [
         f"<svg viewBox='0 0 {width} {height}' role='img' aria-labelledby='tl-{turn.number}' "
         "class='chart'>",
-        f"<title id='tl-{turn.number}'>Tur {turn.number} zaman çizelgesi</title>",
+        f"<title id='tl-{turn.number}'>{copy.report_timeline_title(turn.number)}</title>",
     ]
     tick = _tick_step(total)
     value = 0.0

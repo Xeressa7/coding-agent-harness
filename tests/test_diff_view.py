@@ -76,3 +76,62 @@ def test_output_excerpt_cuts_long_results() -> None:
     assert shown.endswith(copy.more_lines(28)) and shown.count("\n") == 12
     assert output_excerpt("") == copy.OUTPUT_EMPTY
     assert output_excerpt("/work/x/a.py: hata", Path("/work/x")) == "a.py: hata"
+
+
+def test_a_huge_rewrite_is_diffed_fast_and_shown_in_a_bounded_block() -> None:
+    import time
+
+    old = "\n".join(f"old {i}" for i in range(20_000))
+    new = "\n".join(f"new {i}" for i in range(20_000))
+
+    started = time.perf_counter()
+    rows = diff_lines(old, new)
+    block = diff_block(rows)
+    took = time.perf_counter() - started
+
+    assert took < 0.5
+    assert diff_stat(rows) == (20_000, 20_000)
+    assert block.plain.count("\n") <= 202
+
+
+def test_diff_lines_number_lines_like_the_tools_do() -> None:
+    rows = diff_lines("a\x0cb\nc\n", "a\x0cb\nd\n")  # form feed is not a line break
+
+    assert [(r.kind, r.number) for r in rows] == [("ctx", 1), ("del", 2), ("add", 2)]
+
+
+def test_a_file_that_cannot_be_read_is_not_shown_as_missing(tmp_path: Path) -> None:
+    (tmp_path / "bin.dat").write_bytes(b"\xff\xfe\x00binary")
+    call = ToolCall(
+        id="1", name="write_file", arguments=json.dumps({"path": "bin.dat", "content": "new\n"})
+    )
+
+    rows = edit_diff(call, tmp_path)
+
+    assert rows is not None and rows[0].kind == "note"
+    assert rows[0].text == copy.diff_replaced_file(9)
+    assert [r.kind for r in rows[1:]] == ["add"]
+
+
+def test_a_far_apart_change_in_a_big_file_stays_a_small_diff() -> None:
+    lines = [f"line {i}" for i in range(9200)]
+    edited = list(lines)
+    edited[10], edited[9190] = "X", "Y"
+
+    rows = diff_lines("\n".join(lines), "\n".join(edited))
+
+    assert diff_stat(rows) == (2, 2)
+    assert [r.number for r in rows if r.kind == "add"] == [11, 9191]
+
+
+def test_a_big_file_with_many_scattered_changes_is_diffed_fast_and_correctly() -> None:
+    import time
+
+    lines = [f"line {i}" for i in range(9200)]
+    edited = [f"chg {i}" if i % 5 == 0 else line for i, line in enumerate(lines)]
+
+    started = time.perf_counter()
+    rows = diff_lines("\n".join(lines), "\n".join(edited))
+
+    assert time.perf_counter() - started < 1
+    assert diff_stat(rows) == (1840, 1840)

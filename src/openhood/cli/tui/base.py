@@ -22,6 +22,7 @@ from openhood.cli.commands import (
     CommandReply,
 )
 from openhood.cli.live import Incoming, LiveServer
+from openhood.cli.safe_text import safe_display
 from openhood.cli.summary import WorkSummary
 from openhood.cli.themes import available, textual_theme
 from openhood.cli.tui.terminal import alert_sequence
@@ -204,7 +205,7 @@ class AppBase(App[None]):
 
     def window_title(self) -> str:
         mark = f"{g.RUNNING} " if self._busy else ""
-        return f"{mark}{copy.APP_NAME} · {self.session.root.name}"
+        return f"{mark}{copy.APP_NAME} · {safe_display(self.session.root.name)}"
 
     def update_window_title(self) -> None:
         if not self._title_pushed:

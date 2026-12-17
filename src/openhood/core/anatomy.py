@@ -213,17 +213,24 @@ PRESETS: dict[str, Anatomy] = {
 DEFAULT_PRESET = (
     "bash+tool_guidance+skills+context_prune+output_spill+tool_call_fallback+compaction+loop_guard"
 )
-# Names that earlier versions saved as "the default": a saved one is not a deliberate choice.
-LEGACY_DEFAULTS = (
-    "bash",
-    "bash+tool_guidance",
-    "bash+tool_guidance+skills",
-    "bash+tool_guidance+skills+timeout_hint",
-    "bash+tool_guidance+skills+timeout_hint+context_prune",
-    "bash+tool_guidance+skills+timeout_hint+context_prune+output_spill",
-    "bash+tool_guidance+skills+context_prune+output_spill+tool_call_fallback",
-    "bash+tool_guidance+skills+context_prune+output_spill+tool_call_fallback+compaction",
-)
+# Names a settings file of revision R may hold as "the default" (not a deliberate choice). A
+# file reads the sets of its own revision and every later one: a `bash` chosen on purpose after
+# revision 1 is not reset by the move to revision 2. Add a new key when SETTINGS_REVISION grows.
+LEGACY_DEFAULTS_BY_REVISION: dict[int, tuple[str, ...]] = {
+    0: (
+        "bash",
+        "bash+tool_guidance",
+        "bash+tool_guidance+skills",
+        "bash+tool_guidance+skills+timeout_hint",
+        "bash+tool_guidance+skills+timeout_hint+context_prune",
+        "bash+tool_guidance+skills+timeout_hint+context_prune+output_spill",
+    ),
+    1: (
+        "bash+tool_guidance+skills+context_prune+output_spill+tool_call_fallback",
+        "bash+tool_guidance+skills+context_prune+output_spill+tool_call_fallback+compaction",
+    ),
+}
+LEGACY_DEFAULTS = tuple(name for names in LEGACY_DEFAULTS_BY_REVISION.values() for name in names)
 
 # Preset'in üstüne `+ad` ile açılıp `-ad` ile kapatılan katmanlar: `bash+loop_guard`.
 # Varsayılanı açık olan katman (output_limit; bash/full'da persistent_cwd) `-ad` ile kapatılır.
@@ -292,7 +299,7 @@ def get_preset(name: str) -> Anatomy:
         anatomy = PRESETS[base]
     except KeyError:
         known = ", ".join(PRESETS)
-        raise ValueError(f"'{base}' adında anatomi yok. Var olanlar: {known}") from None
+        raise ValueError(f"'{base}' adında katman paketi yok. Var olanlar: {known}") from None
     update: dict[str, object] = {}
     for change in changes:
         layer = change[1:]
@@ -305,10 +312,11 @@ def get_preset(name: str) -> Anatomy:
     return anatomy.model_copy(update={**update, "name": name.strip()})
 
 
-def normalize_anatomy(name: str | None) -> str | None:
+def normalize_anatomy(name: str | None, revision: int = 0) -> str | None:
     """Saved anatomy name -> None when it is a former product default, else unchanged.
 
-    Compares layers, not spelling, so `bash+skills+tool_guidance` counts as well. Unknown names
+    Compares layers, not spelling, so `bash+skills+tool_guidance` counts as well. Only defaults
+    of the file's `revision` and later count (see LEGACY_DEFAULTS_BY_REVISION). Unknown names
     are returned as they are (the caller reports them)."""
     if name is None:
         return None
@@ -316,7 +324,9 @@ def normalize_anatomy(name: str | None) -> str | None:
         saved = get_preset(name).model_dump(exclude={"name"})
     except ValueError:
         return name
-    for legacy in LEGACY_DEFAULTS:
+    for legacy in (
+        n for r, names in LEGACY_DEFAULTS_BY_REVISION.items() if r >= revision for n in names
+    ):
         if get_preset(legacy).model_dump(exclude={"name"}) == saved:
             return None
     return name

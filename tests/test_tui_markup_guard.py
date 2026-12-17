@@ -133,3 +133,12 @@ async def test_bash_output_ending_in_a_slash_bracket_does_not_crash_the_app(
         app.query_one(ToolRow).collapsed = False
         await until(pilot, lambda: "[/usr" in shown(app), "the bash output")
         assert app.is_running
+
+
+async def test_error_card_shows_a_raw_http_401_as_one_plain_line(tmp_path: Path) -> None:
+    app: HarnessApp = make_app(ScriptedLLM([]), tmp_path)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await app.show_turn_error('HTTP 401: {"error": {"message": "bad"}}')
+        await until(pilot, lambda: bool(app.query(ErrorCard)), "the error card")
+        text = shown(app)
+        assert "Giriş ya da anahtar geçersiz (401)" in text and '{"error"' not in text

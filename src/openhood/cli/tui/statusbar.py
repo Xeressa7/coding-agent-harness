@@ -10,6 +10,7 @@ from textual.widgets import Button, Static
 
 from openhood.cli import copy
 from openhood.cli import glyphs as g
+from openhood.cli.safe_text import safe_display
 from openhood.cli.statusline import (
     Segment,
     badge_segment,
@@ -17,6 +18,7 @@ from openhood.cli.statusline import (
     cost_segment,
     footer_line,
     git_branch,
+    limit_hit_segment,
     limit_segment,
     model_segment,
     top_line,
@@ -37,7 +39,9 @@ class StatusMixin(PanelMixin):
         found: list[Segment] = [model_segment(self.session.model, self.session.effort)]
         if self.session.permissions.bypass:  # a badge, only when the mode is not the default
             found.append(badge_segment())
+        refused = self.session.limit_of_current()
         for segment in (
+            limit_hit_segment(refused) if refused else None,
             context_segment(self.summary.context_used, window),
             cost_segment(self.summary.cost),
             limit_segment(self._limit_windows, datetime.now().astimezone()),
@@ -48,7 +52,7 @@ class StatusMixin(PanelMixin):
 
     def project_label(self) -> str:
         """Project folder, with the folder bash `cd`ed into when it differs from the root."""
-        folder = self.session.root.name
+        folder = safe_display(self.session.root.name)
         work = self.workdir
         if work != self.session.root:
             folder = f"{folder}/{work.relative_to(self.session.root).as_posix()}"

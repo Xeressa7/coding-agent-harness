@@ -12,7 +12,7 @@ import warnings
 from pathlib import Path
 from typing import Any, cast
 
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, ConfigDict, ValidationError
 
 from openhood.core.anatomy import normalize_anatomy
 
@@ -20,6 +20,10 @@ OPENHOOD_HOME = Path.home() / ".openhood"
 # Ürünün eski adı harness'tı; ayarlar, anahtarlar ve oturumlar ilk açılışta buradan taşınır.
 LEGACY_HOME = Path.home() / ".harness"
 DEFAULT_SETTINGS_PATH = OPENHOOD_HOME / "settings.json"
+PLANS_FILE = OPENHOOD_HOME / "plans.toml"  # the user's corrections to the plan table
+CATALOG_FILE = OPENHOOD_HOME / "catalog.json"  # cached price/context catalog (0600)
+LEARNED_BUDGETS_FILE = OPENHOOD_HOME / "learned_budgets.json"  # window budgets learned (0600)
+PROVIDER_LIMITS_FILE = OPENHOOD_HOME / "provider_limits.json"  # used-up providers (0600)
 # Oturum kayıtları ajanın çalıştığı projeye değil buraya yazılır: harness misafirdir.
 DEFAULT_SESSIONS_HOME = OPENHOOD_HOME / "sessions"
 # Settings written before this revision may hold a former product default as `anatomy`; it is
@@ -66,6 +70,10 @@ def migrate_home(home: Path = OPENHOOD_HOME, legacy: Path = LEGACY_HOME) -> str 
 class Settings(BaseModel):
     """Kullanıcının kalıcı seçimleri; sohbette /model, /effort, /anatomy, /theme ile değişir."""
 
+    # Fields this build does not know (a newer build or another front end wrote them) survive a
+    # save.
+    model_config = ConfigDict(extra="allow")
+
     provider: str = "chatgpt"
     model: str = "gpt-6-luna"
     effort: str | None = None  # None: modelin kendi varsayılanı
@@ -99,6 +107,9 @@ class Settings(BaseModel):
     roles: Any = {}
     role_budgets: Any = {}
     plan: Any = {}
+    # `/model advise` (core/advisor.py): {"leader_order": [...], "local_side": bool}. Checked by
+    # `parse_advisor_config`; typed `Any` so a wrong entry cannot make the file unreadable.
+    advisor: Any = {}
 
 
 def load_settings(path: Path = DEFAULT_SETTINGS_PATH) -> Settings:
@@ -120,7 +131,10 @@ def load_settings(path: Path = DEFAULT_SETTINGS_PATH) -> Settings:
     if not isinstance(revision, int) or revision >= SETTINGS_REVISION:
         return settings
     return settings.model_copy(
-        update={"anatomy": normalize_anatomy(settings.anatomy), "revision": SETTINGS_REVISION}
+        update={
+            "anatomy": normalize_anatomy(settings.anatomy, revision),
+            "revision": SETTINGS_REVISION,
+        }
     )
 
 
@@ -154,16 +168,30 @@ def save_settings(settings: Settings, path: Path = DEFAULT_SETTINGS_PATH) -> Non
         raise
 
 
+class HomeFolderError(Exception):
+    """The agent was started directly in the user's home folder."""
+
+
+def is_unsafe_root(path: Path, home: Path | None = None) -> bool:
+    """True for the home folder and every folder above it (`/`, `/home`): the agent must not
+    work there, its files would reach every user file."""
+    resolved = path.resolve()
+    home = (home or Path.home()).resolve()
+    return resolved == home or home.is_relative_to(resolved)
+
+
 def find_project_root(start: Path, home: Path | None = None) -> Path:
     """Ajanın çalışacağı klasör: start'tan yukarı çıkarak bulunan ilk git deposunun kökü.
 
     Kullanıcı projenin bir alt klasöründeyken de ajan bütün projeyi görür (git'in
     kendisi de böyle davranır). Git deposu yoksa start'ın kendisi kullanılır.
     Ev klasörü depo olsa bile proje sayılmaz: ajan kullanıcının bütün dosyalarını
-    görmesin.
+    görmesin. Doğrudan ev klasöründe başlatmak HomeFolderError verir.
     """
     start = start.resolve()
     home = (home or Path.home()).resolve()
+    if is_unsafe_root(start, home):
+        raise HomeFolderError(str(start))
     for folder in (start, *start.parents):
         if folder == home:
             break

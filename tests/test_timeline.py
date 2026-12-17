@@ -198,7 +198,7 @@ def test_report_puts_raw_events_in_a_closed_section_per_turn() -> None:
     html = render_report(run_events() + run_events(), "x.jsonl")
 
     assert html.count("<details class='raw'>") == 2
-    assert "Tur 1" in html and "Tur 2" in html
+    assert "Görev 1" in html and "Görev 2" in html
     assert "<script" not in html
 
 

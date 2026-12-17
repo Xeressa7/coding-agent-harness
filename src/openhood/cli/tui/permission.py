@@ -21,6 +21,7 @@ from openhood.cli import copy
 from openhood.cli import glyphs as g
 from openhood.cli.compose import ComposeInput
 from openhood.cli.render import PermissionChoice
+from openhood.cli.safe_text import safe_display
 from openhood.cli.tool_rows import action_text
 from openhood.cli.tui.composer import ComposerMixin
 from openhood.messages import ToolCall
@@ -111,13 +112,13 @@ class PermissionBlock(Vertical, can_focus=True):
             self._call.name, action_text(self._call, self._summary, self._root)
         )
         body = self._body if self._body is not None else permission_text(self._call.arguments)
-        yield Static(Text(title), id="permission-title")
+        yield Static(Text(safe_display(title)), id="permission-title")
         yield Static(Text(copy.TERMINAL_SMALL), id="permission-small")
         with VerticalScroll(id="permission-scroll"):
             if self._diff is not None:
                 yield Static(self._diff, id="permission-args", classes="diff")
             else:
-                yield Static(Text(body), id="permission-args")
+                yield Static(Text(safe_display(body)), id="permission-args")
         with Horizontal(id="permission-options"):
             for answer in ANSWERS:
                 yield PermissionOption(answer, self._call.name)

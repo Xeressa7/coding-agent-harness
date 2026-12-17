@@ -38,7 +38,7 @@ from openhood.messages import (
     UserMessage,
 )
 
-pytestmark = pytest.mark.anyio
+pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("classic_world")]
 
 # A provider without plan allowances: three distinct tiers by list price (strong > main > balanced).
 GO_MAIN = Target("openai", "gpt-5.5")

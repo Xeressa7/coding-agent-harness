@@ -1,5 +1,7 @@
 # Sunum akışı
 
+> Eski akış. Güncel sunum için: [`sunum/2026-12-16-demo.md`](sunum/2026-12-16-demo.md).
+
 Hocaya canlı demo için adım adım plan. Hedef: `openhood serve` ile tarayıcıda sohbet,
 yanında `openhood watch` ile canlı panel; ücretsiz ve internetsiz (Ollama, yerel).
 

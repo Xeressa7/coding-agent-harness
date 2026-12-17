@@ -1,12 +1,16 @@
 """PermissionManager: izin ver / sor / reddet kararı, araç içeriğine bakmadan."""
 
+import json
 from pathlib import Path
+
+import pytest
 
 from openhood.core.permissions import Decision, PermissionManager, PermissionMode
 from openhood.environments.local import LocalEnvironment
 from openhood.messages import ToolCall
 from openhood.tools.base import ToolRegistry
 from openhood.tools.bash import Bash
+from openhood.tools.delete_file import DeleteFile
 from openhood.tools.edit_file import EditFile
 from openhood.tools.read_file import ReadFile
 from openhood.tools.search import Search
@@ -18,6 +22,7 @@ def make_manager(root: Path) -> PermissionManager:
         [
             ReadFile(root=root),
             WriteFile(root=root),
+            DeleteFile(root=root),
             EditFile(root=root),
             Search(root=root),
             Bash(LocalEnvironment(root)),
@@ -137,3 +142,37 @@ def test_bypass_allows_everything_including_paths_outside_the_root(tmp_path: Pat
     assert default.decide(outside) is Decision.DENY
     assert default.decide(shell) is Decision.ASK
     assert default.policy("write_file") is Decision.ASK
+
+
+@pytest.mark.parametrize(
+    "path", [".git/config", ".openhood/settings.json", ".claude/x", ".agents/a/b"]
+)
+def test_writes_into_protected_folders_ask_even_when_granted(tmp_path: Path, path: str) -> None:
+    manager = make_manager(tmp_path)
+    manager.grant("write_file")
+    call = ToolCall(id="1", name="write_file", arguments=json.dumps({"path": path, "content": "x"}))
+    assert manager.decide(call) is Decision.ASK
+    plain = ToolCall(id="2", name="write_file", arguments='{"path": "a.txt", "content": "x"}')
+    assert manager.decide(plain) is Decision.ALLOW
+
+
+def test_a_link_into_a_protected_folder_asks_and_bypass_still_allows(tmp_path: Path) -> None:
+    (tmp_path / ".git").mkdir()
+    (tmp_path / "innocent").symlink_to(tmp_path / ".git")
+    manager = make_manager(tmp_path)
+    manager.grant("write_file")
+    call = ToolCall(
+        id="1", name="write_file", arguments='{"path": "innocent/config", "content": "x"}'
+    )
+    assert manager.decide(call) is Decision.ASK
+    manager.mode = PermissionMode.BYPASS
+    assert manager.decide(call) is Decision.ALLOW
+
+
+def test_deleting_a_link_is_judged_by_the_link_not_its_target(tmp_path: Path) -> None:
+    outside = tmp_path.parent / (tmp_path.name + "-outside")
+    outside.mkdir()
+    (tmp_path / "link").symlink_to(outside)
+    manager = make_manager(tmp_path)
+    call = ToolCall(id="1", name="delete_file", arguments='{"path": "link"}')
+    assert manager.decide(call) is Decision.ASK  # not DENY: only the link is removed

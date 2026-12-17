@@ -32,6 +32,7 @@ import httpx2
 from anthropic import AsyncAnthropic
 
 from openhood.llm.base import (
+    ANTHROPIC_EFFORTS,
     NO_TOOL_CALLS,
     Effort,
     LLMError,
@@ -57,7 +58,7 @@ from openhood.messages import (
 )
 
 SOURCE = "anthropic"
-EFFORTS = ("low", "medium", "high", "xhigh", "max")
+EFFORTS = ANTHROPIC_EFFORTS
 MAX_TOKENS = 64000  # akışta zaman aşımı sorun değil; düşük tutmak cevabı yarıda keser
 
 # Sunucu tarafı yedek model: yalnız bu modellerde ve bu başlıkla.

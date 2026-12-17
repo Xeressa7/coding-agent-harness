@@ -189,7 +189,7 @@ async def test_expired_token_is_refreshed_and_saved(tmp_path: Path) -> None:
 @pytest.mark.anyio
 async def test_without_login_asks_user_to_log_in(tmp_path: Path) -> None:
     async with httpx.AsyncClient() as http:
-        with pytest.raises(AuthError, match="harness login"):
+        with pytest.raises(AuthError, match="openhood login"):
             await ChatGPTTokens(http, tmp_path / "yok.json").access_token()
 
 
@@ -205,3 +205,40 @@ def test_local_listener_captures_browser_redirect() -> None:
         params = wait_for_callback(server, timeout=10)
 
     assert params == {"code": "k", "state": "s", "client_id": "oaiapp_1"}
+
+
+def test_refused_login_exchange_carries_the_code_and_the_screens_explain_it() -> None:
+    from openhood.cli import copy
+    from openhood.llm.chatgpt_auth import _token_error
+
+    for code in ("invalid_grant", "invalid_scope"):
+        error = _token_error(httpx.Response(400, json={"error": code}), login=True)
+        assert error.refused_code == code
+        shown = copy.error_text(error)  # the path every front end takes: never cut
+        assert shown == copy.login_refused(code) and len(shown) > 200 and code in shown
+        assert "Plus, Pro, Team" in shown and shown.endswith("içinde ver.")
+        # One "giriş" lead: the login prefix is not stacked on the explanation.
+        assert copy.login_failed(shown) == shown and copy.login_error(error) == shown
+    # A refresh failure keeps the plain text: the plan hint would mislead there.
+    plain = _token_error(httpx.Response(400, json={"error": "invalid_grant"}))
+    assert plain.refused_code is None and str(plain).startswith("Token isteği başarısız (HTTP 400)")
+    other = _token_error(httpx.Response(500, text="boom"), login=True)
+    assert other.refused_code is None and "HTTP 500" in str(other)
+
+
+@pytest.mark.anyio
+async def test_tui_login_command_shows_the_whole_refusal(tmp_path: Path) -> None:
+    from test_tui import make_app
+
+    from openhood.cli import copy
+    from openhood.llm.chatgpt_auth import _token_error
+    from openhood.llm.scripted import ScriptedLLM
+
+    app = make_app(ScriptedLLM([]), tmp_path)
+
+    async def refuse(on_url: Any) -> str:
+        raise _token_error(httpx.Response(400, json={"error": "invalid_grant"}), login=True)
+
+    app.session._login = refuse
+    reply = await app.session.login(lambda url: None)
+    assert reply.text == copy.login_refused("invalid_grant")

@@ -50,7 +50,9 @@ def _copy_commands() -> list[list[str]]:
 
 def _paste_commands() -> list[list[str]]:
     if sys.platform == "win32":
-        return [["powershell", "-NoProfile", "-Command", "Get-Clipboard -Raw"]]
+        # PowerShell 5.1 writes redirected output in the OEM code page unless told otherwise
+        script = "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-Clipboard -Raw"
+        return [["powershell", "-NoProfile", "-Command", script]]
     if sys.platform == "darwin":
         return [["pbpaste"]]
     commands = [["wl-paste", "--no-newline", "--type", "text"]] if _wayland() else []
@@ -88,7 +90,9 @@ def paste_text() -> str | None:
             done = subprocess.run(command, capture_output=True, check=True, timeout=TIMEOUT_SECONDS)
         except (OSError, subprocess.SubprocessError):
             continue
-        return done.stdout.decode("utf-8", errors="replace").replace("\r\n", "\n")
+        return done.stdout.decode("utf-8-sig", errors="replace").replace(
+            "\r\n", "\n"
+        )  # BOM: PS 5.1
     return None
 
 

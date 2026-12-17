@@ -2,12 +2,15 @@
 
 import hashlib
 import json
+import os
 from pathlib import Path
 
 from openhood.core.config import OPENHOOD_HOME
+from openhood.core.private_files import open_private
 
 HISTORY_HOME = OPENHOOD_HOME / "history"
 HISTORY_CAP = 500
+MAX_ENTRY_CHARS = 4096  # a longer paste stays in memory but is not written to disk
 
 
 def history_file(root: Path, home: Path | None = None) -> Path:
@@ -24,6 +27,9 @@ class PromptHistory:
         self.entries: list[str] = self._load()
 
     def _load(self) -> list[str]:
+        return self._read_disk()[-self.cap :]
+
+    def _read_disk(self) -> list[str]:
         if self.path is None:
             return []
         try:
@@ -38,7 +44,7 @@ class PromptHistory:
                 continue
             if isinstance(value, str) and value.strip():
                 found.append(value)
-        return found[-self.cap :]
+        return found
 
     def add(self, text: str) -> None:
         text = text.strip()
@@ -51,15 +57,22 @@ class PromptHistory:
         self._save(rewrite=overflow, last=text)
 
     def _save(self, *, rewrite: bool, last: str) -> None:
-        if self.path is None:
+        if self.path is None or len(last) > MAX_ENTRY_CHARS:
             return
         try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
             if rewrite:
-                body = "".join(json.dumps(e, ensure_ascii=False) + "\n" for e in self.entries)
-                self.path.write_text(body, encoding="utf-8")
+                # merge with what other windows wrote, then swap the file in one step
+                merged = [*self._read_disk(), last][-self.cap :]
+                body = "".join(json.dumps(e, ensure_ascii=False) + "\n" for e in merged)
+                temp = self.path.with_name(f"{self.path.name}.{os.getpid()}.tmp")
+                with open_private(temp) as handle:
+                    handle.write(body)
+                os.replace(temp, self.path)
+                # long pastes live only in memory: keep them for the up-arrow
+                unsaved = [e for e in self.entries if len(e) > MAX_ENTRY_CHARS and e not in merged]
+                self.entries = [*merged, *unsaved][-self.cap :]
             else:
-                with self.path.open("a", encoding="utf-8") as handle:
+                with open_private(self.path, append=True) as handle:
                     handle.write(json.dumps(last, ensure_ascii=False) + "\n")
         except OSError:
             return  # history is a convenience; never break typing

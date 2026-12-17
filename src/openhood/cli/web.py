@@ -11,7 +11,6 @@ With `log_dir` each connection writes its own session log (same format as the TU
 flow): the live panel, the map, `openhood inspect` and `-c` see browser chats too.
 """
 
-import secrets
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
@@ -22,6 +21,7 @@ from pydantic import TypeAdapter
 
 from openhood.cli import copy
 from openhood.cli.commands import new_session_log
+from openhood.cli.netguard import host_ok, origin_ok, same_token
 from openhood.cli.themes import web_css
 from openhood.core.agent import Agent
 from openhood.core.anatomy import Anatomy
@@ -32,6 +32,8 @@ from openhood.core.session_log import SessionLogger
 from openhood.llm.base import LLMClient
 
 _STATIC_DIR = Path(__file__).parent / "web_static"
+# Static and secret-free: the page must load before it can read the token from its fragment.
+_OPEN_PATHS = frozenset({"/", "/theme.css"})
 _EVENT = TypeAdapter[Event](Event)
 
 
@@ -48,24 +50,35 @@ def create_app(
     effort: str | None = None,
     permission_mode: PermissionMode = PermissionMode.DEFAULT,
     token: str | None = None,
+    port: int | None = None,
+    loopback_only: bool = True,
 ) -> FastAPI:
     """`llm_factory` is called once per WebSocket connection (it yields a fresh client, e.g.
     for a ScriptedLLM that can run out).
 
-    With `token` every request and socket must carry it (`?token=` in the address): the desktop
-    shell starts this server on a loopback port that any local program could reach, and the token
-    is what tells its own window apart from them. Without one the server is open, as `serve` always
-    was."""
+    With `token` every request and socket must carry it (`?token=` in the address), except the
+    static page and its colours: the page reads the token from the address fragment (`#token=`,
+    which the browser never sends anywhere) and passes it on the socket. Whatever the token,
+    `Host` and `Origin` must name the loopback address and `port` (any port when None) unless
+    `loopback_only` is off (a deliberate non-loopback `--host`): another web page, or a DNS name
+    rebound to 127.0.0.1, is then turned away before it reaches the agent."""
     app = FastAPI()
 
     def allowed(given: str | None) -> bool:
-        return token is None or (given is not None and secrets.compare_digest(given, token))
+        return token is None or same_token(given, token)
+
+    def origin_allowed(headers: Any) -> bool:
+        if not loopback_only:
+            return True
+        return host_ok(headers.get("host"), port) and origin_ok(headers.get("origin"), port)
 
     @app.middleware("http")
     async def guard(
         request: Request, call_next: Callable[[Request], Awaitable[Response]]
     ) -> Response:
-        if not allowed(request.query_params.get("token")):
+        if not origin_allowed(request.headers):
+            return Response(status_code=403)
+        if request.url.path not in _OPEN_PATHS and not allowed(request.query_params.get("token")):
             return Response(status_code=403)
         return await call_next(request)
 
@@ -86,7 +99,9 @@ def create_app(
 
     @app.websocket("/ws")
     async def ws(websocket: WebSocket) -> None:
-        if not allowed(websocket.query_params.get("token")):
+        if not origin_allowed(websocket.headers) or not allowed(
+            websocket.query_params.get("token")
+        ):
             await websocket.close(code=1008)  # policy violation: not our own window
             return
         await websocket.accept()

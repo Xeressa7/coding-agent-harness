@@ -7,15 +7,20 @@ Kayıt, çekirdeğin ürettiği olayların kendisidir: her satır bir olay. Bu y
 kayıt geri okunup aynı ön yüzle yeniden oynatılabilir.
 """
 
+import errno
 import json
+import os
+import secrets
+import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import cast
+from typing import IO, cast
 
 from pydantic import TypeAdapter
 
+from openhood.core.config import OPENHOOD_HOME
 from openhood.core.events import (
     ContextAssembled,
     ContextCompacted,
@@ -28,6 +33,13 @@ from openhood.core.events import (
 )
 from openhood.core.finish_check import note as finish_note
 from openhood.core.history import close_open_calls
+from openhood.core.private_files import (
+    FILE_MODE,
+    open_private,
+    private_dir,
+    write_flags,
+    write_private_bytes,
+)
 from openhood.messages import AssistantMessage, Message, SystemMessage, UserMessage
 
 _EVENT = TypeAdapter[Event](Event)
@@ -41,18 +53,81 @@ class SessionLogger:
     """
 
     def __init__(self, path: Path) -> None:
-        path.parent.mkdir(parents=True, exist_ok=True)
+        if OPENHOOD_HOME in path.parents:  # eval output elsewhere keeps the user's folder modes
+            private_dir(path.parent)
+        else:
+            path.parent.mkdir(parents=True, exist_ok=True)
         self.path = path
         self._context: ContextAssembled | None = None  # bu kaydedicinin yazdığı son bağlam
+        self._lock: IO[bytes] | None = None
+
+    def lock(self) -> bool:
+        """Takes the log for this process (held until it exits or the logger is dropped).
+
+        False when another process holds it: two writers would break the delta contexts."""
+        if self._lock is not None:
+            return True
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            descriptor = os.open(self.path, write_flags(append=True), FILE_MODE)
+        except OSError:
+            return True  # not writable: nothing to protect here, resume stays read-only
+        handle = os.fdopen(descriptor, "ab")
+        held = _try_lock(handle)
+        if held is False:
+            handle.close()
+            return False
+        if held:
+            self._lock = handle
+        else:
+            handle.close()  # locking unsupported here: carry on without
+        return True
+
+    def release(self) -> None:
+        """Gives the log up for other processes; a later `write` takes it again."""
+        if self._lock is not None:
+            self._lock.close()
+            self._lock = None
 
     def write(self, event: Event) -> None:
+        if self._lock is None:
+            self.lock()  # first write claims the log; a refusal here means a rival opened it
         stored = event
         if isinstance(event, ContextAssembled):
             stored = compact_context(event, self._context)
             self._context = event
         # Her olay ayrı açılıp eklenir: oturum yarıda kesilse de o ana kadarki kayıt diskte kalır.
-        with self.path.open("a", encoding="utf-8") as f:
+        with open_private(self.path, append=True, make_dir=False) as f:
             f.write(_EVENT.dump_json(stored).decode() + "\n")
+
+
+def _try_lock(handle: IO[bytes]) -> bool | None:
+    """Non-blocking exclusive lock on the open log file; released with the handle.
+
+    False: another process holds it. None: this file system cannot lock (carry on unlocked)."""
+    busy = {errno.EAGAIN, errno.EWOULDBLOCK, errno.EACCES, errno.EDEADLK}
+    try:
+        if sys.platform == "win32":
+            import msvcrt
+
+            handle.seek(1 << 40)  # a byte past any real data: writers through other handles pass
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)  # pyright: ignore
+        else:
+            import fcntl
+
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as e:
+        return False if e.errno in busy else None
+    return True
+
+
+def fork_session(path: Path) -> Path:
+    """A copy of the log under a new name; the copy is a consistent prefix (append-only file)."""
+    target = path.with_name(f"{path.stem}-fork-{secrets.token_hex(3)}{path.suffix}")
+    data = path.read_bytes()
+    data = data[: data.rfind(b"\n") + 1]  # the other process may be mid-line
+    write_private_bytes(target, data)
+    return target
 
 
 def compact_context(event: ContextAssembled, previous: ContextAssembled | None) -> ContextAssembled:
@@ -153,6 +228,8 @@ def history_from_events(events: Sequence[Event]) -> list[Message]:
         elif isinstance(event, TaskStarted):
             pending, waiting = [], set()
             history.append(UserMessage(text=event.task, images=event.images))
+        elif isinstance(event, ModelReplied) and event.side:
+            continue  # a job's call (design_guide): never part of the conversation
         elif isinstance(event, ModelReplied):
             pending, waiting = [], set()
             reply = AssistantMessage(
@@ -214,33 +291,48 @@ class SessionSummary:
     last_task: str = ""
     model: str | None = None  # son turun modeli
     anatomy: str | None = None  # son turun anatomisi
+    failed: bool = False  # hiç model yanıtı almadan hatayla bitti
 
 
-def list_sessions(folder: Path) -> list[SessionSummary]:
-    """Klasördeki oturumlar, en son kullanılan önce. Görevi olmayan kayıt listelenmez."""
+def list_sessions(folder: Path, *, keep_failed: bool = False) -> list[SessionSummary]:
+    """Klasördeki oturumlar, en son kullanılan önce.
+
+    Görevi olmayan kayıt listelenmez; hiç model yanıtı almadan hatayla biten oturum da
+    (sağlayıcı bağlı değil, yanlış anahtar) listeye girmez; `keep_failed` onu `failed` işaretiyle
+    getirir (`-c` ve `/resume` bunu ister: son oturumu atlamasın)."""
     summaries: list[SessionSummary] = []
     for path in folder.glob("*.jsonl"):
         tasks: list[str] = []
         model: str | None = None
         anatomy: str | None = None
+        replied = False
+        last_reason: object = None
         with path.open(encoding="utf-8") as stream:
             for line in stream:
                 # Bağlam kayıtları büyük olabilir; yalnız görev satırları çözülür.
-                if '"task_started"' not in line:
+                if '"model_replied"' in line:
+                    replied = True
+                    continue
+                if '"task_started"' not in line and '"task_finished"' not in line:
                     continue
                 try:
                     record = json.loads(line)
                 except json.JSONDecodeError:
                     continue
+                if record.get("kind") == "task_finished":
+                    last_reason = record.get("reason")
                 if record.get("kind") == "task_started":
                     tasks.append(str(record.get("request") or record.get("task", "")))
                     model = record.get("model") or model
                     shape: object = record.get("anatomy")
                     if isinstance(shape, dict):
                         anatomy = str(cast(dict[str, object], shape).get("name") or "") or None
-        if tasks:
+        failed = not replied and last_reason == "error"
+        if tasks and (keep_failed or not failed):
             updated = datetime.fromtimestamp(path.stat().st_mtime)
             summaries.append(
-                SessionSummary(path, updated, len(tasks), tasks[0], tasks[-1], model, anatomy)
+                SessionSummary(
+                    path, updated, len(tasks), tasks[0], tasks[-1], model, anatomy, failed
+                )
             )
     return sorted(summaries, key=lambda s: s.updated, reverse=True)

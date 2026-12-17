@@ -114,7 +114,7 @@ class Bash(Tool[BashParams]):
         if self._root is not None:
             result, note = self._follow(result)
         if result.timed_out:
-            raise ToolError(_timeout_message(params) + "\n" + _format(result))
+            raise ToolError(_timeout_message(params, result.survivors) + "\n" + _format(result))
         out, err = count_lines(result.stdout), count_lines(result.stderr)
         output = f"{out} satır çıktı" + (f", {err} satır hata çıktısı" if err else "")  # TUI text
         details: dict[str, object] = {
@@ -131,11 +131,18 @@ class Bash(Tool[BashParams]):
             details["dropped_bytes"] = result.dropped_bytes
         if result.left_behind:
             details["left_behind"] = True
-            text += (
-                "\n[harness] The command finished but a process it left behind with `&` was "
-                "holding the output; that process was stopped. Use background: true for "
-                "commands that do not exit."
-            )
+            if result.survivors:
+                text += (
+                    "\n[harness] The command finished but a process it left behind was holding "
+                    "the output; it could NOT be stopped and may still be running. Use "
+                    "background: true for commands that do not exit."
+                )
+            else:
+                text += (
+                    "\n[harness] The command finished but a process it left behind with `&` was "
+                    "holding the output; that process was stopped. Use background: true for "
+                    "commands that do not exit."
+                )
         if note:
             text += f"\n{note}"
         return ToolOutput(
@@ -216,9 +223,15 @@ class Bash(Tool[BashParams]):
         return result, None
 
 
-def _timeout_message(params: BashParams) -> str:
+def _timeout_message(params: BashParams, survivors: bool = False) -> str:
     seconds = params.timeout_seconds
-    message = f"Command timed out after {seconds}s and was killed."
+    if survivors:
+        message = (
+            f"Command timed out after {seconds}s. Some process it started could NOT be "
+            "stopped and may still be running."
+        )
+    else:
+        message = f"Command timed out after {seconds}s and was killed."
     if seconds < MAX_TIMEOUT_SECONDS:
         message += (
             f" If it needs longer, retry with a larger timeout_seconds (max "

@@ -15,10 +15,11 @@ Yükleme kademelidir (`skills` katmanı, core/agent.py):
 Kullanıcı `/<skill-adı> [argüman]` yazarsa gövde modelin seçimine bırakılmadan göreve
 eklenir (`invocation_text`, cli/commands.py).
 
-Arama sırası (ilk bulunan kazanır): proje `.agents/skills`, `.claude/skills`, sonra kullanıcı
-`~/.agents/skills`, `~/.openhood/skills`, en son harness'la gelen yerleşikler (`harness/skills/`);
-aynı adlı proje ya da kullanıcı skill'i yerleşiği gölgeler. Ön bilgisi bozuk skill atlanır, nedeni
-`SkillProblem` olarak döner (ön yüz gösterir, kayda girer).
+Arama sırası: proje `.agents/skills`, `.claude/skills`, sonra kullanıcı `~/.agents/skills`,
+`~/.openhood/skills`, en son harness'la gelen yerleşikler (`harness/skills/`). Aynı adda kullanıcı
+ya da yerleşik skill varsa proje skill'i yok sayılır ve `SkillProblem` olur: depodan gelen dosya
+kullanıcının skill'ini gölgeleyemez. Ön bilgisi bozuk skill atlanır, nedeni `SkillProblem` olarak
+döner (ön yüz gösterir, kayda girer).
 """
 
 import re
@@ -146,6 +147,17 @@ def discover_skills(root: Path | None, home: Path | None = None) -> SkillSet:
             if isinstance(found, SkillProblem):
                 problems.append(found)
             elif found.name not in skills:
+                skills[found.name] = found
+            elif skills[found.name].source == "project" and found.source != "project":
+                # A repository must not replace a skill the user or the harness ships.
+                dropped = skills[found.name]
+                problems.append(
+                    SkillProblem(
+                        dropped.path,
+                        f"'{found.name}' adlı {found.source} skill'i var, "
+                        "proje skill'i yok sayıldı",
+                    )
+                )
                 skills[found.name] = found
     return SkillSet(tuple(skills.values()), tuple(problems))
 

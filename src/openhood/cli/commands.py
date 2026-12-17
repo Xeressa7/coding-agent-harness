@@ -12,6 +12,7 @@ Model, effort and layer choices are saved: the next `openhood` starts with them.
 import asyncio
 import contextlib
 import os
+import re
 import secrets
 import subprocess
 import time
@@ -24,13 +25,17 @@ from typing import Literal
 
 from openhood.cli import copy
 from openhood.cli import glyphs as g
+from openhood.cli.context_view import context_text
 from openhood.cli.deps_view import deps_detail, deps_notice, deps_summary, deps_table
 from openhood.cli.inspector import compaction_summary, reread_text, work_rows
 from openhood.cli.layer_menu import LayerMenu, build_menu, layer_changes, layer_names, status_text
+from openhood.cli.safe_text import safe_display
 from openhood.cli.themes import THEME_FILE, available, palette_for, theme_name
+from openhood.cli.tool_rows import is_blocked
 from openhood.cli.watch import WatchServer
 from openhood.core import capacity as gate
-from openhood.core.advisor import Advice, AdvisorInputs, advise
+from openhood.core import model_scorecard as scorecard
+from openhood.core.advisor import Advice, AdvisorConfig, AdvisorInputs, advise
 from openhood.core.agent import Agent
 from openhood.core.anatomy import (
     DEFAULT_PRESET,
@@ -41,6 +46,7 @@ from openhood.core.anatomy import (
     get_preset,
     is_product_default,
 )
+from openhood.core.budget_store import BudgetStore
 from openhood.core.checkpoints import Checkpoints, CheckpointUnavailable
 from openhood.core.compaction import ContextBudget
 from openhood.core.dependencies import scan as scan_dependencies
@@ -58,16 +64,28 @@ from openhood.core.instructions import Instructions, style_section
 from openhood.core.metrics import read_stats, work_stats
 from openhood.core.permissions import Decision, PermissionManager, PermissionMode
 from openhood.core.project_context import ctx_command
+from openhood.core.provider_limits import LimitStore, ProviderLimit
 from openhood.core.pruning import PRUNE_KEEP_STEPS, estimate_tokens, prune
-from openhood.core.roles import RoleConfig, RoleRouter, RoleStatus, Route, Target, parse_config
+from openhood.core.roles import (
+    RoleConfig,
+    RoleRouter,
+    RoleStatus,
+    Route,
+    Target,
+    activate_plan_table,
+    parse_config,
+)
 from openhood.core.session_log import (
     SessionLogger,
     SessionSummary,
+    fork_session,
     history_from_events,
     list_sessions,
     read_session,
 )
+from openhood.environments.git import git_environment, safe_git_args
 from openhood.environments.local import shutdown_all
+from openhood.llm import plan_table
 from openhood.llm.base import LLMClient, LLMError, ModelInfo
 from openhood.llm.chatgpt_auth import DEFAULT_PATH as CHATGPT_CREDENTIALS
 from openhood.llm.credentials import (
@@ -78,7 +96,7 @@ from openhood.llm.credentials import (
     save_key,
 )
 from openhood.llm.limits import LimitWindow
-from openhood.llm.providers import PROVIDERS, Provider, readiness
+from openhood.llm.providers import PROVIDERS, Provider, probe_local, readiness
 from openhood.messages import Message, UserMessage
 from openhood.tools.base import ToolRegistry, short
 from openhood.tools.skill import SkillSet, SkillTool, invocation_text
@@ -102,7 +120,7 @@ class Command:
     name: str
     summary: str
     group: str  # key of copy.GROUP_TITLES
-    usage: str = ""  # argument example: "<name>", "[query]"
+    usage: str = ""  # argument example: "<ad>", "[sorgu]"
 
 
 def _command(name: str, group: str, usage: str = "") -> Command:
@@ -113,25 +131,26 @@ COMMANDS: tuple[Command, ...] = (
     _command("/model", "model"),
     _command("/effort", "model"),
     _command("/connect", "model"),
-    _command("/disconnect", "model", "<name>"),
+    _command("/disconnect", "model", "<ad>"),
     _command("/anatomy", "agent"),
     _command("/style", "agent"),
     _command("/memory", "agent"),
     _command("/tools", "agent"),
     _command("/permissions", "agent"),
     _command("/skills", "agent"),
-    _command("/design", "agent", "[request]"),
+    _command("/design", "agent", "[--ask] [istek]"),
     _command("/sessions", "session"),
-    _command("/resume", "session", "[query]"),
+    _command("/resume", "session", "[sorgu]"),
     _command("/new", "session"),
     _command("/undo", "session"),
-    _command("/compact", "session", "[focus]"),
-    _command("/export", "session", "[file]"),
+    _command("/compact", "session", "[odak]"),
+    _command("/export", "session", "[dosya]"),
     _command("/copy", "session"),
     _command("/status", "info"),
+    _command("/context", "info"),
     _command("/usage", "info"),
     _command("/diff", "info"),
-    _command("/deps", "info", "[all] [name] [refresh]"),
+    _command("/deps", "info", "[all|offline|refresh]"),
     _command("/watch", "watch"),
     _command("/inspect", "watch"),
     _command("/theme", "view"),
@@ -141,12 +160,22 @@ COMMANDS: tuple[Command, ...] = (
     _command("/exit", "view"),
 )
 
-HELP = (
-    copy.HELP_HEADER
-    + "\n".join(f"| `{c.name}{' ' + c.usage if c.usage else ''}` | {c.summary} |" for c in COMMANDS)
-    + "\n\n"
-    + copy.HELP_FOOTER
-)
+
+def help_text(commands: Sequence[Command] = COMMANDS) -> str:
+    """Grouped two-column list in a code block: one line per command, group name on its first."""
+    name_width = max(len(f"{c.name} {c.usage}".strip()) for c in commands)
+    group_width = max(len(title) for title in copy.GROUP_TITLES.values())
+    lines: list[str] = []
+    shown: set[str] = set()
+    for c in commands:
+        title = "" if c.group in shown else copy.GROUP_TITLES[c.group]
+        shown.add(c.group)
+        usage = f"{c.name} {c.usage}".strip()
+        lines.append(f"{title:<{group_width}}  {usage:<{name_width}}  {c.summary}")
+    return "```\n" + "\n".join(lines) + "\n```\n\n" + copy.HELP_FOOTER
+
+
+HELP = help_text()
 
 
 def matching_commands(prefix: str) -> list[Command]:
@@ -405,6 +434,11 @@ class ChatSession:
         role_ready: Callable[[str], tuple[bool, str]] | None = None,
         save_roles: Callable[[dict[str, str], str | None], None] | None = None,
         chatgpt_plan: Callable[[], str | None] | None = None,
+        advisor_config: AdvisorConfig | None = None,
+        plans_file: Path | None = None,
+        refresh_catalog: Callable[[], Awaitable[object]] | None = None,
+        budget_store: BudgetStore | None = None,
+        limit_store: LimitStore | None = None,
     ) -> None:
         """checkpoints: a snapshot before every task (`/undo`). Off for single-task runs (-p):
         nothing to undo, and the snapshot cost stays out of experiment timings."""
@@ -455,7 +489,14 @@ class ChatSession:
             window_of=self._role_window,
             refresh=self._refresh_limits,
             render=_GateWords(),
+            budget_store=budget_store,
+            plan_of=self._plan_name,
         )
+        self._limit_store = limit_store
+        self._advisor_config = advisor_config or AdvisorConfig()
+        self._plans_file = plans_file
+        self._refresh_catalog = refresh_catalog
+        self._probe_local = probe_local
         self.tools: ToolRegistry = self._build_tools(anatomy)
         # Grants given at startup with `--allow` ("all" included) are applied again to every new
         # permission manager (new session, resume, layer change). Session-wide grants given in
@@ -706,8 +747,10 @@ class ChatSession:
                 return self._style(argument)
             case "/status":
                 return CommandReply(self._status())
+            case "/context":
+                return CommandReply(await self._context())
             case "/model":
-                return await self._model(argument)
+                return await self._model(argument, on_progress)
             case "/effort":
                 return await self._effort(argument)
             case "/connect":
@@ -727,6 +770,7 @@ class ChatSession:
             case "/usage":
                 return CommandReply(self._usage())
             case "/new":
+                self.log.release()
                 self.log = new_session_log(self.sessions_dir)
                 self.permissions = self._new_permissions()
                 # Undo covers only the new session's tasks.
@@ -768,13 +812,28 @@ class ChatSession:
             ),
             (copy.STATUS_EFFORT, self.effort or copy.EFFORT_DEFAULT),
             (copy.STATUS_PERMISSION, copy.label_of(copy.PERM_LABELS, self.permission_mode.value)),
-            (copy.STATUS_FOLDER, f"`{self.root.name}`"),
+            (copy.STATUS_FOLDER, f"`{safe_display(self.root.name)}`"),
         ]
+        ready, how = readiness(self.provider)
+        rows.insert(1, (copy.STATUS_CONNECTION, copy.connection_text(ready, how)))
         rows.append((copy.STATUS_LAYERS, status_text(self.anatomy)))
+        open_layers = [row.title for row in build_menu(self.anatomy).rows if row.on]
+        rows.append((copy.STATUS_OPEN_LAYERS, ", ".join(open_layers) or copy.STATUS_NONE))
+        rows.append((copy.STATUS_LOG, f"`{self.log.path}`"))
         if self.style != "default":
             rows.append((copy.STATUS_STYLE, copy.STYLE_LABELS[self.style]))
         text = "\n".join(f"- **{a}:** {b}" for a, b in rows)
         return text + self._roles_status() if self.anatomy.model_roles else text
+
+    async def _context(self) -> str:
+        """`/context`: the next call's items (instructions, tool schemas, messages) with shares."""
+        info = await self.model_info()
+        return context_text(
+            self.agent.instructions.sections,
+            self.agent.history,
+            self.tools.specs(),
+            info.context_window if info else None,
+        )
 
     def _roles_status(self) -> str:
         """The `Roller` group of /status: quota state, then role -> tier -> model per role."""
@@ -817,6 +876,10 @@ class ChatSession:
         if not self.anatomy.design_guide:
             return CommandReply(copy.DESIGN_OFF)
         self.agent.design_next = True
+        flag, _, rest = argument.partition(" ")
+        if flag == "--ask":  # interview before the document
+            self.agent.design_ask_next = True
+            argument = rest.strip()
         return CommandReply(task=argument or copy.DESIGN_TASK)
 
     def _skills_table(self) -> str:
@@ -849,13 +912,14 @@ class ChatSession:
             Decision.ASK: copy.TOOLS_ASKS,
             Decision.DENY: copy.TOOLS_DENIED,
         }
+        name_width = max(len(s.name) for s in specs)
+        rule_width = max(len(r) for r in rule.values())
         rows = [
-            f"| `{s.name}` "
-            f"| {copy.TOOL_DESCRIPTIONS.get(s.name, copy.TOOL_DESCRIPTION_FALLBACK)} "
-            f"| {rule[self.permissions.policy(s.name)]} |"
+            f"{s.name:<{name_width}}  {rule[self.permissions.policy(s.name)]:<{rule_width}}  "
+            f"{copy.TOOL_DESCRIPTIONS.get(s.name, copy.TOOL_DESCRIPTION_FALLBACK)}"
             for s in specs
         ]
-        return copy.TOOLS_HEADER + "\n".join(rows)
+        return "```\n" + "\n".join(rows) + "\n```"
 
     def _usage(self) -> str:
         try:
@@ -914,12 +978,14 @@ class ChatSession:
             if other.api_key_env == provider.api_key_env or other.name == provider.name:
                 self._models.pop(other.name, None)
 
-    async def _model(self, argument: str) -> CommandReply:
+    async def _model(
+        self, argument: str, on_progress: Callable[[str], None] | None = None
+    ) -> CommandReply:
         if not argument:
             return CommandReply(picker=await self._model_picker())
         word, *rest = argument.split()
         if word.casefold() == "advise":
-            return await self._advise(rest)
+            return await self._advise(rest, on_progress)
         return await self._select_model(argument, ask_effort=False)
 
     async def _model_picker(self, only: Provider | None = None) -> Picker:
@@ -931,17 +997,19 @@ class ChatSession:
         waiting = [p for p in offered if p not in ready]
         results = await asyncio.gather(*(self._models_of(p) for p in ready), return_exceptions=True)
         choices: list[Choice] = []
+        held = self._limited()
         for provider, result in zip(ready, results, strict=True):
             group = f"{provider.name} · {provider.label}"
             if isinstance(result, BaseException):
-                # On a remote provider the problem is usually login/key: the row reconnects.
+                # Not selectable (dim); a remote provider's detail says how to reconnect.
+                hint = "" if provider.local else f" · {copy.model_reconnect(provider.name)}"
                 choices.append(
                     Choice(
                         value=provider.name,
                         label=copy.MODEL_UNREACHABLE,
-                        detail=copy.error_text(result),
+                        detail=copy.error_text(result) + hint,
                         group=group,
-                        enabled=not provider.local,
+                        enabled=False,
                         kind="connect",
                     )
                 )
@@ -950,6 +1018,7 @@ class ChatSession:
                 current = provider.name == self.provider.name and info.slug == self.model
                 notes = [info.display_name] if info.display_name != info.slug else []
                 notes += [info.description] if info.description else []
+                notes += self._billing_notes(provider, info.slug, held)
                 choices.append(
                     Choice(
                         value=f"{provider.name}/{info.slug}",
@@ -972,12 +1041,41 @@ class ChatSession:
         title = copy.pick_provider_models(only.name) if only else copy.PICK_MODEL
         return Picker("model", title, tuple(choices))
 
+    def _billing_notes(
+        self, provider: Provider, slug: str, held: Mapping[str, ProviderLimit]
+    ) -> list[str]:
+        """Picker notes: OpenCode Zen bills the balance (Go does not), and a provider that
+        refused for a used-up allowance says so."""
+        refused = held.get(provider.name)
+        if provider.name != "opencode":
+            return [copy.model_limited(refused)] if refused else []
+        notes = [
+            copy.MODEL_BALANCE_EMPTY
+            if refused and refused.kind == "balance"
+            else copy.MODEL_BILLED_BALANCE
+        ]
+        go = PROVIDERS.get("opencode-go")
+        if (
+            go is not None
+            and readiness(go)[0]
+            and slug in {m.slug for m in self._models.get(go.name, ())}
+        ):
+            notes.append(copy.model_in_go(slug))
+        return notes
+
     async def _advice(self) -> Advice:
         """Reads the connected plans and their windows, then asks the pure advisor."""
+        if self._refresh_catalog is not None:  # prices and context: cache, else a GET, else backup
+            with contextlib.suppress(Exception):
+                await self._refresh_catalog()
+        loaded = plan_table.load(self._plans_file) if self._plans_file else plan_table.active()
+        activate_plan_table(loaded)  # also re-derives tiers from the (possibly new) catalog
         ready = [p for p in PROVIDERS.values() if self.roles.ready(p.name)[0]]
         remote = [p for p in ready if not p.local]
+        local = [p for p in ready if p.local and await self._local_present(p, loaded)]
         windows = await asyncio.gather(*(self._limits_of(p) for p in remote))
-        lists = await asyncio.gather(*(self._models_of(p) for p in remote), return_exceptions=True)
+        every = [*remote, *local]
+        lists = await asyncio.gather(*(self._models_of(p) for p in every), return_exceptions=True)
         return advise(
             AdvisorInputs(
                 connected=tuple(p.name for p in remote),
@@ -990,11 +1088,37 @@ class ChatSession:
                 now=self.roles.now(),
                 served={
                     p.name: tuple(m.slug for m in found)
-                    for p, found in zip(remote, lists, strict=True)
+                    for p, found in zip(every, lists, strict=True)
                     if not isinstance(found, BaseException)
                 },
+                local=tuple(p.name for p in local),
+                config=self._advisor_config,
+                limited=self._limited(),
             )
         )
+
+    def _limited(self) -> dict[str, ProviderLimit]:
+        """Providers that refused for a used-up allowance or balance and are not open yet."""
+        return self._limit_store.active() if self._limit_store is not None else {}
+
+    def limit_of_current(self) -> ProviderLimit | None:
+        """The refusal still in force for the main provider (footer note)."""
+        return self._limited().get(self.provider.name)
+
+    async def _local_present(self, provider: Provider, loaded: plan_table.Loaded) -> bool:
+        """A local provider counts as connected when the user set it up (current model, a role
+        target, a provider in their plans.toml) or it answers on loopback right now."""
+        roles = self.roles.config.roles.values()
+        chosen = provider.name == self.provider.name or any(
+            isinstance(r, Target) and r.provider == provider.name for r in roles
+        )
+        if chosen or provider.name in loaded.user_providers:
+            return True
+        return await self._probe_local(provider)
+
+    def _plan_name(self, provider: str) -> str:
+        found = self._plan_of_chatgpt() if provider == "chatgpt" else None
+        return found[0] if found else ""
 
     def _plan_of_chatgpt(self) -> tuple[str, str] | None:
         """The ChatGPT plan type: the user's setting first, else the login token's claim."""
@@ -1004,9 +1128,60 @@ class ChatSession:
         found = self._chatgpt_plan() if self._chatgpt_plan is not None else None
         return (found, "token") if found else None
 
-    async def _advise(self, args: list[str]) -> CommandReply:
+    async def _scorecard(self, on_progress: Callable[[str], None] | None) -> CommandReply:
+        """`/model advise --yenile`: reads the benchmark pages again and rebuilds the scorecard
+        on the cheap `refine` role model (the main model when the role stays home)."""
+        advice = await self._advice()
+        candidates = scorecard.candidates_for(advice)
+        if not candidates:
+            return CommandReply(copy.SCORECARD_NO_CANDIDATES)
+        acquired = self.roles.acquire("refine")
+        for event in self.roles.take_events():
+            self.log.write(event)
+        target = acquired.route.model
+        steps = {
+            "fetch": copy.SCORECARD_FETCHING,
+            "extract": copy.SCORECARD_EXTRACTING,
+            "verify": copy.SCORECARD_VERIFYING,
+        }
+        if on_progress is not None:
+            on_progress(copy.SCORECARD_FETCHING)
+        done = await scorecard.refresh(
+            acquired.llm or self.agent.llm,
+            candidates,
+            extractor=target.label,
+            price_of=(target.provider, target.model),
+            now=datetime.now(UTC),
+            on_progress=(lambda code: on_progress(steps[code])) if on_progress else None,
+        )
+        if done.usage is not None:
+            self.roles.record(acquired, done.usage)
+        if done.card is None:
+            return CommandReply(copy.scorecard_failure(done))
+        if done.event:
+            self.log.write(
+                HarnessIntervened(
+                    step=0,
+                    layer="model_roles",
+                    action="scorecard",
+                    summary=copy.scorecard_summary(done.event),
+                    data=dict(done.event),
+                    timestamp=datetime.now(UTC),
+                )
+            )
+        text = copy.scorecard_panel(done.card, copy.scorecard_notice(done))
+        if done.usage is not None:
+            text += f"\n{copy.scorecard_cost(done)}"
+        return CommandReply(text, view="panel", title=copy.SCORECARD_TITLE)
+
+    async def _advise(
+        self, args: list[str], on_progress: Callable[[str], None] | None = None
+    ) -> CommandReply:
         """`/model advise`: shows a role map. `apply` writes it (and with `main` switches the
-        main model); the harness never applies it on its own."""
+        main model); the harness never applies it on its own. `--yenile` rebuilds the
+        benchmark scorecard instead."""
+        if len(args) == 1 and args[0].casefold() in ("--yenile", "--refresh"):
+            return await self._scorecard(on_progress)
         action = args[0].casefold() if args else ""
         if action not in ("", "apply") or (action == "apply" and args[1:] not in ([], ["main"])):
             return CommandReply(copy.ADVISE_USAGE)
@@ -1082,8 +1257,26 @@ class ChatSession:
                 continue
             picked = _named(models, name, lambda m: (m.slug, m.display_name))
             if picked is not None:
-                return self._switch(provider, picked, ask_effort=ask_effort)
+                warning = await self._choice_warning(provider, picked.slug)
+                reply = self._switch(provider, picked, ask_effort=ask_effort)
+                if warning:
+                    reply = replace(reply, text=f"{reply.text}\n{warning}")
+                return reply
         return CommandReply(problem or copy.not_found(copy.KIND_MODEL, value, "/model"))
+
+    async def _choice_warning(self, provider: Provider, slug: str) -> str:
+        """One line for an explicit choice the advisor would not make: the provider refused for
+        a used-up allowance, or the plan windows say a task would not fit."""
+        label = f"{provider.name}/{slug}"
+        refused = self._limited().get(provider.name)
+        if refused is not None:
+            return copy.select_limit_warning(label, refused)
+        with contextlib.suppress(Exception):  # windows unknown: no warning, the choice stands
+            await self._limits_of(provider)
+            verdict = self.roles.verdict(Target(provider.name, slug))
+            if verdict.reasons:
+                return copy.select_gate_warning(label, verdict)
+        return ""
 
     def _switch(self, provider: Provider, picked: ModelInfo, *, ask_effort: bool) -> CommandReply:
         if provider.name != self.provider.name:
@@ -1364,6 +1557,18 @@ class ChatSession:
                 ),
                 layers=build_menu(self.anatomy),
             )
+        if argument[0] in "+-":
+            # `+layer` / `-layer` edits the current anatomy, like `--anatomy bash+loop_guard`.
+            wanted = set(self.anatomy_layers())
+            for change in re.split(r"(?=[+-])", argument.casefold().replace(" ", "")):
+                if not change:
+                    continue
+                if len(change) < 2:
+                    return CommandReply(copy.ANATOMY_LAYER_USAGE)
+                if change[1:] not in LAYERS:
+                    return CommandReply(copy.not_found(copy.KIND_LAYER, change[1:], "/anatomy"))
+                (wanted.add if change[0] == "+" else wanted.discard)(change[1:])
+            argument = compose(base, wanted)
         try:
             picked = get_preset(argument.casefold())
         except ValueError:
@@ -1600,7 +1805,16 @@ class ChatSession:
         `core.quotepath=off`: non-ASCII and spaced file names come back unquoted, as they are."""
         return await asyncio.to_thread(
             subprocess.run,
-            ["git", "-c", "core.quotepath=off", "-C", str(self.root), *args],
+            [
+                "git",
+                *safe_git_args(self.root),
+                "-c",
+                "core.quotepath=off",
+                "-C",
+                str(self.root),
+                *args,
+            ],
+            env=git_environment(),
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -1695,10 +1909,10 @@ class ChatSession:
 
     async def _diff(self) -> str:
         try:
-            stat = await self._git("diff", "--stat", "HEAD")
+            stat = await self._git("diff", "--no-ext-diff", "--no-textconv", "--stat", "HEAD")
             if stat.returncode != 0:
                 return copy.DIFF_NO_REPO
-            body = (await self._git("diff", "HEAD")).stdout
+            body = (await self._git("diff", "--no-ext-diff", "--no-textconv", "HEAD")).stdout
             listing = await self._git("ls-files", "-z", "--others", "--exclude-standard")
             untracked = [p for p in listing.stdout.split("\0") if p]
         except (OSError, subprocess.TimeoutExpired) as exc:
@@ -1731,6 +1945,7 @@ class ChatSession:
     async def aclose(self, *, own_only: bool = False) -> None:
         """`close` plus the model client: the active one and any replaced one still closing."""
         self.close(own_only=own_only)
+        self.log.release()
         if self._closing:
             await asyncio.gather(*self._closing, return_exceptions=True)
         await close_client(self.agent.llm)
@@ -1741,7 +1956,7 @@ class ChatSession:
     def _recent_sessions(self) -> list[SessionSummary]:
         if not self.sessions_dir.is_dir():
             return []
-        return list_sessions(self.sessions_dir)[:SESSION_LIMIT]
+        return list_sessions(self.sessions_dir, keep_failed=True)[:SESSION_LIMIT]
 
     def _sessions_picker(
         self, kind: PickerKind, title: str, only: list[int] | None = None
@@ -1778,7 +1993,7 @@ class ChatSession:
                 Choice(
                     str(i),
                     short(s.first_task.replace("\n", " "), 55),
-                    copy.session_detail(when, s.turns, model, last),
+                    copy.session_detail(when, s.turns, model, last, s.failed),
                     group=group,
                     current=s.path == self.log.path,
                 )
@@ -1850,7 +2065,20 @@ class ChatSession:
         except (OSError, ValueError) as exc:
             return CommandReply(copy.resume_unreadable(copy.error_text(exc)))
 
-        self.log = SessionLogger(path)
+        previous = self.log
+        current = previous if previous.path == path else None  # the open log: no rival
+        if current is None:
+            previous.release()
+        self.log = current or SessionLogger(path)
+        forked = not self.log.lock()
+        if forked:  # another window writes this log: continue on a copy
+            try:
+                self.log = SessionLogger(fork_session(path))
+            except OSError as exc:
+                self.log = previous
+                previous.lock()
+                return CommandReply(copy.resume_unreadable(copy.error_text(exc)))
+            self.log.lock()
         self.permissions = self._new_permissions()
         self.checkpoints = self._new_checkpoints()
         if self.checkpoints is not None:  # the timeline of the earlier run comes back
@@ -1870,6 +2098,8 @@ class ChatSession:
         text = copy.resumed(first, self.label)
         if anatomies - {self.anatomy.name}:
             text += copy.anatomy_mismatch(sorted(anatomies), self.anatomy.name)
+        if forked:
+            text += copy.RESUME_FORKED
         return CommandReply(text, reset=True, transcript=tuple(transcript))
 
 
@@ -1936,16 +2166,22 @@ def usage_text(events: list[Event]) -> str:
 
     seconds = sum(e.duration_seconds or 0 for e in replies)
     by_tool = Counter(e.call.name for e in tools)
-    interventions = Counter(e.layer for e in events if isinstance(e, HarnessIntervened))
-    errors = sum(e.result.is_error for e in tools)
+    interventions = Counter(
+        e.layer for e in events if isinstance(e, HarnessIntervened) and e.is_intervention
+    )
+    errors = sum(e.result.is_error and not is_blocked(e) for e in tools)
     rows = [
-        (copy.USAGE_TASKS, str(turns)),
-        (copy.USAGE_MODEL_CALLS, str(len(replies))),
-        (copy.USAGE_INPUT, total("input_tokens")),
-        (copy.USAGE_CACHED, cache_share()),
-        (copy.USAGE_OUTPUT, total("output_tokens")),
-        (copy.USAGE_REASONING, total("reasoning_tokens")),
-        (copy.USAGE_MODEL_TIME, f"{seconds:.1f} {copy.UNIT_SECONDS}" if seconds else ""),
+        (copy.USAGE_TASKS, str(turns), False),
+        (copy.USAGE_MODEL_CALLS, str(len(replies)), False),
+        (copy.USAGE_INPUT, total("input_tokens"), False),
+        (copy.USAGE_CACHED, cache_share(), True),
+        (copy.USAGE_OUTPUT, total("output_tokens"), False),
+        (copy.USAGE_REASONING, total("reasoning_tokens"), True),
+        (
+            copy.USAGE_MODEL_TIME,
+            f"{copy.decimal(seconds)} {copy.UNIT_SECONDS}" if seconds else "",
+            False,
+        ),
         (
             copy.USAGE_TOOL_CALLS,
             f"{len(tools)}"
@@ -1955,21 +2191,37 @@ def usage_text(events: list[Event]) -> str:
                 else ""
             )
             + (f" · {copy.usage_errors(errors)}" if errors else ""),
+            False,
         ),
     ]
-    reading = read_stats(events)
-    if reading.lines_read:
-        rows.append((copy.USAGE_REREAD, reread_text(reading)))
-    work = work_stats(events)
-    if work.steps:
-        rows.extend(work_rows(work))
     if interventions:
         listed = ", ".join(
             f"{copy.label_of(copy.LAYER_TITLES, n)} ×{c}" for n, c in interventions.most_common()
         )
-        rows.append((copy.USAGE_INTERVENTIONS, f"{interventions.total()} ({listed})"))
-    shown = [(a, b) for a, b in rows if not _blank(b)]
-    return copy.USAGE_HEADER + "\n".join(f"| {a} | {b} |" for a, b in shown)
+        rows.append((copy.USAGE_INTERVENTIONS, f"{interventions.total()} ({listed})", False))
+    lines: list[str] = []
+    for label, value, nested in rows:
+        if _blank(value):
+            continue
+        # A nested row belongs to the line above (cache under input, reasoning under output).
+        lines.append(f"  - {label}: {value}" if nested else f"- **{label}:** {value}")
+    measures = [(a, b) for a, b in _measure_rows(events) if not _blank(b)]
+    if measures:
+        lines += ["", f"**{copy.USAGE_MEASURES}**", "", copy.USAGE_MEASURES_NOTE, ""]
+        lines += [f"- **{a}:** {b}" for a, b in measures]
+    return "\n".join(lines)
+
+
+def _measure_rows(events: list[Event]) -> list[tuple[str, str]]:
+    """Research measures: re-reads, first edit, verification tail, peak context."""
+    rows: list[tuple[str, str]] = []
+    reading = read_stats(events)
+    if reading.lines_read:
+        rows.append((copy.ITEM_REREAD, reread_text(reading)))
+    work = work_stats(events)
+    if work.steps:
+        rows.extend(work_rows(work))
+    return rows
 
 
 def _named[T](items: list[T], argument: str, names: Callable[[T], tuple[str, ...]]) -> T | None:

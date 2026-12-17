@@ -16,7 +16,7 @@ import hashlib
 import json
 from collections.abc import AsyncGenerator, Awaitable, Callable, Iterator, Sequence
 from contextlib import aclosing
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
@@ -44,6 +44,8 @@ from openhood.core.design_guide import (
     DEFAULT_TEXTS,
     DOC_EXISTS_NOTICE,
     GUIDE_MIN_STEPS,
+    MAX_GUIDE_QUESTIONS,
+    MAX_GUIDE_ROUNDS,
     Ask,
     DesignGuide,
     GuideTexts,
@@ -53,6 +55,7 @@ from openhood.core.design_guide import (
     doc_state,
 )
 from openhood.core.design_guide import LAYER as DESIGN_LAYER
+from openhood.core.design_jobs import Job, JobResult, run_job
 from openhood.core.environment import environment_text, git_snapshot, with_model
 from openhood.core.events import (
     CodeBlocksSaved,
@@ -243,6 +246,7 @@ class Agent:
         self._window_asked = context_window is not None
         self._running = False
         self._task_ok = True
+        self._started_calls: set[str] = set()  # tool calls that reached ToolStarted
         # Bir sonraki adımın başına eklenecek araya girişler (metin, görseller). Ön yüz
         # `steer()` ile doldurur; tur biterse ön yüzün sırasına kalır (burada tutulmaz).
         self._steering: list[tuple[str, tuple[ImageAttachment, ...]]] = []
@@ -251,10 +255,13 @@ class Agent:
         self.notes: list[str] = []
         # `/design`: the next task starts the guided document process without the trigger match.
         self.design_next = False
+        self.design_parallel = 3  # reading and section jobs of the guide that run at once
+        self.design_ask_next = False  # `/design --ask`: the guide interviews before the document
         # Nobody can answer (-p, eval): the guide starts without the offer, questions go unanswered.
         self.unattended = False
         self._design_texts = design_texts or DEFAULT_TEXTS
         self._design_forced_now = False
+        self._design_ask_now = False
         self._design_notice: str | None = None  # told once: a document exists, no guided update
         self._design_notice_given = False
         self._design_declined = False  # the user said no to the offer: not asked again
@@ -389,7 +396,8 @@ class Agent:
     def _new_guide(self, request: str) -> DesignGuide | None:
         """The guided document process for this task, or None (layer off, no match, no skill)."""
         self._design_forced_now = self.design_next
-        self.design_next = False
+        self._design_ask_now = self.design_ask_next
+        self.design_next = self.design_ask_next = False
         if not self._layers.design_guide or self._root is None:
             return None
         if not self._design_forced_now and (self._design_declined or not should_start(request)):
@@ -410,6 +418,8 @@ class Agent:
             ask_tool=self._tools.get("ask_user") is not None,
             agents_md_loaded=self._layers.agents_md,
             texts=self._design_texts,
+            ask=self._design_ask_now,
+            attended=not self.unattended,
         )
 
     def _apply_guide_move(self, move: Move, *, add_prompt: bool = True) -> DesignGuide | None:
@@ -422,12 +432,106 @@ class Agent:
             self._guide = None
         return self._guide
 
+    async def _run_guide_jobs(
+        self, guide: DesignGuide, jobs: list[Job], step: int
+    ) -> AsyncGenerator[Event]:
+        """The guide's jobs, a few at a time, each in a conversation of its own (nothing of it
+        enters the main history). The side role `subagent` answers when the model-roles layer is
+        on, else the main model; when the side model fails (a used-up plan too) this and every
+        later job goes to the main model. Each call is booked and reported as a side
+        `ModelReplied`, so /usage, the panels and the session record see the whole spend."""
+        roles = self._roles
+        acquired = roles.acquire("subagent") if roles is not None else None
+        state: dict[str, Any] = {
+            "side": acquired.llm if acquired is not None else None,
+            "main": acquired,  # what main-model calls are booked as (`failed` replaces it)
+        }
+        gate = asyncio.Semaphore(max(1, self.design_parallel))
+
+        async def hooks(call: ToolCall) -> str | None:
+            if self._hooks is None:
+                return None
+            verdict = await self._hooks.pre(call)
+            return f"A hook blocked the call: {verdict.message}" if verdict.blocked else None
+
+        async def attempt(llm: LLMClient, job: Job) -> JobResult:
+            return await run_job(
+                llm, self._tools, job, guide.stop_check, guide.book_job_usage, hooks
+            )
+
+        async def one(job: Job) -> tuple[Job, JobResult, list[tuple[bool, JobResult]]]:
+            async with gate:
+                OUTSIDE_ROOT_ALLOWED.set(self.permissions.bypass)  # this task's own context
+                runs: list[tuple[bool, JobResult]] = []
+                side = state["side"]
+                if side is not None:
+                    result = await attempt(side, job)
+                    runs.append((True, result))
+                    if not result.error:
+                        return job, result, runs
+                    if state["side"] is not None and acquired is not None and roles is not None:
+                        state["side"] = None  # once: the role is off, later jobs go to main
+                        state["main"] = roles.failed(acquired, RuntimeError(result.error))
+                result = await attempt(self._llm, job)
+                runs.append((False, result))
+                return job, result, runs
+
+        tasks = [asyncio.ensure_future(one(job)) for job in jobs]
+        try:
+            for finished in asyncio.as_completed(tasks):
+                job, result, runs = await finished
+                for from_side, run in runs:
+                    for event in self._job_replies(step, run, acquired if from_side else None):
+                        yield event
+                    spent = TokenUsage(
+                        input_tokens=run.input_tokens,
+                        output_tokens=run.output_tokens,
+                        cached_tokens=run.cached_tokens,
+                    )
+                    if from_side and acquired is not None and roles is not None:
+                        roles.record(acquired, spent)
+                    elif state["main"] is not None and roles is not None:
+                        roles.record(state["main"], spent)  # main again, as `failed` said
+                    else:
+                        self._book_main(spent)
+                for item in await guide.job_finished(job, result):
+                    yield self._guide_event(step, item)
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    def _job_replies(
+        self, step: int, run: JobResult, acquired: "Acquired | None"
+    ) -> list[ModelReplied]:
+        """One side `ModelReplied` per model call of a job run, with its cost."""
+        if acquired is not None:
+            target = acquired.route.model
+            provider, model = target.provider, target.model
+        else:
+            provider, model = self._provider, self._model_label
+        return [
+            ModelReplied(
+                step=step,
+                text="",
+                usage=usage,
+                duration_seconds=seconds,
+                cost_usd=pricing.cost_usd(provider, model, usage, datetime.now(UTC)),
+                provider=provider,
+                model=model,
+                side=True,
+                timestamp=datetime.now(UTC),
+            )
+            for usage, seconds in run.usages
+        ]
+
     def _guide_question(self, step: int, ask: Ask) -> QuestionAsked:
         return QuestionAsked(
             step=step,
             call_id=f"{DESIGN_LAYER}:{ask.kind}",
             question=ask.question,
             options=ask.options,
+            why=ask.why or None,
             guided=True,
             timestamp=datetime.now(UTC),
         )
@@ -511,6 +615,9 @@ class Agent:
             yield self._guide_event(step, item)
         if move.prompt:
             self.history.append(UserMessage(text=move.prompt))
+
+    def _question_why(self, question: str) -> str | None:
+        return (self._guide.question_why(question) if self._guide is not None else "") or None
 
     def _question_options(self, asked: AskUserParams) -> tuple[str, ...]:
         options = tuple(asked.options)
@@ -674,7 +781,7 @@ class Agent:
         self, usage: TokenUsage | None, provider: str | None, model: str | None
     ) -> None:
         """Refinement spend for the eval total (it has no event of its own); in memory only."""
-        cost = pricing.cost_usd(provider, model, usage)
+        cost = pricing.cost_usd(provider, model, usage, datetime.now(UTC))
         if cost:
             self.side_costs.append((f"{provider}/{model}", cost))
 
@@ -776,7 +883,7 @@ class Agent:
             messages=tuple(m for m in done.history if not isinstance(m, SystemMessage)),
             duration_seconds=done.seconds,
             usage=done.reply.usage,
-            cost_usd=pricing.cost_usd(provider, model, done.reply.usage),
+            cost_usd=pricing.cost_usd(provider, model, done.reply.usage, datetime.now(UTC)),
             provider=provider if roles is not None else None,
             model=model if roles is not None else None,
             timestamp=datetime.now(UTC),
@@ -819,117 +926,127 @@ class Agent:
         self, task: str, images: Sequence[ImageAttachment] = ()
     ) -> AsyncGenerator[Event, bool | str | None]:
         """Bir görevi çalıştırır; görseller (varsa) kullanıcı mesajına eklenir."""
-        request = task
-        refined: tuple[str, str] | None = None  # prompt_refine kaydı: (eylem, özet)
-        if self._roles is not None:
-            self._roles.step = 0
-            self._roles.kick_refresh()  # background: never holds the turn back
-        if self._layers.prompt_refine and should_refine(task):
-            refining = _Pumped[Refinement]()
-            try:
-                async with aclosing(
-                    self._pump(0, partial(self._call_refine, task), refining)
-                ) as stream:
-                    async for note in stream:
-                        yield note
-                refinement = refining.value
-                assert refinement is not None
-            except RefineFailed as exc:
-                refined = ("skip", f"mesaj olduğu gibi gitti: {exc}")
-            else:
-                cost = _usage_note(refinement.usage)
-                if unchanged(task, refinement):
-                    refined = ("keep", f"model mesajı değiştirmedi{cost}")
-                else:
-                    choice = yield PromptRefined(
-                        original=task,
-                        refined=refinement.refined,
-                        english=refinement.english,
-                        timestamp=datetime.now(UTC),
-                    )
-                    sent = choice if isinstance(choice, str) and choice.strip() else None
-                    task = sent if sent is not None else refinement.english
-                    which = {
-                        refinement.english: "İngilizce sürüm",
-                        refinement.refined: "kendi dilindeki sürüm",
-                        request: "asıl mesaj",
-                    }.get(task, "düzenlenmiş metin")
-                    action = "keep" if task == request else "rewrite"
-                    refined = (action, f"{which} gönderildi{cost}")
-        chosen = task  # harness notları eklenmeden önce: kullanıcının (seçtiği) metni
-        if self.notes:
-            task = "\n\n".join([*self.notes, task])
-            self.notes.clear()
-        self.history[:] = close_open_calls(self.history)  # yarıda kalan tur geçmişi bozmasın
-        self.history.append(UserMessage(text=task, images=tuple(images)))
-        guard = RepeatGuard() if self._anatomy and self._anatomy.loop_guard else None
-        tests = TestGuard(self._root) if self._layers.test_guard and self._root else None
-        pruner = ContextPruner() if self._layers.context_prune else None
-        finish = (
-            FinishCheck(can_run_commands=any(s.name == "bash" for s in self._tools.specs()))
-            if self._layers.finish_check
-            else None
-        )
-        guide = self._new_guide(chosen)
-        self._guide = guide
-        guide_move: Move | None = None
-        started = perf_counter()
-        step = 0
-        # Proje bölümleri TaskStarted'dan önce kurulur ki tur kaydı modele giden talimatın
-        # tamamını söylesin; müdahale olayları ve olası hata yine turun içinde gelir.
-        prepared: list[HarnessIntervened] = []
-        prepare_error: Exception | None = None
-        if not self._prepared:  # talimat bir kez kurulur; hata olursa sonraki görev yeniden dener
-            try:
-                prepared = [note async for note in self._add_project_context()]
-            except Exception as exc:
-                prepare_error = exc
-            else:
-                self._prepared = True
-        yield TaskStarted(
-            task=task,
-            images=tuple(images),
-            provider=self._provider,
-            model=self._model_label,
-            effort=self._effort,
-            anatomy=self._anatomy,
-            root=str(self._root) if self._root else None,
-            fingerprint=self.fingerprint,
-            request=request if chosen != request else None,
-            instructions=self.instructions.summary(),
-            timestamp=datetime.now(UTC),
-        )
-        if self._checkpoints is not None and self._checkpoints.broken is None:
-            try:
-                tree = await asyncio.to_thread(self._checkpoints.save, request)
-            except CheckpointUnavailable as exc:
-                action, summary = "skip", f"geri alma bu oturumda kapalı: {exc}"
-            else:
-                action, summary = "save", f"tur öncesi görüntü {tree[:8]}"
-            yield HarnessIntervened(
-                step=0,
-                layer="checkpoint",
-                action=action,
-                summary=summary,
-                timestamp=datetime.now(UTC),
-            )
-        if refined is not None:
-            yield HarnessIntervened(
-                step=0,
-                layer="prompt_refine",
-                action=refined[0],
-                summary=refined[1],
-                timestamp=datetime.now(UTC),
-            )
-        for decision in self._drain_roles():  # refinement happened before the task started
-            yield decision
+        # Running covers the whole turn, preparation included: /compact must not slip in.
         self._running = True
         self._task_ok = True
+        try:
+            request = task
+            refined: tuple[str, str] | None = None  # prompt_refine kaydı: (eylem, özet)
+            if self._roles is not None:
+                self._roles.step = 0
+                self._roles.kick_refresh()  # background: never holds the turn back
+            if self._layers.prompt_refine and should_refine(task):
+                refining = _Pumped[Refinement]()
+                try:
+                    async with aclosing(
+                        self._pump(0, partial(self._call_refine, task), refining)
+                    ) as stream:
+                        async for note in stream:
+                            yield note
+                    refinement = refining.value
+                    assert refinement is not None
+                except RefineFailed as exc:
+                    refined = ("skip", f"mesaj olduğu gibi gitti: {exc}")
+                else:
+                    cost = _usage_note(refinement.usage)
+                    if unchanged(task, refinement):
+                        refined = ("keep", f"model mesajı değiştirmedi{cost}")
+                    else:
+                        choice = yield PromptRefined(
+                            original=task,
+                            refined=refinement.refined,
+                            english=refinement.english,
+                            timestamp=datetime.now(UTC),
+                        )
+                        sent = choice if isinstance(choice, str) and choice.strip() else None
+                        task = sent if sent is not None else refinement.english
+                        which = {
+                            refinement.english: "İngilizce sürüm",
+                            refinement.refined: "kendi dilindeki sürüm",
+                            request: "asıl mesaj",
+                        }.get(task, "düzenlenmiş metin")
+                        action = "keep" if task == request else "rewrite"
+                        refined = (action, f"{which} gönderildi{cost}")
+            chosen = task  # harness notları eklenmeden önce: kullanıcının (seçtiği) metni
+            if self.notes:
+                task = "\n\n".join([*self.notes, task])
+                self.notes.clear()
+            self.history[:] = close_open_calls(
+                self.history, self._started_calls
+            )  # yarıda kalan tur
+            self._started_calls.clear()
+            self.history.append(UserMessage(text=task, images=tuple(images)))
+            guard = RepeatGuard() if self._anatomy and self._anatomy.loop_guard else None
+            tests = TestGuard(self._root) if self._layers.test_guard and self._root else None
+            pruner = ContextPruner() if self._layers.context_prune else None
+            finish = (
+                FinishCheck(can_run_commands=any(s.name == "bash" for s in self._tools.specs()))
+                if self._layers.finish_check
+                else None
+            )
+            guide = self._new_guide(chosen)
+            self._guide = guide
+            guide_move: Move | None = None
+            started = perf_counter()
+            step = 0
+            # Proje bölümleri TaskStarted'dan önce kurulur ki tur kaydı modele giden talimatın
+            # tamamını söylesin; müdahale olayları ve olası hata yine turun içinde gelir.
+            prepared: list[HarnessIntervened] = []
+            prepare_error: Exception | None = None
+            if (
+                not self._prepared
+            ):  # talimat bir kez kurulur; hata olursa sonraki görev yeniden dener
+                try:
+                    prepared = [note async for note in self._add_project_context()]
+                except Exception as exc:
+                    prepare_error = exc
+                else:
+                    self._prepared = True
+            yield TaskStarted(
+                task=task,
+                images=tuple(images),
+                provider=self._provider,
+                model=self._model_label,
+                effort=self._effort,
+                anatomy=self._anatomy,
+                root=str(self._root) if self._root else None,
+                fingerprint=self.fingerprint,
+                request=request if chosen != request else None,
+                instructions=self.instructions.summary(),
+                timestamp=datetime.now(UTC),
+            )
+        except BaseException:
+            self._running = False  # the turn-level finally below is not reached yet
+            raise
         self._window_asked = self._context_window is not None
         compaction_floor = 0  # context size after the last compaction of this turn
         compaction_failed = False  # one failed attempt per turn is enough
         empty_nudged = False  # the "empty reply" note is given once per turn
         try:
+            if self._checkpoints is not None and self._checkpoints.broken is None:
+                try:
+                    tree = await asyncio.to_thread(self._checkpoints.save, request)
+                except CheckpointUnavailable as exc:  # `save` marks the checkpoints broken
+                    action, summary = "skip", f"geri alma bu oturumda kapalı: {exc}"
+                else:
+                    action, summary = "save", f"görev öncesi görüntü {tree[:8]}"
+                yield HarnessIntervened(
+                    step=0,
+                    layer="checkpoint",
+                    action=action,
+                    summary=summary,
+                    timestamp=datetime.now(UTC),
+                )
+            if refined is not None:
+                yield HarnessIntervened(
+                    step=0,
+                    layer="prompt_refine",
+                    action=refined[0],
+                    summary=refined[1],
+                    timestamp=datetime.now(UTC),
+                )
+            for decision in self._drain_roles():  # refinement happened before the task started
+                yield decision
             if prepare_error is not None:
                 raise prepare_error
             for note in prepared:
@@ -947,14 +1064,39 @@ class Agent:
                     yield steered
                 guide_move = guide_move or await self._guide_tick(guide, step)
                 if guide is not None and guide_move is not None:
-                    for _ in range(3):  # a question may lead to one follow-up question
+                    asked = rounds = 0  # a question may lead to the next one, a job to more jobs
+                    while True:
                         for item in guide_move.notes:
                             yield self._guide_event(step, item)
+                        if guide_move.jobs:  # isolated reading and writing jobs, then the next move
+                            rounds += 1
+                            if rounds > MAX_GUIDE_ROUNDS:
+                                raise RuntimeError("design_guide: too many rounds of jobs")
+                            async with aclosing(
+                                self._run_guide_jobs(guide, guide_move.jobs, step)
+                            ) as stream:
+                                async for event in stream:
+                                    yield event
+                            guide_move = await guide.jobs_done()
+                            continue
                         if guide_move.question is None:
                             break
-                        answer = yield self._guide_question(step, guide_move.question)
-                        said = answer if isinstance(answer, str) else None
+                        asked += 1
+                        said = None  # past the cap the question is left unanswered, not dropped
+                        if asked <= MAX_GUIDE_QUESTIONS:
+                            answer = yield self._guide_question(step, guide_move.question)
+                            said = answer if isinstance(answer, str) else None
                         guide_move = await guide.receive(said)
+                    if (
+                        guide_move.done and not guide_move.prompt
+                    ):  # the user closed it: no model call
+                        yield TaskFinished(
+                            reason="done",
+                            steps=step,
+                            duration_seconds=perf_counter() - started,
+                            timestamp=datetime.now(UTC),
+                        )
+                        return
                     guide = self._apply_guide_move(guide_move)
                     guide_move = None
                 if self._roles is not None:
@@ -1095,12 +1237,16 @@ class Agent:
                     duration_seconds=model_duration,
                     reasoning=reply.reasoning,
                     provider_data=reply.provider_data,
-                    cost_usd=pricing.cost_usd(self._provider, self._model_label, reply.usage),
+                    cost_usd=pricing.cost_usd(
+                        self._provider, self._model_label, reply.usage, datetime.now(UTC)
+                    ),
                     provider=self._provider if self._routed else None,
                     model=self._model_label if self._routed else None,
                     timestamp=datetime.now(UTC),
                 )
                 self._book_main(reply.usage)
+                if guide is not None:
+                    guide.add_usage(reply.usage)
                 if recovered:
                     yield HarnessIntervened(
                         step=step,
@@ -1115,6 +1261,7 @@ class Agent:
                     # No text and no call (thinking only is empty too): not an answer. One nudge
                     # per turn, then the turn stops instead of ending as a silent "done".
                     if empty_nudged:
+                        self._task_ok = False
                         yield TaskFinished(
                             reason="error",
                             steps=step,
@@ -1195,7 +1342,7 @@ class Agent:
                         ticket.result = ToolResult(
                             tool_call_id=call.id, content=verdict.message(call.name), is_error=True
                         )
-                        ticket.label = "takılma: çalıştırılmadı"
+                        ticket.details = {"blocked": "loop_guard", "repeats": verdict.repeats}
                     if guide is not None:
                         async for event in self._guide_gate(ticket, guide, step):
                             yield event
@@ -1225,7 +1372,24 @@ class Agent:
                                 call_id=call.id,
                                 timestamp=datetime.now(UTC),
                             )
-                    if ticket.result is None:
+                    if ticket.result is None and ticket.outcome is None:
+                        problem = self._precheck(call)
+                        if problem is not None:  # the tool would refuse: do not ask first
+                            first_line = problem.splitlines()[0] if problem else ""
+                            ticket.outcome = ToolOutcome(
+                                result=ToolResult(
+                                    tool_call_id=call.id, content=problem, is_error=True
+                                ),
+                                summary=first_line[:120],
+                            )
+                            # Seen as an ordinary tool error: the row appears, then fails.
+                            yield ToolStarted(
+                                call=call,
+                                category=category,
+                                summary=summary,
+                                timestamp=datetime.now(UTC),
+                            )
+                    if ticket.result is None and ticket.outcome is None:
                         decision = self.permissions.decide(call)
                         if decision is Decision.ASK:
                             answer = yield PermissionRequested(
@@ -1239,7 +1403,7 @@ class Agent:
                                 is_error=True,
                             )
                             ticket.label = "izin verilmedi"
-                    if ticket.result is None:
+                    if ticket.result is None and ticket.outcome is None:
                         yield ToolStarted(
                             call=call,
                             category=category,
@@ -1255,6 +1419,7 @@ class Agent:
                                 step=step,
                                 call_id=call.id,
                                 question=asked.question,
+                                why=self._question_why(asked.question),
                                 options=self._question_options(asked),
                                 guided=True if self._guide is not None else None,
                                 timestamp=datetime.now(UTC),
@@ -1353,7 +1518,9 @@ class Agent:
                 usage=final.usage,
                 duration_seconds=max(closed.seconds - closed.waited - closed.blocked, 0.0),
                 provider_data=final.provider_data,
-                cost_usd=pricing.cost_usd(self._provider, self._model_label, final.usage),
+                cost_usd=pricing.cost_usd(
+                    self._provider, self._model_label, final.usage, datetime.now(UTC)
+                ),
                 provider=self._provider if self._routed else None,
                 model=self._model_label if self._routed else None,
                 timestamp=datetime.now(UTC),
@@ -1362,7 +1529,7 @@ class Agent:
         except asyncio.CancelledError:
             # Sonuçsuz kalan araç çağrıları "iptal edildi" olur: oturum aynı geçmişle sürebilsin.
             for call in open_calls(self.history):
-                result = cancelled_result(call)
+                result = cancelled_result(call, started=call.id in self._started_calls)
                 self.history.append(result)
                 category, summary = self._tools.describe(call)
                 yield ToolFinished(
@@ -1371,7 +1538,7 @@ class Agent:
                     duration_seconds=0.0,
                     category=category,
                     summary=summary,
-                    outcome="iptal edildi",
+                    outcome="kesildi" if call.id in self._started_calls else "iptal edildi",
                     timestamp=datetime.now(UTC),
                 )
             self._task_ok = False
@@ -1442,11 +1609,20 @@ class Agent:
                     category=ticket.category,
                     summary=ticket.summary,
                     outcome=ticket.label,
+                    details=ticket.details,
                     timestamp=datetime.now(UTC),
                 )
             else:
                 async for event in self._finish_call(ticket, step, tests, finish, guard):
                     yield event
+
+    def _precheck(self, call: ToolCall) -> str | None:
+        """Invalid arguments or a failed pre-condition, known before the user is asked."""
+        reset = OUTSIDE_ROOT_ALLOWED.set(self.permissions.bypass)
+        try:
+            return self._tools.precheck(call)
+        finally:
+            OUTSIDE_ROOT_ALLOWED.reset(reset)
 
     async def _execute_all(self, tickets: list["_Ticket"]) -> None:
         """Runs the tools concurrently. `ToolRegistry.execute` turns a tool's own failure into
@@ -1469,6 +1645,7 @@ class Agent:
             OUTSIDE_ROOT_ALLOWED.reset(reset)
 
     async def _execute_one(self, ticket: "_Ticket") -> None:
+        self._started_calls.add(ticket.call.id)  # from here on the call may have changed things
         started = perf_counter()
         ticket.outcome = await self._tools.execute(ticket.call)
         ticket.duration = perf_counter() - started
@@ -1640,6 +1817,7 @@ class _Ticket:
     verdict: GuardVerdict | None = None
     result: ToolResult | None = None  # settled without running (blocked, denied)
     label: str = ""  # ToolFinished.outcome of a settled call
+    details: dict[str, Any] = field(default_factory=dict)  # ToolFinished.details of a settled call
     outcome: ToolOutcome | None = None  # set once the tool ran (or the question was answered)
     duration: float = 0.0
 

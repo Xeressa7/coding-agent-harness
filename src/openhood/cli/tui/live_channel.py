@@ -9,6 +9,7 @@ from openhood.cli.commands import (
     is_command,
 )
 from openhood.cli.live import Incoming, agent_task, turn_result
+from openhood.cli.safe_text import safe_display
 from openhood.cli.tui.turn import TurnMixin
 from openhood.messages import ToolCall
 
@@ -47,7 +48,9 @@ class LiveMixin(TurnMixin):
     def enqueue_live(self, incoming: Incoming) -> None:
         self._live_queue.append(incoming)
         if self.busy:
-            self.notice(f"{g.ASK} {copy.toast_live_queued(incoming.sender)}", timeout=3)
+            self.notice(
+                f"{g.ASK} {copy.toast_live_queued(safe_display(incoming.sender))}", timeout=3
+            )
         self.pump_idle()
 
     def pump_idle(self) -> None:
@@ -100,8 +103,8 @@ class LiveMixin(TurnMixin):
                 if not self.live.trusted and not self.session.permissions.bypass:
                     choice = await self.ask_permission(
                         ToolCall(id="live", name="message", arguments=""),
-                        title=copy.live_message_title(incoming.sender),
-                        body=incoming.text,
+                        title=copy.live_message_title(safe_display(incoming.sender)),
+                        body=safe_display(incoming.text),
                     )
                     if choice == "deny":
                         incoming.decide(False, copy.DENIED)

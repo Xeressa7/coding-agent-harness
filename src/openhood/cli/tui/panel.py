@@ -9,6 +9,7 @@ from openhood.cli.commands import (
     PANEL_MODES,
     THINKING_MODES,
 )
+from openhood.cli.safe_text import safe_display
 from openhood.cli.tui.keys import KeysMixin
 from openhood.cli.tui.widgets import ThoughtBlock
 
@@ -38,7 +39,8 @@ class PanelMixin(KeysMixin):
         self.refresh_summary()
 
     def refresh_summary(self) -> None:
-        width = max(self.query_one("#flow-pane").size.width - 3, 16)
+        # frame (2) + padding (2) + scrollbar (1)
+        width = max(self.query_one("#flow-pane").size.width - 5, 16)
         summary = self.query_one("#summary", Static)
         if self.summary.turn:
             summary.update(self.summary.render(width))
@@ -49,7 +51,7 @@ class PanelMixin(KeysMixin):
         items = [
             (copy.SESSION_MODEL, session.model),
             (copy.SESSION_EFFORT, session.effort or copy.VALUE_DEFAULT),
-            (copy.SESSION_PROJECT, session.root.name),
+            (copy.SESSION_PROJECT, safe_display(session.root.name)),
             *([(copy.SESSION_CONTEXT, f"{window // 1000}k")] if window else []),
             (
                 copy.SESSION_PERMISSION,
@@ -57,10 +59,7 @@ class PanelMixin(KeysMixin):
             ),
         ]
         text = Text(f"{copy.SESSION_TITLE}\n", style="bold")
-        for label, value in items:
-            text.append(f"{label:<10}", style="dim")
-            text.append(f"{value}\n")
-        text.rstrip()
+        text.append_text(self.pairs_text(items))
         summary.update(text)
 
     def pairs_text(self, items: list[tuple[str, str]]) -> Text:

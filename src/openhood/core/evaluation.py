@@ -14,17 +14,21 @@ kesilen bir deney de dengeli bir karşılaştırma bırakır. Her koşunun olayl
 ayrı bir oturum kaydına yazılır (replay, inspect ve canlı izleme için).
 """
 
+import configparser
 import hashlib
 import json
 import math
 import re
+import secrets
 import shutil
 import subprocess
 import sys
 import tempfile
+import xml.etree.ElementTree as ET
 from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
+from typing import Any, cast
 
 from openhood.core.agent import Agent
 from openhood.core.anatomy import Anatomy
@@ -41,6 +45,7 @@ from openhood.core.metrics import read_stats, work_stats
 from openhood.core.permissions import PermissionManager
 from openhood.core.roles import RoleRouter
 from openhood.core.session_log import SessionLogger
+from openhood.environments.local import command_environment
 from openhood.llm.base import LLMClient
 
 
@@ -72,6 +77,9 @@ class TaskResult:
     peak_context: int | None = None  # tek çağrıdaki en büyük girdi tokenı
     variant: str = ""
     repeat: int = 1
+    effort: str | None = None  # reasoning effort the run used (None: the model's own default)
+    # Hash of everything that defines the arm (anatomy, prompt, model, effort); "" in old results.
+    fingerprint: str = ""
     log: str | None = None  # bu koşunun oturum kaydı (.jsonl)
     questions: int = 0  # ask_user çağrıları: ajan niyeti sordu mu (eval'de cevap gelmez)
     # Cost of the run in USD (llm/pricing.py; None: no price known) and its split by model
@@ -184,9 +192,9 @@ async def run_task(
                         cached_tokens += event.usage.cached_tokens
                 elif isinstance(event, ToolFinished):
                     tool_calls += 1
-                    tool_errors += event.result.is_error
+                    tool_errors += event.result.is_error  # loop-guard blocks too: stays comparable
                     questions += event.call.name == "ask_user"
-                elif isinstance(event, HarnessIntervened):
+                elif isinstance(event, HarnessIntervened) and event.is_intervention:
                     interventions += 1
                 elif isinstance(event, TaskFinished):
                     steps = event.steps
@@ -203,7 +211,7 @@ async def run_task(
         child = child_cost(seen)
         if child:
             model_costs["subagent"] = model_costs.get("subagent", 0.0) + child
-        passed, detail = _grade(work, task_dir / "tests")
+        passed, detail = _grade(work, task_dir / "tests", task_dir / "repo")
         reading = read_stats(seen)
         work = work_stats(seen)
         return TaskResult(
@@ -228,6 +236,7 @@ async def run_task(
             cost_by_model_usd=cost_by_model or None,
             log=str(log.path) if log is not None else None,
             questions=questions,
+            effort=effort,
             cost_usd=sum(model_costs.values()) if model_costs else None,
             model_costs=model_costs,
         )
@@ -307,7 +316,9 @@ async def run_matrix(
                     effort=variant.effort,
                     roles=variant.roles() if variant.roles else None,
                 )
-                result = replace(result, variant=variant.label, repeat=repeat)
+                result = replace(
+                    result, variant=variant.label, repeat=repeat, fingerprint=fingerprint(variant)
+                )
                 results.append(result)
                 with results_file.open("a", encoding="utf-8") as f:
                     f.write(json.dumps(asdict(result), ensure_ascii=False) + "\n")
@@ -316,12 +327,68 @@ async def run_matrix(
     return results
 
 
+_LEGACY_FIELDS = {
+    # Older result files (round runs) -> current field names.
+    "task": "task_id",
+    "arm": "variant",
+    "rep": "repeat",
+    "wall_s": "duration_seconds",
+    "input": "input_tokens",
+    "output": "output_tokens",
+    "cached": "cached_tokens",
+    "model_calls": "steps",
+}
+_RESULT_FIELDS = frozenset(TaskResult.__dataclass_fields__)
+
+
+def result_from_dict(raw: dict[str, Any]) -> TaskResult:
+    """A `TaskResult` from a stored row: old field names are mapped, unknown fields dropped."""
+    row = dict(raw)
+    for old, new in _LEGACY_FIELDS.items():
+        if old in row and new not in row:
+            row[new] = row.pop(old)
+    grade = row.get("grade")
+    if "passed" not in row and isinstance(grade, dict):
+        row["passed"] = bool(cast(dict[str, Any], grade).get("passed"))
+    row.setdefault("reason", "")
+    row.setdefault("steps", 0)
+    row.setdefault("duration_seconds", 0.0)
+    row.setdefault("input_tokens", None)
+    row.setdefault("output_tokens", None)
+    row.setdefault("detail", "")
+    return TaskResult(**{k: v for k, v in row.items() if k in _RESULT_FIELDS})
+
+
 def read_results(path: Path) -> list[TaskResult]:
-    """`results.jsonl` ya da onu içeren deney klasörü."""
+    """`results.jsonl` ya da onu içeren deney klasörü. A torn last line (a killed append) is
+    skipped; a torn line in the middle is an error."""
     if path.is_dir():
         path = path / "results.jsonl"
-    lines = path.read_text(encoding="utf-8").splitlines()
-    return [TaskResult(**json.loads(line)) for line in lines if line.strip()]
+    lines = [line for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    rows: list[TaskResult] = []
+    for index, line in enumerate(lines):
+        try:
+            raw = json.loads(line)
+        except ValueError:
+            if index == len(lines) - 1:
+                break
+            raise
+        rows.append(result_from_dict(raw))
+    return rows
+
+
+def fingerprint(variant: Variant) -> str:
+    """Short hash of what defines an arm; two runs with the same label but another hash are not
+    the same arm."""
+    prompt = variant.system_prompt
+    parts = [
+        variant.anatomy.model_dump_json(exclude={"name"}),
+        prompt.text() if isinstance(prompt, Instructions) else prompt,
+        variant.provider or "",
+        variant.model or "",
+        variant.effort or "",
+    ]
+    return hashlib.sha1("\x00".join(parts).encode()).hexdigest()[:12]
 
 
 SLUG_MAX = 60
@@ -434,19 +501,138 @@ def _sum_costs(runs: Sequence[TaskResult]) -> dict[str, float]:
     return total
 
 
-def _grade(work: Path, tests_dir: Path) -> tuple[bool, str]:
+# Files that change how pytest (or the interpreter) runs: restored to the original or removed
+# before grading, so agent-written ones cannot decide the result.
+_CONFIG_NAMES = frozenset(
+    {
+        "conftest.py",
+        "pytest.ini",
+        ".pytest.ini",
+        "pytest.toml",
+        ".pytest.toml",
+        "tox.ini",
+        "setup.cfg",
+        "pyproject.toml",
+        "sitecustomize.py",
+        "usercustomize.py",
+    }
+)
+_SKIPPED_DIRS = frozenset({".git", ".venv", "node_modules", "__pycache__"})
+
+
+def _restore_config(work: Path, original: Path | None) -> None:
+    for path in list(work.rglob("*")):
+        relative = path.relative_to(work)
+        if path.name not in _CONFIG_NAMES or _SKIPPED_DIRS.intersection(relative.parts):
+            continue
+        if not (path.is_file() or path.is_symlink()):
+            continue
+        source = original / relative if original is not None else None
+        if path.is_symlink():  # copying onto a link would write through it
+            path.unlink()
+        if source is not None and source.is_file():
+            shutil.copy2(source, path)
+        else:
+            path.unlink()
+    if original is None:
+        return
+    for source in original.rglob("*"):  # a config file the agent deleted comes back
+        relative = source.relative_to(original)
+        if source.name not in _CONFIG_NAMES or not source.is_file():
+            continue
+        if not _SKIPPED_DIRS.intersection(relative.parts) and not (work / relative).exists():
+            (work / relative).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, work / relative)
+
+
+def _hidden_test_paths(tests_dir: Path) -> list[str]:
+    return sorted(
+        p.name
+        for p in tests_dir.iterdir()
+        if p.name != "__pycache__"
+        and (p.is_dir() or (p.suffix == ".py" and p.name != "conftest.py"))
+    )
+
+
+def _grading_ini(out: Path, work: Path, original: Path | None) -> Path:
+    """The pytest config the hidden tests run with: written by the harness outside the work
+    folder (the task's own `pytest.ini`, when it has one, is the base), importing from `work`."""
+    parser = configparser.ConfigParser(interpolation=None)
+    if original is not None and (original / "pytest.ini").is_file():
+        try:
+            parser.read(original / "pytest.ini", encoding="utf-8")
+        except configparser.Error:
+            parser = configparser.ConfigParser(interpolation=None)
+    if not parser.has_section("pytest"):
+        parser.add_section("pytest")
+    kept = parser.get("pytest", "pythonpath", fallback="").split()
+    parser.set("pytest", "xfail_strict", "true")  # an unexpected pass is a failure
+    parser.set("pytest", "pythonpath", " ".join([str(work), *(str(work / k) for k in kept)]))
+    ini = out / "pytest.ini"
+    with ini.open("w", encoding="utf-8") as f:
+        parser.write(f)
+    return ini
+
+
+def _junit_counts(path: Path) -> tuple[int, int]:
+    """(tests that ran, bad outcomes) from a junit file; (0, 1) when it is missing or broken.
+    Hidden tests are not expected to skip or xfail, so a skipped test counts as bad."""
+    try:
+        root = ET.parse(path).getroot()
+    except (OSError, ET.ParseError):
+        return 0, 1
+    suites = [root] if root.tag == "testsuite" else list(root.iter("testsuite"))
+    skipped = sum(int(x.get("skipped", 0)) for x in suites)
+    ran = sum(int(x.get("tests", 0)) for x in suites) - skipped
+    bad = skipped + sum(int(x.get("failures", 0)) + int(x.get("errors", 0)) for x in suites)
+    return ran, bad
+
+
+def _grade(work: Path, tests_dir: Path, original: Path | None = None) -> tuple[bool, str]:
+    """Runs the hidden tests in `work`. The verdict is the junit file (outside `work`, random
+    path), not the exit code: tests must have run and none failed. Config comes from the
+    harness (`-c`, `--rootdir`, `--confcutdir`), `-P` keeps `work` off the interpreter's path so
+    it cannot shadow pytest. Open: agent code that the tests import can still patch pytest
+    inside the test process."""
     if not tests_dir.is_dir():
         return False, f"{tests_dir}: tests/ klasörü yok."
+    _restore_config(work, original)
     shutil.copytree(tests_dir, work, dirs_exist_ok=True)
-    try:
-        result = subprocess.run(
-            [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"],
-            cwd=work,
-            capture_output=True,
-            text=True,
-            timeout=120,
-        )
-    except subprocess.TimeoutExpired:
-        return False, "Gizli testler 120 saniyede bitmedi."
+    drop = ("PYTEST_ADDOPTS", "PYTEST_PLUGINS", "PYTHONPATH", "PYTHONSTARTUP")
+    env = {k: v for k, v in command_environment().items() if k not in drop}
+    env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
+    with tempfile.TemporaryDirectory(prefix="openhood-grade-") as raw_out:
+        out = Path(raw_out)
+        env["PYTHONPYCACHEPREFIX"] = str(out / "pycache")
+        report = out / f"junit-{secrets.token_hex(8)}.xml"
+        ini = _grading_ini(out, work, original)
+        command = [
+            sys.executable,
+            "-P",
+            "-m",
+            "pytest",
+            "-q",
+            "-p",
+            "no:cacheprovider",
+            "-c",
+            str(ini),
+            "--rootdir",
+            str(work),
+            "--confcutdir",
+            str(work),
+            f"--junitxml={report}",
+        ]
+        try:
+            result = subprocess.run(
+                [*command, *_hidden_test_paths(tests_dir)],
+                cwd=work,
+                capture_output=True,
+                text=True,
+                timeout=120,
+                env=env,
+            )
+        except subprocess.TimeoutExpired:
+            return False, "Gizli testler 120 saniyede bitmedi."
+        ran, bad = _junit_counts(report)
     detail = (result.stdout + result.stderr)[-2000:]
-    return result.returncode == 0, detail
+    return result.returncode == 0 and ran > 0 and bad == 0, detail
