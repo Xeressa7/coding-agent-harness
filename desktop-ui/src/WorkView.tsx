@@ -29,21 +29,23 @@ type Block = { key: number; message: Message } | { key: number; found: ToolRow[]
 function blocksOf(messages: Message[]): Block[] {
   const out: Block[] = [];
   let run: ToolRow[] = [];
-  const flush = (at: number) => {
-    if (run.length > 1) out.push({ key: at, found: run });
-    else if (run.length === 1) out.push({ key: at, message: { kind: "tool", text: run[0]!.target, tool: run[0] } });
+  let start = 0; // index of the first row of the run: it keys the fold, so a growing fold keeps its state
+  const flush = () => {
+    if (run.length > 1) out.push({ key: start, found: run });
+    else if (run.length === 1) out.push({ key: start, message: { kind: "tool", text: run[0]!.target, tool: run[0] } });
     run = [];
   };
   messages.forEach((message, index) => {
     const tool = message.tool;
     if (tool && (tool.verb === "read" || tool.verb === "search")) {
+      if (run.length === 0) start = index;
       run.push(tool);
       return;
     }
-    flush(index);
+    flush();
     out.push({ key: index, message });
   });
-  flush(messages.length);
+  flush();
   return out;
 }
 
@@ -105,6 +107,8 @@ export function WorkView({ session }: { session: Session }) {
   // E / O / R answer the permission card, 1 2 3 the question, unless you are typing in a field.
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      // A held key repeats: it must never answer the next card the user has not seen yet.
+      if (event.repeat) return;
       const target = event.target as HTMLElement | null;
       if (event.ctrlKey || event.metaKey || event.altKey || target?.closest("input, textarea, select")) return;
       const key = event.key.toLowerCase();

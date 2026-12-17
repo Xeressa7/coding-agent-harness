@@ -347,7 +347,10 @@ class SessionView:
                 del self.interventions[:-MAX_INTERVENTIONS]
                 if layer in CHAT_LAYERS:
                     note = copy.native_intervention(layer, text)
-                    self.messages.append(Message("note", note, layer=layer))
+                    # A skipped step (a summary that failed) made no cut: it is a plain note.
+                    self.messages.append(
+                        Message("note", note, layer="" if action == "skip" else layer)
+                    )
                 self.flow.append(FlowItem("note", detail=copy.native_intervention(layer, text)))
                 del self.flow[:-MAX_FLOW]
                 if layer == "memory":

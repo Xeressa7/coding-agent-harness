@@ -1019,6 +1019,18 @@ def test_only_layers_that_change_the_flow_leave_a_note_in_the_conversation() -> 
     ]
 
 
+def test_a_failed_summary_is_a_plain_note_not_a_cut() -> None:
+    view = SessionView()
+    now = datetime.now(UTC)
+    for action in ("start", "skip"):
+        view.apply(
+            HarnessIntervened(
+                step=1, layer="compaction", action=action, summary="özet", timestamp=now
+            )
+        )
+    assert [m.layer for m in view.messages] == ["compaction", ""]
+
+
 def test_a_tool_call_is_a_conversation_row_that_closes_with_its_outcome() -> None:
     call = ToolCall(id="c1", name="read_file", arguments=json.dumps({"path": "a.py"}))
     view = SessionView()
