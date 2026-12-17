@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { T } from "./texts";
 import { Icon } from "./ui";
 
@@ -12,6 +12,8 @@ export function Composer(props: {
   seed?: { text: string; n: number };
   stop?: { onStop: () => void } | null;
   autoFocus?: boolean;
+  /** Controls that sit at the left of the bar (the model in use); without them the bar shows the hint. */
+  chips?: ReactNode;
 }) {
   const [text, setText] = useState("");
   const box = useRef<HTMLTextAreaElement | null>(null);
@@ -42,7 +44,7 @@ export function Composer(props: {
       <textarea
         ref={box}
         autoFocus={props.autoFocus}
-        rows={props.rows ?? 2}
+        rows={props.rows ?? 1}
         value={text}
         disabled={props.disabled}
         placeholder={props.disabled && props.hint ? props.hint : props.placeholder}
@@ -56,10 +58,11 @@ export function Composer(props: {
         }}
       />
       <div className="composer-bar">
-        <span className="muted small">{props.disabled ? "" : T("DESKTOP_COMPOSER_HINT")}</span>
+        {props.chips ?? <span className="muted small">{props.disabled ? "" : T("DESKTOP_COMPOSER_HINT")}</span>}
+        <span className="grow" />
         {props.stop ? (
-          <button type="button" className="btn danger" onClick={props.stop.onStop}>
-            <Icon name="stop" size={14} />
+          <button type="button" className="stop" onClick={props.stop.onStop}>
+            <i aria-hidden="true" />
             {T("NATIVE_STOP")}
           </button>
         ) : (

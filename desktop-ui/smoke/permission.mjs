@@ -24,19 +24,19 @@ try {
   await page.waitForSelector(".composer textarea:not([disabled])", { timeout: 60000 }); // connected
   await page.locator(".composer textarea").fill("not yaz");
   await page.keyboard.press("Enter");
-  await page.waitForSelector(".ask-card", { timeout: 60000 });
-  console.log("card text:", (await page.locator(".ask-card").innerText()).replace(/\n/g, " | "));
+  await page.waitForSelector(".ask-box", { timeout: 60000 });
+  console.log("card text:", (await page.locator(".ask-box").innerText()).replace(/\n/g, " | "));
   if (process.argv[2]) await page.screenshot({ path: process.argv[2] });
   await page.getByRole("button", { name: "Reddet" }).click();
-  await page.waitForFunction(() => !document.querySelector(".composer .btn.danger"), null, { timeout: 60000 });
+  await page.waitForFunction(() => !document.querySelector(".composer .stop"), null, { timeout: 60000 });
   console.log("file after refusal:", existsSync(path.join(folder, "not.txt")));
   if (existsSync(path.join(folder, "not.txt"))) throw new Error("the refused file was written");
   await page.getByRole("button", { name: "Yeni oturum" }).click();
   await page.locator(".composer textarea").fill("tekrar yaz");
   await page.keyboard.press("Enter");
-  await page.waitForSelector(".ask-card", { timeout: 60000 });
+  await page.waitForSelector(".ask-box", { timeout: 60000 });
   await page.getByRole("button", { name: "İzin ver" }).click();
-  await page.waitForFunction(() => !document.querySelector(".composer .btn.danger"), null, { timeout: 60000 });
+  await page.waitForFunction(() => !document.querySelector(".composer .stop"), null, { timeout: 60000 });
   console.log("file after permission:", existsSync(path.join(folder, "not.txt")));
   if (!existsSync(path.join(folder, "not.txt"))) throw new Error("the allowed file was not written");
 } catch (error) {

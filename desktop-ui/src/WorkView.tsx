@@ -1,18 +1,60 @@
-// The session's working view: the conversation with permission and question cards, the box to
-// write in, and the context panel (flow, plan, touched files, usage, git).
+// The work area in Sade mode: the task's header, the conversation as rows (what you said, what the
+// model said, what it did), the box to write in, and beside it the list of what the harness did.
 import { useEffect, useRef, useState } from "react";
 import { post } from "./api";
 import { Composer } from "./Composer";
+import { useApp } from "./ctx";
+import { useConfirm } from "./Dialog";
 import { DiffView } from "./DiffView";
-import { Flow } from "./Flow";
 import { Markdown } from "./markdown";
-import { T } from "./texts";
-import type { Session } from "./types";
-import { Button, Empty, IconButton } from "./ui";
+import { Meter } from "./Meter";
+import { T, L } from "./texts";
+import type { Message, Session, ToolRow } from "./types";
+import { Icon, IconButton, type IconName } from "./ui";
+
+const VERB_ICON: Record<string, IconName> = {
+  read: "read",
+  search: "find",
+  write: "write",
+  exec: "exec",
+  network: "find",
+  plan: "plan",
+  agent: "agent",
+  other: "exec",
+};
+
+/** A tool row, or a fold of several reads and searches in a row. */
+type Block = { key: number; message: Message } | { key: number; found: ToolRow[] };
+
+function blocksOf(messages: Message[]): Block[] {
+  const out: Block[] = [];
+  let run: ToolRow[] = [];
+  const flush = (at: number) => {
+    if (run.length > 1) out.push({ key: at, found: run });
+    else if (run.length === 1) out.push({ key: at, message: { kind: "tool", text: run[0]!.target, tool: run[0] } });
+    run = [];
+  };
+  messages.forEach((message, index) => {
+    const tool = message.tool;
+    if (tool && (tool.verb === "read" || tool.verb === "search")) {
+      run.push(tool);
+      return;
+    }
+    flush(index);
+    out.push({ key: index, message });
+  });
+  flush(messages.length);
+  return out;
+}
+
+function seconds(value: number | null): string {
+  return value === null ? "" : `${String(value).replace(".", ",")} ${T("DESKTOP_FLOW_SECONDS")}`;
+}
 
 export function WorkView({ session }: { session: Session }) {
-  const [panel, setPanel] = useState(true);
+  const app = useApp();
   const end = useRef<HTMLDivElement | null>(null);
+  const [dialog, confirm] = useConfirm();
   useEffect(() => {
     end.current?.scrollIntoView({ block: "end" });
   }, [session.messages, session.permission, session.question]);
@@ -21,144 +63,245 @@ export function WorkView({ session }: { session: Session }) {
   const decide = (choice: string) => void post(`/api/sessions/${session.id}/permission`, { choice });
   const asking = session.question !== null;
 
+  // E / O / R answer the permission card, 1 2 3 the question, unless you are typing in a field.
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (event.ctrlKey || event.metaKey || event.altKey || target?.closest("input, textarea, select")) return;
+      const key = event.key.toLowerCase();
+      if (session.permission) {
+        const choice = { e: "allow", o: "always", r: "deny" }[key];
+        if (choice) decide(choice);
+      } else if (session.question && /^[1-9]$/.test(key)) {
+        const option = session.question.options[Number(key) - 1];
+        if (option) send(option);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
+
+  const close = async () => {
+    if (session.running && !(await confirm({ title: T("DESKTOP_CLOSE_TITLE"), text: T("DESKTOP_CLOSE_RUNNING"), yes: T("DESKTOP_CLOSE_YES"), no: T("DESKTOP_CLOSE_NO") }))) return;
+    await app.close(session.id);
+  };
+
+  const tone = session.state === "waiting" ? "wait" : session.state === "running" ? "run" : "";
+  const lastIsAsk = session.question !== null && session.messages[session.messages.length - 1]?.kind === "question";
+  const messages = lastIsAsk ? session.messages.slice(0, -1) : session.messages;
+
   return (
-    <div className={`work ${panel ? "with-panel" : ""}`}>
-      <div className="chat">
-        <div className="chat-scroll">
-          <div className="column">
-            {session.messages.length === 0 && <Empty icon="work" title={T("DESKTOP_SESSION_EMPTY_TITLE")} text={T("DESKTOP_SESSION_EMPTY_TEXT")} />}
-            {session.messages.map((message, index) => (
-              <Message key={index} kind={message.kind} text={message.text} />
-            ))}
+    <div className="ws">
+      {dialog}
+      <div className="cabin">
+        <div className="cab-head">
+          <h1 title={session.title}>{session.title}</h1>
+          <span className={`tag ${tone}`}>
+            <span className={`lamp ${session.running ? "live" : "off"}`} aria-hidden="true" />
+            {L("DESKTOP_TAB_STATE", session.state)}
+          </span>
+          {session.steps > 0 && (
+            <span className="t2 num">
+              {T("DESKTOP_HEAD_STEP")} {session.steps}
+              {session.duration && ` · ${session.duration}`}
+            </span>
+          )}
+          <span className="grow" />
+          {session.changes > 0 && (
+            <button type="button" className="btn sm ghost" onClick={() => app.go({ page: "session", id: session.id, view: "changes" })}>
+              {session.changes} {T("DESKTOP_HEAD_FILES_CHANGED")}
+              <Icon name="chevr" size={12} />
+            </button>
+          )}
+          <IconButton icon="close" title={T("DESKTOP_CLOSE_TITLE")} onClick={() => void close()} />
+        </div>
+
+        <div className="chat">
+          <div className="col-read">
+            {session.messages.length === 0 && (
+              <div className="empty-line">
+                <strong>{T("DESKTOP_SESSION_EMPTY_TITLE")}</strong>
+                <span className="muted">{T("DESKTOP_SESSION_EMPTY_TEXT")}</span>
+              </div>
+            )}
+            {blocksOf(messages).map((block) =>
+              "found" in block ? <Discovery key={block.key} rows={block.found} /> : <Row key={block.key} message={block.message} />,
+            )}
             {session.permission && (
-              <section className="card ask-card" aria-label={T("NATIVE_PERMISSION_TITLE")}>
-                <h3 className="card-title">{session.permission.title}</h3>
+              <section className="ask-box" aria-label={T("NATIVE_PERMISSION_TITLE")}>
+                <h3>
+                  <Icon name="lock" size={16} />
+                  {session.permission.title}
+                </h3>
                 {session.permission.diff && <DiffView rows={session.permission.diff} />}
-                <div className="row">
-                  <Button kind="primary" onClick={() => decide("allow")}>{T("PERM_ALLOW")}</Button>
-                  <Button onClick={() => decide("always")}>{T("PERM_ALWAYS")}</Button>
-                  <Button kind="danger" onClick={() => decide("deny")}>{T("DESKTOP_TERM_DENY")}</Button>
+                <div className="acts">
+                  <button type="button" className="btn primary" onClick={() => decide("allow")}>
+                    {T("PERM_ALLOW")} <kbd>E</kbd>
+                  </button>
+                  <button type="button" className="btn" onClick={() => decide("always")}>
+                    {T("PERM_ALWAYS")} <kbd>O</kbd>
+                  </button>
+                  <button type="button" className="btn ghost" onClick={() => decide("deny")}>
+                    {T("DESKTOP_TERM_DENY")} <kbd>R</kbd>
+                  </button>
                 </div>
               </section>
             )}
             {session.question && (
-              <div className="chips wrap">
-                {session.question.options.map((option) => (
-                  <button key={option} type="button" className="chip" onClick={() => send(option)}>
-                    {option}
-                  </button>
-                ))}
-              </div>
+              <section className="ask-box" aria-label={T("DESKTOP_QUESTION_PLACEHOLDER")}>
+                <h3>
+                  <Icon name="q" size={16} />
+                  {session.question.question}
+                </h3>
+                <div className="opts">
+                  {session.question.options.map((option, index) => (
+                    <button key={option} type="button" onClick={() => send(option)}>
+                      <kbd>{index + 1}</kbd>
+                      {option}
+                    </button>
+                  ))}
+                </div>
+              </section>
             )}
             {session.running && !session.permission && !session.question && session.status && (
-              <p className="working" role="status">
-                <span className="pulse" aria-hidden="true" /> {session.status}
+              <p className="tl working" role="status">
+                <span className="spin" aria-hidden="true" />
+                <b>{session.status}</b>
               </p>
             )}
             {session.warning && <p className="warn-line">{session.warning}</p>}
             <div ref={end} />
           </div>
         </div>
-        <div className="chat-foot">
+
+        <div className="composer-wrap">
           <Composer
             onSend={send}
-            placeholder={asking ? T("DESKTOP_QUESTION_PLACEHOLDER") : T("NATIVE_PLACEHOLDER")}
+            placeholder={asking ? T("DESKTOP_QUESTION_PLACEHOLDER") : T("DESKTOP_COMPOSER_PLACEHOLDER")}
             disabled={session.running && !asking}
             hint={T("DESKTOP_COMPOSER_BUSY")}
             stop={session.running && !asking ? { onStop: () => void post(`/api/sessions/${session.id}/stop`) } : null}
+            chips={
+              <button type="button" className="chip" onClick={() => app.go({ page: "settings" })} title={T("DESKTOP_MODEL_TIP")}>
+                <b>{session.label}</b>
+              </button>
+            }
           />
         </div>
       </div>
 
-      {panel ? (
-        <aside className="context" aria-label={T("DESKTOP_PANEL_CONTEXT")}>
-          <div className="context-head">
-            <strong>{T("DESKTOP_PANEL_CONTEXT")}</strong>
-            <IconButton icon="panel" title={T("DESKTOP_PANEL_HIDE")} onClick={() => setPanel(false)} active />
-          </div>
-          <Context session={session} />
-        </aside>
-      ) : (
-        <div className="panel-open">
-          <IconButton icon="panel" title={T("DESKTOP_PANEL_SHOW")} onClick={() => setPanel(true)} />
+      <aside className="ray" aria-label={T("DESKTOP_TERM_HARNESS_DID")}>
+        <div className="ray-head">
+          <h2 className="cap rule">
+            {T("DESKTOP_TERM_HARNESS_DID")}
+            {session.interventions.length > 0 && (
+              <b>
+                {session.interventions.length} {T("DESKTOP_RAY_TIMES")}
+              </b>
+            )}
+          </h2>
         </div>
-      )}
+        <ul className="iv plain">
+          {session.interventions.length === 0 && <li className="iv-empty muted">{T("DESKTOP_RAY_EMPTY")}</li>}
+          {[...session.interventions].reverse().map((item, index) => (
+            <li key={`${item.step}-${item.layer}-${index}`} className="ivh">
+              <span className="wd" aria-hidden="true" />
+              <b>{item.title}</b>
+              <span className="iv-text" title={item.summary}>
+                {item.summary}
+              </span>
+              <span className="num muted">{item.step}</span>
+            </li>
+          ))}
+        </ul>
+        <div className="ray-foot">
+          <Meter session={session} />
+        </div>
+      </aside>
     </div>
   );
 }
 
-function Message({ kind, text }: { kind: Session["messages"][number]["kind"]; text: string }) {
-  if (kind === "user") return <div className="bubble user">{text}</div>;
-  if (kind === "agent") return <div className="agent"><Markdown text={text} /></div>;
-  if (kind === "question") return <div className="card ask-card"><Markdown text={text} /></div>;
-  return <p className={kind === "error" ? "note err" : "note"}>{text}</p>;
+function Row({ message }: { message: Message }) {
+  const { kind, text, tool } = message;
+  if (kind === "user") return <div className="user">{text}</div>;
+  if (kind === "agent") return <Markdown text={text} />;
+  if (kind === "tool" && tool) return <ToolLine tool={tool} />;
+  if (kind === "note") {
+    const [title, ...rest] = text.split(" · ");
+    const body = rest.join(" · ");
+    if (message.layer === "compaction")
+      return (
+        <div className="cut">
+          <span>
+            <span className="wd" aria-hidden="true" />
+            <b>{title}</b>
+            {body}
+          </span>
+        </div>
+      );
+    return (
+      <div className="hxin">
+        <span className="wd" aria-hidden="true" />
+        <b>{title}</b>
+        <span>{body}</span>
+      </div>
+    );
+  }
+  if (kind === "question") return <div className="past"><Markdown text={text} /></div>;
+  return <p className="note err">{text}</p>;
 }
 
-function Context({ session }: { session: Session }) {
+function ToolLine({ tool }: { tool: ToolRow }) {
+  const running = tool.status === "running";
+  const verbs = running ? "DESKTOP_TOOL_VERBS_RUNNING" : "DESKTOP_TOOL_VERBS";
+  const failed = tool.status === "failed";
+  const edit = tool.added !== null || tool.removed !== null;
   return (
-    <div className="context-body">
-      <section>
-        <h4>{T("DESKTOP_CURRENT_TASK")}</h4>
-        <p className={session.running ? "" : "muted"}>{session.status || T("DESKTOP_CURRENT_TASK_NONE")}</p>
-      </section>
-      <section>
-        <h4>{T("DESKTOP_FLOW_TITLE")}</h4>
-        <Flow session={session} />
-      </section>
-      <section>
-        <h4>{T("DESKTOP_PLAN_TITLE")}</h4>
-        {session.plan.length === 0 ? (
-          <p className="muted small">{T("DESKTOP_PLAN_NONE")}</p>
-        ) : (
-          <ul className="plain small">
-            {session.plan.map((step, index) => (
-              <li key={index}>{step}</li>
-            ))}
-          </ul>
+    <div className="tl">
+      {running ? <span className="spin" aria-hidden="true" /> : <Icon name={VERB_ICON[tool.verb] ?? "exec"} size={16} />}
+      <b>{L(verbs, tool.verb)}</b>
+      <span className="arg" title={tool.target}>
+        {tool.target}
+      </span>
+      <span className="out">
+        {edit && (
+          <span className="mono">
+            {tool.added !== null && <span className="okc">+{tool.added}</span>}
+            {tool.removed !== null && tool.removed > 0 && <span className="errc"> −{tool.removed}</span>}
+          </span>
         )}
-      </section>
-      <section>
-        <h4>{T("DESKTOP_MEMORY_TITLE")}</h4>
-        {session.memory.length === 0 ? (
-          <p className="muted small">{T("DESKTOP_SESSION_MEMORY_NONE")}</p>
-        ) : (
-          <ul className="plain small">
-            {session.memory.map((line, index) => (
-              <li key={index} className="break">{line}</li>
-            ))}
-          </ul>
-        )}
-      </section>
-      <section>
-        <h4>{T("DESKTOP_FILES_TITLE")}</h4>
-        {session.touched.length === 0 ? (
-          <p className="muted small">{T("DESKTOP_FILES_NONE")}</p>
-        ) : (
-          <ul className="plain small">
-            {session.touched.map((file) => (
-              <li key={file.path} className="touched">
-                <span className="break">{file.path}</span>
-                <span className="muted">{file.marks}</span>
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
-      <section>
-        <h4>{T("DESKTOP_USAGE_TITLE")}</h4>
-        {session.tokens ? (
-          <p className="small">
-            {session.tokens}
-            {session.cost && <span className="muted"> · {session.cost}</span>}
-          </p>
-        ) : (
-          <p className="muted small">{T("DESKTOP_USAGE_NONE")}</p>
-        )}
-      </section>
-      <section>
-        <h4>{T("DESKTOP_GIT_TITLE")}</h4>
-        <p className="small">{session.git ? session.git.line : T("DESKTOP_NO_GIT")}</p>
-      </section>
+        {!edit && tool.outcome && <span className={failed ? "errc" : ""}>{tool.outcome}</span>}
+        {seconds(tool.seconds) && <span className="num">{seconds(tool.seconds)}</span>}
+      </span>
+    </div>
+  );
+}
+
+function Discovery({ rows }: { rows: ToolRow[] }) {
+  const [open, setOpen] = useState(false);
+  const reads = rows.filter((r) => r.verb === "read").length;
+  const searches = rows.length - reads;
+  const parts = [reads && `${reads} ${T("DESKTOP_TOOL_FILES_READ")}`, searches && `${searches} ${T("DESKTOP_TOOL_SEARCHES")}`].filter(Boolean);
+  const total = rows.reduce((sum, r) => sum + (r.seconds ?? 0), 0);
+  return (
+    <div className="fold">
+      <button type="button" className="tl" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <Icon name="find" size={16} />
+        <b>{T("DESKTOP_TOOL_DISCOVERY")}</b>
+        <span>{parts.join(", ")}</span>
+        <span className="out">
+          {total > 0 && <span className="num">{seconds(Math.round(total * 10) / 10)}</span>}
+          <Icon name={open ? "down" : "chevr"} size={12} />
+        </span>
+      </button>
+      {open && (
+        <div className="tb">
+          {rows.map((row, index) => (
+            <ToolLine key={index} tool={row} />
+          ))}
+        </div>
+      )}
     </div>
   );
 }

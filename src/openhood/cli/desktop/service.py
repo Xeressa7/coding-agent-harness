@@ -50,6 +50,7 @@ from openhood.cli.desktop.tasks import (
     when_text,
 )
 from openhood.cli.desktop.terminal import job_rows, stop_job
+from openhood.cli.desktop.viewmodel import Message
 from openhood.cli.diff_view import DiffLine, edit_diff
 from openhood.cli.layer_menu import build_menu
 from openhood.cli.summary import cost_text, elapsed
@@ -75,6 +76,25 @@ SUBSCRIBER_QUEUE = 256  # pushes a slow window may fall behind before old ones a
 def _rows(rows: list[DiffLine]) -> list[JSON]:
     # "note" rows are for the terminal only: the desktop knows add/del/ctx/gap
     return [{"kind": r.kind, "number": r.number, "text": r.text} for r in rows if r.kind != "note"]
+
+
+def _message_json(m: Message) -> JSON:
+    """A conversation row: plain text, or for a tool call the verb, target and how it ended."""
+    row: JSON = {"kind": m.kind, "text": m.text}
+    if m.layer:
+        row["layer"] = m.layer
+    if m.tool is not None:
+        t = m.tool
+        row["tool"] = {
+            "verb": t.verb,
+            "target": t.target,
+            "status": t.status,
+            "outcome": t.outcome,
+            "seconds": None if t.seconds is None else round(t.seconds, 1),
+            "added": t.added,
+            "removed": t.removed,
+        }
+    return row
 
 
 @dataclass
@@ -275,7 +295,21 @@ class DesktopService:
             "project": tab.session.root.name,
             "path": str(tab.session.root),
             "label": tab.session.label,
-            "messages": [{"kind": m.kind, "text": m.text} for m in view.messages],
+            "messages": [_message_json(m) for m in view.messages],
+            "interventions": [
+                {
+                    "step": i.step,
+                    "layer": i.layer,
+                    "title": copy.label_of(copy.LAYER_TITLES, i.layer),
+                    "summary": i.summary,
+                }
+                for i in view.interventions
+                if i.layer != "checkpoint"
+            ],
+            "steps": summary.model_calls,
+            "duration": (
+                elapsed(summary.last_duration) if not tab.running and summary.last_duration else ""
+            ),
             "stages": [
                 {
                     "key": s.key,

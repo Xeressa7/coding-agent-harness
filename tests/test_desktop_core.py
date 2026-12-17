@@ -211,7 +211,7 @@ async def test_allowed_write_runs_and_the_view_shows_the_whole_task(tmp_path: Pa
     await run_task(session, view, "not yaz", prompts)
     assert (tmp_path / "notes.txt").read_text(encoding="utf-8") == "içerik"
     assert prompts.permissions == ["write_file"]
-    assert [m.kind for m in view.messages if m.kind != "note"] == ["user", "agent"]
+    assert [m.kind for m in view.messages if m.kind not in ("note", "tool")] == ["user", "agent"]
     assert [s.key for s in view.stages] == ["analyze", "write", "done"]
     assert view.summary.files == {"notes.txt": "w"}
     assert not view.running and view.permission is None
@@ -807,7 +807,7 @@ def test_sidebar_groups_by_need_pins_first_and_search_narrows(tmp_path: Path) ->
     ]
     saved = [row("d", "eski oturum", ""), row("e", "login hatası", "")]
     groups = build_groups(opened, saved, set())
-    assert [g_.key for g_ in groups] == ["waiting", "running", "idle", "recent"]
+    assert [g_.key for g_ in groups] == ["running", "waiting", "idle", "recent"]
     pinned = build_groups(opened, saved, {"e", "a"})
     assert [g_.key for g_ in pinned][0] == "pinned"
     assert [r.key for r in pinned[0].rows] == ["a", "e"]  # open ones first, then saved
@@ -933,9 +933,57 @@ def test_what_the_memory_layer_did_is_listed_apart_from_other_layer_notes() -> N
         copy.desktop_memory_line("inject", "not haritası · 120 karakter"),
         copy.desktop_memory_line("recall", "app.py → 2 not"),
     ]
-    assert len(view.messages) == 3  # every layer still shows as a note in the chat
+    assert view.messages == []  # memory and checkpoint do not change the flow: the side list only
+    assert [(i.step, i.layer) for i in view.interventions] == [
+        (0, "memory"),
+        (1, "memory"),
+        (0, "checkpoint"),
+    ]
     view.reset()
-    assert view.memory == []
+    assert view.memory == [] and view.interventions == []
+
+
+def test_only_layers_that_change_the_flow_leave_a_note_in_the_conversation() -> None:
+    view = SessionView()
+    now = datetime.now(UTC)
+    for step, layer in enumerate(("loop_guard", "context_prune", "compaction", "output_limit")):
+        view.apply(
+            HarnessIntervened(
+                step=step, layer=layer, action="warn", summary="bir cümle", timestamp=now
+            )
+        )
+    assert [m.kind for m in view.messages] == ["note", "note"]  # loop guard and the summary cut
+    assert [i.layer for i in view.interventions] == [
+        "loop_guard",
+        "context_prune",
+        "compaction",
+        "output_limit",
+    ]
+
+
+def test_a_tool_call_is_a_conversation_row_that_closes_with_its_outcome() -> None:
+    call = ToolCall(id="c1", name="read_file", arguments=json.dumps({"path": "a.py"}))
+    view = SessionView()
+    view.apply(TaskStarted(task="oku", timestamp=datetime.now(UTC)))
+    view.apply(ToolStarted(call=call, category="read", summary="a.py", timestamp=datetime.now(UTC)))
+    row = view.messages[-1]
+    assert row.kind == "tool" and row.tool is not None
+    assert (row.tool.verb, row.tool.target, row.tool.status) == ("read", "a.py", "running")
+    view.apply(
+        ToolFinished(
+            call=call,
+            result=ToolResult(tool_call_id="c1", content="x = 1"),
+            outcome="1 satır",
+            duration_seconds=0.4,
+            details={"added": 3, "removed": 1},
+            timestamp=datetime.now(UTC),
+        )
+    )
+    assert row.tool.status == "done" and row.tool.outcome == "1 satır"
+    assert (row.tool.added, row.tool.removed) == (3, 1)
+    ask = ToolCall(id="c2", name="ask_user", arguments="{}")
+    view.apply(ToolStarted(call=ask, category="plan", timestamp=datetime.now(UTC)))
+    assert len([m for m in view.messages if m.kind == "tool"]) == 1  # a question is a card
 
 
 def test_inside_names_the_sections_the_code_names_in_english() -> None:

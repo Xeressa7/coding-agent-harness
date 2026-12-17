@@ -27,10 +27,10 @@ try {
   await page.waitForSelector(".composer textarea:not([disabled])", { timeout: 120000 });
   await page.locator(".composer textarea").fill("dosyayi oku ve ozetle");
   await page.keyboard.press("Enter");
-  await page.waitForSelector(".agent", { timeout: 60000 });
-  await page.waitForFunction(() => !document.querySelector(".composer .btn.danger"), null, { timeout: 60000 }); // task finished
+  await page.waitForSelector(".col-read .md", { timeout: 60000 });
+  await page.waitForFunction(() => !document.querySelector(".composer .stop"), null, { timeout: 60000 }); // task finished
   const rows = await page.locator("nav button").count();
-  console.log("agent text:", (await page.locator(".agent").first().innerText()).slice(0, 80));
+  console.log("agent text:", (await page.locator(".col-read .md").first().innerText()).slice(0, 80));
   console.log("buttons in the rail:", rows);
   const colour = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
   console.log("body colour from sidecar theme:", colour);

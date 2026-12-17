@@ -1,25 +1,16 @@
-// The left rail: where you are (project), how to start (new session), the sessions grouped by
-// what they need from you, and the project-wide pages at the bottom.
-import { useState } from "react";
+// The left side: where you are (the working folder), how to start (new task), the tasks grouped by
+// what they need from you, and the settings at the bottom.
 import { post } from "./api";
-import { useApp, type Route } from "./ctx";
+import { useApp } from "./ctx";
 import { T } from "./texts";
 import type { Sidebar } from "./types";
-import { Icon, IconButton, Mark, useDebounced, useResource, type IconName } from "./ui";
+import { Icon, useResource } from "./ui";
 
-const PAGES: { page: Route["page"]; icon: IconName; text: string }[] = [
-  { page: "tasks", icon: "tasks", text: "DESKTOP_NAV_TASKS" },
-  { page: "memory", icon: "memory", text: "DESKTOP_NAV_MEMORY" },
-  { page: "custom", icon: "sliders", text: "DESKTOP_NAV_CUSTOM" },
-  { page: "settings", icon: "settings", text: "DESKTOP_NAV_SETTINGS" },
-];
-
-export function Rail({ project, branch, collapsed, onToggle }: { project: string; branch: string; collapsed: boolean; onToggle: () => void }) {
+export function Rail({ project, path, branch }: { project: string; path: string; branch: string }) {
   const app = useApp();
-  const [query, setQuery] = useState("");
-  const search = useDebounced(query);
-  const { data, reload } = useResource<Sidebar>("/api/sidebar", { q: search }, app.ticks.sidebar);
+  const { data, reload } = useResource<Sidebar>("/api/sidebar", { q: "" }, app.ticks.sidebar);
   const here = app.route.page === "session" ? app.route.id : "";
+  const page = app.route.page;
 
   const pick = (row: Sidebar["groups"][number]["rows"][number]) => {
     if (row.id) app.go({ page: "session", id: row.id, view: "work" });
@@ -30,66 +21,45 @@ export function Rail({ project, branch, collapsed, onToggle }: { project: string
     reload();
   };
 
-  if (collapsed) {
-    return (
-      <nav className="rail narrow" aria-label="Openhood">
-        <IconButton icon="right" title={T("DESKTOP_SIDEBAR_EXPAND")} onClick={onToggle} />
-        <IconButton icon="search" title={T("DESKTOP_PALETTE_TIP")} onClick={app.palette} />
-        <IconButton icon="plus" title={T("DESKTOP_NEW_SESSION")} onClick={() => app.go({ page: "home" })} active={app.route.page === "home"} />
-        <IconButton icon="folder" title={T("DESKTOP_NAV_PROJECTS")} onClick={() => app.go({ page: "projects" })} active={app.route.page === "projects"} />
-        <div className="grow" />
-        {PAGES.map((p) => (
-          <IconButton key={p.page} icon={p.icon} title={T(p.text)} onClick={() => app.go({ page: p.page } as Route)} active={app.route.page === p.page} />
-        ))}
-      </nav>
-    );
-  }
-
   return (
-    <nav className="rail" aria-label="Openhood">
-      <div className="brand">
-        <span className="brand-mark">
-          <Mark />
-          openhood
+    <nav className="side" aria-label="Openhood">
+      <button type="button" className={`plate ${page === "projects" ? "on" : ""}`} onClick={() => app.go({ page: "projects" })} title={T("DESKTOP_PLATE_TIP")}>
+        <span className="cap">{T("DESKTOP_PLATE_CAP")}</span>
+        <b>{project}</b>
+        <span className="path" title={path}>
+          {path}
         </span>
-        <span className="grow" />
-        <IconButton icon="search" title={T("DESKTOP_PALETTE_TIP")} onClick={app.palette} />
-        <IconButton icon="left" title={T("DESKTOP_SIDEBAR_COLLAPSE")} onClick={onToggle} />
-      </div>
-
-      <button type="button" className={`project ${app.route.page === "projects" ? "on" : ""}`} onClick={() => app.go({ page: "projects" })} title={T("DESKTOP_NAV_PROJECTS")}>
-        <Icon name="folder" size={16} />
-        <span className="project-text">
-          <strong>{project}</strong>
-          {branch && (
-            <span className="muted">
-              <Icon name="branch" size={12} /> {branch}
-            </span>
-          )}
+        {branch && (
+          <span className="path branch">
+            <Icon name="branch" size={11} /> {branch}
+          </span>
+        )}
+        <span className="swap" aria-hidden="true">
+          <Icon name="swap" size={14} />
         </span>
-        <Icon name="down" size={14} />
       </button>
 
-      <button type="button" className="btn primary wide" onClick={() => app.go({ page: "home" })}>
+      <button type="button" className={`srow ${page === "home" ? "on" : ""}`} onClick={() => app.go({ page: "home" })}>
         <Icon name="plus" size={16} />
         {T("DESKTOP_NEW_SESSION")}
       </button>
+      <button type="button" className={`srow ${page === "tasks" ? "on" : ""}`} onClick={() => app.go({ page: "tasks" })}>
+        <Icon name="tasks" size={16} />
+        {T("DESKTOP_NAV_TASKS")}
+      </button>
 
-      <label className="search">
-        <Icon name="search" size={15} />
-        <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder={T("DESKTOP_SIDE_SEARCH")} aria-label={T("DESKTOP_SIDE_SEARCH")} />
-      </label>
-
-      <div className="sessions">
-        {data?.groups.length === 0 && <p className="muted small pad">{data.searching ? T("DESKTOP_SIDE_NO_MATCH") : T("DESKTOP_RECENT_NONE")}</p>}
+      <div className="side-list">
+        {data?.groups.length === 0 && <p className="muted small pad">{T("DESKTOP_RECENT_NONE")}</p>}
         {data?.groups.map((group) => (
-          <div key={group.key} className="group">
-            <h4>{group.label}</h4>
+          <div key={group.key}>
+            <h4 className="cap rule">{group.label}</h4>
             {group.rows.map((row) => (
-              <div key={row.key} className={`session ${row.id && row.id === here ? "on" : ""}`}>
-                <button type="button" className="session-main" onClick={() => pick(row)} title={row.tip}>
-                  <span className={`dot ${row.state}`} aria-hidden="true" />
-                  <span className="session-title">{row.title}</span>
+              <div key={row.key} className={`srow-wrap ${row.id && row.id === here ? "on" : ""}`}>
+                <button type="button" className="srow" aria-current={row.id && row.id === here ? "true" : undefined} onClick={() => pick(row)} title={row.tip}>
+                  <span className="st" aria-hidden="true">
+                    {row.state === "waiting" ? <Icon name="q" size={13} /> : <span className={`lamp ${row.state === "running" ? "live" : "off"}`} />}
+                  </span>
+                  <span className="t">{row.title}</span>
                   {row.changed > 0 && <span className="count">{row.changed}</span>}
                 </button>
                 <button type="button" className={`pin ${row.pinned ? "on" : ""}`} onClick={() => void pin(row.key)} title={row.pinned ? T("DESKTOP_UNPIN") : T("DESKTOP_PIN")} aria-label={row.pinned ? T("DESKTOP_UNPIN") : T("DESKTOP_PIN")}>
@@ -101,14 +71,10 @@ export function Rail({ project, branch, collapsed, onToggle }: { project: string
         ))}
       </div>
 
-      <div className="rail-pages">
-        {PAGES.map((p) => (
-          <button key={p.page} type="button" className={`nav ${app.route.page === p.page ? "on" : ""}`} onClick={() => app.go({ page: p.page } as Route)}>
-            <Icon name={p.icon} size={16} />
-            {T(p.text)}
-          </button>
-        ))}
-      </div>
+      <button type="button" className={`srow ${page === "settings" ? "on" : ""}`} onClick={() => app.go({ page: "settings" })}>
+        <Icon name="set" size={16} />
+        {T("DESKTOP_NAV_SETTINGS")}
+      </button>
     </nav>
   );
 }
