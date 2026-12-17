@@ -19,6 +19,7 @@ from openhood.cli.desktop.tab import Tab
 from openhood.cli.desktop.viewmodel import PermissionAsk, QuestionAsk, SessionView
 from openhood.core.anatomy import get_preset
 from openhood.core.events import (
+    ContextCompacted,
     HarnessIntervened,
     ModelReasoningDelta,
     ModelReplied,
@@ -1029,6 +1030,58 @@ def test_a_failed_summary_is_a_plain_note_not_a_cut() -> None:
             )
         )
     assert [m.layer for m in view.messages] == ["compaction", ""]
+
+
+def test_a_summary_fills_in_the_compaction_row_that_opened_it() -> None:
+    view = SessionView()
+    now = datetime.now(UTC)
+    view.apply(
+        HarnessIntervened(
+            step=2, layer="compaction", action="start", summary="~90k token", timestamp=now
+        )
+    )
+    assert view.interventions[0].compacted is None  # the summary is not written yet
+    view.apply(
+        ContextCompacted(
+            step=2,
+            trigger="auto",
+            tokens_before=90_000,
+            tokens_after=12_000,
+            summary="özet",
+            duration_seconds=3.0,
+            cost_usd=0.02,
+            provider="chatgpt",
+            model="luna",
+            timestamp=now,
+        )
+    )
+    facts = view.interventions[0].compacted
+    assert facts is not None
+    assert (facts.tokens_before, facts.tokens_after, facts.model) == (
+        90_000,
+        12_000,
+        "chatgpt · luna",
+    )
+    assert view.models == {
+        "chatgpt · luna": 1
+    }  # the summary writer counts as a model that answered
+
+
+def test_models_and_checkpoints_are_counted_from_the_events() -> None:
+    view = SessionView()
+    now = datetime.now(UTC)
+    for model in ("luna", "luna", "terra"):
+        view.apply(ModelReplied(step=1, text="x", provider="chatgpt", model=model, timestamp=now))
+    view.apply(
+        ModelReplied(step=2, text="x", timestamp=now)
+    )  # an old record: no model, not counted
+    view.apply(
+        HarnessIntervened(step=0, layer="checkpoint", action="start", summary="k", timestamp=now)
+    )
+    assert view.models == {"chatgpt · luna": 2, "chatgpt · terra": 1}
+    assert view.checkpoints == 1
+    view.reset()
+    assert view.models == {} and view.checkpoints == 0
 
 
 def test_a_tool_call_is_a_conversation_row_that_closes_with_its_outcome() -> None:

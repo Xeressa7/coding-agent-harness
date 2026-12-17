@@ -3324,6 +3324,42 @@ DESKTOP_TAB_REVIEW = "İnceleme"
 DESKTOP_TASK_VIEW = "Görev görünümü"
 DESKTOP_RAY_EMPTY = "Harness henüz araya girmedi. Girince burada tek satırla görünür."
 DESKTOP_RAY_TIMES = "kez"
+# What a harness row says once opened: the event's own word for what it did, and the facts of a
+# summary. Only what the events carry is shown, nothing is guessed.
+DESKTOP_IV_STEP = "Adım"
+DESKTOP_IV_ACTIONS = {
+    "warn": "Çağrı çalıştı, sonuca bir not eklendi.",
+    "block": "Çağrı çalıştırılmadı.",
+    "truncate": "Sonucun ortası kesildi, modele söylendi.",
+}
+DESKTOP_IV_FACT_WHEN = "Ne zaman"
+DESKTOP_IV_WHEN = {
+    "auto": "Pencere dolmaya yaklaşınca kendiliğinden",
+    "manual": "Sen istedin",
+    "overflow": "Bağlam pencereye sığmadı",
+}
+DESKTOP_IV_FACT_CONTEXT = "Bağlam"
+DESKTOP_IV_FACT_MODEL = "Özeti yazan"
+DESKTOP_IV_FACT_COST = "Tutar"
+DESKTOP_IV_FACT_TIME = "Süre"
+# The four gauges under the list and the window each one opens.
+DESKTOP_GAUGE_CONTEXT = "Bağlam"
+DESKTOP_GAUGE_MODEL = "Model"
+DESKTOP_GAUGE_COST = "Tutar"
+DESKTOP_GAUGE_UNDO = "Geri alma"
+DESKTOP_GAUGE_NONE = "yok"
+DESKTOP_GAUGE_CLOSE = "Kapat"
+DESKTOP_GAUGE_CONTEXT_USED = "kullanıldı"
+DESKTOP_GAUGE_CONTEXT_SPENT = "Bu oturumda giden"
+DESKTOP_GAUGE_MODELS_EMPTY = "Henüz model cevabı yok."
+DESKTOP_GAUGE_CALLS = "çağrı"
+DESKTOP_GAUGE_COST_EMPTY = "Fiyat bilinmiyor ya da henüz model cevabı yok."
+DESKTOP_GAUGE_LIMITS = "Plan limiti"
+DESKTOP_GAUGE_UNDO_COUNT = "Kaydedilen geri alma noktası"
+DESKTOP_GAUGE_UNDO_HOW = (
+    "Her görev başlamadan önce klasörün hâli kaydedilir. İnceleme sekmesinde dosyaları"
+    " tek tek geri alabilirsin."
+)
 DESKTOP_HEAD_STEP = "adım"
 DESKTOP_HEAD_FILES_CHANGED = "dosya değişti"
 DESKTOP_COMPOSER_PLACEHOLDER = "Araya gir ya da sıradaki işi yaz"

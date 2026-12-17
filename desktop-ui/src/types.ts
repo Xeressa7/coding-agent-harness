@@ -36,6 +36,10 @@ export interface Intervention {
   layer: string;
   title: string;
   summary: string;
+  /** The event's own word for what the layer did, when it has one. */
+  does: string;
+  /** What the events carry about it (a summary: context before and after, who wrote it). */
+  facts: { label: string; value: string }[];
 }
 
 export interface Session {
@@ -49,6 +53,8 @@ export interface Session {
   label: string;
   messages: Message[];
   interventions: Intervention[];
+  models: { name: string; calls: number }[];
+  checkpoints: number;
   steps: number;
   duration: string;
   stages: { key: string; label: string; status: "running" | "done" | "failed"; count: number; target: string }[];

@@ -51,7 +51,7 @@ from openhood.cli.desktop.tasks import (
     when_text,
 )
 from openhood.cli.desktop.terminal import job_rows, stop_job
-from openhood.cli.desktop.viewmodel import Message
+from openhood.cli.desktop.viewmodel import Intervention, Message
 from openhood.cli.diff_view import DiffLine, edit_diff
 from openhood.cli.layer_menu import build_menu
 from openhood.cli.summary import cost_text, elapsed
@@ -77,6 +77,43 @@ SUBSCRIBER_QUEUE = 256  # pushes a slow window may fall behind before old ones a
 def _rows(rows: list[DiffLine]) -> list[JSON]:
     # "note" rows are for the terminal only: the desktop knows add/del/ctx/gap
     return [{"kind": r.kind, "number": r.number, "text": r.text} for r in rows if r.kind != "note"]
+
+
+def _intervention_json(i: Intervention) -> JSON:
+    """A harness row: what it said, the event's own word for what it did, and the facts it has."""
+    facts: list[JSON] = []
+    if (c := i.compacted) is not None:
+        facts.append(
+            {
+                "label": copy.DESKTOP_IV_FACT_WHEN,
+                "value": copy.label_of(copy.DESKTOP_IV_WHEN, c.trigger),
+            }
+        )
+        facts.append(
+            {
+                "label": copy.DESKTOP_IV_FACT_CONTEXT,
+                "value": f"{_n(c.tokens_before)} → {_n(c.tokens_after)}",
+            }
+        )
+        if c.model:
+            facts.append({"label": copy.DESKTOP_IV_FACT_MODEL, "value": c.model})
+        if c.cost is not None:
+            facts.append({"label": copy.DESKTOP_IV_FACT_COST, "value": cost_text(c.cost)})
+        if c.seconds is not None:
+            facts.append({"label": copy.DESKTOP_IV_FACT_TIME, "value": elapsed(c.seconds)})
+    return {
+        "step": i.step,
+        "layer": i.layer,
+        "title": copy.label_of(copy.LAYER_TITLES, i.layer),
+        "summary": i.summary,
+        "does": copy.DESKTOP_IV_ACTIONS.get(i.action, ""),
+        "facts": facts,
+    }
+
+
+def _n(value: int) -> str:
+    """12345 -> "12.345" (the Turkish thousands separator)."""
+    return f"{value:,}".replace(",", ".")
 
 
 def _message_json(m: Message) -> JSON:
@@ -317,15 +354,10 @@ class DesktopService:
             "label": tab.session.label,
             "messages": [_message_json(m) for m in view.messages],
             "interventions": [
-                {
-                    "step": i.step,
-                    "layer": i.layer,
-                    "title": copy.label_of(copy.LAYER_TITLES, i.layer),
-                    "summary": i.summary,
-                }
-                for i in view.interventions
-                if i.layer != "checkpoint"
+                _intervention_json(i) for i in view.interventions if i.layer != "checkpoint"
             ],
+            "models": [{"name": name, "calls": n} for name, n in view.models.items()],
+            "checkpoints": view.checkpoints,
             "steps": summary.model_calls,
             "duration": (
                 elapsed(summary.last_duration) if not tab.running and summary.last_duration else ""

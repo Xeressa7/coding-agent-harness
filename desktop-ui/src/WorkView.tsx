@@ -7,7 +7,7 @@ import { useApp } from "./ctx";
 import { useConfirm } from "./Dialog";
 import { DiffView } from "./DiffView";
 import { Markdown } from "./markdown";
-import { Meter } from "./Meter";
+import { Ray } from "./Ray";
 import { T, L } from "./texts";
 import type { Message, Session, ToolRow } from "./types";
 import { Icon, IconButton, type IconName } from "./ui";
@@ -245,34 +245,7 @@ export function WorkView({ session }: { session: Session }) {
         </div>
       </div>
 
-      <aside className="ray" aria-label={T("DESKTOP_TERM_HARNESS_DID")}>
-        <div className="ray-head">
-          <h2 className="cap rule">
-            {T("DESKTOP_TERM_HARNESS_DID")}
-            {session.interventions.length > 0 && (
-              <b>
-                {session.interventions.length} {T("DESKTOP_RAY_TIMES")}
-              </b>
-            )}
-          </h2>
-        </div>
-        <ul className="iv plain">
-          {session.interventions.length === 0 && <li className="iv-empty muted">{T("DESKTOP_RAY_EMPTY")}</li>}
-          {[...session.interventions].reverse().map((item, index) => (
-            <li key={`${item.step}-${item.layer}-${index}`} className="ivh">
-              <span className="wd" aria-hidden="true" />
-              <b>{item.title}</b>
-              <span className="iv-text" title={item.summary}>
-                {item.summary}
-              </span>
-              <span className="num muted">{item.step}</span>
-            </li>
-          ))}
-        </ul>
-        <div className="ray-foot">
-          <Meter session={session} />
-        </div>
-      </aside>
+      <Ray session={session} />
     </div>
   );
 }

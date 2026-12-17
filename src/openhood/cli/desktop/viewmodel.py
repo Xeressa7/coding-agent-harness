@@ -12,7 +12,7 @@ text, so it is not shown).
 
 import json
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Literal, cast
 
 from openhood.cli import copy
@@ -20,6 +20,7 @@ from openhood.cli.summary import WorkSummary
 from openhood.cli.tool_rows import call_target
 from openhood.core.crew import CrewState
 from openhood.core.events import (
+    ContextCompacted,
     Event,
     HarnessIntervened,
     ModelReasoningDelta,
@@ -81,12 +82,29 @@ class Message:
 
 
 @dataclass(frozen=True)
+class Compacted:
+    """What a summary replaced: the context before and after, who wrote it, what it cost."""
+
+    trigger: str
+    tokens_before: int
+    tokens_after: int
+    model: str = ""
+    cost: float | None = None
+    seconds: float | None = None
+
+
+@dataclass(frozen=True)
 class Intervention:
-    """One row of the harness list: a layer stepped in at a step, in one phrase."""
+    """One row of the harness list: a layer stepped in at a step, in one phrase.
+
+    `action` is the event's own word for what it did. `compacted` is filled for a compaction row
+    once the summary is written (the event that carries it comes after the row)."""
 
     step: int
     layer: str
     summary: str
+    action: str = ""
+    compacted: Compacted | None = None
 
 
 @dataclass
@@ -196,6 +214,8 @@ class SessionView:
     memory: list[str] = field(default_factory=lambda: [])  # what the memory layer did
     flow: list[FlowItem] = field(default_factory=lambda: [])
     interventions: list[Intervention] = field(default_factory=lambda: [])
+    models: dict[str, int] = field(default_factory=lambda: {})  # "provider · model" -> calls
+    checkpoints: int = 0  # how many times the folder's state was saved before a task
     calls: list[CallUse] = field(default_factory=lambda: [])
     crew: CrewState = field(default_factory=CrewState)  # leader and delegated parts
     status: str = ""
@@ -222,6 +242,29 @@ class SessionView:
             self.messages.append(Message("user" if role == copy.ROLE_USER else "agent", text))
         self._notify()
 
+    def _count_model(self, maker: str | None, model: str | None) -> None:
+        """One more call answered by this model (old records and fakes carry no model: skipped)."""
+        if model:
+            name = f"{maker} · {model}" if maker else model
+            self.models[name] = self.models.get(name, 0) + 1
+
+    def _close_compaction(self, done: ContextCompacted) -> None:
+        """The summary is written: the compaction row that opened it now knows what it did."""
+        for i in range(len(self.interventions) - 1, -1, -1):
+            row = self.interventions[i]
+            if row.layer == "compaction" and row.compacted is None:
+                name = f"{done.provider} · {done.model}" if done.provider and done.model else ""
+                facts = Compacted(
+                    done.trigger,
+                    done.tokens_before,
+                    done.tokens_after,
+                    name or (done.model or ""),
+                    done.cost_usd,
+                    done.duration_seconds,
+                )
+                self.interventions[i] = replace(row, compacted=facts)
+                return
+
     def reset(self) -> None:
         self.messages.clear()
         self.stages.clear()
@@ -230,6 +273,8 @@ class SessionView:
         self.memory.clear()
         self.flow.clear()
         self.interventions.clear()
+        self.models.clear()
+        self.checkpoints = 0
         self.calls.clear()
         self.crew.reset()
         self.permission = None
@@ -259,7 +304,10 @@ class SessionView:
                 self.status = copy.ACTIVITY_WRITING
             case ModelReasoningDelta():
                 self.status = copy.ACTIVITY_THINKING  # the reasoning text itself is not shown
-            case ModelReplied(text=text, usage=usage, cost_usd=cost, side=side):
+            case ModelReplied(
+                text=text, usage=usage, cost_usd=cost, side=side, provider=maker, model=model
+            ):
+                self._count_model(maker, model)
                 tokens = None
                 if usage is not None and (usage.input_tokens is not None or usage.output_tokens):
                     tokens = (usage.input_tokens or 0) + (usage.output_tokens or 0)
@@ -341,9 +389,14 @@ class SessionView:
                         outcome,
                         seconds,
                     )
+            case ContextCompacted() as done:
+                self._count_model(done.provider, done.model)
+                self._close_compaction(done)
             case HarnessIntervened(step=at, layer=layer, summary=summary, action=action):
                 text = copy.intervention_text(layer, summary, event.data)
-                self.interventions.append(Intervention(at, layer, text))
+                if layer == "checkpoint":
+                    self.checkpoints += 1
+                self.interventions.append(Intervention(at, layer, text, action))
                 del self.interventions[:-MAX_INTERVENTIONS]
                 if layer in CHAT_LAYERS:
                     note = copy.native_intervention(layer, text)
