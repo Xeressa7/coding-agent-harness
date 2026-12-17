@@ -135,6 +135,16 @@ class Tab:
     async def stop_command(self, command_id: str) -> bool:
         return self._shell is not None and await self._shell.stop(command_id)
 
+    @property
+    def next_command_id(self) -> str:
+        return self._shell.next_id if self._shell is not None else "u1"
+
+    def remove_command(self, command_id: str) -> bool:
+        return self._shell is not None and self._shell.remove(command_id)
+
+    def clear_commands(self) -> int:
+        return self._shell.clear() if self._shell is not None else 0
+
     def _user_shell(self) -> UserShell:
         if self._shell is None:
             self._shell = UserShell(LocalEnvironment(self.session.root))

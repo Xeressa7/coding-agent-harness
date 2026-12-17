@@ -2,7 +2,7 @@
 // The person's commands run apart from the agent (the model never sees them), never while a task
 // runs, and the server hides keys from their output.
 import { useEffect, useState } from "react";
-import { post } from "./api";
+import { del, post } from "./api";
 import { L, T } from "./texts";
 import type { Session, Terminal } from "./types";
 import { Badge, Button, Empty, useResource } from "./ui";
@@ -39,7 +39,17 @@ export function TerminalView({ session }: { session: Session }) {
     setLine("");
     const reply = await post<{ ok: boolean }>(`/api/sessions/${session.id}/terminal/run`, { text, background });
     reload();
-    if (reply.ok) setPick({ scope: "yours", id: `u${data.yours.length + 1}` });
+    if (reply.ok) setPick({ scope: "yours", id: data.nextId });
+  };
+  const remove = async (entry: { id: string }) => {
+    await del(`/api/sessions/${session.id}/terminal/yours/${entry.id}`);
+    setPick(null);
+    reload();
+  };
+  const clear = async () => {
+    await del(`/api/sessions/${session.id}/terminal/yours`);
+    setPick(null);
+    reload();
   };
   const stop = async (entry: { scope: string; id: string }) => {
     await post(`/api/sessions/${session.id}/terminal/stop`, { scope: entry.scope === "yours" ? "yours" : "job", target: entry.id });
@@ -49,7 +59,12 @@ export function TerminalView({ session }: { session: Session }) {
   const section = (title: string, rows: typeof all) =>
     rows.length > 0 && (
       <div className="group">
-        <h4>{title}</h4>
+        <h4 className="row between">
+          {title}
+          {rows[0]?.scope === "yours" && rows.some((e) => !e.running) && (
+            <Button kind="link" title={T("DESKTOP_TERMINAL_DELETE_ALL_TIP")} onClick={() => void clear()}>{T("DESKTOP_TERMINAL_DELETE_ALL")}</Button>
+          )}
+        </h4>
         {rows.map((e) => (
           <button key={e.scope + e.id} type="button" className={`cmd ${current === e ? "on" : ""}`} onClick={() => setPick({ scope: e.scope, id: e.id })}>
             <span className={`dot ${e.running ? "running" : e.failed ? "problem" : "done"}`} aria-hidden="true" />
@@ -77,6 +92,9 @@ export function TerminalView({ session }: { session: Session }) {
                 <Badge tone={current.running ? "active" : current.failed ? "err" : "ok"}>{current.state || (current.running ? L("DESKTOP_TERMINAL_STATE", "running") : "")}</Badge>
                 {current.running && current.scope !== "agent" && (
                   <Button kind="danger" onClick={() => void stop(current)}>{T("DESKTOP_TERMINAL_STOP")}</Button>
+                )}
+                {!current.running && current.scope === "yours" && (
+                  <Button title={T("DESKTOP_TERMINAL_DELETE_TIP")} onClick={() => void remove(current)}>{T("DESKTOP_TERMINAL_DELETE")}</Button>
                 )}
               </div>
             </div>

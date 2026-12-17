@@ -113,6 +113,7 @@ export interface Terminal {
   canRun: boolean;
   commands: { id: string; command: string; running: boolean; failed: boolean; output: string; outcome: string }[];
   jobs: { id: string; command: string; running: boolean; state: string; output: string }[];
+  nextId: string;
   yours: { id: string; command: string; running: boolean; failed: boolean; output: string; background: boolean; state: string }[];
 }
 

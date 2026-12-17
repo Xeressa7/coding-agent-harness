@@ -86,6 +86,26 @@ class UserShell:
         self.sync()
         return True
 
+    @property
+    def next_id(self) -> str:
+        """The id the next command gets. Ids never repeat, even after some are deleted."""
+        return f"u{self._count + 1}"
+
+    def remove(self, command_id: str) -> bool:
+        """Deletes one finished command with its output; False when it is unknown or still runs."""
+        entry = next((c for c in self.commands if c.command_id == command_id), None)
+        if entry is None or entry.running:
+            return False
+        self.commands.remove(entry)
+        return True
+
+    def clear(self) -> int:
+        """Deletes every finished command and returns how many went. Running ones stay."""
+        keep = [c for c in self.commands if c.running]
+        gone = len(self.commands) - len(keep)
+        self.commands[:] = keep
+        return gone
+
     async def run(self, command: str) -> UserCommand | None:
         """Runs one command and returns it when done; None for an empty line or while another
         command is still running."""

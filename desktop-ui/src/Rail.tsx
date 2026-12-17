@@ -5,7 +5,7 @@ import { post } from "./api";
 import { useApp, type Route } from "./ctx";
 import { T } from "./texts";
 import type { Sidebar } from "./types";
-import { Icon, IconButton, useDebounced, useResource, type IconName } from "./ui";
+import { Icon, IconButton, Mark, useDebounced, useResource, type IconName } from "./ui";
 
 const PAGES: { page: Route["page"]; icon: IconName; text: string }[] = [
   { page: "tasks", icon: "tasks", text: "DESKTOP_NAV_TASKS" },
@@ -48,10 +48,10 @@ export function Rail({ project, branch, collapsed, onToggle }: { project: string
   return (
     <nav className="rail" aria-label="Openhood">
       <div className="brand">
-        <span className="logo">
-          <Icon name="spark" size={16} />
+        <span className="brand-mark">
+          <Mark />
+          openhood
         </span>
-        <strong>Openhood</strong>
         <span className="grow" />
         <IconButton icon="search" title={T("DESKTOP_PALETTE_TIP")} onClick={app.palette} />
         <IconButton icon="left" title={T("DESKTOP_SIDEBAR_COLLAPSE")} onClick={onToggle} />
