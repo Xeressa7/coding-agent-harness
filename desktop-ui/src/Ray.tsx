@@ -23,8 +23,8 @@ export function Ray({ session }: { session: Session }) {
       </div>
       <ul className="iv plain">
         {list.length === 0 && <li className="iv-empty muted">{T("DESKTOP_RAY_EMPTY")}</li>}
-        {list.map((item, index) => {
-          const key = `${item.step}-${item.layer}-${list.length - index}`;
+        {list.map((item) => {
+          const key = String(item.n);
           return <Row key={key} item={item} open={open === key} onToggle={() => setOpen(open === key ? "" : key)} />;
         })}
       </ul>

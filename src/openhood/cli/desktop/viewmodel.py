@@ -105,6 +105,7 @@ class Intervention:
     summary: str
     action: str = ""
     compacted: Compacted | None = None
+    n: int = 0  # running number in the session: a stable key for the list
 
 
 @dataclass
@@ -216,6 +217,7 @@ class SessionView:
     interventions: list[Intervention] = field(default_factory=lambda: [])
     models: dict[str, int] = field(default_factory=lambda: {})  # "provider · model" -> calls
     checkpoints: int = 0  # how many times the folder's state was saved before a task
+    _seen: int = field(default=0, repr=False)  # interventions seen so far (numbers the rows)
     calls: list[CallUse] = field(default_factory=lambda: [])
     crew: CrewState = field(default_factory=CrewState)  # leader and delegated parts
     status: str = ""
@@ -252,7 +254,10 @@ class SessionView:
         """The summary is written: the compaction row that opened it now knows what it did."""
         for i in range(len(self.interventions) - 1, -1, -1):
             row = self.interventions[i]
-            if row.layer == "compaction" and row.compacted is None:
+            # Only the row that opened this very summary: auto and overflow compactions open one
+            # ("start" at the same step), a manual /compact and a failed attempt do not.
+            opened = row.layer == "compaction" and row.action == "start" and row.step == done.step
+            if opened and row.compacted is None:
                 name = f"{done.provider} · {done.model}" if done.provider and done.model else ""
                 facts = Compacted(
                     done.trigger,
@@ -275,6 +280,7 @@ class SessionView:
         self.interventions.clear()
         self.models.clear()
         self.checkpoints = 0
+        self._seen = 0
         self.calls.clear()
         self.crew.reset()
         self.permission = None
@@ -396,7 +402,8 @@ class SessionView:
                 text = copy.intervention_text(layer, summary, event.data)
                 if layer == "checkpoint":
                     self.checkpoints += 1
-                self.interventions.append(Intervention(at, layer, text, action))
+                self._seen += 1
+                self.interventions.append(Intervention(at, layer, text, action, n=self._seen))
                 del self.interventions[:-MAX_INTERVENTIONS]
                 if layer in CHAT_LAYERS:
                     note = copy.native_intervention(layer, text)

@@ -32,6 +32,8 @@ export interface Message {
 }
 
 export interface Intervention {
+  /** Running number in the session: a stable key. */
+  n: number;
   step: number;
   layer: string;
   title: string;

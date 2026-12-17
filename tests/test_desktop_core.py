@@ -1067,6 +1067,21 @@ def test_a_summary_fills_in_the_compaction_row_that_opened_it() -> None:
     }  # the summary writer counts as a model that answered
 
 
+def test_a_manual_summary_does_not_fill_in_an_older_failed_row() -> None:
+    view = SessionView()
+    now = datetime.now(UTC)
+    view.apply(
+        HarnessIntervened(step=3, layer="compaction", action="skip", summary="x", timestamp=now)
+    )
+    view.apply(
+        ContextCompacted(
+            step=0, trigger="manual", tokens_before=9, tokens_after=3, summary="özet", timestamp=now
+        )
+    )
+    assert view.interventions[0].compacted is None
+    assert [i.n for i in view.interventions] == [1]
+
+
 def test_models_and_checkpoints_are_counted_from_the_events() -> None:
     view = SessionView()
     now = datetime.now(UTC)

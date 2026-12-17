@@ -245,7 +245,7 @@ export function WorkView({ session }: { session: Session }) {
         </div>
       </div>
 
-      <Ray session={session} />
+      <Ray key={session.id} session={session} />
     </div>
   );
 }

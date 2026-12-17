@@ -102,6 +102,7 @@ def _intervention_json(i: Intervention) -> JSON:
         if c.seconds is not None:
             facts.append({"label": copy.DESKTOP_IV_FACT_TIME, "value": elapsed(c.seconds)})
     return {
+        "n": i.n,
         "step": i.step,
         "layer": i.layer,
         "title": copy.label_of(copy.LAYER_TITLES, i.layer),
