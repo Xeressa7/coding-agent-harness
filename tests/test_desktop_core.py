@@ -772,6 +772,28 @@ async def test_user_shell_runs_commands_apart_from_the_agent_and_hides_keys(
         shell.shutdown()
 
 
+@pytest.mark.anyio
+async def test_user_shell_deletes_only_finished_commands(tmp_path: Path) -> None:
+    from openhood.cli.desktop.usershell import UserShell
+    from openhood.environments.local import LocalEnvironment
+
+    shell = UserShell(LocalEnvironment(tmp_path))
+    try:
+        await shell.run("echo bir")
+        await shell.run("echo iki")
+        running = shell.start("sleep 30")
+        assert running is not None and running.running
+        assert shell.remove(running.command_id) is False  # a running one is stopped, not deleted
+        assert shell.remove("u1") is True and shell.remove("u1") is False
+        assert shell.clear() == 1  # "u2" goes, the running one stays
+        assert [c.command_id for c in shell.commands] == [running.command_id]
+        assert shell.next_id == "u4"
+        await shell.stop(running.command_id)
+        assert shell.clear() == 1 and shell.commands == []
+    finally:
+        shell.shutdown()
+
+
 def test_sidebar_groups_by_need_pins_first_and_search_narrows(tmp_path: Path) -> None:
     from openhood.cli.desktop.sidebar import SessionRow, build_groups, load_pins, save_pins
 

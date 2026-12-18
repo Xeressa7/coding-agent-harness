@@ -228,6 +228,35 @@ async def test_the_terminal_runs_the_users_command_and_locks_while_a_task_runs(a
 
 
 @pytest.mark.anyio
+async def test_the_user_can_delete_finished_terminal_commands_and_ids_are_not_reused(
+    api: Api,
+) -> None:
+    session_id = (await api.post("/api/sessions", text="merhaba"))["id"]
+    await api.settled(session_id)
+    url = f"/api/sessions/{session_id}/terminal"
+    for word in ("bir", "iki", "uc"):
+        await api.post(f"{url}/run", text=f"echo {word}")
+        await until(lambda: not api.service.terminal(session_id)["yours"][-1]["running"])  # type: ignore[index]
+    ids = [c["id"] for c in (await api.get(url))["yours"]]
+    assert ids == ["u1", "u2", "u3"]
+
+    deleted = await api.client.delete(f"{url}/yours/u2", params={"token": TOKEN})
+    assert deleted.json() == {"ok": True}
+    again = await api.client.delete(f"{url}/yours/u2", params={"token": TOKEN})
+    assert again.json() == {"ok": False}  # already gone
+    shown = await api.get(url)
+    assert [c["id"] for c in shown["yours"]] == ["u1", "u3"]
+    assert shown["nextId"] == "u4"  # a deleted id is never handed out again
+
+    cleared = await api.client.delete(f"{url}/yours", params={"token": TOKEN})
+    assert cleared.json() == {"removed": 2}
+    assert (await api.get(url))["yours"] == []
+    # the agent's own commands are part of the session log, there is no route that deletes them
+    missing = await api.client.delete(f"{url}/yours/c1", params={"token": TOKEN})
+    assert missing.json() == {"ok": False}
+
+
+@pytest.mark.anyio
 async def test_the_file_view_stays_inside_the_project(api: Api, tmp_path: Path) -> None:
     (api.service.active / "a.txt").write_text("merhaba", encoding="utf-8")
     (tmp_path / "gizli.txt").write_text("dışarıda", encoding="utf-8")

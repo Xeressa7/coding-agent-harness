@@ -37,7 +37,7 @@ export function WorkView({ session }: { session: Session }) {
                 <div className="row">
                   <Button kind="primary" onClick={() => decide("allow")}>{T("PERM_ALLOW")}</Button>
                   <Button onClick={() => decide("always")}>{T("PERM_ALWAYS")}</Button>
-                  <Button kind="danger" onClick={() => decide("deny")}>{T("PERM_DENY")}</Button>
+                  <Button kind="danger" onClick={() => decide("deny")}>{T("DESKTOP_TERM_DENY")}</Button>
                 </div>
               </section>
             )}

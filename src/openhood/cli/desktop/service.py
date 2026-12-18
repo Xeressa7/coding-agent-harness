@@ -829,6 +829,7 @@ class DesktopService:
         return {
             "reason": reason,
             "canRun": not reason,
+            "nextId": tab.next_command_id,
             "commands": [
                 {
                     "id": c.call_id,
@@ -891,6 +892,16 @@ class DesktopService:
         if scope == "yours":
             return await entry.tab.stop_command(command_id)
         return await stop_job(entry.tab.session, command_id)
+
+    def remove_command(self, session_id: str, command_id: str) -> bool:
+        """Deletes one of the person's own finished commands. The agent's commands belong to the
+        session log, so they are not deletable here."""
+        entry = self._entry(session_id)
+        return entry is not None and entry.tab.remove_command(command_id)
+
+    def clear_commands(self, session_id: str) -> int:
+        entry = self._entry(session_id)
+        return 0 if entry is None else entry.tab.clear_commands()
 
     # ------------------------------------------------------------------ project files
 

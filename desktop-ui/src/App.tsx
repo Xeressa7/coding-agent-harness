@@ -14,6 +14,12 @@ import type { Connections, Home, Session } from "./types";
 
 const SEEN = "openhood.connect.seen";
 
+// The theme sheet declares `color-scheme`; the brand sheet mixes its bay colour differently for a light theme.
+function markMode() {
+  const light = getComputedStyle(document.documentElement).colorScheme.startsWith("light");
+  document.documentElement.dataset.mode = light ? "light" : "dark";
+}
+
 export default function App() {
   const [ready, setReady] = useState(false);
   const [link, setLink] = useState(true);
@@ -153,7 +159,7 @@ export default function App() {
   const session = route.page === "session" ? sessions[route.id] : undefined;
   return (
     <AppContext.Provider value={app}>
-      <link rel="stylesheet" href={themeUrl(theme)} />
+      <link rel="stylesheet" href={themeUrl(theme)} onLoad={markMode} />
       <div className={`shell ${collapsed ? "collapsed" : ""}`}>
         <Rail project={header.project} branch={header.branch} collapsed={collapsed} onToggle={() => setCollapsed((c) => !c)} />
         <main className="main">

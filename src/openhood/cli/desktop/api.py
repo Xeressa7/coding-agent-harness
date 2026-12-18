@@ -165,6 +165,14 @@ def create_desktop_app(service: DesktopService, token: str, port: int | None = N
     ) -> JSON:
         return {"ok": await service.stop_command(session_id, scope, target)}
 
+    @app.delete("/api/sessions/{session_id}/terminal/yours/{command_id}")
+    async def remove_command(session_id: str, command_id: str) -> JSON:
+        return {"ok": service.remove_command(session_id, command_id)}
+
+    @app.delete("/api/sessions/{session_id}/terminal/yours")
+    async def clear_commands(session_id: str) -> JSON:
+        return {"removed": service.clear_commands(session_id)}
+
     # ---------------------------------------------------------------- projects, files
 
     @app.get("/api/projects")

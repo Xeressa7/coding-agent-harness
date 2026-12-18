@@ -2,43 +2,37 @@
 // state and the hook that reads one resource from the sidecar.
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { get } from "./api";
+import { ALIASES, SYMBOLS, TURNS, type SymbolName } from "./icons";
 
-const PATHS = {
-  home: "M3 11l9-8 9 8M5 10v10h5v-6h4v6h5V10",
-  folder: "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z",
-  tasks: "M9 6h11M9 12h11M9 18h11M4 6l1 1 2-2M4 12l1 1 2-2M4 18l1 1 2-2",
-  terminal: "M4 5h16a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1zM7 10l3 2-3 2M12 15h5",
-  file: "M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8zM14 3v5h5",
-  changes: "M7 4v10M7 4 4 7M7 4l3 3M17 20V10M17 20l-3-3M17 20l3-3",
-  work: "M4 6h16v10H9l-5 4z",
-  memory: "M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3zM5 17a3 3 0 0 1 3-3h11",
-  sliders: "M4 7h10M18 7h2M4 17h2M10 17h10M14 4v6M6 14v6",
-  settings:
-    "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM19.4 13a7.5 7.5 0 0 0 0-2l2-1.5-2-3.5-2.3.9a7.5 7.5 0 0 0-1.7-1L15 3h-4l-.4 2.9a7.5 7.5 0 0 0-1.7 1l-2.3-.9-2 3.5 2 1.5a7.5 7.5 0 0 0 0 2l-2 1.5 2 3.5 2.3-.9a7.5 7.5 0 0 0 1.7 1L11 21h4l.4-2.9a7.5 7.5 0 0 0 1.7-1l2.3.9 2-3.5z",
-  plus: "M12 5v14M5 12h14",
-  search: "M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM21 21l-4.3-4.3",
-  close: "M6 6l12 12M18 6 6 18",
-  send: "M5 12h14M13 6l6 6-6 6",
-  stop: "M7 7h10v10H7z",
-  left: "M15 6l-6 6 6 6",
-  right: "M9 6l6 6-6 6",
-  down: "M6 9l6 6 6-6",
-  branch: "M6 3v12M18 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM6 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM18 9a9 9 0 0 1-9 9",
-  pin: "M12 17v5M9 3h6l-1 6 3 3H7l3-3z",
-  panel: "M4 5h16v14H4zM15 5v14",
-  check: "M5 12l5 5 9-10",
-  spark: "M12 3l2 6 6 2-6 2-2 6-2-6-6-2 6-2z",
-  refresh: "M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7",
-  up: "M6 15l6-6 6 6",
-  history: "M12 8v4l3 2M3 12a9 9 0 1 0 3-6.7M3 4v5h5",
-} as const;
+export type IconName = keyof typeof ALIASES | SymbolName;
 
-export type IconName = keyof typeof PATHS;
-
-export function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
+export function Icon({ name, size = 16 }: { name: IconName; size?: number }) {
+  const symbol: SymbolName = name in ALIASES ? ALIASES[name as keyof typeof ALIASES] : (name as SymbolName);
+  const turn = TURNS[name as keyof typeof ALIASES];
   return (
-    <svg className="icon" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d={PATHS[name]} />
+    <svg
+      className="i"
+      width={size}
+      height={size}
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="square"
+      strokeLinejoin="miter"
+      style={turn ? { transform: `rotate(${turn}deg)` } : undefined}
+      aria-hidden="true"
+      dangerouslySetInnerHTML={{ __html: SYMBOLS[symbol] }}
+    />
+  );
+}
+
+/** The logo: a base line (the vehicle body) and a filled wedge lifted from its left hinge (the open hood). */
+export function Mark({ size = 22 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M3 18.5h18" stroke="var(--text)" strokeWidth="2" strokeLinecap="square" fill="none" />
+      <path d="M4 15 20 6.5V15z" fill="var(--harness)" />
     </svg>
   );
 }

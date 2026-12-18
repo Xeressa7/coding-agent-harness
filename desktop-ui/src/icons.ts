@@ -1,0 +1,75 @@
+// The icon set of the desktop window: drawn for openhood (docs/tasarim/masaustu/DESIGN.md, section 2), not taken
+// from an icon library. 16 px grid, 1.5 px line, square caps, mitred joins, only straight and 45 degree lines.
+// Markup is static and ours: it is never built from data. The first group comes from the design draft's <symbol> set,
+// the second group is drawn with the same rules for places the draft has no symbol yet.
+export const SYMBOLS = {
+  "plus": "<path d=\"M8 2.5v11M2.5 8h11\"/>",
+  "tasks": "<path d=\"M2 4h2M6.5 4H14M2 8h2M6.5 8H14M2 12h2M6.5 12H14\"/>",
+  "out": "<path d=\"M2.75 2.75h10.5v10.5H2.75zM7.5 13.25V9.75h5.75\"/>",
+  "layers": "<path d=\"M2.5 6 8 3l5.5 3M2.5 9.5 8 6.5l5.5 3M2.5 13 8 10l5.5 3\"/>",
+  "set": "<path d=\"M2 5h4.5M11.5 5H14M2 11h1.5M8.5 11H14\"/><path d=\"M7.25 3.25h3.5v3.5h-3.5zM4.25 9.25h3.5v3.5h-3.5z\"/>",
+  "folder": "<path d=\"M2.75 4.25h4l1.25 1.75h5.25v6.75H2.75z\"/>",
+  "cwd": "<path d=\"M4.75 2.25h6.5v6.5h-6.5zM8 8.75V14\"/><path d=\"M7 4.5h2v2H7z\" fill=\"currentColor\" stroke=\"none\"/>",
+  "read": "<path d=\"M3.75 2.75h5.5l3 3v7.5h-8.500zM6 8h4M6 10.5h4\"/>",
+  "write": "<path d=\"M3 13v-2.500l7-7 2.5 2.5-7 7zM8.5 5 11 7.5\"/>",
+  "exec": "<path d=\"M3 4.5 6.5 8 3 11.5M8.5 11.5h5\"/>",
+  "find": "<path d=\"M4.25 4.25h7.5v7.5h-7.5zM8 1.500v2.750M8 11.750v2.750M1.5 8h2.750M11.750 8h2.750\"/><path d=\"M7.250 7.250h1.500v1.500h-1.500z\" fill=\"currentColor\" stroke=\"none\"/>",
+  "agent": "<path d=\"M4 2.500v11M4 8h4.250M8.250 5.250h5v5.500h-5z\"/>",
+  "plan": "<path d=\"M2.5 4.5 4 6l2.5-3M9 4.500h5M2.5 10.5 4 12l2.5-3M9 10.500h5\"/>",
+  "lock": "<path d=\"M3.750 7.250h8.500v6h-8.500zM5.750 7.250V3.750h4.500v3.5\"/><path d=\"M7.250 9.500h1.500v1.500h-1.500z\" fill=\"currentColor\" stroke=\"none\"/>",
+  "flag": "<path d=\"M4 2v12.500M4 3h8.500v5.500H4\"/>",
+  "back": "<path d=\"M6 3.5 3 6.500l3 3M3 6.500h10v6H7\"/>",
+  "view": "<path d=\"M2.5 5.500V2.750h3M10.5 2.750h3V5.500M13.5 10.500v2.750h-3M5.5 13.250h-3V10.5\"/><path d=\"M6.5 6.500h3v3h-3z\" fill=\"currentColor\" stroke=\"none\"/>",
+  "chev": "<path d=\"M3.5 6 8 10.5 12.5 6\"/>",
+  "chevr": "<path d=\"M6 3.5 10.5 8 6 12.5\"/>",
+  "check": "<path d=\"M3 8.5 6.5 12 13 4.5\"/>",
+  "x": "<path d=\"M3.5 3.500l9 9M12.5 3.500l-9 9\"/>",
+  "stop": "<path d=\"M4.250 4.250h7.500v7.500h-7.500z\"/>",
+  "q": "<path d=\"M2.750 2.750h10.500v10.500H2.750zM6 6.500V5.250h4V8H8v1.250M8 10.750v1\"/>",
+  "diff": "<path d=\"M2.750 2.750h10.500v10.500H2.750zM8 2.750v10.500M4.5 8h2M9.5 8h2.500M10.750 6.750v2.5\"/>",
+  "model": "<path d=\"M4.250 4.250h7.500v7.500h-7.500zM6.5 1.500v2.750M9.5 1.500v2.750M6.5 11.750v2.750M9.5 11.750v2.750M1.5 6.500h2.750M1.5 9.500h2.750M11.750 6.500h2.750M11.750 9.500h2.750\"/>",
+  "send": "<path d=\"M8 13.500V3M3.5 7.5 8 3l4.5 4.5\"/>",
+  "open": "<path d=\"M7 3.250H3.250v9.500h9.500V9M9.5 3.250h3.250V6.500M12.750 3.250 7.5 8.5\"/>",
+  "swap": "<path d=\"M5 6.5 8 3.500l3 3M5 9.500l3 3 3-3\"/>",
+  "hood": "<path d=\"M2 12.500h12M2.5 9.5 13 4\"/>",
+  "branch": "<path d=\"M4.5 2.5v11M4.5 8.5h6.5V5.5\"/><path d=\"M9.5 2.5h3v3h-3z\" fill=\"currentColor\" stroke=\"none\"/>",
+  "mem": "<path d=\"M5.5 2.75h7.75v8.5\"/><path d=\"M2.75 5.25h8v8h-8zM5 8h3M5 10.5h3\"/>",
+  "panel": "<path d=\"M2.75 2.75h10.5v10.5H2.75zM10 2.75v10.5\"/>",
+  "refresh": "<path d=\"M3 5.5h9.5M10 3l2.5 2.5L10 8M13 10.5H3.5M6 8l-2.5 2.5L6 13\"/>",
+  "term": "<path d=\"M2.75 3.75h10.5v8.5H2.75zM5 7l2 1.5L5 10M8.5 10h2.5\"/>",
+} as const;
+
+export type SymbolName = keyof typeof SYMBOLS;
+
+// The names the views already use, mapped onto the set. A view moves to a symbol name when its screen is rebuilt.
+export const ALIASES = {
+  home: "cwd",
+  folder: "folder",
+  tasks: "tasks",
+  terminal: "term",
+  file: "read",
+  changes: "diff",
+  work: "agent",
+  memory: "mem",
+  sliders: "set",
+  settings: "set",
+  plus: "plus",
+  search: "find",
+  close: "x",
+  send: "send",
+  stop: "stop",
+  left: "chevr",
+  right: "chevr",
+  down: "chev",
+  up: "chev",
+  branch: "branch",
+  pin: "flag",
+  panel: "panel",
+  check: "check",
+  spark: "hood",
+  refresh: "refresh",
+  history: "back",
+} as const satisfies Record<string, SymbolName>;
+
+// Symbols the set draws pointing one way that a name wants pointing another way.
+export const TURNS: Partial<Record<keyof typeof ALIASES, number>> = { left: 180, up: 180 };
