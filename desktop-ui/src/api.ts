@@ -11,6 +11,8 @@ declare global {
     openhood?: {
       endpoint: () => Promise<Endpoint>;
       pickFolder: (title: string) => Promise<string | null>;
+      /** Gives the shell the theme's colours for the window controls drawn over the title bar. */
+      titleBar?: (colours: { color: string; symbolColor: string }) => Promise<void>;
     };
   }
 }

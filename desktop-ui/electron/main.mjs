@@ -104,6 +104,9 @@ function openWindow() {
     minHeight: 600,
     title: "Openhood",
     autoHideMenuBar: true,
+    // The page draws its own 44 px title bar. The system draws only the window controls over it.
+    titleBarStyle: "hidden",
+    titleBarOverlay: { height: 44 },
     webPreferences: {
       preload: path.join(here, "preload.cjs"),
       contextIsolation: true,
@@ -121,6 +124,13 @@ if (!single) app.quit();
 
 app.whenReady().then(async () => {
   ipcMain.handle("endpoint", () => endpoint);
+  // The page tells the shell the theme's colours so the window controls match it.
+  ipcMain.handle("title-bar", (event, colours) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    const ok = (value) => typeof value === "string" && value.length < 64;
+    if (win && typeof win.setTitleBarOverlay === "function" && colours && ok(colours.color) && ok(colours.symbolColor))
+      win.setTitleBarOverlay({ color: colours.color, symbolColor: colours.symbolColor, height: 44 });
+  });
   // The folder dialog is the shell's job: the page never touches the file system itself.
   ipcMain.handle("pick-folder", async (_event, title) => {
     const picked = await dialog.showOpenDialog({

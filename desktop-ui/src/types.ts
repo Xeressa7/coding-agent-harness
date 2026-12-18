@@ -13,6 +13,31 @@ export interface Git {
   line: string;
 }
 
+export interface ToolRow {
+  verb: string;
+  target: string;
+  status: "running" | "done" | "failed";
+  outcome: string;
+  seconds: number | null;
+  added: number | null;
+  removed: number | null;
+}
+
+export interface Message {
+  kind: "user" | "agent" | "note" | "error" | "question" | "tool";
+  text: string;
+  tool?: ToolRow;
+  /** A note a harness layer left in the conversation: which layer. */
+  layer?: string;
+}
+
+export interface Intervention {
+  step: number;
+  layer: string;
+  title: string;
+  summary: string;
+}
+
 export interface Session {
   id: string;
   title: string;
@@ -22,7 +47,10 @@ export interface Session {
   project: string;
   path: string;
   label: string;
-  messages: { kind: "user" | "agent" | "note" | "error" | "question"; text: string }[];
+  messages: Message[];
+  interventions: Intervention[];
+  steps: number;
+  duration: string;
   stages: { key: string; label: string; status: "running" | "done" | "failed"; count: number; target: string }[];
   flow: FlowItem[];
   plan: string[];

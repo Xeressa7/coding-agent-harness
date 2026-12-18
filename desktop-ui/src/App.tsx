@@ -9,6 +9,7 @@ import { CustomPage, MemoryPage, ProjectsPage, TasksPage } from "./Pages";
 import { Rail } from "./Rail";
 import { SessionView } from "./SessionView";
 import { SettingsView } from "./SettingsView";
+import { TitleBar } from "./TitleBar";
 import { loadTexts, T } from "./texts";
 import type { Connections, Home, Session } from "./types";
 
@@ -16,8 +17,24 @@ const SEEN = "openhood.connect.seen";
 
 // The theme sheet declares `color-scheme`; the brand sheet mixes its bay colour differently for a light theme.
 function markMode() {
-  const light = getComputedStyle(document.documentElement).colorScheme.startsWith("light");
-  document.documentElement.dataset.mode = light ? "light" : "dark";
+  const style = getComputedStyle(document.documentElement);
+  document.documentElement.dataset.mode = style.colorScheme.startsWith("light") ? "light" : "dark";
+  // The window controls the shell draws over the title bar take the theme's own colours. The sheet
+  // mixes colours, and a mixed one computes to a `color(srgb ...)` value, which the shell cannot read.
+  // So each one is turned into plain hex here.
+  const probe = document.createElement("span");
+  probe.style.color = "var(--text)";
+  probe.style.backgroundColor = "var(--bay)";
+  document.body.appendChild(probe);
+  const computed = getComputedStyle(probe);
+  const hex = (value: string) => {
+    const mixed = /^color\(srgb\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)/.exec(value);
+    if (!mixed) return value; // already in the plain form the shell reads
+    const part = (n: string) => Math.round(Math.min(1, Number(n)) * 255).toString(16).padStart(2, "0");
+    return "\u0023" + part(mixed[1]!) + part(mixed[2]!) + part(mixed[3]!);
+  };
+  void window.openhood?.titleBar?.({ color: hex(computed.backgroundColor), symbolColor: hex(computed.color) });
+  probe.remove();
 }
 
 export default function App() {
@@ -33,9 +50,8 @@ export default function App() {
   const [ticks, setTicks] = useState({ sidebar: 0, home: 0, project: 0, connections: 0, compare: 0 });
   const [theme, setTheme] = useState(0);
   const [seed, setSeed] = useState<{ text: string; n: number }>();
-  const [collapsed, setCollapsed] = useState(false);
   const [error, setError] = useState(false);
-  const [header, setHeader] = useState({ project: "", branch: "" });
+  const [header, setHeader] = useState({ project: "", path: "", branch: "" });
 
   const bump = useCallback((what: "sidebar" | "home" | "project" | "connections" | "compare" = "project") => setTicks((t) => ({ ...t, [what]: t[what] + 1 })), []);
 
@@ -85,7 +101,7 @@ export default function App() {
   // The project name and branch in the rail follow the start page's numbers.
   useEffect(() => {
     if (!ready) return;
-    void get<Home>("/api/home").then((h) => setHeader({ project: h.project.name, branch: h.project.git?.branch ?? "" }));
+    void get<Home>("/api/home").then((h) => setHeader({ project: h.project.name, path: h.project.path, branch: h.project.git?.branch ?? "" }));
   }, [ready, ticks.home, ticks.project]);
 
   const go = useCallback((next: Route) => {
@@ -160,8 +176,9 @@ export default function App() {
   return (
     <AppContext.Provider value={app}>
       <link rel="stylesheet" href={themeUrl(theme)} onLoad={markMode} />
-      <div className={`shell ${collapsed ? "collapsed" : ""}`}>
-        <Rail project={header.project} branch={header.branch} collapsed={collapsed} onToggle={() => setCollapsed((c) => !c)} />
+      <div className="shell">
+        <TitleBar />
+        <Rail project={header.project} path={header.path} branch={header.branch} />
         <main className="main">
           {!link && <div className="banner" role="alert">{T("DESKTOP_LINK_LOST")}</div>}
           {route.page === "home" && <HomePage />}

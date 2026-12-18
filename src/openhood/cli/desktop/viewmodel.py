@@ -34,8 +34,13 @@ from openhood.core.events import (
 )
 from openhood.messages import ToolCall
 
-MessageKind = Literal["user", "agent", "note", "error", "question"]
+MessageKind = Literal["user", "agent", "note", "error", "question", "tool"]
 StageStatus = Literal["running", "done", "failed"]
+
+# Harness layers whose intervention leaves a trace in the conversation: the ones that change the
+# flow (DESIGN.md, section 6). The rest (pruning, long output, model roles...) shows only in the
+# side list.
+CHAT_LAYERS = frozenset({"loop_guard", "compaction"})
 
 # Tool category -> stage key. Search is reading too; plan is its own stage.
 _STAGE_OF_CATEGORY = {
@@ -49,9 +54,38 @@ _STAGE_OF_CATEGORY = {
 
 
 @dataclass
+class ToolRun:
+    """One tool call as a conversation row: the verb, what it acted on and how it ended.
+
+    Only what the events carry: the tool's own short outcome and, for an edit, the lines it added
+    and removed. Whether a command was a test run is not in the events, so nothing says "passed".
+    """
+
+    call_id: str
+    verb: str  # "read", "search", "write", "exec", "network", "plan", "ask", "other"
+    target: str  # path, command, pattern...
+    status: StageStatus = "running"
+    outcome: str = ""
+    seconds: float | None = None
+    added: int | None = None
+    removed: int | None = None
+
+
+@dataclass
 class Message:
     kind: MessageKind
     text: str
+    tool: ToolRun | None = None
+    layer: str = ""  # a note a harness layer left: which one
+
+
+@dataclass(frozen=True)
+class Intervention:
+    """One row of the harness list: a layer stepped in at a step, in one phrase."""
+
+    step: int
+    layer: str
+    summary: str
 
 
 @dataclass
@@ -68,6 +102,7 @@ class Stage:
 
 MAX_CALLS = 120  # model calls kept for the cost line (the latest ones)
 MAX_FLOW = 200  # steps kept for the live flow; older ones scroll out of memory
+MAX_INTERVENTIONS = 300  # harness interventions kept for the side list (the latest ones)
 
 
 @dataclass(frozen=True)
@@ -122,6 +157,11 @@ class CommandRun:
     seconds: float | None = None
 
 
+def _count(value: object) -> int | None:
+    """A line count a tool reported, or None (a bool is no count)."""
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
 def _command_of(call: ToolCall) -> str:
     try:
         args: object = json.loads(call.arguments)
@@ -154,6 +194,7 @@ class SessionView:
     commands: list[CommandRun] = field(default_factory=lambda: [])
     memory: list[str] = field(default_factory=lambda: [])  # what the memory layer did
     flow: list[FlowItem] = field(default_factory=lambda: [])
+    interventions: list[Intervention] = field(default_factory=lambda: [])
     calls: list[CallUse] = field(default_factory=lambda: [])
     status: str = ""
     running: bool = False
@@ -186,6 +227,7 @@ class SessionView:
         self.commands.clear()
         self.memory.clear()
         self.flow.clear()
+        self.interventions.clear()
         self.calls.clear()
         self.permission = None
         self.question = None
@@ -244,6 +286,11 @@ class SessionView:
                     )
                 )
                 del self.flow[:-MAX_FLOW]
+                verb = _verb_of(call.name, category)
+                if verb != "ask":  # a question has its own card
+                    target = summary or call_target(call)
+                    shown = "agent" if call.name == "agent" else verb
+                    self.messages.append(Message("tool", target, ToolRun(call.id, shown, target)))
                 if call.name == "bash":
                     self.commands.append(CommandRun(call.id, _command_of(call)))
                     del self.commands[:-MAX_COMMANDS]
@@ -260,6 +307,21 @@ class SessionView:
                 if step is not None:
                     step.status = "failed" if result.is_error else "done"
                     step.seconds, step.outcome = seconds, outcome
+                row = next(
+                    (
+                        m.tool
+                        for m in reversed(self.messages)
+                        if m.tool and m.tool.call_id == call.id
+                    ),
+                    None,
+                )
+                if row is not None:
+                    row.status = "failed" if result.is_error else "done"
+                    row.seconds, row.outcome = seconds, outcome
+                    row.added, row.removed = (
+                        _count(details.get("added")),
+                        _count(details.get("removed")),
+                    )
                 if result.is_error and self.stages:
                     self.stages[-1].status = "failed"
                 run = next((c for c in reversed(self.commands) if c.call_id == call.id), None)
@@ -275,8 +337,12 @@ class SessionView:
                         outcome,
                         seconds,
                     )
-            case HarnessIntervened(layer=layer, summary=text, action=action):
-                self.messages.append(Message("note", copy.native_intervention(layer, text)))
+            case HarnessIntervened(step=at, layer=layer, summary=text, action=action):
+                self.interventions.append(Intervention(at, layer, text))
+                del self.interventions[:-MAX_INTERVENTIONS]
+                if layer in CHAT_LAYERS:
+                    note = copy.native_intervention(layer, text)
+                    self.messages.append(Message("note", note, layer=layer))
                 self.flow.append(FlowItem("note", detail=copy.native_intervention(layer, text)))
                 del self.flow[:-MAX_FLOW]
                 if layer == "memory":

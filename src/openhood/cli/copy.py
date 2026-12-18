@@ -2793,10 +2793,10 @@ DESKTOP_NAV_WORKSPACE = "Çalışma alanı"
 DESKTOP_RECENT = "Son oturumlar"
 DESKTOP_SIDE_GROUPS = {
     "pinned": "Sabitlenenler",
-    "waiting": "Senden bekliyor",
-    "running": "Çalışıyor",
+    "waiting": "Seni bekliyor",
+    "running": "Şimdi",
     "idle": "Boşta",
-    "recent": "Son oturumlar",
+    "recent": "Son",
 }
 DESKTOP_SIDE_SEARCH = "Oturumlarda ara"
 DESKTOP_SIDE_NO_MATCH = "Eşleşen oturum yok."
@@ -2815,7 +2815,7 @@ DESKTOP_HOME_TITLE = "Bugün ne üzerinde çalışıyoruz?"
 DESKTOP_HOME_HINT = "Görevi doğal dille yaz. Ajan plan yapar, dosyaları okur ve değişiklik önerir."
 DESKTOP_HOME_PLACEHOLDER = "Örnek: login testlerindeki hatayı bul ve düzelt"
 DESKTOP_START = "Başlat"
-DESKTOP_NEW_SESSION = "Yeni oturum"
+DESKTOP_NEW_SESSION = "Yeni görev"
 DESKTOP_NAV_REVIEW = "İnceleme"
 DESKTOP_NAV_TASKS = "Görevler"
 DESKTOP_NAV_SETTINGS = "Ayarlar"
@@ -3108,6 +3108,39 @@ DESKTOP_TERM_LAYER_SELECTED = "Seçili katman"
 DESKTOP_TERM_ASK_EVERY_WRITE = "Her yazmayı sor"
 DESKTOP_TERM_NO_ASKING = "Sormadan çalış"
 DESKTOP_TERM_DENY = "Verme"
+# Work area, Sade mode (shell, conversation rows, side list).
+DESKTOP_PLATE_TIP = "Çalışma klasörünü değiştir"
+DESKTOP_PLATE_CAP = "Çalışma klasörü"
+DESKTOP_TAB_REVIEW = "İnceleme"
+DESKTOP_TASK_VIEW = "Görev görünümü"
+DESKTOP_RAY_EMPTY = "Harness henüz araya girmedi. Girince burada tek satırla görünür."
+DESKTOP_RAY_TIMES = "kez"
+DESKTOP_HEAD_STEP = "adım"
+DESKTOP_HEAD_FILES_CHANGED = "dosya değişti"
+DESKTOP_COMPOSER_PLACEHOLDER = "Araya gir ya da sıradaki işi yaz"
+DESKTOP_TOOL_VERBS = {
+    "read": "Oku",
+    "search": "Ara",
+    "write": "Düzenle",
+    "exec": "Çalıştır",
+    "network": "Getir",
+    "plan": "Plan",
+    "agent": "Alt ajan",
+    "other": "Araç",
+}
+DESKTOP_TOOL_VERBS_RUNNING = {
+    "read": "Okuyor",
+    "search": "Arıyor",
+    "write": "Düzenliyor",
+    "exec": "Çalıştırıyor",
+    "network": "Getiriyor",
+    "plan": "Plan",
+    "agent": "Alt ajan",
+    "other": "Araç",
+}
+DESKTOP_TOOL_DISCOVERY = "Keşif"
+DESKTOP_TOOL_FILES_READ = "dosya okundu"
+DESKTOP_TOOL_SEARCHES = "arama"
 DESKTOP_STAGES_TITLE = "Aşamalar"
 DESKTOP_STAGES_NONE = "Görev başlayınca aşamalar burada görünür."
 DESKTOP_PLAN_TITLE = "Plan"

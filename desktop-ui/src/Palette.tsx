@@ -1,10 +1,11 @@
 // The command palette (Ctrl+K): one box to reach a session, a page, a view of the open session or
 // an action. Sessions come from the same search the left rail uses.
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useApp, type Route, type View } from "./ctx";
+import { useApp, type Route } from "./ctx";
 import { T } from "./texts";
 import type { Sidebar } from "./types";
 import { Icon, useDebounced, useResource, type IconName } from "./ui";
+import { VIEWS } from "./views";
 
 interface Entry {
   key: string;
@@ -22,15 +23,6 @@ const PAGES: { page: Route["page"]; icon: IconName; text: string }[] = [
   { page: "settings", icon: "settings", text: "DESKTOP_NAV_SETTINGS" },
 ];
 
-const VIEWS: { view: View; icon: IconName; text: string }[] = [
-  { view: "work", icon: "work", text: "DESKTOP_VIEW_WORK" },
-  { view: "changes", icon: "changes", text: "DESKTOP_REVIEW_TITLE" },
-  { view: "terminal", icon: "terminal", text: "DESKTOP_NAV_TERMINAL" },
-  { view: "files", icon: "file", text: "DESKTOP_NAV_FILES" },
-  { view: "timeline", icon: "history", text: "DESKTOP_VIEW_TIMELINE" },
-  { view: "inside", icon: "spark", text: "DESKTOP_VIEW_INSIDE" },
-  { view: "compare", icon: "panel", text: "DESKTOP_COMPARE_TITLE" },
-];
 
 const fold = (text: string) => text.toLocaleLowerCase("tr");
 

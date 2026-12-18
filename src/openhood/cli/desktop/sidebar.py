@@ -14,7 +14,7 @@ from openhood.core.config import OPENHOOD_HOME
 
 PINS_FILE = OPENHOOD_HOME / "pins.json"
 MAX_PINS = 100
-STATE_ORDER = ("waiting", "running", "idle")  # what needs the user comes first
+STATE_ORDER = ("running", "waiting", "idle")  # the running one first, then what waits for the user
 
 
 @dataclass(frozen=True)
