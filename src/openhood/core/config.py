@@ -4,6 +4,7 @@ Değerler komut satırından ya da yapılandırma dosyasından gelir. API anahta
 ayrı dosyadadır (llm/credentials.py); bu dosyada sır yoktur.
 """
 
+import contextlib
 import hashlib
 import json
 import os
@@ -139,14 +140,28 @@ def load_settings(path: Path = DEFAULT_SETTINGS_PATH) -> Settings:
 
 
 def _unreadable(path: Path, error: Exception) -> Settings:
-    """Defaults for a file that does not parse. The file moves to `<name>.corrupt` so the next
-    save does not overwrite what the user may want to repair by hand."""
-    aside = path.with_name(path.name + ".corrupt")
-    try:
-        os.replace(path, aside)
+    """Defaults for a file that does not parse. The file moves to a fresh `<name>.corrupt` path
+    (`.corrupt`, `.corrupt.2`, ...) so an earlier broken file is never overwritten."""
+    kept = ""
+    number = 1
+    while True:
+        aside = path.with_name(path.name + (".corrupt" if number == 1 else f".corrupt.{number}"))
+        try:
+            descriptor = os.open(aside, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            number += 1
+            continue
+        except OSError:
+            break
+        os.close(descriptor)
+        try:
+            os.replace(path, aside)
+        except OSError:
+            with contextlib.suppress(OSError):
+                aside.unlink()
+            break
         kept = f"; the file was kept as {aside}"
-    except OSError:
-        kept = ""
+        break
     warnings.warn(
         f"Settings file {path} is unreadable ({type(error).__name__}); defaults are used{kept}.",
         SettingsWarning,

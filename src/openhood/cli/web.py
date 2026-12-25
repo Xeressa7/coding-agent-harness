@@ -134,6 +134,26 @@ def create_app(
     return app
 
 
+async def _receive_choice(websocket: WebSocket) -> str:
+    """The next permission answer; a message of another shape (e.g. a task) is ignored."""
+    while True:
+        answer: Any = await websocket.receive_json()
+        if isinstance(answer, dict):
+            choice = answer.get("choice")
+            if choice in ("allow", "always", "deny"):
+                return choice
+
+
+async def _receive_answer(websocket: WebSocket) -> str | None:
+    """The next question answer; a message without an `answer` field is ignored."""
+    while True:
+        reply: Any = await websocket.receive_json()
+        if isinstance(reply, dict) and "answer" in reply:
+            given = reply.get("answer")
+            if isinstance(given, str) or given is None:
+                return given
+
+
 async def _run_turn(
     websocket: WebSocket, agent: Agent, task: str, log: SessionLogger | None
 ) -> None:
@@ -147,14 +167,11 @@ async def _run_turn(
             await websocket.send_text(_EVENT.dump_json(event).decode())
             send = None
             if isinstance(event, PermissionRequested):
-                answer: dict[str, Any] = await websocket.receive_json()
-                choice = answer.get("choice")
+                choice = await _receive_choice(websocket)
                 if choice == "always":
                     agent.permissions.grant(event.call.name)
                 send = choice in ("allow", "always")
             elif isinstance(event, QuestionAsked):
-                reply: dict[str, Any] = await websocket.receive_json()
-                given = reply.get("answer")
-                send = given if isinstance(given, str) else None
+                send = await _receive_answer(websocket)
     except StopAsyncIteration:
         pass

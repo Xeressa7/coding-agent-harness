@@ -20,8 +20,11 @@ from collections.abc import Sequence
 from typing import Any
 
 from openhood.cli import copy
-from openhood.core.events import Event, ModelReplied, PermissionRequested, TaskFinished
+from openhood.core.events import Event, ModelReplied, TaskFinished, ToolFinished
 from openhood.llm.pricing import total_cost
+
+DENIED_CONTENT = "Permission denied; the tool was not run."
+DENIED_OUTCOME = "izin verilmedi"
 
 OUTPUT_FORMATS = ("text", "json", "stream-json")
 SUBTYPES = {
@@ -80,7 +83,13 @@ def result_object(
         if isinstance(event, ModelReplied) and not event.tool_calls and not event.side:
             answer = event.text
             break
-    denied = [e.call.name for e in events if isinstance(e, PermissionRequested)]
+    denied = [
+        event.call.name
+        for event in events
+        if isinstance(event, ToolFinished)
+        and event.result.is_error
+        and (event.outcome == DENIED_OUTCOME or event.result.content.strip() == DENIED_CONTENT)
+    ]
     error = failure or (finish.error if finish is not None else None)
     if finish is None and error is None and not interrupted:
         error = copy.HEADLESS_CUT

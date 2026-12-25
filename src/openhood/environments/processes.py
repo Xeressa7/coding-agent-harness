@@ -18,9 +18,12 @@ from typing import Any
 
 _CREATE_SUSPENDED = 0x00000004
 
-# Every command the harness starts carries `OPENHOOD_RUN=<environment id>.<command id>`.
+# Every command the harness starts carries `OPENHOOD_RUN=<parent marker>.<id>...`.
 # A child that escapes the process group (`setsid`, double fork) keeps the variable, so
-# the sweep below still finds and stops it. Linux only; Windows has the Job Object.
+# the sweep below still finds and stops it by prefix. Windows has the Job Object instead.
+# The sweep reads `/proc/<pid>/environ`, which only Linux exposes unprivileged; on other
+# POSIX systems (macOS) markers are not collected, so only the process group is killed and
+# a detached descendant that left the group (`setsid`) survives (documented platform limit).
 # Escape limit: a command can start a process with the variable removed (`env -u OPENHOOD_RUN
 # setsid ...`) and no sweep sees it; this guards against accidents, not a hostile command.
 # Everything marked dies on shutdown, including what was meant to outlive the command
@@ -30,9 +33,9 @@ _MARKER_KEY = (RUN_MARKER_ENV + "=").encode()
 
 
 def marked_pids(marker: str) -> list[int]:
-    """Live processes whose marker is `marker` or starts with `marker + "."` (Linux)."""
-    if not sys.platform.startswith("linux"):
-        return []
+    """Live processes whose marker is `marker` or starts with `marker + "."` (Linux only)."""
+    if not sys.platform.startswith("linux"):  # macOS has no unprivileged way to read another
+        return []  # process's environment; only the process group is killed there.
     found: list[int] = []
     me = os.getpid()
     try:
@@ -123,6 +126,20 @@ class ProcessTree:
             job.close()
 
 
+def tree_for_process(process: Any, marker: str | None = None) -> ProcessTree:
+    """Builds the tree for a freshly spawned `Popen`; if setup fails, stops the child through
+    the caller's own handle (on Windows the job's OpenProcess fallback may also fail, and a
+    suspended child would otherwise hang forever)."""
+    try:
+        return ProcessTree(process.pid, marker)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            process.kill()
+        with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+            process.wait(timeout=5)
+        raise
+
+
 class _WindowsJob:
     """Win32 Job Object: süreç ağacını tek tutamaçla izler ve öldürür (ctypes)."""
 
@@ -131,6 +148,7 @@ class _WindowsJob:
         from ctypes import wintypes
 
         self._ctypes = ctypes
+        self._handle: int | None = None
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # pyright: ignore[reportAttributeAccessIssue]
         self._kernel32 = kernel32
         kernel32.CreateJobObjectW.restype = wintypes.HANDLE
@@ -152,26 +170,53 @@ class _WindowsJob:
             ctypes.c_void_p,
         )
         kernel32.TerminateJobObject.argtypes = (wintypes.HANDLE, wintypes.UINT)
+        kernel32.TerminateProcess.argtypes = (wintypes.HANDLE, wintypes.UINT)
         kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
         ntdll = ctypes.WinDLL("ntdll")  # pyright: ignore[reportAttributeAccessIssue]
         ntdll.NtResumeProcess.argtypes = (wintypes.HANDLE,)
 
-        self._handle = kernel32.CreateJobObjectW(None, None)
+        def terminate_suspended() -> None:
+            """A child left suspended because its job could not be set up must not hang."""
+            handle = kernel32.OpenProcess(_PROCESS_TERMINATE, False, pid)
+            if handle:
+                kernel32.TerminateProcess(handle, 1)
+                kernel32.CloseHandle(handle)
+
+        job = kernel32.CreateJobObjectW(None, None)
+        if not job:
+            error = ctypes.get_last_error()  # pyright: ignore[reportAttributeAccessIssue]
+            terminate_suspended()
+            raise OSError(error, f"CreateJobObjectW failed for child process {pid}")
         process = kernel32.OpenProcess(_PROCESS_ACCESS, False, pid)
+        if not process:
+            error = ctypes.get_last_error()  # pyright: ignore[reportAttributeAccessIssue]
+            kernel32.CloseHandle(job)
+            terminate_suspended()
+            raise OSError(error, f"OpenProcess failed for child process {pid}")
+        self._handle = job
         try:
-            if self._handle:
-                limits = _ExtendedLimits()  # pyright: ignore[reportUndefinedVariable]
-                limits.basic.flags = _KILL_ON_JOB_CLOSE
-                kernel32.SetInformationJobObject(
-                    self._handle, _EXTENDED_LIMITS, ctypes.byref(limits), ctypes.sizeof(limits)
-                )
-                if process:
-                    kernel32.AssignProcessToJobObject(self._handle, process)
+            limits = _ExtendedLimits()  # pyright: ignore[reportUndefinedVariable]
+            limits.basic.flags = _KILL_ON_JOB_CLOSE
+            if not kernel32.SetInformationJobObject(
+                job, _EXTENDED_LIMITS, ctypes.byref(limits), ctypes.sizeof(limits)
+            ):
+                error = ctypes.get_last_error()  # pyright: ignore[reportAttributeAccessIssue]
+                raise OSError(error, "SetInformationJobObject failed")
+            if not kernel32.AssignProcessToJobObject(job, process):
+                error = ctypes.get_last_error()  # pyright: ignore[reportAttributeAccessIssue]
+                raise OSError(error, "AssignProcessToJobObject failed")
+            status = ntdll.NtResumeProcess(process)
+            if status != 0:
+                raise OSError(status, "NtResumeProcess failed")
+        except BaseException:
+            # Never resume (or leave suspended) a child whose job could not be set up.
+            self._handle = None
+            kernel32.TerminateJobObject(job, 1)
+            kernel32.TerminateProcess(process, 1)
+            kernel32.CloseHandle(job)
+            raise
         finally:
-            # Ne olursa olsun süreç uyandırılır: askıda unutulan komut sonsuza dek bekler.
-            if process:
-                ntdll.NtResumeProcess(process)
-                kernel32.CloseHandle(process)
+            kernel32.CloseHandle(process)
 
     def active_processes(self) -> int:
         if not self._handle:
@@ -197,6 +242,7 @@ class _WindowsJob:
 
 
 # Win32 sabitleri ve yapıları (winnt.h). Yalnız Windows'ta kullanılır.
+_PROCESS_TERMINATE = 0x0001
 _PROCESS_ACCESS = 0x0001 | 0x0100 | 0x0200 | 0x0800  # TERMINATE, SET_QUOTA, SUSPEND_RESUME
 _KILL_ON_JOB_CLOSE = 0x00002000
 _BASIC_ACCOUNTING = 1

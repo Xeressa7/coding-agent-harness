@@ -25,6 +25,7 @@ def panel(tmp_path: Path) -> Iterator[tuple[WatchServer, Path]]:
     log = SessionLogger(folder / "proje" / "20261029-1.jsonl")
     log.write(TaskStarted(task="ilk görev", model="glm-5.3"))
     log.write(TaskFinished(reason="done", steps=1))
+    log.release()  # the next logger (another window) may take the log over
     server = WatchServer(folder)
     server.start()
     yield server, log.path

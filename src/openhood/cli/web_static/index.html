@@ -328,6 +328,7 @@ const openToolCards = new Map();
 // Akan cevabın/düşüncenin o anki DOM düğümleri; model_replied'da sıfırlanır.
 let currentReply = null;
 let currentThought = null;
+let busy = true;
 
 const proto = location.protocol === "https:" ? "wss:" : "ws:";
 const pageToken = new URLSearchParams(location.hash.slice(1)).get("token");
@@ -513,6 +514,7 @@ function askQuestion(question, options, why) {
 ws.onopen = () => {
   connStatus.textContent = "bağlandı";
   connDot.className = "dot ok";
+  busy = false;
   sendButton.disabled = false;
 };
 ws.onclose = () => {
@@ -520,6 +522,7 @@ ws.onclose = () => {
     ? "bağlantı kesildi"
     : "Terminalde basılan #token= adresini aç";
   connDot.className = "dot off";
+  busy = true;
   sendButton.disabled = true;
 };
 
@@ -527,6 +530,7 @@ ws.onmessage = (raw) => {
   const event = JSON.parse(raw.data);
   switch (event.kind) {
     case "task_started":
+      busy = true;
       addMessage("Sen", event.task, "user");
       sendButton.disabled = true;
       setStatus("çalışıyor", "");
@@ -547,9 +551,13 @@ ws.onmessage = (raw) => {
       currentThought = null;
       break;
     case "permission_requested":
+      busy = true;
+      sendButton.disabled = true;
       askPermission(event.call);
       break;
     case "question_asked":
+      busy = true;
+      sendButton.disabled = true;
       askQuestion(event.question, event.options, event.why);
       break;
     case "tool_started":
@@ -570,6 +578,7 @@ ws.onmessage = (raw) => {
       addNote(`— görev bitti: ${event.reason} (${event.steps} adım) —`);
       const dur = event.duration_seconds != null ? ` · ${event.duration_seconds.toLocaleString("tr-TR", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} sn` : "";
       setStatus(event.reason === "done" ? "bitti" : event.reason, `${event.steps} adım${dur}`);
+      busy = false;
       sendButton.disabled = false;
       taskInput.focus();
       break;
@@ -581,7 +590,8 @@ ws.onmessage = (raw) => {
 
 function submit() {
   const text = taskInput.value.trim();
-  if (!text || ws.readyState !== WebSocket.OPEN) return;
+  if (!text || busy || sendButton.disabled || ws.readyState !== WebSocket.OPEN) return;
+  busy = true;
   ws.send(JSON.stringify({ task: text }));
   taskInput.value = "";
   sendButton.disabled = true;

@@ -38,7 +38,7 @@ from typing import Any, cast
 
 from openhood.core.config import OPENHOOD_HOME
 from openhood.environments.local import command_environment
-from openhood.environments.processes import ProcessTree, spawn_options
+from openhood.environments.processes import spawn_options, tree_for_process
 from openhood.messages import ToolCall, ToolResult
 
 DEFAULT_TIMEOUT_SECONDS = 60.0
@@ -88,7 +88,7 @@ def run_process(
         env=command_environment() if env is None else env,
         **spawn_options(),
     )
-    tree = ProcessTree(process.pid)
+    tree = tree_for_process(process)
     try:
         out, err = process.communicate(json.dumps(payload), timeout=timeout)
     except BaseException:

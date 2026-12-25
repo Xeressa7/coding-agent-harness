@@ -288,3 +288,50 @@ def test_a_run_cut_before_its_finish_event_says_so() -> None:
     result = result_object([], session_id=None, log_path=None, duration_ms=0)
     assert result["is_error"] and result["error"] == copy.HEADLESS_CUT
     assert result["subtype"] == "error" and result["num_turns"] == 0
+
+
+def test_an_allowed_tool_finished_is_not_a_permission_denial() -> None:
+    from openhood.core.events import PermissionRequested, TaskFinished, ToolFinished
+    from openhood.messages import ToolResult
+
+    call_ = ToolCall(id="c1", name="write_file", arguments='{"path":"a.txt","content":"x"}')
+    events = [
+        PermissionRequested(call=call_, summary="a.txt"),
+        ToolFinished(
+            call=call_,
+            result=ToolResult(tool_call_id="c1", content="yazıldı", is_error=False),
+            outcome="yazıldı",
+        ),
+        TaskFinished(reason="done", steps=1),
+    ]
+    result = result_object(events, session_id=None, log_path=None, duration_ms=1)
+    assert result["permission_denied"] is False
+    assert result["permission_denials"] == []
+    assert result["is_error"] is False
+
+
+@pytest.mark.parametrize(
+    "content,outcome",
+    [
+        ("Permission denied; the tool was not run.", "izin verilmedi"),
+        ("Permission denied; the tool was not run.", ""),
+        ("başka bir metin", "izin verilmedi"),
+    ],
+)
+def test_a_refused_tool_finished_is_a_permission_denial(content: str, outcome: str) -> None:
+    from openhood.core.events import TaskFinished, ToolFinished
+    from openhood.messages import ToolResult
+
+    call_ = ToolCall(id="c1", name="write_file", arguments='{"path":"a.txt","content":"x"}')
+    events = [
+        ToolFinished(
+            call=call_,
+            result=ToolResult(tool_call_id="c1", content=content, is_error=True),
+            outcome=outcome,
+        ),
+        TaskFinished(reason="done", steps=1),
+    ]
+    result = result_object(events, session_id=None, log_path=None, duration_ms=1)
+    assert result["permission_denied"] is True
+    assert result["permission_denials"] == ["write_file"]
+    assert result["is_error"] is True

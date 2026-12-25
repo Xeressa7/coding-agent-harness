@@ -11,10 +11,15 @@ bütün diğer anahtarları silerdi.
 """
 
 import contextlib
+import errno
 import json
 import os
+import sys
 import tempfile
-from collections.abc import Mapping
+import threading
+import time
+from collections.abc import Generator, Mapping
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Literal, cast
 
@@ -23,6 +28,8 @@ from openhood.llm.base import LLMError
 AUTH_PATH = Path.home() / ".openhood" / "auth.json"
 
 KeySource = Literal["env", "file"]
+_LOCK_WAIT_SECONDS = 30.0
+_UPDATE_LOCK = threading.Lock()  # threads of one process also take turns
 
 
 class CredentialsError(LLMError):
@@ -43,19 +50,118 @@ def load_keys(path: Path | None = None) -> dict[str, str]:
 
 def save_key(name: str, value: str, path: Path | None = None) -> None:
     path = path or AUTH_PATH
-    entries = _read_for_update(path)
-    entries[name] = value
-    _write(entries, path)
+    with _UPDATE_LOCK, _file_lock(path):
+        entries = _read_for_update(path)
+        entries[name] = value
+        _write(entries, path)
 
 
 def remove_key(name: str, path: Path | None = None) -> bool:
     """Kayıtlı anahtarı siler; silinecek bir şey varsa True."""
     path = path or AUTH_PATH
-    entries = _read_for_update(path)
-    if entries.pop(name, None) is None:
-        return False
-    _write(entries, path)
+    with _UPDATE_LOCK, _file_lock(path):
+        entries = _read_for_update(path)
+        if entries.pop(name, None) is None:
+            return False
+        _write(entries, path)
+        return True
+
+
+def _try_lock(descriptor: int) -> bool | None:
+    busy = {errno.EAGAIN, errno.EWOULDBLOCK, errno.EACCES, errno.EDEADLK}
+    try:
+        if sys.platform == "win32":
+            import msvcrt
+
+            os.lseek(descriptor, 0, os.SEEK_SET)
+            msvcrt.locking(descriptor, msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as e:
+        return False if e.errno in busy else None
     return True
+
+
+def _unlock(descriptor: int) -> None:
+    try:
+        if sys.platform == "win32":
+            import msvcrt
+
+            os.lseek(descriptor, 0, os.SEEK_SET)
+            msvcrt.locking(descriptor, msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(descriptor, fcntl.LOCK_UN)
+    except OSError:
+        pass
+
+
+@contextmanager
+def _file_lock(path: Path) -> Generator[None]:
+    """Cross-process lock next to the key file; removed again so no extra file is left.
+
+    A missing lock file or an unavailable lock is an error: writing keys unprotected could
+    lose another process's key."""
+    lock_path = path.with_name(path.name + ".lock")
+    try:
+        ensure_private_dir(lock_path.parent)
+    except OSError as e:
+        raise CredentialsError(
+            f"Cannot create the key folder for {lock_path}: {e}. Nothing was changed."
+        ) from e
+    deadline = time.monotonic() + _LOCK_WAIT_SECONDS
+    descriptor: int | None = None
+    try:
+        while True:
+            try:
+                if descriptor is None:
+                    descriptor = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+            except OSError as e:
+                raise CredentialsError(
+                    f"Cannot open the key file lock {lock_path}: {e}. Nothing was changed."
+                ) from e
+            held = _try_lock(descriptor)
+            if held is None:
+                raise CredentialsError(
+                    f"Cannot lock {lock_path}: file locking is unavailable. Nothing was changed."
+                )
+            while held is False:
+                if time.monotonic() > deadline:
+                    raise CredentialsError(f"Timed out waiting for the key file lock: {lock_path}")
+                time.sleep(0.01)
+                held = _try_lock(descriptor)
+                if held is None:
+                    raise CredentialsError(
+                        f"Cannot lock {lock_path}: file locking is unavailable. "
+                        "Nothing was changed."
+                    )
+            try:
+                here = os.fstat(descriptor)
+                there = os.stat(lock_path)
+            except FileNotFoundError:
+                _unlock(descriptor)
+                os.close(descriptor)
+                descriptor = None
+                continue
+            if (here.st_dev, here.st_ino) != (there.st_dev, there.st_ino):
+                _unlock(descriptor)  # an earlier holder unlinked the file; take the new one
+                os.close(descriptor)
+                descriptor = None
+                continue
+            break
+        try:
+            yield
+        finally:
+            with contextlib.suppress(OSError):
+                lock_path.unlink(missing_ok=True)
+            _unlock(descriptor)
+    finally:
+        if descriptor is not None:
+            with contextlib.suppress(OSError):
+                os.close(descriptor)
 
 
 def environment(path: Path | None = None) -> dict[str, str]:

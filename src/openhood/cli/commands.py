@@ -14,7 +14,9 @@ import contextlib
 import os
 import re
 import secrets
+import shutil
 import subprocess
+import tempfile
 import time
 from collections import Counter
 from collections.abc import Awaitable, Callable, Mapping, Sequence
@@ -99,6 +101,7 @@ from openhood.llm.limits import LimitWindow
 from openhood.llm.providers import PROVIDERS, Provider, probe_local, readiness
 from openhood.messages import Message, UserMessage
 from openhood.tools.base import ToolRegistry, short
+from openhood.tools.file_state import FileTracker
 from openhood.tools.skill import SkillSet, SkillTool, invocation_text
 from openhood.tools.subagent import Launch
 
@@ -497,6 +500,9 @@ class ChatSession:
         self._plans_file = plans_file
         self._refresh_catalog = refresh_catalog
         self._probe_local = probe_local
+        # One read-state tracker per chat session: rebuilding tools on an anatomy change must keep
+        # files already read; another session's reads stay unseen.
+        self.file_tracker = FileTracker.for_session(self.root)
         self.tools: ToolRegistry = self._build_tools(anatomy)
         # Grants given at startup with `--allow` ("all" included) are applied again to every new
         # permission manager (new session, resume, layer change). Session-wide grants given in
@@ -514,6 +520,7 @@ class ChatSession:
             self.roles.pending.clear()  # decisions of a layer that is now off must not surface
         return anatomy.tool_registry(
             self.root,
+            tracker=self.file_tracker,
             subagent_args=self._subagent_args,
             subagent_launch=self._role_launch if anatomy.model_roles else None,
             subagent_started=self.roles.subagent_started if anatomy.model_roles else None,
@@ -1775,15 +1782,45 @@ class ChatSession:
             return CommandReply(f"{copy.USAGE_UNREADABLE} · {copy.error_text(exc)}")
         if not any(isinstance(e, TaskStarted) for e in events):
             return CommandReply(copy.EXPORT_NONE)
-        target = Path(argument).expanduser() if argument else source.with_suffix(".md")
-        if not target.is_absolute():
-            target = self.root / target
-        try:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(transcript_markdown(events), encoding="utf-8")
-        except OSError as exc:
-            return CommandReply(copy.write_failed(copy.error_text(exc)))
-        return CommandReply(copy.export_done(target))
+        markdown = transcript_markdown(events)
+        if argument:
+            target = Path(argument).expanduser()
+            if not target.is_absolute():
+                target = self.root / target
+            try:
+                same_as_log = target.resolve() == source.resolve()
+            except OSError:
+                same_as_log = False
+            if same_as_log:
+                return CommandReply(copy.export_same_as_log())
+            if target.is_symlink() or target.exists():
+                return CommandReply(copy.export_target_exists(target))
+            try:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                written = _write_new_file(target, markdown)
+            except OSError as exc:
+                return CommandReply(copy.write_failed(copy.error_text(exc)))
+            if not written:
+                return CommandReply(copy.export_target_exists(target))
+            return CommandReply(copy.export_done(target))
+        base = source.with_suffix(".md")
+        index = 1
+        while True:
+            target = base if index == 1 else source.with_name(f"{source.stem}-{index}.md")
+            index += 1
+            try:
+                same_as_log = target.resolve() == source.resolve()
+            except OSError:
+                same_as_log = False
+            if same_as_log or target.is_symlink() or target.exists():
+                continue
+            try:
+                written = _write_new_file(target, markdown)
+            except OSError as exc:
+                return CommandReply(copy.write_failed(copy.error_text(exc)))
+            if not written:
+                continue
+            return CommandReply(copy.export_done(target))
 
     def _memory(self) -> CommandReply:
         base = self.anatomy.name.split("+")[0].split("-")[0]
@@ -2101,6 +2138,60 @@ class ChatSession:
         if forked:
             text += copy.RESUME_FORKED
         return CommandReply(text, reset=True, transcript=tuple(transcript))
+
+
+def _write_new_file(target: Path, text: str) -> bool:
+    """Atomically publishes `text` at `target` without replacing an existing file or symlink.
+
+    Writes to a unique temporary file in the same folder, flushes and fsyncs it, then publishes
+    it with a hard link (no-clobber on POSIX and NTFS). Folders that do not support links fall
+    back to an exclusive create. Returns False when `target` already exists; the temporary file
+    is always removed."""
+    descriptor, name = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.", suffix=".tmp")
+    temporary = Path(name)
+    try:
+        try:
+            stream = os.fdopen(descriptor, "w", encoding="utf-8")
+        except BaseException:
+            os.close(descriptor)
+            raise
+        with stream:
+            stream.write(text)
+            stream.flush()
+            os.fsync(stream.fileno())
+        try:
+            os.link(temporary, target)
+        except FileExistsError:
+            return False
+        except OSError:
+            return _publish_exclusive(temporary, target)
+        return True
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _publish_exclusive(source: Path, target: Path) -> bool:
+    """No-clobber fallback when hard links are unavailable: exclusive create, then copy."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+    try:
+        descriptor = os.open(target, flags, 0o666)
+    except FileExistsError:
+        return False
+    try:
+        writer = os.fdopen(descriptor, "wb")
+    except BaseException:
+        os.close(descriptor)
+        target.unlink(missing_ok=True)
+        raise
+    try:
+        with writer, source.open("rb") as reader:
+            shutil.copyfileobj(reader, writer)
+            writer.flush()
+            os.fsync(writer.fileno())
+    except BaseException:
+        target.unlink(missing_ok=True)
+        raise
+    return True
 
 
 def transcript_markdown(events: list[Event]) -> str:

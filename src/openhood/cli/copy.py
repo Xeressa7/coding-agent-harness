@@ -1950,6 +1950,14 @@ def export_done(target: object) -> str:
     return f"Dışa aktarıldı: `{target}`"
 
 
+def export_target_exists(target: object) -> str:
+    return f"Hedef zaten var: `{target}`"
+
+
+def export_same_as_log() -> str:
+    return "Hedef oturum kaydı olamaz"
+
+
 def write_failed(detail: str) -> str:
     return f"Yazılamadı · {detail}"
 

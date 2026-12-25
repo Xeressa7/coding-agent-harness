@@ -22,6 +22,7 @@ a = Analysis(  # noqa: F821
         (str(SRC / "llm" / "data"), "openhood/llm/data"),
         (str(SRC / "cli" / "native_assets"), "openhood/cli/native_assets"),
         (str(SRC / "cli" / "web_static"), "openhood/cli/web_static"),
+        (str(SRC / "skills"), "openhood/skills"),
     ],
     excludes=["pytest", "_pytest", "tkinter", "PySide6", "shiboken6", "qasync"],
 )

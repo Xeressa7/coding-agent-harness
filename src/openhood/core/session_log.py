@@ -88,10 +88,13 @@ class SessionLogger:
         if self._lock is not None:
             self._lock.close()
             self._lock = None
+        self._context = None  # another writer may have appended: next context is written full
 
     def write(self, event: Event) -> None:
-        if self._lock is None:
-            self.lock()  # first write claims the log; a refusal here means a rival opened it
+        if self._lock is None and not self.lock():
+            # Another process holds the log; dropping the event beats corrupting its deltas.
+            return
+        _trim_torn_tail(self.path)  # a torn last line must not swallow this event
         stored = event
         if isinstance(event, ContextAssembled):
             stored = compact_context(event, self._context)
@@ -99,6 +102,67 @@ class SessionLogger:
         # Her olay ayrı açılıp eklenir: oturum yarıda kesilse de o ana kadarki kayıt diskte kalır.
         with open_private(self.path, append=True, make_dir=False) as f:
             f.write(_EVENT.dump_json(stored).decode() + "\n")
+
+
+def _trim_torn_tail(path: Path) -> None:
+    """Cuts an unfinished or invalid last line before appending to the log.
+
+    A torn line from a killed writer would otherwise merge with the next event. Blank lines,
+    half a JSON line and a UTF-8 character cut mid-sequence all go; earlier valid lines stay.
+    A valid last line without a trailing newline is a complete event: it is kept and only
+    separated from the next event with a newline."""
+    try:
+        with path.open("r+b") as stream:
+            stream.seek(0, os.SEEK_END)
+            size = end = stream.tell()
+            if end > 0:
+                stream.seek(end - 1)
+                if stream.read(1) != b"\n":
+                    start = _line_start(stream, end)
+                    stream.seek(start)
+                    raw = stream.read(end - start)
+                    if _is_event_line(raw):
+                        stream.seek(0, os.SEEK_END)
+                        stream.write(b"\n")  # the next event starts on its own line
+                        return
+                    stream.truncate(start)
+                    end = size = start
+            while end > 0:
+                start = _line_start(stream, end - 1)
+                stream.seek(start)
+                raw = stream.read(end - 1 - start)
+                if _is_event_line(raw):
+                    if end < size:
+                        stream.truncate(end)
+                    return
+                end = start
+            stream.truncate(0)
+    except OSError:
+        pass
+
+
+def _line_start(stream: IO[bytes], end: int) -> int:
+    """Offset just after the last newline in bytes [0, end), or 0 when there is none."""
+    position = end
+    while position > 0:
+        chunk_start = max(0, position - 65536)
+        stream.seek(chunk_start)
+        chunk = stream.read(position - chunk_start)
+        index = chunk.rfind(b"\n")
+        if index != -1:
+            return chunk_start + index + 1
+        position = chunk_start
+    return 0
+
+
+def _is_event_line(raw: bytes) -> bool:
+    if not raw.strip():
+        return False
+    try:
+        _EVENT.validate_json(raw.decode("utf-8"))
+    except ValueError:
+        return False
+    return True
 
 
 def _try_lock(handle: IO[bytes]) -> bool | None:
@@ -125,7 +189,10 @@ def fork_session(path: Path) -> Path:
     """A copy of the log under a new name; the copy is a consistent prefix (append-only file)."""
     target = path.with_name(f"{path.stem}-fork-{secrets.token_hex(3)}{path.suffix}")
     data = path.read_bytes()
-    data = data[: data.rfind(b"\n") + 1]  # the other process may be mid-line
+    if data and not data.endswith(b"\n"):
+        start = data.rfind(b"\n") + 1
+        tail = data[start:]
+        data = data + b"\n" if _is_event_line(tail) else data[:start]
     write_private_bytes(target, data)
     return target
 
@@ -176,19 +243,19 @@ def read_session(path: Path) -> list[Event]:
     """
     events: list[Event] = []
     context: ContextAssembled | None = None
-    with path.open(encoding="utf-8") as stream:
-        for line in stream:
-            if not line.strip():
-                continue
-            try:
-                event = _EVENT.validate_json(line)
-            except ValueError:
-                if not any(rest.strip() for rest in stream):  # yarım son satır
-                    break
-                raise
-            if isinstance(event, ContextAssembled):
-                event = context = expand_context(event, context)
-            events.append(event)
+    lines = path.read_bytes().split(b"\n")
+    for index, raw in enumerate(lines):
+        if not raw.strip():
+            continue
+        try:
+            event = _EVENT.validate_json(raw.decode("utf-8"))
+        except ValueError:
+            if not any(rest.strip() for rest in lines[index + 1 :]):  # yarım son satır
+                break
+            raise
+        if isinstance(event, ContextAssembled):
+            event = context = expand_context(event, context)
+        events.append(event)
     return events
 
 
@@ -307,26 +374,37 @@ def list_sessions(folder: Path, *, keep_failed: bool = False) -> list[SessionSum
         anatomy: str | None = None
         replied = False
         last_reason: object = None
-        with path.open(encoding="utf-8") as stream:
-            for line in stream:
-                # Bağlam kayıtları büyük olabilir; yalnız görev satırları çözülür.
-                if '"model_replied"' in line:
-                    replied = True
-                    continue
-                if '"task_started"' not in line and '"task_finished"' not in line:
-                    continue
-                try:
-                    record = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                if record.get("kind") == "task_finished":
-                    last_reason = record.get("reason")
-                if record.get("kind") == "task_started":
-                    tasks.append(str(record.get("request") or record.get("task", "")))
-                    model = record.get("model") or model
-                    shape: object = record.get("anatomy")
-                    if isinstance(shape, dict):
-                        anatomy = str(cast(dict[str, object], shape).get("name") or "") or None
+        raw_lines = path.read_bytes().split(b"\n")
+        for index, raw in enumerate(raw_lines):
+            if not raw.strip():
+                continue
+            is_last = not any(rest.strip() for rest in raw_lines[index + 1 :])
+            try:
+                line = raw.decode("utf-8")
+            except UnicodeDecodeError:
+                if is_last:  # a torn multibyte last line from a killed writer
+                    break
+                raise
+            # Bağlam kayıtları büyük olabilir; yalnız görev satırları çözülür.
+            if '"model_replied"' in line:
+                replied = True
+                continue
+            if '"task_started"' not in line and '"task_finished"' not in line:
+                continue
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError:
+                if is_last:
+                    break
+                raise
+            if record.get("kind") == "task_finished":
+                last_reason = record.get("reason")
+            if record.get("kind") == "task_started":
+                tasks.append(str(record.get("request") or record.get("task", "")))
+                model = record.get("model") or model
+                shape: object = record.get("anatomy")
+                if isinstance(shape, dict):
+                    anatomy = str(cast(dict[str, object], shape).get("name") or "") or None
         failed = not replied and last_reason == "error"
         if tasks and (keep_failed or not failed):
             updated = datetime.fromtimestamp(path.stat().st_mtime)

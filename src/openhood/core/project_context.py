@@ -25,6 +25,7 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
+from openhood.core import secure_fs
 from openhood.core.hooks import additional_context, run_process
 
 INSTRUCTION_FILES = ("AGENTS.md", "CLAUDE.md")
@@ -78,26 +79,23 @@ def load_instructions(root: Path) -> Instructions | None:
     Çok uzunsa kesilir ve bu metne yazılır.
     """
     for name in INSTRUCTION_FILES:
-        path = root / name
-        if not path.is_file():
+        text = secure_fs.read_text(root, name)
+        if text is None:
             continue
-        text = path.read_text(encoding="utf-8", errors="replace")
         source = name
         lines: list[str] = []
-        inside = root.resolve()
         for line in text.splitlines():
-            target = line.strip()[1:] if line.strip().startswith("@") else ""
-            included = (root / target).resolve() if target else None
-            if (
-                included is not None
-                and inside in included.parents  # proje dışı dosya içeri alınmaz
-                and included.is_file()
-                and included != path.resolve()
-            ):
-                lines.append(included.read_text(encoding="utf-8", errors="replace"))
-                source = f"{name} → {target}"
-            else:
-                lines.append(line)
+            stripped = line.strip()
+            target = stripped[1:] if stripped.startswith("@") else ""
+            parts = secure_fs.relative_parts(root, target, allow_absolute=True) if target else None
+            # A file outside the project is not included; a self-include stays a plain line.
+            if parts is not None and parts != (name,):
+                included = secure_fs.read_text(root, target, allow_absolute=True)
+                if included is not None:
+                    lines.append(included)
+                    source = f"{name} → {target}"
+                    continue
+            lines.append(line)
         text, memory = split_memory_section("\n".join(lines))
         text = text.strip()
         if len(text) > MAX_INSTRUCTION_CHARS:

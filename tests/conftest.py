@@ -195,19 +195,53 @@ def permission_guard_off(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
-def mark_read(tmp_path: Path) -> Iterator[Callable[..., None]]:
+def mark_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> Iterator[Callable[..., None]]:
     """Pretends the model already read files, so edit_file accepts them.
 
-    The trackers are shared weakly per root; the fixture keeps them alive for the test."""
+    Directly built tools share the per-root tracker; session registries get their own tracker,
+    which this fixture seeds only inside tests that ask for it.
+    """
+    from openhood.tools.base import ToolRegistry
     from openhood.tools.file_state import FileTracker
 
     held: list[FileTracker] = []
+    marked: set[Path] = set()
+    original_for_session = FileTracker.for_session.__func__
+
+    def session_for_root(cls: type[FileTracker], root: Path) -> FileTracker:
+        tracker = original_for_session(cls, root)
+        held.append(tracker)
+        for path in marked:
+            tracker.record(path)
+        return tracker
+
+    monkeypatch.setattr(FileTracker, "for_session", classmethod(session_for_root))
+
+    def seed(tracker: FileTracker) -> None:
+        held.append(tracker)
+        for path in marked:
+            tracker.record(path)
+
+    def seed_registries(value: object) -> None:
+        if isinstance(value, ToolRegistry):
+            for tool in value._tools.values():
+                tracker = getattr(tool, "_tracker", None)
+                if isinstance(tracker, FileTracker):
+                    seed(tracker)
+        elif isinstance(getattr(value, "tools", None), ToolRegistry):
+            seed_registries(value.tools)
 
     def mark(*names: str, root: Path | None = None) -> None:
         base = root or tmp_path
         tracker = FileTracker.for_root(base)
-        held.append(tracker)
         for name in names:
-            tracker.record((base / name).resolve())
+            path = (base / name).resolve()
+            marked.add(path)
+            tracker.record(path)
+        held.append(tracker)
+        for value in request.node.funcargs.values():
+            seed_registries(value)
 
     yield mark

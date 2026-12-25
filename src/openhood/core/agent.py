@@ -14,8 +14,9 @@ ve cevabı kendisi sormadan, `asend` ile geri gelecek şekilde bekler; cevapsız
 import asyncio
 import hashlib
 import json
+import threading
 from collections.abc import AsyncGenerator, Awaitable, Callable, Iterator, Sequence
-from contextlib import aclosing
+from contextlib import aclosing, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from functools import partial
@@ -135,6 +136,7 @@ from openhood.tools.skill import SkillSet, SkillTool, skill_index
 
 # Hafızanın "dosyaya dokununca hatırlat" kancası hangi araçlarda çalışır (ctx'in araç adlarıyla).
 _RECALL_TOOLS = {"read_file": "Read", "edit_file": "Edit", "write_file": "Write"}
+CHECKPOINT_CANCEL_WAIT_SECONDS = 2.0  # bounded wait for an in-flight snapshot on turn cancel
 
 # What a model-side call hands to `Agent._pump` for each event it wants the consumer to see.
 Emit = Callable[[Event], Awaitable[None]]
@@ -926,6 +928,8 @@ class Agent:
         self, task: str, images: Sequence[ImageAttachment] = ()
     ) -> AsyncGenerator[Event, bool | str | None]:
         """Bir görevi çalıştırır; görseller (varsa) kullanıcı mesajına eklenir."""
+        if self._running:
+            raise RuntimeError("a turn is already in progress; wait for it to finish")
         # Running covers the whole turn, preparation included: /compact must not slip in.
         self._running = True
         self._task_ok = True
@@ -1024,10 +1028,26 @@ class Agent:
         empty_nudged = False  # the "empty reply" note is given once per turn
         try:
             if self._checkpoints is not None and self._checkpoints.broken is None:
+                checkpoint_cancel = threading.Event()
+                save_task = asyncio.ensure_future(
+                    asyncio.to_thread(self._checkpoints.save, request, cancelled=checkpoint_cancel)
+                )
                 try:
-                    tree = await asyncio.to_thread(self._checkpoints.save, request)
+                    tree = await asyncio.shield(save_task)
                 except CheckpointUnavailable as exc:  # `save` marks the checkpoints broken
                     action, summary = "skip", f"geri alma bu oturumda kapalı: {exc}"
+                except BaseException:
+                    # The worker thread cannot be stopped: tell it to drop the point, wait a
+                    # bounded moment for it, then return. A late worker sees the flag and adds
+                    # nothing, so no point appears after cancellation has returned.
+                    checkpoint_cancel.set()
+                    with suppress(BaseException):
+                        await asyncio.wait_for(
+                            asyncio.shield(save_task), timeout=CHECKPOINT_CANCEL_WAIT_SECONDS
+                        )
+                    if save_task.done() and not save_task.cancelled():
+                        save_task.exception()
+                    raise
                 else:
                     action, summary = "save", f"görev öncesi görüntü {tree[:8]}"
                 yield HarnessIntervened(

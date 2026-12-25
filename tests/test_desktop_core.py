@@ -290,6 +290,54 @@ async def test_tabs_keep_their_own_history_log_and_files_touched(tmp_path: Path)
 
 
 @pytest.mark.anyio
+async def test_tab_send_reports_whether_the_message_was_taken(tmp_path: Path) -> None:
+    tab = Tab(chat_session(tmp_path, write_script("a.txt")))
+    assert tab.send("a yaz") is True
+    await settle(lambda: tab.state == "waiting")
+    assert tab.send("beklemede") is False  # the task is still running
+    assert [m.text for m in tab.view.messages if m.kind == "user"] == ["a yaz"]
+    tab.choose_permission("allow")
+    await settle(lambda: not tab.running)
+    Tab._reverting.append(tmp_path)  # pyright: ignore[reportPrivateUsage]
+    try:
+        assert tab.send("geri alınırken") is False
+        assert not tab.running
+    finally:
+        Tab._reverting.remove(tmp_path)  # pyright: ignore[reportPrivateUsage]
+
+
+@pytest.mark.anyio
+async def test_answering_a_question_counts_as_taken(tmp_path: Path) -> None:
+    ask = AssistantMessage(tool_calls=(call("ask_user", question="Hangisi?", options=["x", "y"]),))
+    tab = Tab(chat_session(tmp_path, [ask, AssistantMessage(text="tamam")], "files+ask_user"))
+    assert tab.send("sor") is True
+    await settle(lambda: tab.state == "waiting")
+    assert tab.send("2") is True
+    await settle(lambda: not tab.running)
+    assert tab.view.messages[-1].text == "tamam"
+
+
+@pytest.mark.anyio
+async def test_send_refuses_a_done_or_cancelled_question_future_without_adding_a_message(
+    tmp_path: Path,
+) -> None:
+    loop = asyncio.get_running_loop()
+    for finish in ("result", "cancel"):
+        tab = Tab(chat_session(tmp_path, [AssistantMessage(text="x")]))
+        future: asyncio.Future[str | None] = loop.create_future()
+        if finish == "result":
+            future.set_result("1")
+        else:
+            future.cancel()
+        tab._answer, tab._options = future, ("a", "b")  # pyright: ignore[reportPrivateUsage]
+        before = [(m.kind, m.text) for m in tab.view.messages]
+        assert tab.send("1") is False
+        assert [(m.kind, m.text) for m in tab.view.messages] == before
+        assert not tab.running
+        tab._answer, tab._options = None, ()  # pyright: ignore[reportPrivateUsage]
+
+
+@pytest.mark.anyio
 async def test_a_question_is_answered_in_its_own_tab_only(tmp_path: Path) -> None:
     ask = AssistantMessage(
         tool_calls=(call("ask_user", question="Hangisi?", options=["x", "y"]),),
@@ -742,11 +790,11 @@ async def test_no_task_starts_in_a_folder_while_a_file_is_being_put_back(tmp_pat
     tab = Tab(chat_session(tmp_path, [AssistantMessage(text="x")]))
     Tab._reverting.append(tmp_path)  # pyright: ignore[reportPrivateUsage]
     try:
-        tab.send("başla")
+        assert tab.send("başla") is False
         assert not tab.running
     finally:
         Tab._reverting.remove(tmp_path)  # pyright: ignore[reportPrivateUsage]
-    tab.send("başla")
+    assert tab.send("başla") is True
     await settle(lambda: tab.state == "idle")
 
 
@@ -1083,3 +1131,344 @@ def test_each_model_call_leaves_its_cost_and_tokens_for_the_step_line() -> None:
     assert len(view.calls) == MAX_CALLS
     view.reset()
     assert view.calls == []
+
+
+def test_memory_drops_a_symlink_that_points_outside_the_memory_folder(
+    tmp_path: Path,
+) -> None:
+    from openhood.cli.desktop.memory import Note, load_memory, read_note
+
+    base = memory_project(tmp_path)
+    outside = tmp_path / "dis-not.md"
+    outside.write_text("# dışarıdaki not\n\nGİZLİ\n", encoding="utf-8")
+    link = base / "harici.md"
+    link.symlink_to(outside)
+
+    state = load_memory(tmp_path, layer_on=True)
+    rels = {note.rel for note in state.notes}
+    assert "harici.md" not in rels
+    assert {"facts/araclar.md", "decisions/dil.md", "tasks/OPEN.md"} == rels
+    forged = Note(link, "harici.md", "", "dış", "")
+    assert read_note(forged) == ""
+
+
+def test_compare_copy_skips_symlinks_that_leave_the_project(tmp_path: Path) -> None:
+    from openhood.cli.desktop.compare import copy_project, project_files
+
+    project = tmp_path / "proje"
+    project.mkdir()
+    (project / "normal.txt").write_text("normal içerik", encoding="utf-8")
+    outside = tmp_path / "gizli.txt"
+    outside.write_text("proje dışı gizli", encoding="utf-8")
+    (project / "link.txt").symlink_to(outside)
+
+    listed = project_files(project)
+    assert [path.name for path, _ in listed] == ["normal.txt"]
+    target = tmp_path / "kopya"
+    target.mkdir()
+    copy_project(project, target)
+    assert (target / "normal.txt").read_text(encoding="utf-8") == "normal içerik"
+    assert not (target / "link.txt").exists()
+
+
+def test_compare_copy_rejects_a_file_swapped_for_a_symlink_after_listing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from openhood.cli.desktop import compare as compare_module
+    from openhood.cli.desktop.compare import copy_project
+
+    project = tmp_path / "proje"
+    project.mkdir()
+    outside = tmp_path / "gizli.txt"
+    outside.write_text("proje dışı gizli", encoding="utf-8")
+    swapped = project / "degisen.txt"
+    swapped.symlink_to(outside)
+    # The listing saw a regular file; by copy time the entry is a symlink to outside.
+    monkeypatch.setattr(compare_module, "project_files", lambda root: [(swapped, 10)])
+    target = tmp_path / "kopya"
+    target.mkdir()
+    copy_project(project, target)
+    assert not (target / "degisen.txt").exists()
+
+
+def test_memory_read_does_not_follow_a_folder_swapped_for_a_symlink(
+    tmp_path: Path,
+    symlink: Callable[[str | Path, Path], None],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from openhood.cli.desktop.memory import load_memory, read_note
+
+    base = memory_project(tmp_path)
+    state = load_memory(tmp_path, layer_on=True)
+    note = next(n for n in state.notes if n.rel == "facts/araclar.md")
+    outside = tmp_path / "dis-bellek"
+    outside.mkdir()
+    (outside / "araclar.md").write_text("# dış\n\nDIŞARIDAKİ\n", encoding="utf-8")
+    facts, moved = base / "facts", base / "facts-eski"
+    original_open, original_os_open = Path.open, os.open
+    swapped = {"done": False}
+
+    def swap_once() -> None:
+        if not swapped["done"]:
+            swapped["done"] = True
+            facts.rename(moved)
+            symlink(outside, facts)
+
+    def swap_then_open(handle: Path, *args: object, **kwargs: object):
+        if handle.name == "araclar.md":
+            swap_once()
+        return original_open(handle, *args, **kwargs)  # type: ignore[arg-type]
+
+    def swapping_os_open(path: object, flags: int, *args: object, **kwargs: object) -> int:
+        swap_once()
+        return original_os_open(path, flags, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(Path, "open", swap_then_open)
+    monkeypatch.setattr(os, "open", swapping_os_open)
+    assert read_note(note) == ""
+
+
+def test_compare_copy_refuses_a_folder_swapped_for_a_symlink_after_listing(
+    tmp_path: Path,
+    symlink: Callable[[str | Path, Path], None],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import shutil
+
+    from openhood.cli.desktop import compare as compare_module
+    from openhood.cli.desktop.compare import copy_project
+
+    project = tmp_path / "proje"
+    (project / "alt").mkdir(parents=True)
+    source = project / "alt" / "degisen.txt"
+    source.write_text("proje içi", encoding="utf-8")
+    outside = tmp_path / "dis"
+    outside.mkdir()
+    (outside / "degisen.txt").write_text("proje dışı gizli", encoding="utf-8")
+    monkeypatch.setattr(compare_module, "project_files", lambda root: [(source, 8)])
+    shutil.rmtree(project / "alt")
+    symlink(outside, project / "alt")
+    target = tmp_path / "kopya"
+    target.mkdir()
+    copy_project(project, target)
+    assert not (target / "alt" / "degisen.txt").exists()
+
+
+def test_compare_copy_does_not_block_on_a_fifo_swapped_after_listing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+
+    from openhood.cli.desktop import compare as compare_module
+    from openhood.cli.desktop.compare import copy_project
+
+    if not hasattr(os, "mkfifo"):
+        pytest.skip("FIFOs are POSIX only")
+    project = tmp_path / "proje"
+    project.mkdir()
+    swapped = project / "boru.txt"
+    swapped.write_text("x", encoding="utf-8")
+    monkeypatch.setattr(compare_module, "project_files", lambda root: [(swapped, 1)])
+    target = tmp_path / "kopya"
+    target.mkdir()
+    swapped.unlink()
+    os.mkfifo(swapped)
+    thread = threading.Thread(target=copy_project, args=(project, target), daemon=True)
+    thread.start()
+    thread.join(2)
+    alive = thread.is_alive()
+    if alive:
+        # Pair with the path-based open so the old reader does not stay stuck inside the process.
+        def unblock() -> None:
+            try:
+                writer = os.open(swapped, os.O_WRONLY)
+            except OSError:
+                return
+            os.close(writer)
+
+        helper = threading.Thread(target=unblock, daemon=True)
+        helper.start()
+        helper.join(1)
+        thread.join(1)
+    assert not alive
+    assert not (target / "boru.txt").exists()
+
+
+@pytest.mark.anyio
+async def test_one_arm_failing_stops_the_other_arm_and_cleans_the_copies(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from openhood.cli.desktop import tab as tab_module
+    from openhood.cli.desktop.compare import Comparison
+
+    project = tmp_path / "proje"
+    project.mkdir()
+    (project / "a.txt").write_text("x", encoding="utf-8")
+    base = chat_session(project, [AssistantMessage(text="ok")])
+    real_run_task = tab_module.run_task
+
+    async def slow_b(session: ChatSession, view: SessionView, text: str, prompts: object) -> None:
+        if session.root.name == "b":
+            await asyncio.sleep(60)
+            return
+        await real_run_task(session, view, text, prompts)  # type: ignore[arg-type]
+
+    async def collect(comparison: Comparison, arm: object) -> None:
+        if arm.key == "a":  # type: ignore[attr-defined]
+            raise RuntimeError("a kolu patladı")
+
+    closed: list[Path] = []
+    real_aclose = tab_module.Tab.aclose
+
+    async def tracking_aclose(tab: Tab) -> None:
+        closed.append(tab.session.root)
+        await real_aclose(tab)
+
+    monkeypatch.setattr(tab_module, "run_task", slow_b)
+    monkeypatch.setattr(Comparison, "_collect", collect)
+    monkeypatch.setattr(tab_module.Tab, "aclose", tracking_aclose)
+    comparison = Comparison(
+        base,
+        lambda root: chat_session(root, [AssistantMessage(text="ok")]),
+        "görev",
+        frozenset(),
+        "",
+        lambda: None,
+    )
+    work = comparison._work  # pyright: ignore[reportPrivateUsage]
+    comparison.start()
+    try:
+        if comparison._runner is not None:  # pyright: ignore[reportPrivateUsage]
+            await asyncio.wait_for(comparison._runner, timeout=5)  # pyright: ignore[reportPrivateUsage]
+        assert [arm.state for arm in comparison.arms] == ["error", "error"]
+        assert all(arm.tab is None or not arm.tab.running for arm in comparison.arms)
+        assert all(arm.problem for arm in comparison.arms)
+        assert {path for path in closed} == {arm.root for arm in comparison.arms}
+        assert not work.exists()
+    finally:
+        await comparison.close()
+
+
+@pytest.mark.anyio
+async def test_failed_preparation_cleans_copies_and_marks_arms_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from openhood.cli.desktop import compare as compare_module
+    from openhood.cli.desktop.compare import CompareRefused, Comparison
+
+    project = tmp_path / "proje"
+    project.mkdir()
+    (project / "a.txt").write_text("x", encoding="utf-8")
+    base = chat_session(project, [AssistantMessage(text="ok")])
+    built: list[Path] = []
+
+    def make_session(root: Path) -> ChatSession:
+        built.append(root)
+        return chat_session(root, [AssistantMessage(text="ok")])
+
+    def refuse(source: Path, target: Path) -> None:
+        target.mkdir(parents=True, exist_ok=True)
+        (target / "parca.txt").write_text("yarım", encoding="utf-8")
+        raise CompareRefused("kopyalanamadı")
+
+    monkeypatch.setattr(compare_module, "copy_project", refuse)
+    comparison = Comparison(base, make_session, "görev", frozenset(), "", lambda: None)
+    work = comparison._work  # pyright: ignore[reportPrivateUsage]
+    comparison.start()
+    if comparison._runner is not None:  # pyright: ignore[reportPrivateUsage]
+        await asyncio.wait_for(comparison._runner, timeout=5)  # pyright: ignore[reportPrivateUsage]
+
+    assert [arm.state for arm in comparison.arms] == ["error", "error"]
+    assert all(arm.problem == "kopyalanamadı" for arm in comparison.arms)
+    assert not work.exists()
+    assert built == []
+    await comparison.close()
+
+
+@pytest.mark.anyio
+async def test_stopping_then_failing_preparation_cleans_copies_and_stays_stopped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+
+    from openhood.cli.desktop import compare as compare_module
+    from openhood.cli.desktop.compare import CompareRefused, Comparison
+
+    project = tmp_path / "proje"
+    project.mkdir()
+    (project / "a.txt").write_text("x", encoding="utf-8")
+    base = chat_session(project, [AssistantMessage(text="ok")])
+    built: list[Path] = []
+
+    def make_session(root: Path) -> ChatSession:
+        built.append(root)
+        return chat_session(root, [AssistantMessage(text="ok")])
+
+    started, release = threading.Event(), threading.Event()
+
+    def fail_after_stop(source: Path, target: Path) -> None:
+        target.mkdir(parents=True, exist_ok=True)
+        (target / "parca.txt").write_text("yarım", encoding="utf-8")
+        started.set()
+        release.wait(5)
+        raise CompareRefused("iptal edildi")
+
+    monkeypatch.setattr(compare_module, "copy_project", fail_after_stop)
+    comparison = Comparison(base, make_session, "görev", frozenset(), "", lambda: None)
+    work = comparison._work  # pyright: ignore[reportPrivateUsage]
+    comparison.start()
+    await asyncio.to_thread(started.wait, 5)
+    assert started.is_set()
+    comparison.stop()
+    release.set()
+    if comparison._runner is not None:  # pyright: ignore[reportPrivateUsage]
+        await asyncio.wait_for(comparison._runner, timeout=5)  # pyright: ignore[reportPrivateUsage]
+
+    assert [arm.state for arm in comparison.arms] == ["stopped", "stopped"]
+    assert all(arm.by_user for arm in comparison.arms)
+    assert not work.exists()
+    assert built == []
+    await comparison.close()
+
+
+@pytest.mark.anyio
+async def test_stopping_a_comparison_during_preparation_starts_no_arm(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+
+    from openhood.cli.desktop import compare as compare_module
+    from openhood.cli.desktop.compare import Comparison
+
+    project = tmp_path / "proje"
+    project.mkdir()
+    (project / "a.txt").write_text("x", encoding="utf-8")
+    base = chat_session(project, [AssistantMessage(text="ok")])
+    built: list[Path] = []
+
+    def make_session(root: Path) -> ChatSession:
+        built.append(root)
+        return chat_session(root, [AssistantMessage(text="ok")])
+
+    started, release = threading.Event(), threading.Event()
+
+    def slow_copy(source: Path, target: Path) -> None:
+        started.set()
+        release.wait(5)
+        target.mkdir(parents=True, exist_ok=True)
+        (target / "a.txt").write_text("x", encoding="utf-8")
+
+    monkeypatch.setattr(compare_module, "copy_project", slow_copy)
+    comparison = Comparison(base, make_session, "görev", frozenset(), "", lambda: None)
+    comparison.start()
+    await asyncio.to_thread(started.wait, 5)
+    assert started.is_set()
+    comparison.stop()
+    release.set()
+    if comparison._runner is not None:  # pyright: ignore[reportPrivateUsage]
+        await asyncio.wait_for(comparison._runner, timeout=5)  # pyright: ignore[reportPrivateUsage]
+
+    assert [arm.state for arm in comparison.arms] == ["stopped", "stopped"]
+    assert built == []
+    assert all(arm.session is None and arm.tab is None for arm in comparison.arms)
+    await comparison.close()

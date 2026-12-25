@@ -19,7 +19,6 @@ from openhood.cli.tui import ErrorCard, HarnessApp, ToolRow
 from openhood.core.permissions import PermissionMode
 from openhood.llm.scripted import ScriptedLLM
 from openhood.messages import AssistantMessage, ToolCall
-from openhood.tools.file_state import FileTracker
 
 pytestmark = pytest.mark.anyio
 
@@ -72,7 +71,9 @@ async def test_tool_rows_diff_and_permission_block_show_brackets_as_written(
         AssistantMessage(text=f"son {bad}"),
     ]
     app = make_app(ScriptedLLM(replies), tmp_path, anatomy="bash+tool_guidance")
-    FileTracker.for_root(tmp_path).record((tmp_path / "ex.py").resolve())
+    edit_tool = app.session.tools.get("edit_file")
+    assert edit_tool is not None
+    edit_tool._tracker.record((tmp_path / "ex.py").resolve())  # the model had read it
     in_block = ""
     async with app.run_test(size=(120, 40)) as pilot:
         await app.submit("başla")

@@ -345,6 +345,35 @@ class Facts:
         return data
 
 
+def _safe_path(root: Path, path: Path) -> Path | None:
+    """The resolved path when it is a regular file inside `root` (no FIFO, no link out)."""
+    try:
+        base = root.resolve()
+        resolved = path.resolve(strict=True)
+    except (OSError, RuntimeError):
+        return None
+    if not resolved.is_relative_to(base):
+        return None
+    try:
+        if not resolved.is_file():
+            return None
+    except OSError:
+        return None
+    return resolved
+
+
+def _safe_read_text(root: Path, path: Path) -> str:
+    """Read a project file only when it is a plain file inside the project; never opens a FIFO
+    or a symlink that leads elsewhere."""
+    resolved = _safe_path(root, path)
+    if resolved is None:
+        return ""
+    try:
+        return resolved.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
 def _skipped(path: Path, root: Path) -> bool:
     parts = path.relative_to(root).parts
     return any(p in SKIP_DIRS or p.startswith(".") or p in TEST_DIRS for p in parts[:-1])
@@ -481,13 +510,13 @@ def collect(root: Path) -> Facts:
     root = root.resolve()
     trees: dict[str, tuple[Path, ast.Module, int]] = {}
     for path in sorted(root.rglob("*.py"), key=lambda p: p.relative_to(root).as_posix()):
-        if _skipped(path, root):
+        if _skipped(path, root) or _safe_path(root, path) is None:
             continue
         name = _module_name(path, root)
         if name is None:
             continue
         try:
-            text = path.read_text(encoding="utf-8", errors="replace")
+            text = _safe_read_text(root, path)
             tree = ast.parse(text)
         except (SyntaxError, ValueError):
             continue
@@ -600,11 +629,12 @@ def git(root: Path, *args: str) -> str:
 def entry_points(root: Path) -> list[tuple[str, str]]:
     found: list[tuple[str, str]] = []
     pyproject = root / "pyproject.toml"
-    if pyproject.is_file():
+    text = _safe_read_text(root, pyproject)
+    if text:
         try:
             import tomllib
 
-            data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
+            data = tomllib.loads(text)
             for name, target in data.get("project", {}).get("scripts", {}).items():
                 found.append((name, str(target)))
         except (ImportError, ValueError):
@@ -627,13 +657,13 @@ def entry_aliases(root: Path) -> list[tuple[str, str]]:
 
 
 def dependencies(root: Path) -> list[str]:
-    pyproject = root / "pyproject.toml"
-    if not pyproject.is_file():
+    data_text = _safe_read_text(root, root / "pyproject.toml")
+    if not data_text:
         return []
     try:
         import tomllib
 
-        data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
+        data = tomllib.loads(data_text)
     except (ImportError, ValueError):
         return []
     raw = data.get("project", {}).get("dependencies", [])
@@ -659,7 +689,7 @@ def external_packages(facts: Facts) -> list[tuple[str, int]]:
 def todo_counts(facts: Facts) -> Counter[str]:
     counts: Counter[str] = Counter()
     for module in facts.modules.values():
-        text = (facts.root / module.path).read_text(encoding="utf-8", errors="replace")
+        text = _safe_read_text(facts.root, facts.root / module.path)
         hits = len(re.findall(r"#\s*(TODO|FIXME|XXX|HACK)\b", text))
         if hits:
             counts[facts.component(module.name)] += hits
@@ -1183,7 +1213,7 @@ def doc_texts(root: Path) -> dict[str, str]:
     texts: dict[str, str] = {}
     for path in paths:
         if path.is_file():
-            raw = path.read_text(encoding="utf-8", errors="replace")
+            raw = _safe_read_text(root, path)
             if "<!-- gen:" in raw:  # a generated architecture doc (maybe the target itself)
                 continue
             raw = re.sub(r"```.*?```", "", raw, flags=re.DOTALL)
@@ -1307,7 +1337,7 @@ def readme_commands(root: Path) -> list[str]:
     if not readme.is_file():
         return []
     found: list[str] = []
-    for info, line in fence_lines(readme.read_text(encoding="utf-8", errors="replace")):
+    for info, line in fence_lines(_safe_read_text(root, readme)):
         if info not in SHELL_FENCES:
             continue
         line = re.sub(r"^\s*[$>]\s*", "", line)
@@ -1336,7 +1366,7 @@ def _run_rows(root: Path, readme: bool = True) -> list[tuple[str, str, str]]:
         return (root / name).is_file()
 
     def read(name: str) -> str:
-        return (root / name).read_text(encoding="utf-8", errors="replace") if has(name) else ""
+        return _safe_read_text(root, root / name) if has(name) else ""
 
     data: dict[str, object] = {}
     if has("pyproject.toml"):
@@ -1459,6 +1489,8 @@ def test_files(root: Path) -> list[Path]:
         parts = path.relative_to(root).parts
         if any(p in SKIP_DIRS or p.startswith(".") for p in parts[:-1]):
             continue
+        if _safe_path(root, path) is None:
+            continue
         if any(p in TEST_DIRS for p in parts[:-1]) or re.fullmatch(r"test_.*|.*_test", path.stem):
             found.append(path)
     return found
@@ -1473,7 +1505,7 @@ def tested_modules(facts: Facts) -> set[str] | None:
     seen: set[str] = set()
     for path in files:
         try:
-            tree = ast.parse(path.read_text(encoding="utf-8", errors="replace"))
+            tree = ast.parse(_safe_read_text(facts.root, path))
         except (SyntaxError, ValueError):
             continue
         for node in ast.walk(tree):
@@ -1549,13 +1581,10 @@ def debt_block(facts: Facts) -> str:
     return "\n".join(out)
 
 
-def _title(path: Path) -> str:
-    try:
-        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
-            if line.startswith("# "):
-                return line[2:].strip()
-    except OSError:
-        pass
+def _title(root: Path, path: Path) -> str:
+    for line in _safe_read_text(root, path).splitlines():
+        if line.startswith("# "):
+            return line[2:].strip()
     return ""
 
 
@@ -1680,7 +1709,7 @@ def decisions_block(facts: Facts) -> str:
     files = decision_files(root)
     out = ["**Karar kayıtları (dosya):**", ""]
     for path in files:
-        title = _title(path)
+        title = _title(root, path)
         rel = path.relative_to(root).as_posix()
         out.append(f"- `{rel}`" + (f" — {_short(title)}" if title else ""))
     if not files:
@@ -1702,7 +1731,7 @@ def runtime_constraints(root: Path) -> list[str]:
 
     def read(name: str) -> str:
         path = root / name
-        return path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
+        return _safe_read_text(root, path) if path.is_file() else ""
 
     if pyproject := read("pyproject.toml"):
         try:
@@ -2308,13 +2337,13 @@ def fill_report(template: str, markdown: str, project: str, commit: str, day: st
 
 
 def project_name(root: Path) -> str:
-    pyproject = root / "pyproject.toml"
-    if pyproject.is_file():
+    text = _safe_read_text(root, root / "pyproject.toml")
+    if text:
         try:
             import tomllib
 
-            data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
-        except (ImportError, ValueError, OSError):
+            data = tomllib.loads(text)
+        except (ImportError, ValueError):
             data = {}
         for name in (
             data.get("project", {}).get("name"),
@@ -2535,10 +2564,10 @@ def detect_type(root: Path) -> dict[str, object]:
     node: set[str] = set()
     for entry in entries:
         if entry.is_file() and any(entry.match(p) for p in TYPE_DEP_FILES):
-            deps += "\n" + _read_text(entry).lower()
+            deps += "\n" + _safe_read_text(root, entry).lower()
         if entry.is_file() and entry.name == "package.json":
             try:
-                data = json.loads(_read_text(entry))
+                data = json.loads(_safe_read_text(root, entry))
             except ValueError:
                 data = {}
             if isinstance(data, dict):
@@ -2549,11 +2578,13 @@ def detect_type(root: Path) -> dict[str, object]:
                 if "bin" in data:
                     node.add("\0bin")
     build = "\n".join(
-        _read_text(e).lower()
+        _safe_read_text(root, e).lower()
         for e in entries
         if e.is_file() and (e.name in {"pom.xml", "go.mod"} or e.name.startswith("build.gradle"))
     )
-    csproj = "\n".join(_read_text(e) for e in entries if e.is_file() and e.suffix == ".csproj")
+    csproj = "\n".join(
+        _safe_read_text(root, e) for e in entries if e.is_file() and e.suffix == ".csproj"
+    )
     signals: dict[str, list[str]] = {name: [] for name in TYPE_SIGNAL_ORDER}
     signals["game"] += has_file(GAME_FILES)
     if "ProjectSettings" in names and "Assets" in names:

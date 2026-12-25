@@ -11,10 +11,11 @@ sonucun özeti (`ToolOutput.summary`: "40 satır"). Bunlar modele gitmez;
 olaylara yazılır, zaman çizelgesi ve ekranlar onları gösterir.
 """
 
+import contextlib
 import difflib
 import json
 import os
-import shutil
+import stat
 import uuid
 from abc import ABC, abstractmethod
 from collections.abc import Callable
@@ -42,12 +43,26 @@ def write_text_atomic(path: Path, text: str) -> None:
     """
     temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex[:8]}.tmp")
     try:
-        with temporary.open("x", encoding="utf-8", newline="") as handle:
-            handle.write(text)
-            handle.flush()
-            os.fsync(handle.fileno())
         if path.exists():
-            shutil.copymode(path, temporary)
+            mode = stat.S_IMODE(path.stat().st_mode)
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+            descriptor = os.open(temporary, flags, 0o600)
+            with os.fdopen(descriptor, "w", encoding="utf-8", newline="") as handle:
+                fchmod = getattr(os, "fchmod", None)
+                if fchmod is not None:
+                    with contextlib.suppress(OSError):  # a file system without modes
+                        fchmod(handle.fileno(), mode)
+                else:  # Windows: no fchmod, set the mode on the temp path before writing
+                    with contextlib.suppress(OSError):
+                        os.chmod(temporary, mode)
+                handle.write(text)
+                handle.flush()
+                os.fsync(handle.fileno())
+        else:
+            with temporary.open("x", encoding="utf-8", newline="") as handle:
+                handle.write(text)
+                handle.flush()
+                os.fsync(handle.fileno())
         os.replace(temporary, path)
     except BaseException:
         temporary.unlink(missing_ok=True)

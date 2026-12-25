@@ -7,6 +7,7 @@ import asyncio
 import atexit
 import contextlib
 import json
+import secrets
 import subprocess
 import threading
 import time
@@ -15,9 +16,15 @@ from pathlib import Path
 from typing import cast
 
 from openhood.environments.live_client import LiveEntry, deliver
-from openhood.environments.processes import ProcessTree, spawn_options
+from openhood.environments.processes import (
+    RUN_MARKER_ENV,
+    kill_marked,
+    spawn_options,
+    tree_for_process,
+)
 
 MAX_SUBAGENTS = 3  # concurrent sub-agents
+STOP_DEADLINE_SECONDS = 5.0  # shared budget for marker sweep + output reader + process wait
 
 
 class SubagentProcess:
@@ -43,16 +50,20 @@ class SubagentProcess:
         self._cleanup = cleanup
         self._started = time.monotonic()
         self._ended: float | None = None
+        # The marker rides in the child's environment, so descendants that escape the
+        # process group (`setsid`, double fork) are still found and killed with the tree.
+        parent = env.get(RUN_MARKER_ENV)
+        self._marker = f"{parent or 'subagent'}.{secrets.token_hex(6)}"
         self._process = subprocess.Popen(
             argv,
             cwd=cwd,
-            env=env,
+            env={**env, RUN_MARKER_ENV: self._marker},
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             **spawn_options(),
         )
-        self._tree = ProcessTree(self._process.pid)
+        self._tree = tree_for_process(self._process, self._marker)
         self._done = threading.Event()
         self._stdout = b""
         self._stderr = b""
@@ -90,14 +101,28 @@ class SubagentProcess:
         return self._stderr.decode("utf-8", errors="replace")
 
     def stop(self) -> None:
-        """Kill the process tree and wait for the output reader."""
+        """Kill the process tree, including detached marked descendants, and wait for it
+        within one shared deadline."""
         if self.finished:
-            return
+            # The harness exited, but a detached descendant may still carry the marker.
+            if not self._tree.escaped():
+                return
+            deadline = time.monotonic() + STOP_DEADLINE_SECONDS
+            while True:
+                kill_marked(self._marker)
+                if not self._tree.escaped() or time.monotonic() >= deadline:
+                    return
+                time.sleep(0.02)
         self.stopped = True
-        self._tree.kill()
-        self._done.wait(timeout=5)
+        deadline = time.monotonic() + STOP_DEADLINE_SECONDS
+        while True:
+            self._tree.kill()
+            if not self._tree.escaped() or time.monotonic() >= deadline:
+                break
+            time.sleep(0.02)
+        self._done.wait(timeout=max(0.0, deadline - time.monotonic()))
         with contextlib.suppress(subprocess.TimeoutExpired):
-            self._process.wait(timeout=1)
+            self._process.wait(timeout=max(0.0, deadline - time.monotonic()))
 
 
 class LiveCall:

@@ -384,3 +384,150 @@ def test_skip_reasons_and_unpriced_subscription_cost_are_shown_in_turkish() -> N
     assert copy.SUBSCRIPTION_NOTE in copy.scorecard_cost(free)
     other = ms.Refresh(card, event={"extractor": "deepseek/x"}, usage=usage)
     assert "—" in copy.scorecard_cost(other)
+
+
+def test_a_score_on_the_next_models_line_does_not_belong_to_the_candidate() -> None:
+    url = "https://aider.example/leaderboard.yml"
+    source = ms.Source(
+        "aider", "Aider Polyglot", url, "raw", "coding", "pass rate",
+        score_re=r"pass_rate_2:\s*([0-9]+(?:\.[0-9]+)?)", before=100, after=700,
+    )  # fmt: skip
+    page_text = "- model: gpt-6-luna\n- model: gpt-6.2-sol\n  pass_rate_2: 77.5\n"
+    page = ms.Page(source, page_text)
+    candidates = {
+        "gpt-6-luna": ms.Candidate("opencode-go", "gpt-6-luna"),
+        "gpt-6.2-sol": ms.Candidate("opencode-go", "gpt-6.2-sol"),
+    }
+    checked = ms.check_row(
+        row("gpt-6-luna", "GPT-6 Luna", 77.5, url),
+        candidates,
+        {url: page},
+        NOW,
+    )
+    assert checked.score is None and checked.reason == "score_not_near_name"
+
+
+def test_a_score_on_the_next_line_of_the_same_record_still_counts() -> None:
+    url = "https://aider.example/leaderboard.yml"
+    source = ms.Source(
+        "aider", "Aider Polyglot", url, "raw", "coding", "pass rate",
+        score_re=r"pass_rate_2:\s*([0-9]+(?:\.[0-9]+)?)", before=100, after=700,
+    )  # fmt: skip
+    page_text = (
+        "- model: gpt-6-luna\n  pass_rate_2: 41.2\n- model: gpt-6.2-sol\n  pass_rate_2: 77.5\n"
+    )
+    page = ms.Page(source, page_text)
+    candidates = {
+        "gpt-6-luna": ms.Candidate("opencode-go", "gpt-6-luna"),
+        "gpt-6.2-sol": ms.Candidate("opencode-go", "gpt-6.2-sol"),
+    }
+    checked = ms.check_row(
+        row("gpt-6-luna", "GPT-6 Luna", 41.2, url),
+        candidates,
+        {url: page},
+        NOW,
+    )
+    assert checked.score is not None and checked.score.score == 41.2
+
+
+def test_a_neighbour_model_outside_the_candidates_does_not_lend_its_score() -> None:
+    url = "https://aider.example/leaderboard.yml"
+    source = ms.Source(
+        "aider", "Aider Polyglot", url, "raw", "coding", "pass rate",
+        score_re=r"pass_rate_2:\s*([0-9]+(?:\.[0-9]+)?)", before=100, after=700,
+    )  # fmt: skip
+    page_without_own_score = "- model: gpt-6-luna\n  rank: 1\n"
+    page_without_own_score += "- model: other-9\n  pass_rate_2: 77.5\n"
+    page_with_score = (
+        "- model: gpt-6-luna\n  pass_rate_2: 41.2\n- model: other-9\n  pass_rate_2: 77.5\n"
+    )
+    candidates = {"gpt-6-luna": ms.Candidate("opencode-go", "gpt-6-luna")}
+    rejected = ms.check_row(
+        row("gpt-6-luna", "GPT-6 Luna", 77.5, url),
+        candidates,
+        {url: ms.Page(source, page_without_own_score)},
+        NOW,
+    )
+    accepted = ms.check_row(
+        row("gpt-6-luna", "GPT-6 Luna", 41.2, url),
+        candidates,
+        {url: ms.Page(source, page_with_score)},
+        NOW,
+    )
+
+    assert rejected.score is None and rejected.reason == "score_not_near_name"
+    assert accepted.score is not None and accepted.score.score == 41.2
+
+
+def test_a_name_list_entry_outside_the_candidates_is_also_a_record_boundary() -> None:
+    url = "https://aider.example/leaderboard.yml"
+    source = ms.Source(
+        "aider", "Aider Polyglot", url, "raw", "coding", "pass rate",
+        score_re=r"pass_rate_2:\s*([0-9]+(?:\.[0-9]+)?)", before=100, after=700,
+    )  # fmt: skip
+    page = ms.Page(source, "- name: gpt-6-luna\n  rank: 1\n- name: other-9\n  pass_rate_2: 77.5\n")
+    candidates = {"gpt-6-luna": ms.Candidate("opencode-go", "gpt-6-luna")}
+    rejected = ms.check_row(
+        row("gpt-6-luna", "GPT-6 Luna", 77.5, url), candidates, {url: page}, NOW
+    )
+    assert rejected.score is None and rejected.reason == "score_not_near_name"
+
+
+def test_a_table_row_for_another_model_outside_the_candidates_is_a_boundary() -> None:
+    source = ms.Source(
+        "aa", "AA Index", AA_URL, "html", "general", "index", unit="index",
+        before=40, after=90,
+    )  # fmt: skip
+    page = ms.Page(source, "GPT-6.3 Astra Max\n--\n$--\nGPT-6.2 Sol Max\n57\n$1.01\n")
+    candidates = {"gpt-6.3-astra": ms.Candidate("chatgpt", "gpt-6.3-astra")}
+    rejected = ms.check_row(
+        row("gpt-6.3-astra", "GPT-6.3 Astra Max", 57, AA_URL), candidates, {AA_URL: page}, NOW
+    )
+
+    assert rejected.score is None and rejected.reason == "score_not_near_name"
+
+
+@pytest.mark.parametrize("score_line", ["Score 92.4", "SWE-bench 92.4"])
+def test_a_score_line_after_the_name_is_not_a_model_boundary(score_line: str) -> None:
+    url = "https://bench.example/leaderboard"
+    source = ms.Source("bench", "Bench", url, "raw", "coding", "score", before=100, after=300)
+    page = ms.Page(source, f"GLM-5.3\n{score_line}\n")
+    candidates = {"glm-5.3": ms.Candidate("opencode-go", "glm-5.3")}
+    checked = ms.check_row(row("glm-5.3", "GLM-5.3", 92.4, url), candidates, {url: page}, NOW)
+
+    assert checked.score is not None and checked.score.score == 92.4
+
+
+def test_a_neighbour_model_line_still_ends_the_score_window() -> None:
+    url = "https://bench.example/leaderboard"
+    source = ms.Source("bench", "Bench", url, "raw", "coding", "score", before=100, after=300)
+    page = ms.Page(source, "GLM-5.3\nGPT-6.2 Sol Max\n92.4\n")
+    candidates = {"glm-5.3": ms.Candidate("opencode-go", "glm-5.3")}
+    checked = ms.check_row(row("glm-5.3", "GLM-5.3", 92.4, url), candidates, {url: page}, NOW)
+
+    assert checked.score is None and checked.reason == "score_not_near_name"
+
+
+def test_a_naive_generated_at_is_a_corrupt_cache_not_a_crash() -> None:
+    data = {
+        "version": ms.VERSION,
+        "generated_at": "2026-12-16T12:00:00",
+        "candidates": [],
+        "rows": [],
+        "sources": [],
+        "dropped": [],
+    }
+    assert ms.scorecard_from_json(data) is None
+
+
+def test_a_timezone_aware_generated_at_still_loads() -> None:
+    data = {
+        "version": ms.VERSION,
+        "generated_at": NOW.isoformat(),
+        "candidates": [],
+        "rows": [],
+        "sources": [],
+        "dropped": [],
+    }
+    card = ms.scorecard_from_json(data)
+    assert card is not None and card.fresh(NOW)

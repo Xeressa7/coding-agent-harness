@@ -1,6 +1,9 @@
 """JSONL kaydından çevrimdışı, çalıştırılabilir içerik barındırmayan inceleme raporu."""
 
 import json
+import os
+import stat
+import tempfile
 from collections.abc import Sequence
 from html import escape
 from pathlib import Path
@@ -389,9 +392,33 @@ def write_report(log_path: Path, output: Path | None = None) -> Path:
             if output is not None:
                 raise
             if target.is_file() and _is_report(target):
-                temporary = target.with_name(target.name + ".tmp")
-                temporary.write_text(html, encoding="utf-8")
-                temporary.replace(target)
+                descriptor, name = tempfile.mkstemp(
+                    dir=target.parent, prefix=f".{target.name}.", suffix=".tmp"
+                )
+                temporary = Path(name)
+                try:
+                    try:
+                        info = target.lstat()
+                        mode = stat.S_IMODE(info.st_mode) if stat.S_ISREG(info.st_mode) else None
+                    except OSError:
+                        mode = None
+                    stream = None
+                    try:
+                        if mode is not None:
+                            os.chmod(temporary, mode)  # applied before any content is written
+                        stream = os.fdopen(descriptor, "w", encoding="utf-8")
+                    except BaseException:
+                        if stream is None:
+                            os.close(descriptor)
+                        raise
+                    with stream:
+                        stream.write(html)
+                        stream.flush()
+                        os.fsync(stream.fileno())
+                    os.replace(temporary, target)
+                except BaseException:
+                    temporary.unlink(missing_ok=True)
+                    raise
                 return target
             index += 1
             target = log_path.with_name(f"{log_path.stem}-{index}.html")

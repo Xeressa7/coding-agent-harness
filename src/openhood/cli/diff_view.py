@@ -18,7 +18,7 @@ from openhood.cli import copy
 from openhood.cli import glyphs as g
 from openhood.cli.safe_text import safe_display
 from openhood.messages import ToolCall
-from openhood.tools.base import split_lines
+from openhood.tools.base import ToolError, resolve_inside, split_lines
 
 CONTEXT = 3
 MAX_FILE_BYTES = 1_000_000
@@ -192,7 +192,16 @@ def edit_diff(call: ToolCall, root: Path) -> list[DiffLine] | None:
     path = args.get("path") if args else None
     if args is None or not isinstance(path, str):
         return None
-    found = _read(root / path)
+    try:
+        inside = root.resolve()
+        resolved = resolve_inside(inside, path)
+        if not resolved.is_relative_to(inside):
+            return None  # the preview never reads outside the project, whatever the permission
+        if resolved.exists() and not resolved.is_file():
+            return None  # FIFO, folder or another non-regular file: never open it
+    except (ToolError, OSError):
+        return None
+    found = _read(resolved)
     current = found.text
     if call.name == "write_file":
         content = args.get("content")

@@ -28,6 +28,23 @@ THEME_FILE = OPENHOOD_HOME / "theme.toml"
 CUSTOM = "custom"
 
 
+def _is_hex(value: str) -> bool:
+    digits = value.removeprefix("#")
+    return (
+        value.startswith("#")
+        and len(digits) in {3, 6}
+        and all(c in "0123456789abcdefABCDEF" for c in digits)
+    )
+
+
+def _expand_hex(value: str) -> str:
+    """`#abc` -> `#aabbcc`; a 6-digit color comes back as it was written."""
+    digits = value.removeprefix("#")
+    if len(digits) == 3:
+        digits = "".join(c * 2 for c in digits)
+    return f"#{digits}"
+
+
 @dataclass(frozen=True)
 class Palette:
     name: str
@@ -47,6 +64,14 @@ class Palette:
     # Düğme ve seçili satır dolgusu (masaüstü). Boşsa `primary`; metin rengi olması gerekmediği
     # için metin kontrastı aranmaz, yalnız üstündeki yazı okunur olmalı.
     fill: str = ""
+
+    def __post_init__(self) -> None:
+        for item in fields(self):
+            if item.name in {"name", "description", "dark"}:
+                continue
+            value = getattr(self, item.name)
+            if isinstance(value, str) and _is_hex(value):
+                object.__setattr__(self, item.name, _expand_hex(value))
 
     @property
     def button_fill(self) -> str:
@@ -292,6 +317,7 @@ def palette_for(name: str | None, path: Path | None = None) -> Palette:
 
 def _mix(base: str, top: str, amount: float) -> str:
     """`top` laid over `base` at `amount` (0..1), as a hex color."""
+    base, top = _expand_hex(base), _expand_hex(top)
     a = [int(base.lstrip("#")[i : i + 2], 16) for i in (0, 2, 4)]
     b = [int(top.lstrip("#")[i : i + 2], 16) for i in (0, 2, 4)]
     return "#" + "".join(f"{round(x + (y - x) * amount):02x}" for x, y in zip(a, b, strict=True))
@@ -337,15 +363,6 @@ def rich_theme(palette: Palette) -> RichTheme:
             "h.error": palette.error,
             "h.harness": palette.harness,
         }
-    )
-
-
-def _is_hex(value: str) -> bool:
-    digits = value.removeprefix("#")
-    return (
-        value.startswith("#")
-        and len(digits) in {3, 6}
-        and all(c in "0123456789abcdefABCDEF" for c in digits)
     )
 
 
@@ -454,10 +471,3 @@ def report_css() -> str:
         + " } "
         + block(":root[data-theme='dark']", dark)
     )
-
-
-def _mix(a: str, b: str, amount: float) -> str:
-    """a'dan b'ye `amount` oranında karışım (#rrggbb)."""
-    ca = [int(a.lstrip("#")[i : i + 2], 16) for i in (0, 2, 4)]
-    cb = [int(b.lstrip("#")[i : i + 2], 16) for i in (0, 2, 4)]
-    return "#" + "".join(f"{round(x + (y - x) * amount):02x}" for x, y in zip(ca, cb, strict=True))

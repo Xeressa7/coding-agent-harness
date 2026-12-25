@@ -1,6 +1,8 @@
 // The start page: how the project stands and one box to start the next task. Every number comes
 // from the open sessions, the session logs or git; with no data it says what to do, never a
 // made-up value.
+import { useState } from "react";
+import { post } from "./api";
 import { Composer } from "./Composer";
 import { useApp } from "./ctx";
 import { T } from "./texts";
@@ -9,9 +11,29 @@ import { Badge, Button, Card, Empty, Icon, Stat, useResource } from "./ui";
 
 export function HomePage() {
   const app = useApp();
+  const [sending, setSending] = useState(false);
+  const [errorText, setErrorText] = useState<string>();
   const { data: home } = useResource<Home>("/api/home", {}, app.ticks.home);
   if (!home) return <div className="page" />;
   const git = home.project.git;
+  const start = async (text: string): Promise<boolean> => {
+    if (sending) return false;
+    setSending(true);
+    try {
+      const reply = await post<{ id: string | null }>("/api/sessions", { text });
+      if (!reply.id) {
+        setErrorText(T("DESKTOP_REVIEW_REVERTING"));
+        return false;
+      }
+      app.go({ page: "session", id: reply.id, view: "work" });
+      return true;
+    } catch {
+      setErrorText(T("DESKTOP_LINK_LOST"));
+      return false;
+    } finally {
+      setSending(false);
+    }
+  };
   return (
     <div className="page home">
       <header className="hero">
@@ -24,7 +46,14 @@ export function HomePage() {
 
       <Card className="ask">
         <h2 className="ask-title">{T("DESKTOP_HOME_ASK")}</h2>
-        <Composer onSend={(text) => void app.start(text)} placeholder={T("DESKTOP_HOME_PLACEHOLDER")} rows={3} seed={app.seed} autoFocus />
+        <Composer
+          onSend={start}
+          placeholder={T("DESKTOP_HOME_PLACEHOLDER")}
+          errorText={errorText}
+          rows={3}
+          seed={app.seed}
+          autoFocus
+        />
         <div className="ask-foot">
           <button type="button" className="chip" onClick={() => app.go({ page: "settings" })} title={T("DESKTOP_MODEL_TIP")}>
             {home.model}
@@ -37,7 +66,7 @@ export function HomePage() {
 
       <div className="chips wrap">
         {home.suggestions.map((s) => (
-          <button key={s.label} type="button" className="chip" onClick={() => app.suggest(s.prompt)}>
+          <button key={s.label} type="button" className="chip" disabled={sending} onClick={() => app.suggest(s.prompt)}>
             {s.label}
           </button>
         ))}

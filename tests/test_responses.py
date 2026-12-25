@@ -154,6 +154,78 @@ async def test_answer_collected_from_items_when_completed_output_is_empty() -> N
     assert reply == AssistantMessage(text="Merhaba")
 
 
+async def test_partial_completed_output_keeps_streamed_reasoning_in_order() -> None:
+    reasoning = {
+        "type": "reasoning",
+        "summary": [{"type": "summary_text", "text": "düşündüm"}],
+        "encrypted_content": "enc",
+    }
+    message = {**text_item("Merhaba"), "id": "msg_1"}
+    body = stream(
+        {"type": "response.output_item.done", "output_index": 0, "item": reasoning},
+        {"type": "response.output_item.done", "output_index": 1, "item": message},
+        completed(message),
+    )
+    async with fake_api(body) as http:
+        reply = await ResponsesLLM(FixedToken(), "m", http).complete([UserMessage(text="x")])
+
+    assert reply.text == "Merhaba" and reply.reasoning == "düşündüm"
+    assert reply.provider_data is not None
+    assert [entry["type"] for entry in reply.provider_data["items"]] == ["reasoning", "message"]
+
+
+async def test_partial_completed_output_keeps_its_own_order_around_streamed_items() -> None:
+    reasoning = {
+        "type": "reasoning",
+        "summary": [{"type": "summary_text", "text": "düşündüm"}],
+        "encrypted_content": "enc",
+    }
+    call = {
+        "type": "function_call",
+        "id": "fc_1",
+        "call_id": "c9",
+        "name": "read_file",
+        "arguments": "{}",
+    }
+    message = {**text_item("Merhaba"), "id": "msg_1"}
+    body = stream(
+        {"type": "response.output_item.done", "output_index": 0, "item": reasoning},
+        {"type": "response.output_item.done", "output_index": 5, "item": call},
+        completed(call, message),
+    )
+    async with fake_api(body) as http:
+        reply = await ResponsesLLM(FixedToken(), "m", http).complete([UserMessage(text="x")])
+
+    assert reply.tool_calls == (ToolCall(id="c9", name="read_file", arguments="{}"),)
+    assert reply.text == "Merhaba" and reply.reasoning == "düşündüm"
+    assert reply.provider_data is not None
+    assert [entry["type"] for entry in reply.provider_data["items"]] == [
+        "reasoning",
+        "function_call",
+        "message",
+    ]
+
+
+async def test_completed_output_keeps_every_item_when_only_one_item_was_streamed() -> None:
+    message = {**text_item("Merhaba"), "id": "msg_1"}
+    call = {
+        "type": "function_call",
+        "id": "fc_1",
+        "call_id": "c9",
+        "name": "read_file",
+        "arguments": "{}",
+    }
+    body = stream(
+        {"type": "response.output_item.done", "output_index": 0, "item": message},
+        completed(message, call),
+    )
+    async with fake_api(body) as http:
+        reply = await ResponsesLLM(FixedToken(), "m", http).complete([UserMessage(text="selam")])
+
+    assert reply.text == "Merhaba"
+    assert reply.tool_calls == (ToolCall(id="c9", name="read_file", arguments="{}"),)
+
+
 async def test_reasoning_summary_streams_live_and_lands_in_the_reply() -> None:
     def summary(item: str, index: int, text: str) -> dict[str, Any]:
         return {

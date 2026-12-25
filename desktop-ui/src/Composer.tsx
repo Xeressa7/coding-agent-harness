@@ -4,10 +4,11 @@ import { Icon } from "./ui";
 
 /** The message box: Enter sends, Shift+Enter adds a line. `seed` puts a suggestion into it. */
 export function Composer(props: {
-  onSend: (text: string) => void;
+  onSend: (text: string) => Promise<boolean> | boolean;
   placeholder: string;
   disabled?: boolean;
   hint?: string;
+  errorText?: string;
   rows?: number;
   seed?: { text: string; n: number };
   stop?: { onStop: () => void } | null;
@@ -16,11 +17,14 @@ export function Composer(props: {
   chips?: ReactNode;
 }) {
   const [text, setText] = useState("");
+  const [sending, setSending] = useState(false);
+  const [failed, setFailed] = useState(false);
   const box = useRef<HTMLTextAreaElement | null>(null);
 
   useEffect(() => {
     if (props.seed) {
       setText(props.seed.text);
+      setFailed(false);
       box.current?.focus();
     }
   }, [props.seed]);
@@ -32,11 +36,20 @@ export function Composer(props: {
     el.style.height = `${Math.min(el.scrollHeight, 220)}px`;
   }, [text]);
 
-  const send = () => {
+  const send = async () => {
     const value = text.trim();
-    if (!value || props.disabled) return;
-    props.onSend(value);
-    setText("");
+    if (!value || props.disabled || sending) return;
+    setSending(true);
+    setFailed(false);
+    let ok = false;
+    try {
+      ok = await props.onSend(value);
+    } catch {
+      ok = false;
+    }
+    setSending(false);
+    if (ok) setText((current) => (current.trim() === value ? "" : current));
+    else setFailed(true);
   };
 
   return (
@@ -46,17 +59,18 @@ export function Composer(props: {
         autoFocus={props.autoFocus}
         rows={props.rows ?? 1}
         value={text}
-        disabled={props.disabled}
+        disabled={props.disabled || sending}
         placeholder={props.disabled && props.hint ? props.hint : props.placeholder}
         aria-label={props.placeholder}
         onChange={(e) => setText(e.target.value)}
         onKeyDown={(e) => {
           if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
             e.preventDefault();
-            send();
+            void send();
           }
         }}
       />
+      {failed && <p className="note err" role="alert">{props.errorText ?? T("DESKTOP_LINK_LOST")}</p>}
       <div className="composer-bar">
         {props.chips ?? <span className="muted small">{props.disabled ? "" : T("DESKTOP_COMPOSER_HINT")}</span>}
         <span className="grow" />
@@ -66,7 +80,7 @@ export function Composer(props: {
             {T("NATIVE_STOP")}
           </button>
         ) : (
-          <button type="button" className="btn primary" onClick={send} disabled={props.disabled || !text.trim()}>
+          <button type="button" className="btn primary" onClick={() => void send()} disabled={props.disabled || sending || !text.trim()}>
             {T("NATIVE_SEND")}
             <Icon name="send" size={15} />
           </button>

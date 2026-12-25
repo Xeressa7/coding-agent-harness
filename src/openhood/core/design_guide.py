@@ -30,6 +30,7 @@ from typing import Any, Literal, cast
 
 from openhood.core import design_checks as checks
 from openhood.core import design_sections as sections
+from openhood.core import secure_fs
 from openhood.core.design_checks import (
     CHECK_ROUNDS,
     DOC,
@@ -1143,9 +1144,14 @@ class DesignGuide:
         found: list[str] = []
 
         def add(path: Path | None) -> None:
-            if path is None or not path.is_file():
+            if path is None:
                 return
-            rel = path.relative_to(root).as_posix()
+            try:
+                rel = path.relative_to(root).as_posix()
+            except ValueError:
+                return
+            if not secure_fs.is_regular(root, rel):
+                return
             if rel not in found:
                 found.append(rel)
 

@@ -124,15 +124,21 @@ class Checkpoints:
     def __len__(self) -> int:
         return len(self._points)
 
-    def save(self, label: str) -> str:
-        """Şu anki hâli yığına koyar; görüntünün ağaç kimliğini döner."""
+    def save(self, label: str, cancelled: threading.Event | None = None) -> str:
+        """Şu anki hâli yığına koyar; görüntünün ağaç kimliğini döner.
+
+        `cancelled` set edilmişse (tur iptal edildi) görüntü alınsa da nokta yığına eklenmez:
+        geç kalan bir kayıt iptal dönüşünden sonra geç ekleme yapmaz."""
         try:
             tree = self._snapshot()
         except CheckpointUnavailable as exc:
             self.broken = str(exc)
             raise
-        self._points.append(_Point(tree, _short(label), time.time()))
-        self._store()
+        with _SHADOW_LOCK:
+            if cancelled is not None and cancelled.is_set():
+                return tree
+            self._points.append(_Point(tree, _short(label), time.time()))
+            self._store()
         return tree
 
     def undo(self) -> Restored | None:

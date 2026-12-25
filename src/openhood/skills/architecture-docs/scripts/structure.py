@@ -140,12 +140,38 @@ class Source:
     entry: str = ""
 
 
-def _read(path: Path) -> str:
+def _safe_path(root: Path, path: Path) -> Path | None:
+    """The resolved path when it is a regular file inside `root` (no FIFO, no link out)."""
     try:
-        with path.open(encoding="utf-8", errors="replace") as handle:
-            return handle.read(MAX_READ)
+        base = root.resolve()
+        resolved = path.resolve(strict=True)
+    except (OSError, RuntimeError):
+        return None
+    if not resolved.is_relative_to(base):
+        return None
+    try:
+        if not resolved.is_file():
+            return None
+    except OSError:
+        return None
+    return resolved
+
+
+def _safe_read_text(root: Path, path: Path, limit: int | None = None) -> str:
+    """Read a project file only when it is a plain file inside the project; never opens a FIFO
+    or a symlink that leads elsewhere."""
+    resolved = _safe_path(root, path)
+    if resolved is None:
+        return ""
+    try:
+        with resolved.open(encoding="utf-8", errors="replace") as handle:
+            return handle.read(limit) if limit is not None else handle.read()
     except OSError:
         return ""
+
+
+def _read(root: Path, path: Path) -> str:
+    return _safe_read_text(root, path, MAX_READ)
 
 
 def _is_test(rel: str) -> bool:
@@ -166,12 +192,7 @@ def _is_test(rel: str) -> bool:
 
 def _regular(path: Path, root: Path) -> bool:
     """A plain file inside the project (no FIFO, no link that leads out of the root)."""
-    try:
-        if path.is_symlink() and not path.resolve().is_relative_to(root.resolve()):
-            return False
-        return path.is_file()
-    except OSError:
-        return False
+    return _safe_path(root, path) is not None
 
 
 def walk(root: Path) -> tuple[list[str], dict[str, str], Counter[str]]:
@@ -202,7 +223,7 @@ def walk(root: Path) -> tuple[list[str], dict[str, str], Counter[str]]:
     return files, manifests, tests
 
 
-def _minified(path: Path) -> bool:
+def _minified(root: Path, path: Path) -> bool:
     """Bundled or minified output: very long lines, or a content-hash in the file name."""
     if path.suffix not in {".js", ".mjs", ".cjs"}:
         return False
@@ -210,7 +231,7 @@ def _minified(path: Path) -> bool:
         return True
     try:
         size = path.stat().st_size
-        head = _read(path)[:20000]
+        head = _read(root, path)[:20000]
     except OSError:
         return False
     return size > 3000 and head.count("\n") * 300 < len(head)
@@ -336,7 +357,7 @@ def _alias_roots(root: Path, project: str) -> dict[str, str]:
     """`@/x` style aliases of a project's tsconfig (`paths`), first target folder only."""
     found: dict[str, str] = {}
     config = root / project / "tsconfig.json"
-    text = _read(config)
+    text = _read(root, config)
     text = re.sub(r"/\*.*?\*/|^\s*//.*$", "", text, flags=re.S | re.M)
     try:
         data = json.loads(text)
@@ -507,7 +528,7 @@ def build(root: Path) -> dict[str, object]:
     root = root.resolve()
     all_files, manifests, test_counts = walk(root)
     py_dirs = {Path(f).parent.as_posix() for f in all_files if f.endswith("__init__.py")}
-    all_files = [f for f in all_files if not _minified(root / f)]
+    all_files = [f for f in all_files if not _minified(root, root / f)]
     sources: dict[str, Source] = {}
     for rel in all_files:
         project = project_of(rel, manifests)
@@ -515,7 +536,7 @@ def build(root: Path) -> dict[str, object]:
             continue
         sources[rel] = Source(rel, LANG[Path(rel).suffix], 0, project)
     for rel, src in sources.items():
-        src.text = _read(root / rel)
+        src.text = _read(root, root / rel)
         src.lines = src.text.count("\n") + 1
     py_paths = [p for p, s in sources.items() if s.lang == "python"]
     modules = python_modules(py_paths, root)
@@ -541,7 +562,7 @@ def build(root: Path) -> dict[str, object]:
     extra_models = [
         {"name": m, "kind": "prisma", "file": p.relative_to(root).as_posix()}
         for p in prisma
-        for m in PRISMA_MODEL.findall(_read(p))
+        for m in PRISMA_MODEL.findall(_read(root, p))
     ]
     return _assemble(root, sources, manifests, test_counts, extra_models, names)
 
@@ -551,7 +572,9 @@ def _prisma_files(root: Path) -> list[str]:
     for folder, dirs, names in os.walk(root):
         dirs[:] = [d for d in dirs if d not in SKIP_DIRS and not d.startswith(".")]
         found += [
-            (Path(folder) / n).relative_to(root).as_posix() for n in names if n.endswith(".prisma")
+            (Path(folder) / n).relative_to(root).as_posix()
+            for n in names
+            if n.endswith(".prisma") and _regular(Path(folder) / n, root)
         ]
     return found[:5]
 
@@ -629,7 +652,7 @@ def _assemble(
             "path": path or ".",
             "manifest": name,
             "files": len(by_project.get(path, [])),
-            "dependencies": _dependencies(root / path, name),
+            "dependencies": _dependencies(root, root / path, name),
         }
         for path, name in sorted(manifests.items())
         if by_project.get(path)
@@ -805,9 +828,9 @@ def _flat(sources: dict[str, Source], attr: str) -> list[dict[str, object]]:
     return found[:MAX_LIST]
 
 
-def _dependencies(folder: Path, manifest: str) -> list[str]:
+def _dependencies(root: Path, folder: Path, manifest: str) -> list[str]:
     names: list[str] = []
-    text = _read(folder / manifest)
+    text = _read(root, folder / manifest)
     if manifest == "package.json":
         try:
             data = json.loads(text)
@@ -827,7 +850,7 @@ def _dependencies(folder: Path, manifest: str) -> list[str]:
     for req in sorted(folder.glob("requirements*.txt"), key=lambda r: r.name != "requirements.txt")[
         :2
     ]:
-        for line in _read(req).splitlines():
+        for line in _read(root, req).splitlines():
             line = line.strip()
             if line and not line.startswith(("#", "-")):
                 names.append(re.split(r"[\s<>=!~;\[]", line, maxsplit=1)[0])
@@ -845,7 +868,7 @@ def _entry_points(
         base = root / folder
         if name == "pyproject.toml":
             try:
-                data = tomllib.loads(_read(base / name))
+                data = tomllib.loads(_read(root, base / name))
             except ValueError:
                 continue
             scripts = data.get("project", {}).get("scripts", {})
@@ -862,7 +885,7 @@ def _entry_points(
                         found[rel] = "script"
         elif name == "package.json":
             try:
-                data = json.loads(_read(base / name))
+                data = json.loads(_read(root, base / name))
             except ValueError:
                 continue
             if not isinstance(data, dict):

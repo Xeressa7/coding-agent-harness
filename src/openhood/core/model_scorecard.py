@@ -232,6 +232,13 @@ def _name_regex(tokens: Sequence[str], joiner: str) -> re.Pattern[str]:
 
 _STRICT_JOIN = r"[\s\-_,()]+"
 _LOOSE_JOIN = r"[\s\-_]*"
+# A record starts on its own line independently of the candidate list: a list entry with a
+# key (`- model: x`, `- name: y`) or a table/paragraph line shaped like a model name.
+_RECORD_LINE = re.compile(r"^-\s+[\w.-]+\s*:")
+_MODEL_LINE = re.compile(r"^[A-Z][\w.-]*(?:[\s._/-]+[A-Za-z0-9][\w.()+-]*)+$")
+# A score/measurement line (`Score 92.4`, `SWE-bench 92.4`, `pass_rate: 41.2`) belongs to the
+# candidate's own record; it is not the next model's name line.
+_MEASURE_LINE = re.compile(r"(?i)(?:\bscore\b|\bswe-bench\b|\bpass_rate\b|%)")
 
 
 # -- rows ----------------------------------------------------------------------------------
@@ -339,8 +346,11 @@ def scorecard_from_json(data: Any) -> Scorecard | None:
     try:
         if not isinstance(data, dict) or data.get("version") != VERSION:
             return None
+        generated_at = datetime.fromisoformat(data["generated_at"])
+        if generated_at.tzinfo is None:
+            return None  # a naive timestamp cannot be compared with "now" (corrupt cache)
         return Scorecard(
-            generated_at=datetime.fromisoformat(data["generated_at"]),
+            generated_at=generated_at,
             candidates=tuple(str(c) for c in data["candidates"]),
             rows=tuple(Score(**r) for r in data["rows"]),
             sources=tuple(SourceRead(**s) for s in data["sources"]),
@@ -541,8 +551,34 @@ def _standalone(text: str, start: int, end: int) -> bool:
     return _extra_ok(word)
 
 
-def _scores_after(source: Source, text: str, end: int) -> list[Decimal]:
-    window = text[end : end + source.after]
+def _scores_after(
+    source: Source, text: str, end: int, other_names: Sequence[Sequence[str]] = ()
+) -> list[Decimal]:
+    """Scores after a name, inside its own record only: the window stops at a blank line (the
+    next paragraph/record), before a following line that starts a new record (a list entry,
+    or another model-name line) or that names another known model."""
+    window_end = min(len(text), end + source.after)
+    line_end = text.find("\n", end)
+    pos = line_end + 1 if 0 <= line_end < window_end else window_end
+    while pos < window_end:
+        next_end = text.find("\n", pos)
+        line = text[pos : next_end if next_end >= 0 else len(text)]
+        stripped = line.strip()
+        if not stripped:
+            window_end = min(window_end, pos)
+            break
+        if _RECORD_LINE.match(stripped) or (
+            _MODEL_LINE.match(stripped) and not _MEASURE_LINE.search(stripped)
+        ):
+            window_end = min(window_end, pos)
+            break
+        if any(_name_regex(tokens, _STRICT_JOIN).search(line) for tokens in other_names):
+            window_end = min(window_end, pos)
+            break
+        if next_end < 0:
+            break
+        pos = next_end + 1
+    window = text[end:window_end]
     pattern = re.compile(source.score_re) if source.score_re else _NUMBER
     found = [m.group(1) for m in pattern.finditer(window)]
     numbers = [d for d in (_decimal(x) for x in found) if d is not None]
@@ -578,12 +614,21 @@ def check_row(
     if not same_model(candidate.model, matched):
         return Checked(None, "name_mismatch")
     tokens = name_tokens(matched)
+    own = name_tokens(candidate.model)
+    other_names = [
+        other
+        for c in candidates.values()
+        if (other := name_tokens(c.model)) and other != own and other != tokens
+    ]
     seen_name = False
     for m in _name_regex(tokens, _STRICT_JOIN).finditer(page.text):
         if not _standalone(page.text, m.start(), m.end()):
             continue
         seen_name = True
-        if not any(same_number(claimed, n) for n in _scores_after(page.source, page.text, m.end())):
+        if not any(
+            same_number(claimed, n)
+            for n in _scores_after(page.source, page.text, m.end(), other_names)
+        ):
             continue
         around = page.text[max(0, m.start() - 500) : m.end() + 500]
         date = as_of.strip()

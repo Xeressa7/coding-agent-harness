@@ -355,3 +355,58 @@ def test_the_page_tells_a_tokenless_visitor_where_the_address_is() -> None:
         encoding="utf-8"
     )
     assert "Terminalde basılan #token= adresini aç" in page
+
+
+def test_a_task_sent_while_a_permission_waits_is_not_taken_as_the_answer(
+    tmp_path: Path,
+) -> None:
+    model = ScriptedLLM([write_call("c1", "a.txt", "merhaba"), AssistantMessage(text="tamam")])
+    app = create_app(get_preset("files"), tmp_path, "kural", lambda: model)
+    client = TestClient(app, base_url="http://127.0.0.1")
+
+    with client.websocket_connect("ws://127.0.0.1/ws") as ws:
+        ws.send_json({"task": "yaz"})
+        starts = 0
+        while True:
+            event = recv(ws)
+            if event["kind"] == "task_started":
+                starts += 1
+            if event["kind"] == "permission_requested":
+                ws.send_json({"task": "izinsiz ikinci görev"})
+                ws.send_json({"choice": "allow"})
+            if event["kind"] == "task_finished":
+                break
+
+    assert (tmp_path / "a.txt").read_text(encoding="utf-8") == "merhaba"
+    assert starts == 1
+
+
+def test_a_task_sent_while_a_question_waits_is_not_taken_as_the_answer(tmp_path: Path) -> None:
+    model = ScriptedLLM([ask_call("c1", "Hangi dosya?"), AssistantMessage(text="tamam")])
+    app = create_app(get_preset("bash"), tmp_path, "kural", lambda: model)
+    client = TestClient(app, base_url="http://127.0.0.1")
+
+    with client.websocket_connect("ws://127.0.0.1/ws") as ws:
+        ws.send_json({"task": "sor"})
+        tool_content = None
+        while True:
+            event = recv(ws)
+            if event["kind"] == "question_asked":
+                ws.send_json({"task": "izinsiz ikinci görev"})
+                ws.send_json({"answer": "a.py"})
+            if event["kind"] == "tool_finished":
+                tool_content = event["result"]["content"]
+            if event["kind"] == "task_finished":
+                break
+
+    assert tool_content == "The user answered: a.py"
+
+
+def test_the_page_blocks_submit_while_a_task_or_prompt_is_active() -> None:
+    page = (Path(__file__).parents[1] / "src/openhood/cli/web_static/index.html").read_text(
+        encoding="utf-8"
+    )
+    assert "let busy" in page
+    assert "busy = true" in page and "busy = false" in page
+    assert "if (!text || busy" in page
+    assert "sendButton.disabled" in page

@@ -18,7 +18,34 @@ process.argv.slice(1).forEach((arg, index, all) => {
 });
 
 let sidecar = null;
+let sidecarError = null;
 let endpoint = null;
+let logFile = null;
+let quitAllowed = false;
+
+// The log file may fail (a locked or read-only profile folder): the shell keeps going and writes
+// what it would have logged to stderr instead of leaving the child without a reader.
+function openLog(logPath) {
+  let broken = false;
+  const stream = createWriteStream(logPath, { flags: "a" });
+  stream.on("error", (error) => {
+    broken = true;
+    console.error(`[shell] sidecar log unavailable: ${error.message}`);
+  });
+  return {
+    write(text) {
+      const line = String(text);
+      if (broken || stream.destroyed) {
+        if (line.trim()) console.error(line.trimEnd());
+        return;
+      }
+      stream.write(line);
+    },
+    close() {
+      if (!stream.destroyed) stream.end();
+    },
+  };
+}
 
 function freePort() {
   return new Promise((resolve, reject) => {
@@ -46,6 +73,7 @@ function sidecarCommand(port, token) {
 async function waitUntilHealthy(port, token, seconds = 90) {
   const deadline = Date.now() + seconds * 1000;
   while (Date.now() < deadline) {
+    if (sidecarError) throw sidecarError;
     if (sidecar?.exitCode !== null && sidecar?.exitCode !== undefined) {
       throw new Error(`sidecar exited early (code ${sidecar.exitCode})`);
     }
@@ -60,17 +88,54 @@ async function waitUntilHealthy(port, token, seconds = 90) {
   throw new Error("sidecar did not become healthy in time");
 }
 
-function stopSidecar() {
-  const child = sidecar;
-  if (!child || child.exitCode !== null) return;
-  child.stdin?.end(); // the sidecar watches its stdin and stops cleanly when it closes
-  setTimeout(() => {
-    if (child.exitCode === null && child.pid) {
-      // still alive: kill the whole tree (its background jobs included)
-      if (process.platform === "win32") execFile("taskkill", ["/pid", String(child.pid), "/T", "/F"]);
-      else child.kill("SIGKILL");
+function sidecarGone(child) {
+  return !child || !child.pid || child.exitCode !== null || child.signalCode !== null;
+}
+
+function waitForExit(child, ms) {
+  return new Promise((resolve) => {
+    if (sidecarGone(child)) {
+      resolve(true);
+      return;
     }
-  }, 4000).unref();
+    let timer = null;
+    const onExit = () => done(true);
+    const done = (ok) => {
+      if (timer) clearTimeout(timer);
+      child.off("exit", onExit);
+      resolve(ok);
+    };
+    child.once("exit", onExit);
+    timer = setTimeout(() => done(false), ms);
+  });
+}
+
+function forceKill(child) {
+  if (sidecarGone(child)) return;
+  // still alive: kill the whole tree (its background jobs included)
+  if (process.platform === "win32") {
+    execFile("taskkill", ["/pid", String(child.pid), "/T", "/F"], () => {});
+    return;
+  }
+  // The child leads its own process group (detached), so `-pid` reaches uv and the sidecar.
+  try {
+    process.kill(-child.pid, "SIGKILL");
+  } catch {
+    try {
+      child.kill("SIGKILL");
+    } catch {
+      /* the child is already gone */
+    }
+  }
+}
+
+async function stopSidecar(graceMs = 4000) {
+  const child = sidecar;
+  if (sidecarGone(child)) return;
+  child.stdin?.end(); // the sidecar watches its stdin and stops cleanly when it closes
+  if (await waitForExit(child, graceMs)) return;
+  forceKill(child);
+  await waitForExit(child, 1000);
 }
 
 async function start() {
@@ -84,15 +149,33 @@ async function start() {
   const port = await freePort();
   const token = randomBytes(24).toString("hex");
   const { command, args, cwd } = sidecarCommand(port, token);
-  const log = createWriteStream(path.join(app.getPath("userData"), "sidecar.log"), { flags: "a" });
-  sidecar = spawn(command, args, { cwd, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
-  sidecar.stdout.pipe(log);
-  sidecar.stderr.pipe(log);
-  sidecar.on("exit", (code, signal) => {
-    log.write(`\n[shell] sidecar exited (code ${code}, signal ${signal})\n`);
-    if (!app.isQuitting) app.quit();
+  const logPath = path.join(app.getPath("userData"), "sidecar.log");
+  if (logFile) logFile.close();
+  const log = openLog(logPath);
+  logFile = log;
+  sidecarError = null;
+  const child = spawn(command, args, {
+    cwd,
+    stdio: ["pipe", "pipe", "pipe"],
+    windowsHide: true,
+    detached: process.platform !== "win32",
   });
-  await waitUntilHealthy(port, token);
+  sidecar = child;
+  child.stdout.on("data", (chunk) => log.write(chunk));
+  child.stderr.on("data", (chunk) => log.write(chunk));
+  const spawned = new Promise((resolve, reject) => {
+    child.once("spawn", resolve);
+    child.on("error", (error) => {
+      sidecarError = error;
+      log.write(`\n[shell] sidecar error: ${error.message}\n`);
+      reject(error);
+    });
+  });
+  child.on("exit", (code, signal) => {
+    log.write(`\n[shell] sidecar exited (code ${code}, signal ${signal})\n`);
+    if (!app.isQuitting && endpoint) app.quit();
+  });
+  await Promise.all([spawned, waitUntilHealthy(port, token)]);
   endpoint = { port, token };
 }
 
@@ -143,15 +226,35 @@ app.whenReady().then(async () => {
     await start();
   } catch (error) {
     console.error(error);
-    stopSidecar();
+    const logPath = path.join(app.getPath("userData"), "sidecar.log");
+    dialog.showErrorBox(
+      "Openhood açılamadı",
+      `Arka plan servisi başlatılamadı. Günlük dosyası: ${logPath}`,
+    );
+    await stopSidecar();
+    if (logFile) {
+      logFile.close();
+      logFile = null;
+    }
     app.exit(1);
     return;
   }
   openWindow();
 });
 
-app.on("before-quit", () => {
+app.on("before-quit", (event) => {
+  if (quitAllowed) return;
+  // Every quit attempt waits for the sidecar: a later event must not skip a running stop.
+  event.preventDefault();
+  if (app.isQuitting) return;
   app.isQuitting = true;
-  stopSidecar();
+  void stopSidecar().finally(() => {
+    if (logFile) {
+      logFile.close();
+      logFile = null;
+    }
+    quitAllowed = true;
+    app.quit();
+  });
 });
 app.on("window-all-closed", () => app.quit());

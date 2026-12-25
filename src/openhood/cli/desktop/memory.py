@@ -14,6 +14,7 @@ from pathlib import Path
 
 import yaml
 
+from openhood.core import secure_fs
 from openhood.core.project_context import ctx_command
 
 DEFAULT_DIR = ".memory"
@@ -96,12 +97,13 @@ def _split(text: str) -> tuple[dict[str, object], str]:
 
 def _note(folder: Path, path: Path) -> Note | None:
     try:
-        with path.open(encoding="utf-8", errors="replace") as stream:
-            head = stream.read(8_000)
-    except OSError:
+        rel = path.relative_to(folder).as_posix()
+    except ValueError:
         return None
-    meta, body = _split(head)
-    rel = path.relative_to(folder).as_posix()
+    text = secure_fs.read_text(folder, rel)
+    if text is None:
+        return None
+    meta, body = _split(text[:8_000])
     heading = _HEADING.search(body)
     title = _text(meta.get("title") or meta.get("name")) or (
         heading.group(1) if heading else path.stem
@@ -111,7 +113,7 @@ def _note(folder: Path, path: Path) -> Note | None:
         paragraph = next((p.strip() for p in body.split("\n\n") if _prose(p)), "")
         summary = " ".join(paragraph.split())[:160]
     top = rel.split("/")[0] if "/" in rel else ""
-    return Note(path, rel, top, title.strip(), summary)
+    return Note(folder / rel, rel, top, title.strip(), summary)
 
 
 def _text(value: object) -> str:
@@ -125,12 +127,12 @@ def _prose(block: str) -> bool:
 
 def read_note(note: Note) -> str:
     """The note without its front matter, cut when very large."""
-    try:
-        with note.path.open(encoding="utf-8", errors="replace") as stream:
-            text = stream.read(MAX_BYTES)
-    except OSError:
+    parts = Path(note.rel).parts
+    folder = note.path.parents[len(parts) - 1] if parts else note.path.parent
+    text = secure_fs.read_text(folder, note.rel)
+    if text is None:
         return ""
-    return _split(text)[1].strip()
+    return _split(text[:MAX_BYTES])[1].strip()
 
 
 def search(notes: list[Note], query: str) -> list[Note]:

@@ -135,3 +135,61 @@ def test_a_big_file_with_many_scattered_changes_is_diffed_fast_and_correctly() -
 
     assert time.perf_counter() - started < 1
     assert diff_stat(rows) == (1840, 1840)
+
+
+def test_preview_never_reads_outside_the_root_or_follows_a_link_out(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "proje"
+    root.mkdir()
+    secret = tmp_path / "gizli.txt"
+    secret.write_text("GİZLİ İÇERİK\n", encoding="utf-8")
+    link = root / "link.txt"
+    link.symlink_to(secret)
+
+    for path in (str(secret), "../gizli.txt", "link.txt"):
+        rows = edit_diff(call("write_file", path=path, content="yeni\n"), root)
+        assert rows is None, path
+
+
+def test_preview_stays_inside_the_root_even_when_outside_is_allowed(tmp_path: Path) -> None:
+    from openhood.tools.base import OUTSIDE_ROOT_ALLOWED
+
+    root = tmp_path / "proje"
+    root.mkdir()
+    secret = tmp_path / "gizli.txt"
+    secret.write_text("GİZLİ İÇERİK\n", encoding="utf-8")
+    link = root / "link.txt"
+    link.symlink_to(secret)
+
+    token = OUTSIDE_ROOT_ALLOWED.set(True)
+    try:
+        for path in (str(secret), "../gizli.txt", "link.txt"):
+            rows = edit_diff(call("write_file", path=path, content="yeni\n"), root)
+            assert rows is None, path
+        inside = edit_diff(call("write_file", path="iyi.txt", content="yeni\n"), root)
+        assert inside is not None
+    finally:
+        OUTSIDE_ROOT_ALLOWED.reset(token)
+
+
+def test_preview_of_a_fifo_returns_instead_of_blocking(tmp_path: Path) -> None:
+    import os
+    import signal
+
+    if not hasattr(os, "mkfifo"):
+        return
+    fifo = tmp_path / "boru"
+    os.mkfifo(fifo)
+
+    def timeout(signum: int, frame: object) -> None:
+        raise TimeoutError("FIFO okuması bloklandı")
+
+    old = signal.signal(signal.SIGALRM, timeout)
+    signal.alarm(2)
+    try:
+        rows = edit_diff(call("write_file", path="boru", content="x\n"), tmp_path)
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, old)
+    assert rows is None

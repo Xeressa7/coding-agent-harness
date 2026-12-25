@@ -123,13 +123,15 @@ class ResponsesLLM:
                 # ChatGPT planı limitleri her yanıtın başlığında (Codex'in "5h limit" göstergesi).
                 self.rate_limits = codex_limits(response.headers)
                 # store: false iken response.completed'ın `output`'u boş gelir (2026-10-13
-                # gözlemi); cevabın parçaları akış sırasında output_item.done ile gelir.
-                items: list[dict[str, Any]] = []
+                # gözlemi); cevabın parçaları akış sırasında output_item.done ile gelir. İki
+                # kaynak da doluysa uzlaştırılır: completed'daki öğe eksilmez, çelişkide o kazanır.
+                items: list[tuple[int | None, dict[str, Any]]] = []
                 summary_part: tuple[object, object] | None = None
                 async for event in _events(response):
                     kind = event.get("type")
                     if kind == "response.output_item.done":
-                        items.append(event["item"])
+                        index = event.get("output_index")
+                        items.append((index if isinstance(index, int) else None, event["item"]))
                     if kind == "response.reasoning_summary_text.delta" and event.get("delta"):
                         # Özet birkaç paragraf (part) olarak gelir; tamamında "\n\n" ile birleşir.
                         part = (event.get("item_id"), event.get("summary_index"))
@@ -146,7 +148,8 @@ class ResponsesLLM:
                     if kind == "response.completed":
                         response_data = event["response"]
                         reply = parse_output(
-                            items or response_data.get("output", []), replay_key=replay_key
+                            _merge_items(items, response_data.get("output") or []),
+                            replay_key=replay_key,
                         )
                         yield reply.model_copy(
                             update={
@@ -325,6 +328,58 @@ def _assistant_items(
     for call_id in list(calls):
         add_call(call_id)
     return out
+
+
+def _item_ids(item: Mapping[str, Any]) -> set[str]:
+    """Stable keys of one output item: its `id` and a tool call's `call_id`."""
+    found: set[str] = set()
+    for key in ("id", "call_id"):
+        value = item.get(key)
+        if isinstance(value, str) and value:
+            found.add(f"{key}:{value}")
+    return found
+
+
+def _merge_items(
+    done: Sequence[tuple[int | None, dict[str, Any]]], final: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Streamed `output_item.done` items and the completed response's output, reconciled.
+
+    Neither side is dropped: the completed output keeps every item it has, in its own list order,
+    and a streamed item whose id/call_id is already there gives way to the completed copy.
+    Streamed items the completed output lacks (e.g. reasoning) are kept at their real
+    `output_index` order; at an equal index the streamed item sorts before the completed copy.
+    """
+    if not final:
+        return [item for _, item in done]
+    if not done:
+        return list(final)
+    final_ids = {key for item in final for key in _item_ids(item)}
+    final_types = {item.get("type") for item in final}
+
+    # (output_index, tie_order, item): completed items take their completed-list position;
+    # streamed items sort before a same-index completed copy.
+    merged: list[tuple[int, int, dict[str, Any]]] = [
+        (position, 1, item) for position, item in enumerate(final)
+    ]
+    tail: list[dict[str, Any]] = []
+    streamed_indices: list[int] = []
+    for index, item in done:
+        if _item_ids(item) & final_ids:
+            continue  # the completed copy decides
+        if item in final:
+            continue
+        if index is None:
+            if not _item_ids(item) and item.get("type") in final_types:
+                continue  # unkeyed duplicate of a kind the completed output already carries
+            tail.append(item)
+            continue
+        streamed_indices.append(index)
+        merged.append((index, 0, item))
+    next_tail = max([len(final) - 1, *streamed_indices], default=-1) + 1
+    merged.extend((next_tail + offset, 1, item) for offset, item in enumerate(tail))
+    merged.sort(key=lambda entry: (entry[0], entry[1]))
+    return [item for _, _, item in merged]
 
 
 def parse_output(output: list[dict[str, Any]], replay_key: str | None = None) -> AssistantMessage:

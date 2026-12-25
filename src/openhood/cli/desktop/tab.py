@@ -69,19 +69,33 @@ class Tab:
 
     # ------------------------------------------------------------------ actions
 
-    def send(self, text: str) -> None:
-        """A message: the answer to a pending question, else the start of a task."""
+    @classmethod
+    def reverting(cls, root: Path) -> bool:
+        """True while a file in this folder is being put back; no task may start then."""
+        return any(same_folder(root, folder) for folder in cls._reverting)
+
+    def send(self, text: str) -> bool:
+        """A message: the answer to a pending question, else the start of a task.
+
+        True when it was taken (answered, or a task started); False while a task runs or a file
+        in this folder is being put back, so the window can keep the text and say so.
+        """
         if self._answer is not None:
+            future = self._answer
+            if future.done():
+                return False
             answer = pick_answer(text, self._options)
             self.view.add_user(answer if answer is not None else copy.NATIVE_NO_ANSWER)
-            future, self._answer = self._answer, None
+            self._answer = None
             future.set_result(answer)
-            return
-        if self._task is None:
-            if any(same_folder(self.session.root, folder) for folder in Tab._reverting):
-                self.view.add_note(copy.DESKTOP_REVIEW_REVERTING, error=True)
-                return
-            self._task = asyncio.ensure_future(self._run(text))
+            return True
+        if self._task is not None:
+            return False
+        if self.reverting(self.session.root):
+            self.view.add_note(copy.DESKTOP_REVIEW_REVERTING, error=True)
+            return False
+        self._task = asyncio.ensure_future(self._run(text))
+        return True
 
     def stop(self) -> None:
         if self._task is not None:

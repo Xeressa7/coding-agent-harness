@@ -16,6 +16,8 @@ dosyasına yazar, modele baş + son + dosya yolu verir; model gerekirse dosyayı
 import re
 from pathlib import Path
 
+from openhood.core import secure_fs
+
 # ~7k tokens. read_file's budget (tools/read_file.py) stays below it: a read is never cut.
 OUTPUT_LIMIT_CHARS = 24_000
 SPILL_KEEP_CHARS = 6_000  # `output_spill`: modele giden baş ve son parçanın her biri
@@ -70,18 +72,20 @@ def spill_output(
     """Sınırı aşan çıktıyı dosyaya yazar, modele baş + son + yol verir; sığıyorsa None.
 
     Klasör kendi `.gitignore`'unu (`*`) taşır: kullanıcının deposu kirlenmez. Yazılamazsa
-    OSError çıkar; çağıran ortayı kesmeye döner.
+    OSError çıkar; çağıran ortayı kesmeye döner. Yol bileşenleri dir_fd + O_NOFOLLOW ile
+    açılır (POSIX): araya giren bir symlink yazımı kök dışına taşıyamaz.
     """
     if len(text) <= limit:
         return None
-    folder = root / SPILL_DIR
-    folder.mkdir(parents=True, exist_ok=True)
-    ignore = folder / ".gitignore"
-    if not ignore.exists():
-        ignore.write_text("*\n", encoding="utf-8")
-    path = folder / f"{re.sub(r'[^A-Za-z0-9_.-]', '_', call_id) or 'call'}.txt"
-    path.write_text(text, encoding="utf-8")
-    shown = path.relative_to(root).as_posix()
+    ignore = SPILL_DIR / ".gitignore"
+    try:
+        secure_fs.write_text(root, ignore, "*\n", exclusive=True, mkdirs=True)
+    except FileExistsError:
+        if not secure_fs.is_regular(root, ignore):
+            raise OSError(f"refusing non-regular file: {root / ignore}") from None
+    path = SPILL_DIR / f"{re.sub(r'[^A-Za-z0-9_.-]', '_', call_id) or 'call'}.txt"
+    secure_fs.write_text(root, path, text, mkdirs=True)
+    shown = path.as_posix()
     head, tail = _kept_parts(text, SPILL_KEEP_CHARS)
     omitted = len(text) - len(head) - len(tail)
     note = (

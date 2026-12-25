@@ -8,19 +8,67 @@ removes it. A private file (0600) under `~/.openhood`; an unreadable file is tre
 """
 
 import contextlib
+import errno
 import json
 import os
+import sys
 import tempfile
-from collections.abc import Callable
+import threading
+import time
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
 
-from openhood.core.private_files import private_dir
+from openhood.core.private_files import FILE_MODE, private_dir
 from openhood.llm.base import LimitKind, UsageLimitError
 
 DEFAULT_WAIT = {"quota": timedelta(hours=1), "balance": timedelta(hours=24)}
+_LOCK_WAIT_SECONDS = 2.0  # short: observers call this off the event loop and must not stall
+_UPDATE_LOCK = threading.Lock()  # threads of one process also take turns
+
+
+def _try_lock(descriptor: int) -> bool | None:
+    busy = {errno.EAGAIN, errno.EWOULDBLOCK, errno.EACCES, errno.EDEADLK}
+    try:
+        if sys.platform == "win32":
+            import msvcrt
+
+            os.lseek(descriptor, 0, os.SEEK_SET)
+            msvcrt.locking(descriptor, msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as e:
+        return False if e.errno in busy else None
+    return True
+
+
+@contextmanager
+def _file_lock(path: Path) -> Generator[None]:
+    """Cross-process lock for read-modify-write of the limits file.
+
+    Raises OSError/TimeoutError when the lock cannot be taken: callers skip the write rather
+    than touch the shared file unprotected."""
+    lock_path = path.with_name(path.name + ".lock")
+    private_dir(lock_path.parent)
+    descriptor = os.open(lock_path, os.O_RDWR | os.O_CREAT, FILE_MODE)
+    try:
+        deadline = time.monotonic() + _LOCK_WAIT_SECONDS
+        held = _try_lock(descriptor)
+        while held is not True:
+            if held is None:
+                raise OSError(errno.ENOLCK, f"Cannot lock the limits file: {lock_path}")
+            if time.monotonic() > deadline:
+                raise TimeoutError(f"Timed out waiting for the limits file lock: {lock_path}")
+            time.sleep(0.01)
+            held = _try_lock(descriptor)
+        yield
+    finally:
+        os.close(descriptor)
 
 
 @dataclass(frozen=True)
@@ -96,16 +144,25 @@ class LimitStore:
         return self.active(now).get(provider)
 
     def limit_hit(self, provider: str, error: UsageLimitError) -> None:
-        self._read()  # merge into what other processes wrote, never over it
-        self._items[provider] = ProviderLimit(
+        limit = ProviderLimit(
             provider, error.kind, error.code, self._now(), error.resets_at, error.plan
         )
-        self._write()
+        try:
+            with _UPDATE_LOCK, _file_lock(self.path):
+                self._read()  # merge into what other processes wrote, never over it
+                self._items[provider] = limit
+                self._write()
+        except (OSError, TimeoutError):
+            return  # no lock: never write unprotected; the shared file stays the truth
 
     def reply_ok(self, provider: str) -> None:
-        self._refresh()
-        if self._items.pop(provider, None) is not None:
-            self._write()
+        try:
+            with _UPDATE_LOCK, _file_lock(self.path):
+                self._read()  # fresh copy under the lock, so a concurrent record is not lost
+                if self._items.pop(provider, None) is not None:
+                    self._write()
+        except (OSError, TimeoutError):
+            return  # no lock: leave the file as it is instead of racing another writer
 
     def _write(self) -> None:
         data = {

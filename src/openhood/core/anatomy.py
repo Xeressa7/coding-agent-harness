@@ -25,6 +25,7 @@ from openhood.tools.bash import Bash
 from openhood.tools.delete_file import DeleteFile
 from openhood.tools.edit_file import EditFile
 from openhood.tools.fetch_url import FetchUrl
+from openhood.tools.file_state import FileTracker
 from openhood.tools.glob import Glob
 from openhood.tools.jobs import JobOutput, JobStop
 from openhood.tools.list_dir import ListDir
@@ -51,24 +52,31 @@ ToolName = Literal[
     "fetch_url",
 ]
 
-# Araç kurucuları: (çalışma dizini, anatomi, ortam). Ortam bir kayıt defterinde tektir:
-# bash'in başlattığı arka plan işini job_output aynı iş tablosundan okur.
-_TOOL_FACTORIES: dict[ToolName, Callable[[Path, "Anatomy", LocalEnvironment], Tool[Any]]] = {
-    "read_file": lambda root, a, env: ReadFile(root=root, tab_prefix=a.tool_guidance),
-    "list_dir": lambda root, a, env: ListDir(root=root),
-    "search": lambda root, a, env: Search(root=root, has_glob="glob" in a.tools),
-    "glob": lambda root, a, env: Glob(root=root),
-    "write_file": lambda root, a, env: WriteFile(root=root),
-    "edit_file": lambda root, a, env: EditFile(root=root, show_region=a.tool_guidance),
-    "delete_file": lambda root, a, env: DeleteFile(root=root),
-    "update_plan": lambda root, a, env: UpdatePlan(),
-    "bash": lambda root, a, env: Bash(
+# Araç kurucuları: (çalışma dizini, anatomi, ortam, oturum izleyicisi). Ortam bir kayıt defterinde
+# tektir: bash'in başlattığı arka plan işini job_output aynı iş tablosundan okur. İzleyici her
+# kayıt için tazedir: aynı projede iki oturum birbirinin okumasını paylaşmaz.
+_TOOL_FACTORIES: dict[
+    ToolName, Callable[[Path, "Anatomy", LocalEnvironment, FileTracker], Tool[Any]]
+] = {
+    "read_file": lambda root, a, env, tracker: ReadFile(
+        root=root, tab_prefix=a.tool_guidance, tracker=tracker
+    ),
+    "list_dir": lambda root, a, env, tracker: ListDir(root=root),
+    "search": lambda root, a, env, tracker: Search(root=root, has_glob="glob" in a.tools),
+    "glob": lambda root, a, env, tracker: Glob(root=root),
+    "write_file": lambda root, a, env, tracker: WriteFile(root=root, tracker=tracker),
+    "edit_file": lambda root, a, env, tracker: EditFile(
+        root=root, show_region=a.tool_guidance, tracker=tracker
+    ),
+    "delete_file": lambda root, a, env, tracker: DeleteFile(root=root),
+    "update_plan": lambda root, a, env, tracker: UpdatePlan(),
+    "bash": lambda root, a, env, tracker: Bash(
         env,
         root=root if a.persistent_cwd else None,
     ),
-    "job_output": lambda root, a, env: JobOutput(env.jobs),
-    "job_stop": lambda root, a, env: JobStop(env.jobs),
-    "fetch_url": lambda root, a, env: FetchUrl(),
+    "job_output": lambda root, a, env, tracker: JobOutput(env.jobs),
+    "job_stop": lambda root, a, env, tracker: JobStop(env.jobs),
+    "fetch_url": lambda root, a, env, tracker: FetchUrl(),
 }
 _BASH_TOOLS: tuple[ToolName, ...] = ("bash", "job_output", "job_stop")
 _FILE_TOOLS: tuple[ToolName, ...] = (
@@ -158,6 +166,7 @@ class Anatomy(BaseModel):
         self,
         root: Path,
         *,
+        tracker: FileTracker | None = None,
         subagent_args: Mapping[str, Sequence[str]] | None = None,
         subagent_launch: Callable[[str], Launch] | None = None,
         subagent_started: Callable[[Any], None] | None = None,
@@ -165,11 +174,14 @@ class Anatomy(BaseModel):
     ) -> ToolRegistry:
         """Açık araçları, çalışma dizinine bağlı olarak kurar.
 
-        subagent_args: extra CLI flags per harness name; subagent_launch: decided at each fresh
-        launch (model roles; never for a resumed session); subagent_started / subagent_done:
-        told when that child really started and, once, its result."""
+        tracker: the session's read-state tracker; a fresh one by default, never shared with
+        another session or with directly built tools. subagent_args: extra CLI flags per harness
+        name; subagent_launch: decided at each fresh launch (model roles; never for a resumed
+        session); subagent_started / subagent_done: told when that child really started and, once,
+        its result."""
         environment = LocalEnvironment(root)
-        tools = [_TOOL_FACTORIES[name](root, self, environment) for name in self.tools]
+        tracker = tracker or FileTracker.for_session(root)
+        tools = [_TOOL_FACTORIES[name](root, self, environment, tracker) for name in self.tools]
         if self.ask_user:
             tools.append(AskUser())
         if self.skills:

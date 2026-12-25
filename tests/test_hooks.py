@@ -356,6 +356,46 @@ def test_a_timed_out_hook_kills_its_whole_process_tree(tmp_path: Path) -> None:
     assert not marker.exists()
 
 
+def test_failed_tree_setup_kills_and_reaps_the_hook_process(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import openhood.environments.processes as processes_module
+    from openhood.core import hooks as hooks_module
+
+    class FakePopen:
+        pid = 4321
+
+        def __init__(self) -> None:
+            self.killed = False
+            self.waited: list[float | None] = []
+
+        def kill(self) -> None:
+            self.killed = True
+
+        def wait(self, timeout: float | None = None) -> int:
+            self.waited.append(timeout)
+            return 1
+
+    started: list[FakePopen] = []
+
+    def fake_popen(*args: object, **kwargs: object) -> FakePopen:
+        child = FakePopen()
+        started.append(child)
+        return child
+
+    def fail_tree(*args: object, **kwargs: object) -> object:
+        raise OSError("job object failed")
+
+    monkeypatch.setattr(hooks_module.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(processes_module, "ProcessTree", fail_tree)
+
+    with pytest.raises(OSError):
+        run_process("x", {}, tmp_path, 1)
+
+    assert len(started) == 1
+    assert started[0].killed and started[0].waited
+
+
 @pytest.mark.skipif(os.name == "nt", reason="POSIX shell")
 async def test_hook_environment_has_no_provider_keys(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

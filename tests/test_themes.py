@@ -278,3 +278,23 @@ def test_no_semantic_role_is_pink_in_any_palette() -> None:
             r, g, b = (int(getattr(palette, role)[i : i + 2], 16) / 255 for i in (1, 3, 5))
             hue, _, sat = colorsys.rgb_to_hls(r, g, b)
             assert not (300 <= hue * 360 <= 350 and sat > 0.2), f"{name}.{role} is pink"
+
+
+def test_three_digit_custom_hex_colors_are_expanded_for_every_front_end(
+    theme_file: Path,
+) -> None:
+    theme_file.write_text(
+        'base = "dark"\n[colors]\nprimary = "#abc"\nbackground = "#fff"\nforeground = "#111"\n',
+        encoding="utf-8",
+    )
+    custom = themes.load_custom()
+    assert custom is not None
+    assert custom.primary == "#aabbcc" and custom.background == "#ffffff"
+
+    variables = themes.web_vars(custom)
+    assert variables["accent"] == "#aabbcc" and variables["bg"] == "#ffffff"
+    css = themes.desktop_css(custom)
+    assert "--accent: #aabbcc;" in css and "--add-bg: #" in css
+    theme = themes.textarea_theme(custom)
+    assert theme.name == "harness-custom"
+    assert themes.web_vars(themes.PALETTES["dark"])["accent"] == "#56b4e9"

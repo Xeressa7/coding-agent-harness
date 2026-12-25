@@ -1,10 +1,11 @@
 """Sohbet içi /komutlar: model/effort değişir ama geçmiş kalır; oturumlar listelenir ve sürer."""
 
 import asyncio
+import json
 import os
 import shutil
 import subprocess
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -376,6 +377,53 @@ def test_plain_chat_prints_the_deps_summary_after_the_progress_status(
 
     assert result.exit_code == 0, result.output
     assert "1 bağımlılık" in result.output and "/deps all" in result.output
+
+
+def _edit_call(old: str = "x = 1", new: str = "x = 2") -> ToolCall:
+    arguments = json.dumps({"path": "a.txt", "old_text": old, "new_text": new})
+    return ToolCall(id="e", name="edit_file", arguments=arguments)
+
+
+def _read_call() -> ToolCall:
+    return ToolCall(id="r", name="read_file", arguments='{"path": "a.txt"}')
+
+
+async def test_anatomy_change_keeps_read_files_known_in_the_session(tmp_path: Path) -> None:
+    (tmp_path / "a.txt").write_text("x = 1\n", encoding="utf-8")
+    session, _ = make_session(tmp_path)
+    read = await session.tools.call(_read_call())
+    assert not read.is_error
+
+    await session.run("/anatomy files+loop_guard")
+    edit = await session.tools.call(_edit_call())
+
+    assert not edit.is_error, edit.content
+
+
+async def test_two_chat_sessions_have_independent_read_state(tmp_path: Path) -> None:
+    (tmp_path / "a.txt").write_text("x = 1\n", encoding="utf-8")
+    first, _ = make_session(tmp_path)
+    second, _ = make_session(tmp_path)
+    read = await first.tools.call(_read_call())
+    assert not read.is_error
+
+    blocked = await second.tools.call(_edit_call())
+    allowed = await first.tools.call(_edit_call())
+
+    assert blocked.is_error and "read it with read_file before editing" in blocked.content
+    assert not allowed.is_error
+
+
+async def test_mark_read_seeds_a_chat_sessions_tracker(
+    tmp_path: Path, mark_read: Callable[..., None]
+) -> None:
+    (tmp_path / "a.txt").write_text("x = 1\n", encoding="utf-8")
+    mark_read("a.txt")
+    session, _ = make_session(tmp_path)
+
+    edit = await session.tools.call(_edit_call())
+
+    assert not edit.is_error, edit.content
 
 
 async def test_anatomy_switch_changes_tools_prompt_and_resets_grants(tmp_path: Path) -> None:
@@ -937,3 +985,118 @@ async def test_model_advise_refresh_without_candidates(
     monkeypatch.setattr(ms, "candidates_for", lambda advice: [])
 
     assert (await session.run("/model advise --yenile")).text == copy.SCORECARD_NO_CANDIDATES
+
+
+async def test_export_refuses_existing_explicit_target_symlink_and_the_session_log(
+    tmp_path: Path,
+) -> None:
+    session, _ = make_session(tmp_path)
+    await turn(session, "selam")
+    source = session.log.path
+    log_before = source.read_text(encoding="utf-8")
+
+    existing = tmp_path / "mevcut.md"
+    existing.write_text("kullanıcının dosyası", encoding="utf-8")
+    refused = await session.run("/export mevcut.md")
+    assert refused.text == copy.export_target_exists(existing)
+    assert existing.read_text(encoding="utf-8") == "kullanıcının dosyası"
+
+    victim = tmp_path / "kurban.md"
+    victim.write_text("dokunma", encoding="utf-8")
+    link = tmp_path / "link.md"
+    link.symlink_to(victim)
+    refused_link = await session.run("/export link.md")
+    assert refused_link.text == copy.export_target_exists(link)
+    assert victim.read_text(encoding="utf-8") == "dokunma" and link.is_symlink()
+
+    refused_log = await session.run(f"/export {source}")
+    assert refused_log.text == copy.export_same_as_log()
+    assert source.read_text(encoding="utf-8") == log_before
+
+
+async def test_export_leaves_no_partial_file_or_temp_on_write_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session, _ = make_session(tmp_path)
+    await turn(session, "selam")
+    real_fdopen = os.fdopen
+
+    class HalfWriter:
+        def __init__(self, stream: object) -> None:
+            self._stream = stream
+
+        def __enter__(self) -> "HalfWriter":
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            self._stream.close()  # type: ignore[attr-defined]
+
+        def write(self, text: str) -> int:
+            self._stream.write(text[: len(text) // 2])  # type: ignore[attr-defined]
+            self._stream.flush()  # type: ignore[attr-defined]
+            raise OSError("disk dolu")
+
+        def flush(self) -> None:
+            self._stream.flush()  # type: ignore[attr-defined]
+
+        def fileno(self) -> int:
+            return self._stream.fileno()  # type: ignore[attr-defined]
+
+    monkeypatch.setattr(
+        "openhood.cli.commands.os.fdopen",
+        lambda fd, *args, **kwargs: HalfWriter(real_fdopen(fd, *args, **kwargs)),
+    )
+
+    miss = tmp_path / "yarim.md"
+    reply = await session.run("/export yarim.md")
+    assert reply.text == copy.write_failed(copy.error_text(OSError("disk dolu")))
+    assert not miss.exists()
+    assert not list(tmp_path.glob(".*.tmp"))
+
+    default = await session.run("/export")
+    assert default.text == copy.write_failed(copy.error_text(OSError("disk dolu")))
+    assert not session.log.path.with_suffix(".md").exists()
+    assert not list(tmp_path.glob(".*.tmp"))
+
+
+async def test_export_falls_back_to_exclusive_create_and_never_clobbers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from openhood.cli.commands import _write_new_file
+
+    session, _ = make_session(tmp_path)
+    await turn(session, "selam")
+
+    def no_link(source: object, target: object) -> None:
+        raise OSError("hard links are not supported here")
+
+    monkeypatch.setattr("openhood.cli.commands.os.link", no_link)
+    target = tmp_path / "notlar.md"
+    exported = await session.run("/export notlar.md")
+    assert exported.text == copy.export_done(target)
+    assert "## Sen" in target.read_text(encoding="utf-8")
+    assert not list(tmp_path.glob(".*.tmp"))
+
+    existing = tmp_path / "mevcut.md"
+    existing.write_text("kullanıcının dosyası", encoding="utf-8")
+    assert _write_new_file(existing, "yeni içerik") is False
+    assert existing.read_text(encoding="utf-8") == "kullanıcının dosyası"
+    assert not list(tmp_path.glob(".*.tmp"))
+
+
+async def test_export_default_target_picks_the_next_free_name(tmp_path: Path) -> None:
+    session, _ = make_session(tmp_path)
+    await turn(session, "selam")
+    default = session.log.path.with_suffix(".md")
+    default.write_text("önceki", encoding="utf-8")
+
+    first = await session.run("/export")
+    second = await session.run("/export")
+
+    next_target = default.with_name(f"{default.stem}-2.md")
+    third_target = default.with_name(f"{default.stem}-3.md")
+    assert default.read_text(encoding="utf-8") == "önceki"
+    assert next_target.exists() and third_target.exists()
+    assert "## Sen" in next_target.read_text(encoding="utf-8")
+    assert first.text == copy.export_done(next_target)
+    assert second.text == copy.export_done(third_target)

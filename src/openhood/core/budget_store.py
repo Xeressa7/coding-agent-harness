@@ -10,19 +10,68 @@ file is treated as empty, never an error.
 """
 
 import contextlib
+import errno
 import json
 import os
 import statistics
+import sys
+import tempfile
+import time
+from collections.abc import Generator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
 
 from openhood.core.capacity import MIN_SAMPLES
-from openhood.core.private_files import write_private_bytes
+from openhood.core.private_files import FILE_MODE, private_dir
 
 MAX_SAMPLES = 30  # periods kept per window
 OUTLIER_FACTOR = 3.0  # a sample beyond median x or / this is not a measurement of the budget
 RESET_AFTER = 3  # periods in a row beyond the factor that mean the plan itself changed
+LOCK_WAIT_SECONDS = 30.0
+
+
+def _try_lock(descriptor: int) -> bool | None:
+    """Non-blocking exclusive lock; False when another process holds it, None on no locking."""
+    busy = {errno.EAGAIN, errno.EWOULDBLOCK, errno.EACCES, errno.EDEADLK}
+    try:
+        if sys.platform == "win32":
+            import msvcrt
+
+            os.lseek(descriptor, 0, os.SEEK_SET)
+            msvcrt.locking(descriptor, msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as e:
+        return False if e.errno in busy else None
+    return True
+
+
+@contextmanager
+def _file_lock(path: Path) -> Generator[None]:
+    """Cross-process lock for read-modify-write of the budget file.
+
+    Raises OSError/TimeoutError when the lock cannot be taken: callers must skip the write
+    rather than touch the file unprotected (another process's update would be lost)."""
+    lock_path = path.with_name(path.name + ".lock")
+    private_dir(lock_path.parent)
+    descriptor = os.open(lock_path, os.O_RDWR | os.O_CREAT, FILE_MODE)
+    try:
+        deadline = time.monotonic() + LOCK_WAIT_SECONDS
+        held = _try_lock(descriptor)
+        while held is not True:
+            if held is None:
+                raise OSError(errno.ENOLCK, f"Cannot lock the budget file: {lock_path}")
+            if time.monotonic() > deadline:
+                raise TimeoutError(f"Timed out waiting for the budget file lock: {lock_path}")
+            time.sleep(0.01)
+            held = _try_lock(descriptor)
+        yield
+    finally:
+        os.close(descriptor)
 
 
 def _key(provider: str, plan: str) -> str:
@@ -36,9 +85,22 @@ class BudgetStore:
         self._rejected: dict[str, dict[str, list[str]]] = {}  # periods that did not fit
         self._read()
 
-    def _read(self) -> None:
+    def _read(self) -> bool:
+        """Reloads from disk; True when memory may be written back.
+
+        A missing file clears the state so the next sample starts fresh. Unreadable or corrupt
+        content returns False without touching memory: `record` must not write stale samples
+        over a file it could not read.
+        """
         try:
-            raw = json.loads(self.path.read_text(encoding="utf-8"))
+            text = self.path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            self._data, self._rejected = {}, {}
+            return True
+        except (OSError, ValueError):
+            return False
+        try:
+            raw = json.loads(text)
             data = {
                 str(p): {
                     str(label): [
@@ -57,9 +119,10 @@ class BudgetStore:
                     str(label): [str(x) for x in cast(list[Any], periods)]
                     for label, periods in cast(dict[str, Any], windows_).items()
                 }
-        except (OSError, ValueError, KeyError, TypeError, AttributeError):
-            return
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return False
         self._data, self._rejected = data, rejected
+        return True
 
     def _kept(self, key: str, label: str) -> list[float]:
         values = [s["usd"] for s in self._data.get(key, {}).get(label, ())]
@@ -92,29 +155,35 @@ class BudgetStore:
         if usd_per_100 <= 0:
             return False
         key = _key(provider, plan)
-        items = self._data.setdefault(key, {}).setdefault(label, [])
-        others = [s["usd"] for s in items if s["period"] != period]
-        if len(others) >= MIN_SAMPLES:
-            middle = statistics.median(others)
-            if not middle / OUTLIER_FACTOR <= usd_per_100 <= middle * OUTLIER_FACTOR:
-                return self._reject(key, label, period, items)
-        if self._rejected.get(key, {}).pop(label, None) is not None:
-            self._write()  # a sample that fits again ends the run of misfits
-        same = next((s for s in items if s["period"] == period), None)
-        if same is not None and abs(same["usd"] - usd_per_100) < 1e-9:
-            return False
-        if same is not None:
-            items.remove(same)
-        items.append(
-            {
-                "period": period,
-                "usd": usd_per_100,
-                "at": now.astimezone(UTC).isoformat(timespec="minutes"),
-            }
-        )
-        del items[:-MAX_SAMPLES]
-        self._write()
-        return True
+        try:
+            with _file_lock(self.path):
+                if not self._read():
+                    return False  # unreadable/corrupt: never write stale memory back
+                items = self._data.setdefault(key, {}).setdefault(label, [])
+                others = [s["usd"] for s in items if s["period"] != period]
+                if len(others) >= MIN_SAMPLES:
+                    middle = statistics.median(others)
+                    if not middle / OUTLIER_FACTOR <= usd_per_100 <= middle * OUTLIER_FACTOR:
+                        return self._reject(key, label, period, items)
+                if self._rejected.get(key, {}).pop(label, None) is not None:
+                    self._write()  # a sample that fits again ends the run of misfits
+                same = next((s for s in items if s["period"] == period), None)
+                if same is not None and abs(same["usd"] - usd_per_100) < 1e-9:
+                    return False
+                if same is not None:
+                    items.remove(same)
+                items.append(
+                    {
+                        "period": period,
+                        "usd": usd_per_100,
+                        "at": now.astimezone(UTC).isoformat(timespec="minutes"),
+                    }
+                )
+                del items[:-MAX_SAMPLES]
+                self._write()
+                return True
+        except (OSError, TimeoutError):
+            return False  # cannot lock: skip the sample instead of writing unprotected
 
     def _reject(self, key: str, label: str, period: str, items: list[dict[str, Any]]) -> bool:
         """A misfit period. After `RESET_AFTER` different ones in a row the series is dropped:
@@ -134,7 +203,15 @@ class BudgetStore:
             ensure_ascii=False,
             indent=1,
         )
-        tmp = self.path.with_name(self.path.name + ".tmp")
         with contextlib.suppress(OSError):  # a read-only home: the session still learns
-            write_private_bytes(tmp, payload.encode("utf-8"))
-            os.replace(tmp, self.path)
+            private_dir(self.path.parent)
+            descriptor, name = tempfile.mkstemp(  # a name no other process shares
+                prefix=self.path.name + ".", suffix=".tmp", dir=self.path.parent
+            )
+            tmp = Path(name)
+            try:
+                with os.fdopen(descriptor, "wb") as file:
+                    file.write(payload.encode("utf-8"))
+                os.replace(tmp, self.path)
+            finally:
+                tmp.unlink(missing_ok=True)

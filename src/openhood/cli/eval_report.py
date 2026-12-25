@@ -25,6 +25,25 @@ def percent(value: float | None) -> str:
     return copy.EVAL_NO_VALUE if value is None else f"%{value * 100:.0f}"
 
 
+def _short_fingerprint(fingerprint: str) -> str:
+    """Short arm identity shown next to a colliding label; legacy empty is an explicit arm."""
+    return fingerprint[:6] if fingerprint else copy.EVAL_NO_VALUE
+
+
+def _arm_name(variant: str, fingerprint: str, collisions: set[str]) -> str:
+    """The column/row label for one (variant, fingerprint) arm."""
+    if variant not in collisions:
+        return variant
+    return f"{variant} · {_short_fingerprint(fingerprint)}"
+
+
+def _collisions(arms: list[tuple[str, str]]) -> set[str]:
+    fingerprints: dict[str, set[str]] = {}
+    for variant, fingerprint in arms:
+        fingerprints.setdefault(variant, set()).add(fingerprint)
+    return {variant for variant, found in fingerprints.items() if len(found) > 1}
+
+
 def result_line(result: TaskResult) -> Text:
     """The single line printed as soon as a run ends."""
     mark = (
@@ -34,8 +53,13 @@ def result_line(result: TaskResult) -> Text:
     )
     used = (result.input_tokens or 0) + (result.output_tokens or 0)
     spent = tokens(used) if result.input_tokens is not None else copy.EVAL_NO_VALUE
+    variant = (
+        f"{result.variant} · {_short_fingerprint(result.fingerprint)}"
+        if result.fingerprint
+        else result.variant
+    )
     parts = [
-        copy.eval_run_head(result.task_id, result.variant, result.repeat),
+        copy.eval_run_head(result.task_id, variant, result.repeat),
         copy.eval_steps(result.steps),
         copy.eval_seconds(result.duration_seconds),
         copy.eval_tokens(spent),
@@ -48,9 +72,10 @@ def result_line(result: TaskResult) -> Text:
 def summary_table(summaries: Sequence[VariantSummary]) -> Table:
     table = Table(title=copy.EVAL_SUMMARY_TITLE, title_justify="left")
     first, *numeric = copy.EVAL_COLUMNS
+    collisions = _collisions([(s.variant, s.fingerprint) for s in summaries])
     rows = [
         (
-            s.variant,
+            _arm_name(s.variant, s.fingerprint, collisions),
             f"{s.passed}/{s.runs} ({percent(s.pass_rate)})",
             f"{percent(s.pass_low)}–{percent(s.pass_high)}",
             f"{s.completed}/{s.runs}",
@@ -78,17 +103,24 @@ def summary_table(summaries: Sequence[VariantSummary]) -> Table:
 
 
 def task_table(results: Sequence[TaskResult]) -> Table:
-    """How many repeats of each task passed in each variant."""
-    variants = list(dict.fromkeys(r.variant for r in results))
+    """How many repeats of each task passed in each variant arm (variant + fingerprint)."""
+    arms = list(dict.fromkeys((r.variant, r.fingerprint) for r in results))
+    collisions = _collisions(arms)
     tasks = list(dict.fromkeys(r.task_id for r in results))
     table = Table(title=copy.EVAL_TASK_TITLE, title_justify="left")
     table.add_column(copy.EVAL_COLUMN_TASK)
-    for variant in variants:
-        table.add_column(variant, justify="center", overflow="fold")
+    for variant, fingerprint in arms:
+        table.add_column(
+            _arm_name(variant, fingerprint, collisions), justify="center", overflow="fold"
+        )
     for task in tasks:
         row: list[str | Text] = [task]
-        for variant in variants:
-            runs = [r for r in results if r.task_id == task and r.variant == variant]
+        for variant, fingerprint in arms:
+            runs = [
+                r
+                for r in results
+                if r.task_id == task and (r.variant, r.fingerprint) == (variant, fingerprint)
+            ]
             passed = sum(r.passed for r in runs)
             style = (
                 "h.ok" if runs and passed == len(runs) else "h.error" if not passed else "h.warn"
@@ -101,8 +133,13 @@ def task_table(results: Sequence[TaskResult]) -> Table:
 
 
 def model_cost_table(summaries: Sequence[VariantSummary]) -> Table | None:
-    """Cost split by model per variant; None when no run had a known cost."""
-    rows = [(s.variant, m, c) for s in summaries for m, c in s.cost_by_model.items()]
+    """Cost split by model per variant arm; None when no run had a known cost."""
+    collisions = _collisions([(s.variant, s.fingerprint) for s in summaries])
+    rows = [
+        (_arm_name(s.variant, s.fingerprint, collisions), m, c)
+        for s in summaries
+        for m, c in s.cost_by_model.items()
+    ]
     if not rows:
         return None
     table = Table(title=copy.EVAL_COST_TITLE, title_justify="left")

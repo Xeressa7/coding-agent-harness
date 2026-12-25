@@ -108,7 +108,7 @@ class Bash(Tool[BashParams]):
         command = self._wrap(params.command) if self._root is not None else params.command
         try:
             result = await self._environment.run(command, params.timeout_seconds)
-        except FileNotFoundError as e:
+        except OSError as e:
             raise ToolError(str(e)) from e
         note = None
         if self._root is not None:
@@ -158,7 +158,7 @@ class Bash(Tool[BashParams]):
             command = f"cd -- '{start}' && {command}"
         try:
             job = environment.start(command)
-        except (RuntimeError, FileNotFoundError) as e:
+        except (RuntimeError, OSError) as e:
             raise ToolError(str(e)) from e
         deadline = time.monotonic() + BACKGROUND_FIRST_SECONDS
         while job.exit_code is None and time.monotonic() < deadline:

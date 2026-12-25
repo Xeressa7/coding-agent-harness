@@ -9,6 +9,7 @@ Hatırlatma geçmişe kullanıcı mesajı olarak girer. Kayıtta müdahale olara
 devam edilince `note()` aynı metni özetten yeniden kurar (core/session_log.py).
 """
 
+import re
 from collections.abc import Mapping
 from typing import cast
 
@@ -21,6 +22,7 @@ _SEPARATOR = " · "
 # The model may write the summary line in the user's language.
 _CONTRACT_ALIASES = (CONTRACT_LINE, "Değişen sözleşme")
 _ASSUMPTION_ALIASES = (ASSUMPTION_LINE, "Varsayım", NEEDS_DECISION_LINE, "Karar gerekli")
+_EXIT_CODE = re.compile(r"exit code (-?\d+)")
 
 
 def note(summary: str) -> str:
@@ -40,6 +42,7 @@ class FinishCheck:
         self._can_run = can_run_commands
         self._unverified = False  # son başarılı düzenlemeden sonra komut çalışmadı
         self._command_failed = False  # ... ya da çalıştırılan komut hata verdi
+        self._pending_jobs: set[str] = set()  # düzenlemeden sonra başlatılan arka plan işleri
         self._open_steps: list[str] = []
         self._guard_warned = False
         self._unanswered = False  # ask_user cevapsız kaldı: varsayım özette yazılmalı
@@ -53,8 +56,35 @@ class FinishCheck:
         if call.name in _EDIT_TOOLS:
             self._unverified = True
             self._command_failed = False
+            self._pending_jobs.clear()  # yalnız bu düzenlemeden sonra başlayan iş doğrular
         elif call.name == "bash":
+            job_id = details.get("job_id")
+            if details.get("running") is True:
+                if isinstance(job_id, str) and job_id:
+                    self._pending_jobs.add(job_id)
+                return  # still running: not a finished command, the edit stays unverified
+            if isinstance(job_id, str) and job_id:
+                self._pending_jobs.discard(job_id)
+            exit_code = details.get("exit_code")
+            if isinstance(exit_code, int) and not isinstance(exit_code, bool) and exit_code != 0:
+                self._command_failed = True  # ran after the edit but failed: keep _unverified
+                return
             self._unverified = False  # çalıştırdığı şeyin test olup olmadığına karışılmaz
+            self._command_failed = False
+        elif call.name == "job_output":
+            job_id = details.get("job_id")
+            if not isinstance(job_id, str) or job_id not in self._pending_jobs:
+                return
+            if details.get("running") is True:
+                return  # the job started after the edit is still running: wait
+            exit_code = _job_exit_code(details, result)
+            if exit_code is None:
+                return
+            self._pending_jobs.discard(job_id)
+            if exit_code != 0:
+                self._command_failed = True  # finished but failed: keep _unverified
+                return
+            self._unverified = False  # the background command ran after the edit and succeeded
             self._command_failed = False
         elif call.name == "update_plan":
             self._open_steps = _open_steps(details.get("steps"))
@@ -98,6 +128,15 @@ class FinishCheck:
             return None
         self._used = True
         return _SEPARATOR.join(reasons)
+
+
+def _job_exit_code(details: Mapping[str, object], result: ToolResult) -> int | None:
+    """job_output's finished exit code: from details when given, else from its text."""
+    code = details.get("exit_code")
+    if isinstance(code, int) and not isinstance(code, bool):
+        return code
+    match = _EXIT_CODE.search(result.content)
+    return int(match.group(1)) if match else None
 
 
 def _open_steps(steps: object) -> list[str]:

@@ -77,7 +77,7 @@ def create_desktop_app(service: DesktopService, token: str, port: int | None = N
 
     @app.post("/api/sessions")
     async def start(text: Text) -> JSON:
-        return {"id": service.start(text)}
+        return {"id": service.start(text)}  # None when the message was not taken
 
     @app.post("/api/sessions/open")
     async def open_saved(key: Text) -> JSON:

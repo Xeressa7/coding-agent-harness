@@ -301,8 +301,12 @@ async def run_matrix(
     for repeat in range(1, repeats + 1):
         for task_dir in tasks:
             for variant in variants:
+                arm = fingerprint(variant)
                 log = SessionLogger(
-                    out_dir / "runs" / slug(variant.label) / f"{task_dir.name}-r{repeat}.jsonl"
+                    out_dir
+                    / "runs"
+                    / slug(variant.label)
+                    / f"{task_dir.name}-{arm[:8]}-r{repeat}.jsonl"
                 )
                 result = await run_task(
                     task_dir,
@@ -316,9 +320,7 @@ async def run_matrix(
                     effort=variant.effort,
                     roles=variant.roles() if variant.roles else None,
                 )
-                result = replace(
-                    result, variant=variant.label, repeat=repeat, fingerprint=fingerprint(variant)
-                )
+                result = replace(result, variant=variant.label, repeat=repeat, fingerprint=arm)
                 results.append(result)
                 with results_file.open("a", encoding="utf-8") as f:
                     f.write(json.dumps(asdict(result), ensure_ascii=False) + "\n")
@@ -395,11 +397,10 @@ SLUG_MAX = 60
 
 
 def slug(text: str) -> str:
-    """Folder-safe name; a long label is cut (Windows path limit) and gets a hash suffix."""
+    """Folder-safe name; a short hash of the raw label keeps labels that normalize alike apart."""
     name = re.sub(r"[^A-Za-z0-9._-]+", "_", text).strip("_") or "varyant"
-    if len(name) <= SLUG_MAX:
-        return name
-    return f"{name[:SLUG_MAX]}-{hashlib.sha1(text.encode()).hexdigest()[:8]}"
+    digest = hashlib.sha1(text.encode()).hexdigest()[:8]
+    return f"{name[:SLUG_MAX]}-{digest}"
 
 
 # ---------------------------------------------------------------- özet
@@ -427,6 +428,7 @@ class VariantSummary:
     asked: int = 0  # en az bir kez ask_user çağıran koşu sayısı
     mean_cost_usd: float | None = None  # per run, over the runs that have a known cost
     cost_by_model: dict[str, float] = field(default_factory=lambda: {})  # summed over all runs
+    fingerprint: str = ""  # arm identity; same label with another fingerprint is another summary
 
     @property
     def pass_rate(self) -> float:
@@ -445,12 +447,15 @@ def wilson_interval(successes: int, trials: int, z: float = 1.96) -> tuple[float
 
 
 def summarize(results: Sequence[TaskResult]) -> list[VariantSummary]:
-    """Varyant başına özet; varyantlar ilk görüldükleri sırada."""
-    groups: dict[str, list[TaskResult]] = {}
+    """Bir varyant ve parmak izi başına özet; ilk görüldükleri sırada.
+
+    Aynı etiket farklı parmak izleriyle (model, anatomi ya da talimat değişmiş) geldiyse ayrı
+    özetlerdir: iki kolu tek satırda birleştirmek yanlış karşılaştırma üretir."""
+    groups: dict[tuple[str, str], list[TaskResult]] = {}
     for result in results:
-        groups.setdefault(result.variant, []).append(result)
+        groups.setdefault((result.variant, result.fingerprint), []).append(result)
     summaries: list[VariantSummary] = []
-    for variant, runs in groups.items():
+    for (variant, fp), runs in groups.items():
         passed = sum(r.passed for r in runs)
         low, high = wilson_interval(passed, len(runs))
         counted = [r for r in runs if r.input_tokens is not None]
@@ -484,6 +489,7 @@ def summarize(results: Sequence[TaskResult]) -> list[VariantSummary]:
                 asked=sum(r.questions > 0 for r in runs),
                 mean_cost_usd=_mean([r.cost_usd for r in runs if r.cost_usd is not None]),
                 cost_by_model=_sum_costs(runs),
+                fingerprint=fp,
             )
         )
     return summaries

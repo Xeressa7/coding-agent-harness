@@ -1,10 +1,12 @@
 """Tool hardening from the 2026-12-07 review: parameter strictness, file safety, bounded work."""
 
+import gzip
 import json
 import os
 import socket
 import sys
 import time
+import tracemalloc
 from collections.abc import Callable
 from pathlib import Path
 
@@ -205,6 +207,51 @@ async def test_write_file_refuses_an_unread_or_changed_existing_file(tmp_path: P
     await files.write.run(WriteFileParams(path="a.txt", content="ok\n"))
 
     assert (tmp_path / "a.txt").read_text() == "ok\n"
+
+
+async def test_two_registries_for_the_same_root_have_independent_read_state(
+    tmp_path: Path,
+) -> None:
+    put(tmp_path, "a.txt", "x = 1\n")
+    first = get_preset("files").tool_registry(tmp_path)
+    second = get_preset("files").tool_registry(tmp_path)
+
+    read = await first.call(call("read_file", path="a.txt"))
+    blocked = await second.call(call("edit_file", path="a.txt", old_text="x = 1", new_text="x = 2"))
+    allowed = await first.call(call("edit_file", path="a.txt", old_text="x = 1", new_text="x = 2"))
+
+    assert not read.is_error
+    assert blocked.is_error and "read it with read_file before editing" in blocked.content
+    assert not allowed.is_error
+
+
+async def test_direct_read_file_records_do_not_leak_into_session_registries(
+    tmp_path: Path,
+) -> None:
+    put(tmp_path, "a.txt", "x = 1\n")
+    await ReadFile(tmp_path).run(ReadFileParams(path="a.txt"))
+    FileTracker.for_root(tmp_path).record((tmp_path / "a.txt").resolve())
+
+    registry = get_preset("files").tool_registry(tmp_path)
+    blocked = await registry.call(
+        call("edit_file", path="a.txt", old_text="x = 1", new_text="x = 2")
+    )
+
+    assert blocked.is_error and "read it with read_file before editing" in blocked.content
+
+
+def test_for_session_trackers_only_see_their_own_files(tmp_path: Path) -> None:
+    path = put(tmp_path, "a.txt", "x = 1\n").resolve()
+    FileTracker.for_root(tmp_path).record(path)
+    first = FileTracker.for_session(tmp_path)
+    second = FileTracker.for_session(tmp_path)
+
+    with pytest.raises(ToolError, match="read it with read_file"):
+        first.check_fresh(path, "a.txt")
+    first.record(path)
+    first.check_fresh(path, "a.txt")
+    with pytest.raises(ToolError, match="read it with read_file"):
+        second.check_fresh(path, "a.txt")
 
 
 async def test_write_file_creates_new_and_fills_empty_files_without_a_read(tmp_path: Path) -> None:
@@ -476,6 +523,81 @@ async def test_fetch_url_stops_reading_a_huge_body() -> None:
 
     assert out.details["bytes"] == 2_000_000 and out.details["truncated"] is True
     assert "download stopped after 2,000,000 bytes" in out.content
+
+
+class _Chunks(httpx.AsyncByteStream):
+    def __init__(self, *chunks: bytes) -> None:
+        self._chunks = chunks
+
+    async def __aiter__(self):
+        for chunk in self._chunks:
+            yield chunk
+
+
+def _encoded_transport(body: bytes, encoding: str) -> httpx.MockTransport:
+    return httpx.MockTransport(
+        lambda request: httpx.Response(
+            200,
+            stream=_Chunks(body),
+            headers={"content-type": "text/plain", "content-encoding": encoding},
+        )
+    )
+
+
+async def test_fetch_url_bounds_a_gzip_bomb_after_decompression() -> None:
+    bomb = gzip.compress(b"A" * 20_000_000, compresslevel=9)  # small compressed, tens of MB open
+    transport = _encoded_transport(bomb, "gzip")
+
+    tracemalloc.start()
+    try:
+        got = await FetchUrl(transport).download("https://x.dev/bomb.txt", max_bytes=50_000)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    assert got.clipped is True and len(got.body) == 50_000 and got.size == 50_000
+    assert peak < 4_000_000  # never materialized the 20 MB decoded body
+
+
+async def test_fetch_url_decodes_gzip_text() -> None:
+    body = gzip.compress("Merhaba dünya\n".encode())
+    transport = _encoded_transport(body, "gzip")
+
+    out = await FetchUrl(transport).run(FetchUrlParams(url="https://x.dev/a.txt"))
+
+    assert "Merhaba dünya" in out.content
+    assert out.details["bytes"] == len("Merhaba dünya\n".encode())
+
+
+async def test_fetch_url_rejects_a_truncated_gzip_body() -> None:
+    body = gzip.compress(b"Merhaba dunya\n")[:-6]
+    transport = _encoded_transport(body, "gzip")
+
+    with pytest.raises(ToolError, match="could not decode the gzip body"):
+        await FetchUrl(transport).download("https://x.dev/cut.txt")
+
+
+async def test_fetch_url_decodes_concatenated_gzip_members_with_one_limit() -> None:
+    body = gzip.compress(b"bir ") + gzip.compress(b"iki\n")
+    transport = _encoded_transport(body, "gzip")
+
+    out = await FetchUrl(transport).run(FetchUrlParams(url="https://x.dev/two.txt"))
+
+    assert "bir iki" in out.content
+    assert out.details["bytes"] == len(b"bir iki\n")
+
+    big = gzip.compress(b"A" * 40_000) + gzip.compress(b"B" * 40_000)
+    got = await FetchUrl(_encoded_transport(big, "gzip")).download(
+        "https://x.dev/big.txt", max_bytes=50_000
+    )
+    assert got.clipped is True and len(got.body) == 50_000
+
+
+async def test_fetch_url_rejects_an_unsupported_content_encoding() -> None:
+    transport = _encoded_transport(b"data", "br")
+
+    with pytest.raises(ToolError, match="content encoding"):
+        await FetchUrl(transport).run(FetchUrlParams(url="https://x.dev/a.txt"))
 
 
 @pytest.mark.parametrize("kind", ["image/png", "application/octet-stream", "application/pdf"])

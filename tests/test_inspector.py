@@ -1,5 +1,7 @@
 """Görev sonrası inceleme: gerçek kayıt, eksik ölçümler, güvenli HTML ve eski biçim."""
 
+import os
+import stat
 from pathlib import Path
 
 import pytest
@@ -155,6 +157,37 @@ def test_auto_report_overwrites_its_own_previous_report(tmp_path: Path) -> None:
     assert sorted(p.name for p in tmp_path.iterdir()) == ["oturum.html", "oturum.jsonl"]
 
 
+def test_auto_report_overwrite_keeps_the_report_file_mode(tmp_path: Path) -> None:
+    if os.name != "posix":
+        pytest.skip("dosya modu POSIX'te anlamlı")
+    log = SessionLogger(tmp_path / "oturum.jsonl")
+    log.write(TaskStarted(task="ilk"))
+    target = write_report(log.path)
+    os.chmod(target, 0o644)
+    log.write(TaskStarted(task="ikinci"))
+    assert write_report(log.path) == target
+    assert stat.S_IMODE(target.stat().st_mode) == 0o644
+
+
+def test_report_overwrite_cleans_temp_and_keeps_old_report_on_write_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    log = SessionLogger(tmp_path / "oturum.jsonl")
+    log.write(TaskStarted(task="ilk"))
+    target = write_report(log.path)
+    before = target.read_text(encoding="utf-8")
+    log.write(TaskStarted(task="ikinci"))
+
+    def boom(descriptor: int) -> None:
+        raise OSError("disk dolu")
+
+    monkeypatch.setattr("openhood.cli.inspector.os.fsync", boom)
+    with pytest.raises(OSError):
+        write_report(log.path)
+    assert target.read_text(encoding="utf-8") == before
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["oturum.html", "oturum.jsonl"]
+
+
 def test_report_prints_repeated_context_only_once() -> None:
     first = (SystemMessage(text="UZUN_TALIMAT"), UserMessage(text="görev"))
     events = [
@@ -179,3 +212,26 @@ def test_turn_start_lists_the_instruction_sections_in_order() -> None:
     assert "Talimat bölümleri" in html
     assert html.index("taban") < html.index("proje") < html.index("ayarlardaki dil")
     assert "1.200" in html
+
+
+def test_report_overwrite_keeps_an_existing_tmp_file_and_symlink(tmp_path: Path) -> None:
+    log = SessionLogger(tmp_path / "oturum.jsonl")
+    log.write(TaskStarted(task="ilk"))
+    target = write_report(log.path)
+    temporary = target.with_name(target.name + ".tmp")
+    temporary.write_text("kullanıcının geçici dosyası", encoding="utf-8")
+
+    log.write(TaskStarted(task="ikinci"))
+    assert write_report(log.path) == target
+    assert "ikinci" in target.read_text(encoding="utf-8")
+    assert temporary.read_text(encoding="utf-8") == "kullanıcının geçici dosyası"
+
+    temporary.unlink()
+    victim = tmp_path / "kurban.txt"
+    victim.write_text("dokunma", encoding="utf-8")
+    temporary.symlink_to(victim)
+    log.write(TaskStarted(task="üçüncü"))
+    assert write_report(log.path) == target
+    assert "üçüncü" in target.read_text(encoding="utf-8")
+    assert victim.read_text(encoding="utf-8") == "dokunma"
+    assert temporary.is_symlink()

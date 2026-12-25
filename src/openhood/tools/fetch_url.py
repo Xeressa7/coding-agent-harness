@@ -10,6 +10,7 @@ her çağrıyı sorar.
 import asyncio
 import ipaddress
 import socket
+import zlib
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from urllib.parse import urlparse
@@ -130,14 +131,54 @@ class FetchUrl(Tool[FetchUrlParams]):
                                 "fetch_url reads web pages, JSON, XML and other text only. "
                                 "Download files with bash (curl -o) instead."
                             )
-                        raw = bytearray()
-                        clipped = False
-                        async for chunk in response.aiter_bytes():  # stop early: no huge body
-                            raw += chunk
-                            if len(raw) > max_bytes:
-                                del raw[max_bytes:]
-                                clipped = True
-                                break
+                        content_encoding = (
+                            response.headers.get("content-encoding", "").strip().lower()
+                        )
+                        decoder, codec = _decoder(content_encoding, url)
+                        if response.is_stream_consumed:
+                            # A pre-read response (test doubles, cached bodies): httpx has already
+                            # decoded it, so only the clip applies here.
+                            body = response.content
+                            clipped = len(body) > max_bytes
+                            raw = bytearray(body[:max_bytes])
+                        else:
+                            raw = bytearray()
+                            clipped = False
+                            async for chunk in response.aiter_raw():  # stop early: no huge body
+                                if decoder is None:
+                                    raw += chunk
+                                else:
+                                    room = max_bytes + 1 - len(raw)
+                                    if room <= 0:
+                                        clipped = True
+                                        break
+                                    try:
+                                        raw += decoder.decompress(chunk, room)
+                                    except zlib.error as e:
+                                        raise ToolError(
+                                            f"{url}: could not decode the {codec} body ({e})."
+                                        ) from e
+                                if len(raw) > max_bytes:
+                                    del raw[max_bytes:]
+                                    clipped = True
+                                    break
+                            if decoder is not None and not clipped:
+                                try:
+                                    tail = decoder.flush()
+                                except zlib.error as e:
+                                    raise ToolError(
+                                        f"{url}: could not decode the {codec} body ({e})."
+                                    ) from e
+                                if len(raw) + len(tail) > max_bytes:
+                                    raw += tail[: max_bytes - len(raw)]
+                                    clipped = True
+                                else:
+                                    raw += tail
+                                if not decoder.complete:
+                                    raise ToolError(
+                                        f"{url}: could not decode the {codec} body "
+                                        "(truncated or corrupt stream)."
+                                    )
                         status = response.status_code
                         final_url, encoding = httpx.URL(url), response.encoding
                         break
@@ -224,6 +265,66 @@ def _public_address(host: str, port: int) -> str | _Blocked:
             return _Blocked(f"resolves to a non-public address ({address})")
         chosen = chosen or str(address)
     return chosen if chosen is not None else _Blocked("could not be resolved")
+
+
+class _ContentDecoder:
+    """Streaming decoder bounded by the caller's output limit.
+
+    Gzip bodies may concatenate several members; every member is decompressed into the same
+    output budget. `complete` is true only when at least one stream ended cleanly and no member
+    is still open, so a truncated body cannot pass as a finished download.
+    """
+
+    def __init__(self, codec: str) -> None:
+        self._gzip = codec in {"gzip", "x-gzip"}
+        self._wbits = 16 + zlib.MAX_WBITS if self._gzip else zlib.MAX_WBITS
+        self._decoder = zlib.decompressobj(self._wbits)
+        self._saw_member = False
+
+    def decompress(self, chunk: bytes, limit: int) -> bytes:
+        out = bytearray()
+        data = chunk
+        while data and len(out) < limit:
+            if self._decoder is None:
+                self._decoder = zlib.decompressobj(self._wbits)
+            room = limit - len(out)
+            out += self._decoder.decompress(data, room)
+            if self._decoder.eof:
+                self._saw_member = True
+                data = self._decoder.unused_data
+                self._decoder = None
+                if not self._gzip:
+                    break  # a single zlib stream: trailing bytes are not another member
+            elif self._decoder.unconsumed_tail:
+                data = self._decoder.unconsumed_tail
+            else:
+                break
+        return bytes(out)
+
+    @property
+    def complete(self) -> bool:
+        return self._saw_member and self._decoder is None
+
+    def flush(self) -> bytes:
+        if self._decoder is None:
+            return b""
+        return self._decoder.flush()
+
+
+def _decoder(content_encoding: str, url: str) -> tuple[_ContentDecoder | None, str]:
+    """A streaming decoder for the response's content encoding; None for identity.
+
+    Unknown encodings (brotli, zstd, a stack of encodings) are refused explicitly: the download
+    bound must apply to the decoded bytes, so silently passing compressed bytes through (or
+    letting httpx expand them without a limit) is not an option."""
+    encodings = [e.strip() for e in content_encoding.split(",") if e.strip()]
+    encodings = [e for e in encodings if e != "identity"]
+    if not encodings:
+        return None, ""
+    if len(encodings) > 1 or encodings[0] not in {"gzip", "x-gzip", "deflate"}:
+        raise ToolError(f"{url}: unsupported content encoding '{content_encoding}'.")
+    codec = encodings[0]
+    return _ContentDecoder(codec), codec
 
 
 def _is_text(kind: str) -> bool:

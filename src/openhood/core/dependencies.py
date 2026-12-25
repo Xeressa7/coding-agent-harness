@@ -175,22 +175,43 @@ def gap(installed: str, latest: str) -> str:
 
 
 def in_range(version: str, spec: str) -> bool:
-    """GitHub bildirim aralığı (`>= 5.1, < 5.2`, `= 1.0`, `< 2`) bu sürümü kapsıyor mu?"""
-    for clause in re.split(r"\s*,\s*|\s*\|\|\s*", spec.strip()):
-        match = re.match(r"^(>=|<=|>|<|=|==)?\s*(.+)$", clause.strip())
-        if match is None or not match.group(2):
+    """GitHub bildirim aralığı (`>= 5.1, < 5.2`, `= 1.0`, `< 2 || >= 4`) bu sürümü kapsıyor mu?
+
+    `||` alternatiflere böler; her alternatifteki `,` koşulları birlikte (VE) aranır. Boş
+    alternatifler yok sayılır ve hiçbir geçerli koşul yoksa eşleşmez; desteklenmeyen operatörler
+    (`!=`, `~`, `^`) de eşleşmez."""
+    for alternative in re.split(r"\s*\|\|\s*", spec.strip()):
+        if not alternative.strip():
             continue
-        op, bound = match.group(1) or "=", match.group(2)
-        order = compare(version, bound)
-        ok = {
-            ">=": order >= 0,
-            ">": order > 0,
-            "<=": order <= 0,
-            "<": order < 0,
-            "=": order == 0,
-            "==": order == 0,
-        }[op]
-        if not ok:
+        if _in_range_and(version, alternative):
+            return True
+    return False
+
+
+_RANGE_OPS: dict[str, Callable[[int], bool]] = {
+    ">=": lambda order: order >= 0,
+    ">": lambda order: order > 0,
+    "<=": lambda order: order <= 0,
+    "<": lambda order: order < 0,
+    "=": lambda order: order == 0,
+    "==": lambda order: order == 0,
+}
+
+
+def _in_range_and(version: str, alternative: str) -> bool:
+    clauses = [clause.strip() for clause in re.split(r"\s*,\s*", alternative.strip())]
+    clauses = [clause for clause in clauses if clause]
+    if not clauses:
+        return False
+    for clause in clauses:
+        match = re.match(r"^(>=|<=|!=|==|>|<|=|~=|\^|~)\s*(.+)$", clause)
+        if match is not None:
+            op, bound = match.group(1), match.group(2).strip()
+        else:
+            op, bound = "=", clause
+        if not bound or op not in _RANGE_OPS:
+            return False
+        if not _RANGE_OPS[op](compare(version, bound)):
             return False
     return True
 
@@ -619,7 +640,14 @@ def scan(root: Path) -> Scan:
             ecosystem, reader = LOCKS[path.name]
             try:
                 locks.setdefault(path.parent, []).append((ecosystem, reader(path), path.name))
-            except (ValueError, KeyError, TypeError, yaml.YAMLError) as exc:
+            except (
+                ValueError,
+                KeyError,
+                TypeError,
+                AttributeError,
+                OSError,
+                yaml.YAMLError,
+            ) as exc:
                 result.errors.append(f"{rel.as_posix()}: {type(exc).__name__}")
     for path in files:
         rel = path.relative_to(root)

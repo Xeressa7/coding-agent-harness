@@ -381,17 +381,31 @@ class DesktopService:
         self.publish({"type": "sidebar"})
         return entry
 
+    def _blank_tab(self) -> Open | None:
+        return next(
+            (
+                entry
+                for entry in self.opened
+                if entry.tab.blank and same_folder(entry.tab.session.root, self._active)
+            ),
+            None,
+        )
+
     def _usable(self) -> Open:
         """A blank tab of the active project, else a new one."""
-        for entry in self.opened:
-            if entry.tab.blank and same_folder(entry.tab.session.root, self._active):
-                return entry
-        return self._new_tab()
+        entry = self._blank_tab()
+        return entry if entry is not None else self._new_tab()
 
-    def start(self, text: str) -> str:
-        """A task from the start page: runs in a blank tab (or a new one); the id of the tab."""
-        entry = self._usable()
-        entry.tab.send(text)
+    def start(self, text: str) -> str | None:
+        """A task from the start page: runs in a blank tab (or a new one). The id of the tab,
+        or None when the message was not taken (a file is being put back right now)."""
+        entry = self._blank_tab()
+        if entry is None:
+            if Tab.reverting(self._active):
+                return None
+            entry = self._new_tab()
+        if not entry.tab.send(text):
+            return None
         self._touch(entry)
         return entry.id
 
@@ -399,7 +413,8 @@ class DesktopService:
         entry = self._entry(session_id)
         if entry is None or not text.strip():
             return False
-        entry.tab.send(text)
+        if not entry.tab.send(text):
+            return False
         self._touch(entry)
         return True
 

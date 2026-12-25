@@ -31,7 +31,7 @@ import os
 import random
 import time
 from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
-from contextlib import aclosing
+from contextlib import aclosing, suppress
 from dataclasses import dataclass, field
 from typing import Protocol
 
@@ -140,7 +140,13 @@ class RetryingLLM:
     provider: str = ""
     observer: LimitObserver | None = None
 
-    def _classify(self, error: BaseException) -> BaseException:
+    async def _notify(self, report: Callable[..., object], *args: object) -> None:
+        """Runs a synchronous observer off the event loop; its failure never changes the result."""
+        # Lock timeout/IO in an observer must not mask the model answer or the quota error.
+        with suppress(Exception):
+            await asyncio.to_thread(report, *args)
+
+    async def _classify(self, error: BaseException) -> BaseException:
         """A used-up allowance becomes a `UsageLimitError` of this provider, reported once."""
         limit = limit_from_error(error)
         if limit is None:
@@ -148,13 +154,13 @@ class RetryingLLM:
         if not limit.provider and self.provider:
             limit = limit.for_provider(self.provider)
         if self.observer is not None and limit.provider:
-            self.observer.limit_hit(limit.provider, limit)
+            await self._notify(self.observer.limit_hit, limit.provider, limit)
         limit.__cause__ = error if error is not limit else None
         return limit
 
-    def _answered(self) -> None:
+    async def _answered(self) -> None:
         if self.observer is not None and self.provider:
-            self.observer.reply_ok(self.provider)
+            await self._notify(self.observer.reply_ok, self.provider)
 
     async def _backoff(self, attempt: int, waited: float, error: BaseException) -> float:
         """Bekler ve toplam bekleneni döner; bekleme hakkı bittiyse hatayı yükseltir."""
@@ -180,10 +186,10 @@ class RetryingLLM:
         while True:
             try:
                 reply = await self.inner.complete(history, tools)
-                self._answered()
+                await self._answered()
                 return reply
             except (LLMError, *TRANSPORT_ERRORS) as error:
-                waited = await self._backoff(attempt, waited, self._classify(error))
+                waited = await self._backoff(attempt, waited, await self._classify(error))
                 attempt += 1
 
     async def aclose(self) -> None:
@@ -214,10 +220,10 @@ class RetryingStreamingLLM(RetryingLLM):
                         elif isinstance(part, AssistantMessage):
                             started = True
                         yield part
-                self._answered()
+                await self._answered()
                 return
             except (LLMError, *TRANSPORT_ERRORS) as error:
-                classified = self._classify(error)
+                classified = await self._classify(error)
                 if started:
                     wrapped = _as_llm_error(classified)
                     if wrapped is error:

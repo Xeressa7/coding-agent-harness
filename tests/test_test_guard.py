@@ -149,10 +149,10 @@ def test_deleting_an_existing_test_file_warns(tmp_path: Path) -> None:
 
 async def run_agent(tmp_path: Path, anatomy_name: str) -> list[Event]:
     (tmp_path / "a.test.js").write_text(OLD_TEST, encoding="utf-8")
-    tracker = FileTracker.for_root(tmp_path)  # the model "read" the file; shared weakly per root
+    tracker = FileTracker.for_session(tmp_path)
     tracker.record((tmp_path / "a.test.js").resolve())
     anatomy = get_preset(anatomy_name)
-    tools = anatomy.tool_registry(tmp_path)
+    tools = anatomy.tool_registry(tmp_path, tracker=tracker)
     old = "    expect(geriSayimMetni(undefined)).toBe('00:00');\n"
     replies = [
         AssistantMessage(tool_calls=(edit("c1", "a.test.js", old, ""),)),

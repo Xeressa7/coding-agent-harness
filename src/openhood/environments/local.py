@@ -82,7 +82,11 @@ class LocalEnvironment:
         self._bash = bash or find_bash()
         self.jobs = JobTable()
         self.subagents = SubagentTable()
-        self._run_id = uuid.uuid4().hex[:12]  # marker prefix of every command of this environment
+        parent_marker = os.environ.get(RUN_MARKER_ENV)
+        new_id = uuid.uuid4().hex[:12]
+        # A nested run keeps its parent's marker as a prefix (`<parent>.<new>`), so the
+        # parent's sweep still finds this environment's commands and their detached children.
+        self._run_id = f"{parent_marker}.{new_id}" if parent_marker else new_id
         self._commands = 0
         # `&` ile çıktısı yönlendirilmiş, boruyu bırakmış süreçler harness yaşadıkça yaşar.
         self._kept: list[ProcessTree] = []
@@ -96,6 +100,7 @@ class LocalEnvironment:
         for tree in [*self._active, *self._kept]:
             tree.kill()
         self.jobs.stop_all()
+        self.subagents.stop_all()
         kill_marked(self._run_id)
 
     def _marked_environment(self) -> tuple[dict[str, str], str]:
@@ -120,7 +125,16 @@ class LocalEnvironment:
             stderr=asyncio.subprocess.PIPE,
             **spawn_options(),  # süreç ağacı birlikte izlenir ve öldürülür
         )
-        tree = ProcessTree(process.pid, marker)
+        try:
+            tree = ProcessTree(process.pid, marker)
+        except BaseException:
+            # Setup failed (Windows job object): the child is still suspended; only our
+            # own subprocess handle can terminate and reap it.
+            with contextlib.suppress(OSError):
+                process.kill()
+            with contextlib.suppress(OSError, TimeoutError):
+                await asyncio.wait_for(process.wait(), 5)
+            raise
         self._active.add(tree)
         assert process.stdout is not None and process.stderr is not None
         # Çıktı tampona biz okuruz: zaman aşımında o ana kadar basılan kısım kaybolmasın.

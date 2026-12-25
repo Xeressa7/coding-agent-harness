@@ -16,6 +16,9 @@ import pytest
 from openhood.core.anatomy import DEFAULT_PRESET, LAYERS, Anatomy, get_preset
 from openhood.core.config import Settings
 from openhood.core.permissions import Decision, PermissionManager
+from openhood.environments import subagents as subagents_module
+from openhood.environments.local import LocalEnvironment
+from openhood.environments.processes import ProcessTree
 from openhood.environments.subagents import MAX_SUBAGENTS
 from openhood.messages import ToolCall
 from openhood.tools import subagent_harnesses
@@ -41,6 +44,24 @@ if "hang" in prompt:
     with open(os.environ["FAKE_PID"], "w") as f:
         f.write(str(child.pid))
     time.sleep(60)
+if "detach" in prompt:
+    child = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True
+    )
+    with open(os.environ["FAKE_PID"], "w") as f:
+        f.write(str(child.pid))
+    time.sleep(60)
+if "orphan" in prompt:
+    child = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(60)"],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    with open(os.environ["FAKE_PID"], "w") as f:
+        f.write(str(child.pid))
+    sys.exit(0)
 if "slow" in prompt:
     time.sleep(0.6)
 if "garbage" in prompt:
@@ -382,6 +403,90 @@ async def test_agent_stop_kills_the_whole_process_tree(
     output = await tools.call(call("agent_output", agent_id="a1"))
     assert "openhood · stopped" in output.content
     assert "had already finished" in (await tools.call(call("agent_stop", agent_id="a1"))).content
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="marker sweep is /proc-based on Linux only")
+async def test_agent_stop_kills_a_detached_grandchild_in_its_own_session(
+    fakes: Path, project: Path, tmp_path: Path
+) -> None:
+    tools = registry(project)
+    await tools.call(call("agent", harness="openhood", prompt="detach", background=True))
+    pid_file = tmp_path / "child.pid"
+    await wait_for(pid_file)
+    grandchild = int(pid_file.read_text())
+    assert alive(grandchild)
+    assert os.getsid(grandchild) == grandchild  # its own session: killpg will not reach it
+
+    stopped = await tools.call(call("agent_stop", agent_id="a1"))
+
+    assert stopped.content == "a1 stopped."
+    deadline = time.monotonic() + 5
+    while alive(grandchild) and time.monotonic() < deadline:
+        await asyncio.sleep(0.05)
+    assert not alive(grandchild)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="marker sweep is /proc-based on Linux only")
+async def test_stop_all_kills_a_detached_descendant_after_the_harness_exited(
+    fakes: Path, project: Path, tmp_path: Path
+) -> None:
+    env = LocalEnvironment(project)
+    argv = subagent_harnesses.HARNESSES["openhood"].argv("orphan", None, [])
+    agent = env.subagents.start(
+        "openhood", "orphan", argv, project, dict(os.environ), background=True
+    )
+    pid_file = tmp_path / "child.pid"
+    await wait_for(pid_file)
+    grandchild = int(pid_file.read_text())
+    try:
+        assert alive(grandchild)
+        assert os.getsid(grandchild) == grandchild  # its own session
+        deadline = time.monotonic() + 10
+        while not agent.finished and time.monotonic() < deadline:
+            await asyncio.sleep(0.05)
+        assert agent.finished
+        assert alive(grandchild)  # the harness exited, its descendant did not
+
+        env.subagents.stop_all()
+
+        deadline = time.monotonic() + 5
+        while alive(grandchild) and time.monotonic() < deadline:
+            await asyncio.sleep(0.05)
+        assert not alive(grandchild)
+    finally:
+        if alive(grandchild):
+            os.kill(grandchild, 9)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="marker sweep is /proc-based on Linux only")
+async def test_stop_uses_one_deadline_for_a_slow_closing_descendant(
+    fakes: Path, project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tools = registry(project)
+    started = await tools.execute(
+        call("agent", harness="openhood", prompt="detach", background=True)
+    )
+    agent_id = started.details["agent_id"]
+    pid_file = tmp_path / "child.pid"
+    await wait_for(pid_file)
+    grandchild = int(pid_file.read_text())
+
+    with monkeypatch.context() as patch:
+        patch.setattr(subagents_module, "STOP_DEADLINE_SECONDS", 1.0, raising=False)
+        patch.setattr(ProcessTree, "kill", lambda self: None)  # descendant that will not die
+        began = time.monotonic()
+        stopped = await tools.call(call("agent_stop", agent_id=agent_id))
+        elapsed = time.monotonic() - began
+
+    assert stopped.content == f"{agent_id} stopped."
+    assert alive(grandchild)
+    assert elapsed < 2.5  # one shared deadline, not marker loop + wait + wait (11s)
+
+    await tools.call(call("agent_stop", agent_id=agent_id))  # real kill again, clean up
+    deadline = time.monotonic() + 5
+    while alive(grandchild) and time.monotonic() < deadline:
+        await asyncio.sleep(0.05)
+    assert not alive(grandchild)
 
 
 async def test_concurrent_sub_agents_are_capped(fakes: Path, project: Path) -> None:

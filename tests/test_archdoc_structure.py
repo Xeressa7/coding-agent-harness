@@ -23,6 +23,7 @@ def structure(root: Path) -> dict[str, Any]:
         text=True,
         encoding="utf-8",
         check=True,
+        timeout=20,
     )
     return json.loads(out.stdout)
 
@@ -204,3 +205,74 @@ def test_each_sub_project_gets_its_own_install_and_test_commands(tmp_path: Path)
     assert "`cd server && pip install -r requirements.txt`" in run
     assert "`cd server && pytest`" in run
     assert "`cd client && npm run test`" in run and "algılanamadı" not in run
+
+
+def facts(root: Path) -> str:
+    out = subprocess.run(
+        [sys.executable, str(SCRIPT), "facts", str(root)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+        timeout=20,
+    )
+    return out.stdout
+
+
+def test_prisma_links_outside_and_fifos_do_not_enter_the_structure(tmp_path: Path) -> None:
+    import os
+
+    if not hasattr(os, "mkfifo"):
+        pytest.skip("needs POSIX mkfifo")
+    make_monorepo(tmp_path)
+    outside = tmp_path.parent / f"{tmp_path.name}-secret.prisma"
+    outside.write_text("model SecretModel {\n  id Int @id\n}\n", encoding="utf-8")
+    (tmp_path / "server/schema.prisma").symlink_to(outside)
+    os.mkfifo(tmp_path / "server/pipe.prisma")
+
+    data = structure(tmp_path)
+
+    assert "SecretModel" not in {m["name"] for m in data["data_models"]}
+
+
+def test_report_project_name_never_reads_a_pyproject_symlink_outside_the_root(
+    tmp_path: Path,
+) -> None:
+    outside = tmp_path.parent / f"{tmp_path.name}-secret.toml"
+    outside.write_text('[project]\nname = "SECRET-PROJECT"\n', encoding="utf-8")
+    (tmp_path / "pyproject.toml").symlink_to(outside)
+    doc = tmp_path / "doc.md"
+    doc.write_text("# Rapor\n", encoding="utf-8")
+    out = tmp_path / "report.html"
+    subprocess.run(
+        [sys.executable, str(SCRIPT), "render", str(doc), str(out)],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+        timeout=20,
+    )
+
+    page = out.read_text(encoding="utf-8")
+    assert "SECRET-PROJECT" not in page
+    assert tmp_path.name in page
+
+
+def test_archdoc_collect_skips_outside_symlinks_and_fifos(tmp_path: Path) -> None:
+    import os
+
+    if not hasattr(os, "mkfifo"):
+        pytest.skip("needs POSIX mkfifo")
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg/__init__.py").write_text("", encoding="utf-8")
+    (tmp_path / "pkg/good.py").write_text("def ok():\n    return 1\n", encoding="utf-8")
+    outside = tmp_path.parent / f"{tmp_path.name}-secret.py"
+    outside.write_text("def secret():\n    return 2\n", encoding="utf-8")
+    (tmp_path / "pkg/leak.py").symlink_to(outside)
+    os.mkfifo(tmp_path / "pkg/pipe.py")
+
+    output = facts(tmp_path)
+
+    assert "pkg.good" in output
+    assert "pkg.leak" not in output and "pkg.pipe" not in output

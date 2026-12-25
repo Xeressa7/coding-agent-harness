@@ -15,7 +15,11 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from openhood.environments.processes import RUN_MARKER_ENV, ProcessTree, spawn_options
+from openhood.environments.processes import (
+    RUN_MARKER_ENV,
+    spawn_options,
+    tree_for_process,
+)
 
 MAX_JOBS = 5
 BUFFER_CHARS = 200_000  # işin başından beri değil, son bu kadar karakter tutulur
@@ -49,7 +53,7 @@ class BackgroundJob:
             stderr=subprocess.STDOUT,
             **spawn_options(),
         )
-        self._tree = ProcessTree(self._process.pid, env.get(RUN_MARKER_ENV))
+        self._tree = tree_for_process(self._process, env.get(RUN_MARKER_ENV))
         self._lock = threading.Lock()
         self._changed = threading.Condition(self._lock)
         self._text = ""

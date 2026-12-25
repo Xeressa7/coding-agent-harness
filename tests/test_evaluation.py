@@ -198,6 +198,24 @@ async def test_matrix_runs_first_repeat_of_everything_first_and_logs_each_run(
     assert read_results(out) == results
 
 
+async def test_same_label_arms_with_different_fingerprints_write_separate_logs(
+    tmp_path: Path,
+) -> None:
+    tasks = [make_task(tmp_path / "set", "001-a")]
+    out = tmp_path / "deney"
+    variants = [
+        Variant("aynı · kol", get_preset("files"), solver, "talimat"),
+        Variant("aynı · kol", get_preset("bash"), solver, "talimat"),
+    ]
+
+    results = await run_matrix(tasks, variants, out, repeats=1)
+
+    logs = {Path(r.log) for r in results if r.log is not None}
+    assert len(logs) == 2
+    assert all(path.exists() for path in logs)
+    assert len({r.fingerprint for r in results}) == 2
+
+
 async def test_a_crashing_model_is_still_graded(tmp_path: Path) -> None:
     task_dir = make_task(tmp_path)
     result = await run_task(task_dir, ScriptedLLM([]), get_preset("files"), "talimat")
@@ -440,6 +458,83 @@ def test_a_long_variant_name_is_folded_not_cut() -> None:
     text = console.export_text()
     first_cells = [ln.split("│")[1] for ln in text.splitlines() if ln.startswith("│")]
     assert "…" not in text and "".join("".join(first_cells).split()) == "".join(name.split())
+
+
+def test_summary_groups_by_variant_and_fingerprint_together() -> None:
+    first = _result(variant="v1", fingerprint="aaa")
+    second = _result(variant="v1", fingerprint="bbb", passed=False)
+
+    summaries = summarize([first, second])
+
+    assert [(s.variant, s.fingerprint, s.runs) for s in summaries] == [
+        ("v1", "aaa", 1),
+        ("v1", "bbb", 1),
+    ]
+
+
+def test_report_views_keep_same_label_different_fingerprints_apart() -> None:
+    from rich.console import Console
+
+    from openhood.cli import copy
+    from openhood.cli.eval_report import (
+        model_cost_table,
+        result_line,
+        summary_table,
+        task_table,
+    )
+
+    first = _result(
+        variant="v1", fingerprint="aaa111222333", passed=True, cost_usd=1.0,
+        model_costs={"m": 1.0},
+    )  # fmt: skip
+    second = _result(
+        variant="v1", fingerprint="bbb444555666", passed=False, cost_usd=2.0,
+        model_costs={"m": 2.0},
+    )  # fmt: skip
+    results = [first, second]
+    summaries = summarize(results)
+
+    assert "v1 · aaa111" in result_line(first).plain
+    assert "v1 · bbb444" in result_line(second).plain
+
+    tasks = task_table(results)
+    assert [c.header for c in tasks.columns] == [
+        copy.EVAL_COLUMN_TASK,
+        "v1 · aaa111",
+        "v1 · bbb444",
+    ]
+
+    console = Console(width=200, record=True)
+    console.print(summary_table(summaries))
+    console.print(model_cost_table(summaries))
+    text = console.export_text()
+    assert "v1 · aaa111" in text and "v1 · bbb444" in text
+
+
+def test_report_views_mark_legacy_records_without_a_fingerprint_explicitly() -> None:
+    from openhood.cli import copy
+    from openhood.cli.eval_report import summary_table, task_table
+
+    legacy = _result(variant="v1", fingerprint="", passed=True)
+    new = _result(variant="v1", fingerprint="abc123def456", passed=False)
+    results = [legacy, new]
+    summaries = summarize(results)
+
+    assert [s.runs for s in summaries] == [1, 1]
+    summary = summary_table(summaries)
+    first_cells = [str(cell) for cell in summary.columns[0]._cells]
+    assert first_cells == [f"v1 · {copy.EVAL_NO_VALUE}", "v1 · abc123"]
+    assert [c.header for c in task_table(results).columns] == [
+        copy.EVAL_COLUMN_TASK,
+        f"v1 · {copy.EVAL_NO_VALUE}",
+        "v1 · abc123",
+    ]
+
+
+def test_slug_separates_labels_that_normalize_alike() -> None:
+    from openhood.core.evaluation import slug
+
+    assert slug("p/a · bash") != slug("p_a · bash")
 
 
 def test_the_default_task_folder_is_found_from_any_directory(

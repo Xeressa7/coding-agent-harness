@@ -1,6 +1,6 @@
 // Small building blocks shared by every view: icons, buttons, badges, cards, chips, an empty
 // state and the hook that reads one resource from the sidecar.
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { get } from "./api";
 import { ALIASES, SYMBOLS, TURNS, type SymbolName } from "./icons";
 
@@ -133,26 +133,38 @@ export function Stat({ value, label }: { value: number | string; label: string }
 
 /** One resource from the sidecar. It is read again when `tick` changes (a push said so). */
 export function useResource<T>(path: string | null, params: Record<string, string | undefined> = {}, tick = 0) {
-  const [data, setData] = useState<T | null>(null);
-  const [failed, setFailed] = useState(false);
+  // The answer is kept with the key it belongs to: after a key change the old data is never
+  // handed out under the new selection, not even for one render.
+  const [stored, setStored] = useState<{ key: string; value: T | null; failed: boolean } | null>(null);
   const key = JSON.stringify([path, params]);
+  // Only the newest request may write: a late answer for an old key or an older tick is dropped.
+  const generation = useRef(0);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const load = useCallback(() => {
-    if (!path) return;
-    get<T>(path, params)
+    const current = ++generation.current;
+    if (!path) return Promise.resolve();
+    return get<T>(path, params)
       .then((value) => {
-        setData(value);
-        setFailed(false);
+        if (generation.current !== current) return;
+        setStored({ key, value, failed: false });
       })
-      .catch(() => setFailed(true));
-  }, [key]);
-  useEffect(() => {
-    setData(null);
+      .catch(() => {
+        if (generation.current !== current) return;
+        setStored((old) => ({
+          key,
+          value: old?.key === key ? old.value : null,
+          failed: true,
+        }));
+      });
   }, [key]);
   useEffect(() => {
     load();
+    return () => {
+      generation.current += 1;
+    };
   }, [load, tick]);
-  return { data, failed, reload: load };
+  const mine = stored && stored.key === key ? stored : null;
+  return { data: mine?.value ?? null, failed: mine?.failed ?? false, reload: load };
 }
 
 export function useDebounced<V>(value: V, ms = 200): V {

@@ -55,13 +55,52 @@ export function WorkView({ session }: { session: Session }) {
   const app = useApp();
   const end = useRef<HTMLDivElement | null>(null);
   const [dialog, confirm] = useConfirm();
+  const [answering, setAnswering] = useState(false);
+  const [answeredKey, setAnsweredKey] = useState<string | null>(null);
+  const [answerFailed, setAnswerFailed] = useState(false);
+  const questionKey = session.question
+    ? JSON.stringify([session.question.question, session.question.options])
+    : "";
+  const currentQuestion = useRef(questionKey);
+  currentQuestion.current = questionKey;
+  const locked = answering || (session.question !== null && answeredKey === questionKey);
   useEffect(() => {
     end.current?.scrollIntoView({ block: "end" });
   }, [session.messages, session.permission, session.question]);
 
-  const send = (text: string) => void post(`/api/sessions/${session.id}/send`, { text });
+  const send = async (text: string): Promise<boolean> => {
+    try {
+      const reply = await post<{ ok: boolean }>(`/api/sessions/${session.id}/send`, { text });
+      return reply.ok;
+    } catch {
+      return false;
+    }
+  };
+  const answer = async (option: string): Promise<void> => {
+    if (locked) return;
+    const key = questionKey;
+    setAnswering(true);
+    setAnswerFailed(false);
+    const ok = await send(option);
+    if (currentQuestion.current !== key) {
+      setAnswering(false);
+      return;
+    }
+    if (ok) {
+      setAnsweredKey(key);
+      setAnswering(false);
+    } else {
+      setAnswering(false);
+      setAnswerFailed(true);
+    }
+  };
   const decide = (choice: string) => void post(`/api/sessions/${session.id}/permission`, { choice });
   const asking = session.question !== null;
+  useEffect(() => {
+    setAnswerFailed(false);
+    setAnswering(false);
+    setAnsweredKey(null);
+  }, [questionKey]);
 
   // E / O / R answer the permission card, 1 2 3 the question, unless you are typing in a field.
   useEffect(() => {
@@ -74,7 +113,7 @@ export function WorkView({ session }: { session: Session }) {
         if (choice) decide(choice);
       } else if (session.question && /^[1-9]$/.test(key)) {
         const option = session.question.options[Number(key) - 1];
-        if (option) send(option);
+        if (option) void answer(option);
       }
     };
     window.addEventListener("keydown", onKey);
@@ -148,21 +187,15 @@ export function WorkView({ session }: { session: Session }) {
               </section>
             )}
             {session.question && (
-              <section className="ask-box" aria-label={T("DESKTOP_QUESTION_PLACEHOLDER")}>
-                <h3>
-                  <Icon name="q" size={16} />
-                  {session.question.question}
-                </h3>
-                <div className="opts">
-                  {session.question.options.map((option, index) => (
-                    <button key={option} type="button" onClick={() => send(option)}>
-                      <kbd>{index + 1}</kbd>
-                      {option}
-                    </button>
-                  ))}
-                </div>
-              </section>
+              <div className="chips wrap">
+                {session.question.options.map((option) => (
+                  <button key={option} type="button" className="chip" disabled={locked} onClick={() => void answer(option)}>
+                    {option}
+                  </button>
+                ))}
+              </div>
             )}
+            {answerFailed && <p className="note err" role="alert">{T("DESKTOP_SESSION_GONE")}</p>}
             {session.running && !session.permission && !session.question && session.status && (
               <p className="tl working" role="status">
                 <span className="spin" aria-hidden="true" />
@@ -178,8 +211,9 @@ export function WorkView({ session }: { session: Session }) {
           <Composer
             onSend={send}
             placeholder={asking ? T("DESKTOP_QUESTION_PLACEHOLDER") : T("DESKTOP_COMPOSER_PLACEHOLDER")}
-            disabled={session.running && !asking}
+            disabled={locked || (session.running && !asking)}
             hint={T("DESKTOP_COMPOSER_BUSY")}
+            errorText={T("DESKTOP_SESSION_GONE")}
             stop={session.running && !asking ? { onStop: () => void post(`/api/sessions/${session.id}/stop`) } : null}
             chips={
               <button type="button" className="chip" onClick={() => app.go({ page: "settings" })} title={T("DESKTOP_MODEL_TIP")}>

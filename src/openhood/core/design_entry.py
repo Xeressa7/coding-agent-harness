@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from openhood.core import secure_fs
 from openhood.environments.git import git_environment, safe_git_args
 
 SKIP_DIRS = frozenset(
@@ -413,11 +414,14 @@ def _def_lines(outline: tuple[str, ...], total: int) -> list[int]:
 
 def skim(root: Path, rel: str, outline: tuple[str, ...] = ()) -> tuple[str, int]:
     """(numbered text, line count) of a start file: whole when short, else the head and a few
-    windows at its definitions, so one call sees the shape of a 4000-line file."""
-    try:
-        lines = (root / rel).read_text(encoding="utf-8", errors="replace").split("\n")
-    except OSError:
+    windows at its definitions, so one call sees the shape of a 4000-line file. The path is
+    checked and read through one dir_fd walk (no symlink component, no second path open)."""
+    if not rel or Path(rel).is_absolute():
         return "", 0
+    text = secure_fs.read_text(root, rel)
+    if text is None:
+        return "", 0
+    lines = text.split("\n")
     total = len(lines)
     if total <= SKIM_FULL_LINES:
         keep = list(range(total))

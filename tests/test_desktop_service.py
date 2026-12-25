@@ -17,6 +17,7 @@ from openhood.cli import copy
 from openhood.cli.commands import ChatSession
 from openhood.cli.desktop.api import create_desktop_app
 from openhood.cli.desktop.service import JSON, DesktopService
+from openhood.cli.desktop.tab import Tab
 from openhood.core.anatomy import get_preset
 from openhood.llm.base import LLMError, ModelInfo
 from openhood.llm.providers import Provider, get_provider
@@ -169,6 +170,48 @@ async def test_a_task_waits_for_permission_then_writes_and_shows_its_work(writin
     assert rows[0]["tool"]["status"] != "running"
     assert done["steps"] >= 1 and done["duration"]
     assert isinstance(done["interventions"], list)
+
+
+@pytest.mark.anyio
+async def test_start_and_send_report_when_a_message_is_refused(writing: Api) -> None:
+    session_id = (await writing.post("/api/sessions", text="not yaz"))["id"]
+    await until(lambda: writing.service.session(session_id)["state"] == "waiting")  # type: ignore[index]
+    assert (await writing.post(f"/api/sessions/{session_id}/send", text="ikinci"))["ok"] is False
+    shown = await writing.get(f"/api/sessions/{session_id}")
+    assert [m["text"] for m in shown["messages"] if m["kind"] == "user"] == ["not yaz"]
+    await writing.post(f"/api/sessions/{session_id}/permission", choice="deny")
+    await writing.settled(session_id)
+
+    Tab._reverting.append(writing.service.active)  # pyright: ignore[reportPrivateUsage]
+    try:
+        assert (await writing.post("/api/sessions", text="geri alınırken"))["id"] is None
+        assert (await writing.post(f"/api/sessions/{session_id}/send", text="o da olmaz"))[
+            "ok"
+        ] is False
+    finally:
+        Tab._reverting.remove(writing.service.active)  # pyright: ignore[reportPrivateUsage]
+    resumed = await writing.post("/api/sessions", text="şimdi")
+    assert resumed["id"] is not None
+    await writing.settled(resumed["id"])
+
+
+@pytest.mark.anyio
+async def test_start_during_a_revert_does_not_leave_empty_tabs(api: Api) -> None:
+    first = (await api.post("/api/sessions", text="ilk görev"))["id"]
+    await api.settled(first)
+    before = len(api.service.opened)
+    Tab._reverting.append(api.service.active)  # pyright: ignore[reportPrivateUsage]
+    try:
+        for _ in range(3):
+            assert (await api.post("/api/sessions", text="geri alınırken"))["id"] is None
+        assert len(api.service.opened) == before
+        assert all(not entry.tab.blank for entry in api.service.opened)
+    finally:
+        Tab._reverting.remove(api.service.active)  # pyright: ignore[reportPrivateUsage]
+    resumed = (await api.post("/api/sessions", text="şimdi"))["id"]
+    assert resumed is not None
+    await api.settled(resumed)
+    assert len(api.service.opened) == before + 1
 
 
 @pytest.mark.anyio

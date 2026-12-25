@@ -11,8 +11,13 @@ from openhood.core.events import Event, HarnessIntervened, TaskFinished
 from openhood.core.finish_check import FinishCheck, note
 from openhood.core.permissions import PermissionManager
 from openhood.core.session_log import history_from_events
+from openhood.environments.base import CommandResult
+from openhood.environments.jobs import JobOutput as BackgroundOutput
 from openhood.llm.scripted import ScriptedLLM
 from openhood.messages import AssistantMessage, ToolCall, ToolResult, UserMessage
+from openhood.tools.base import ToolRegistry
+from openhood.tools.bash import Bash
+from openhood.tools.jobs import JobOutput
 
 pytestmark = pytest.mark.anyio
 
@@ -132,3 +137,160 @@ async def test_layer_off_finishes_at_the_first_done(tmp_path: Path) -> None:
 
     assert not [e for e in events if isinstance(e, HarnessIntervened)]
     assert isinstance(events[-1], TaskFinished) and events[-1].steps == 2
+
+
+class FixedExit:
+    """Bash ortamı: sabit çıkış kodu döndürür."""
+
+    def __init__(self, code: int) -> None:
+        self.code = code
+
+    async def run(self, command: str, timeout_seconds: float) -> CommandResult:
+        return CommandResult(stdout="", stderr="", exit_code=self.code)
+
+
+async def test_a_command_that_exits_nonzero_after_an_edit_is_reported_as_failed() -> None:
+    check = FinishCheck(can_run_commands=True)
+    check.saw(call("edit_file"), ok(), {})
+    bash_call = call("bash", "b", command="false")
+    outcome = await ToolRegistry([Bash(FixedExit(1))]).execute(bash_call)
+
+    check.saw(bash_call, outcome.result, outcome.details)
+
+    reported = check.check("bitti")
+    assert reported is not None
+    assert "failed" in reported and "you ran no command" not in reported
+
+
+async def test_a_command_that_exits_zero_after_an_edit_is_fine() -> None:
+    check = FinishCheck(can_run_commands=True)
+    check.saw(call("edit_file"), ok(), {})
+    bash_call = call("bash", "b", command="true")
+    outcome = await ToolRegistry([Bash(FixedExit(0))]).execute(bash_call)
+
+    check.saw(bash_call, outcome.result, outcome.details)
+
+    assert check.check("bitti") is None
+
+
+def test_a_still_running_background_command_does_not_count_as_verified() -> None:
+    check = FinishCheck(can_run_commands=True)
+    check.saw(call("edit_file"), ok(), {})
+    check.saw(call("bash", "b"), ok("b"), {"running": True, "exit_code": None})
+
+    reported = check.check("bitti")
+
+    assert reported is not None and "you ran no command" in reported
+
+
+def test_a_background_command_completed_by_job_output_verifies_the_edit() -> None:
+    check = FinishCheck(can_run_commands=True)
+    check.saw(call("edit_file"), ok(), {})
+    check.saw(call("bash", "b"), ok("b"), {"job_id": "j1", "running": True, "exit_code": None})
+    check.saw(call("job_output", "o", job_id="j1"), ok("o"), {"job_id": "j1", "running": True})
+    check.saw(
+        call("job_output", "o2", job_id="j1"),
+        ok("o2"),
+        {"job_id": "j1", "running": False, "exit_code": 0},
+    )
+
+    assert check.check("bitti") is None
+
+
+def test_a_background_command_that_fails_when_job_output_finishes_is_reported_as_failed() -> None:
+    check = FinishCheck(can_run_commands=True)
+    check.saw(call("edit_file"), ok(), {})
+    check.saw(call("bash", "b"), ok("b"), {"job_id": "j1", "running": True, "exit_code": None})
+    check.saw(
+        call("job_output", "o", job_id="j1"),
+        ok("o"),
+        {"job_id": "j1", "running": False, "exit_code": 2},
+    )
+
+    reported = check.check("bitti")
+
+    assert reported is not None
+    assert "failed" in reported and "you ran no command" not in reported
+
+
+def test_a_background_command_still_running_in_job_output_stays_unverified() -> None:
+    check = FinishCheck(can_run_commands=True)
+    check.saw(call("edit_file"), ok(), {})
+    check.saw(call("bash", "b"), ok("b"), {"job_id": "j1", "running": True, "exit_code": None})
+    check.saw(call("job_output", "o", job_id="j1"), ok("o"), {"job_id": "j1", "running": True})
+
+    reported = check.check("bitti")
+
+    assert reported is not None and "you ran no command" in reported
+
+
+def test_a_job_started_before_the_edit_does_not_verify_it() -> None:
+    check = FinishCheck(can_run_commands=True)
+    check.saw(call("bash", "b"), ok("b"), {"job_id": "j1", "running": True, "exit_code": None})
+    check.saw(call("edit_file"), ok(), {})
+    check.saw(
+        call("job_output", "o", job_id="j1"),
+        ok("o"),
+        {"job_id": "j1", "running": False, "exit_code": 0},
+    )
+
+    reported = check.check("bitti")
+
+    assert reported is not None and "you ran no command" in reported
+
+
+class FakeBackgroundJob:
+    job_id = "j1"
+    command = "pytest -q"
+
+    def __init__(self) -> None:
+        self.exit_code: int | None = None
+
+    def _output(self) -> BackgroundOutput:
+        return BackgroundOutput(self.job_id, self.command, "", 0, self.exit_code)
+
+    def read(self) -> BackgroundOutput:
+        return self._output()
+
+    def take(self) -> BackgroundOutput:
+        return self._output()
+
+
+class FakeBackgroundEnvironment:
+    def __init__(self, job: FakeBackgroundJob) -> None:
+        self.job = job
+
+    async def run(self, command: str, timeout_seconds: float) -> CommandResult:
+        return CommandResult(stdout="", stderr="", exit_code=0)
+
+    def start(self, command: str) -> FakeBackgroundJob:
+        return self.job
+
+
+class FakeJobTable:
+    def __init__(self, job: FakeBackgroundJob) -> None:
+        self.job = job
+
+    def get(self, job_id: str) -> FakeBackgroundJob | None:
+        return self.job if job_id == self.job.job_id else None
+
+
+async def test_a_background_job_finished_through_job_output_with_real_tools_verifies(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from openhood.tools import bash as bash_module  # noqa: PLC0415
+
+    monkeypatch.setattr(bash_module, "BACKGROUND_FIRST_SECONDS", 0)
+    job = FakeBackgroundJob()
+    tools = ToolRegistry([Bash(FakeBackgroundEnvironment(job)), JobOutput(FakeJobTable(job))])
+    check = FinishCheck(can_run_commands=True)
+    check.saw(call("edit_file"), ok(), {})
+    start_call = call("bash", "b", command="pytest -q", background=True)
+    started = await tools.execute(start_call)
+    check.saw(start_call, started.result, started.details)
+    job.exit_code = 0
+    read_call = call("job_output", "o", job_id="j1")
+    done = await tools.execute(read_call)
+    check.saw(read_call, done.result, done.details)
+
+    assert check.check("bitti") is None

@@ -28,12 +28,17 @@ class FileTracker:
 
     @classmethod
     def for_root(cls, root: Path) -> "FileTracker":
-        """The tracker shared by all tools of one working directory."""
+        """The tracker shared by all tools built directly for one working directory."""
         key = str(root.resolve())
         tracker = _trackers.get(key)
         if tracker is None:
             tracker = _trackers[key] = cls()
         return tracker
+
+    @classmethod
+    def for_session(cls, root: Path) -> "FileTracker":
+        """A fresh tracker for one tool registry (one chat session); never sees another session."""
+        return cls()
 
     def record(self, path: Path) -> None:
         """The model now knows this file as it is on disk."""
@@ -41,8 +46,11 @@ class FileTracker:
         if stamp is not None:
             self._seen[path] = stamp
 
+    def _seen_stamp(self, path: Path) -> tuple[int, int] | None:
+        return self._seen.get(path)
+
     def check_fresh(self, path: Path, shown: str, *, verb: str = "editing") -> None:
-        seen = self._seen.get(path)
+        seen = self._seen_stamp(path)
         if seen is None:
             raise ToolError(f"{shown}: read it with read_file before {verb} it.")
         if _stamp(path) != seen:

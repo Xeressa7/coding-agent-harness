@@ -206,9 +206,9 @@ class PermissionMixin(ComposerMixin):
             call, summary, title=title, body=body, diff=diff, root=self.session.root
         )
         block.result = asyncio.get_running_loop().create_future()
-        self._permission_block = block
         row.display = False
         await self.query_one("#composer").mount(block, before=row)
+        self._permission_block = block  # published only once its children exist
         block.focus()
         self.bell()  # the editor is gone: a sound says the focus moved
         try:

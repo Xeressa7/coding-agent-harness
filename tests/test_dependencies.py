@@ -51,6 +51,46 @@ def test_version_rules() -> None:
     assert in_range("1.0", "= 1.0") and in_range("0.9", "< 1") and not in_range("6.0.3", "< 5.4")
 
 
+def test_or_ranges_are_alternatives_not_one_and_chain() -> None:
+    spec = ">=1,<2 || >=3,<4"
+    assert in_range("1.5", spec) and in_range("3.5", spec)
+    assert not in_range("2.5", spec)
+
+
+def test_empty_and_unsupported_range_alternatives_do_not_match() -> None:
+    assert not in_range("0.5", ">=1 ||")
+    assert in_range("2.0", ">=1 ||")
+    assert not in_range("1.0", "||")
+    assert not in_range("1.0", "")
+    assert not in_range("2.0", "!=1.0")
+    assert not in_range("1.2.3", "~1.2")
+    assert in_range("1.2.3", "1.2.3")  # bare exact version still means `=`
+
+
+def test_a_bad_lock_file_is_reported_without_stopping_the_scan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from openhood.core import dependencies as deps_module
+
+    write(tmp_path, "requirements.txt", "httpx==0.28.1\n")
+    write(tmp_path, "package.json", '{"dependencies": {"react": "19.0.0"}}')
+    write(tmp_path, "package-lock.json", "[]")
+    write(tmp_path, "Cargo.toml", '[dependencies]\nserde = "1"\n')
+    write(tmp_path, "Cargo.lock", "garbage")
+
+    def unreadable(path: Path) -> dict[str, str]:
+        raise OSError("permission denied")
+
+    monkeypatch.setitem(deps_module.LOCKS, "Cargo.lock", ("cargo", unreadable))
+
+    found = scan(tmp_path)
+    names = {d.name for d in found.dependencies}
+
+    assert {"httpx", "react", "serde"} <= names
+    assert any(e.startswith("package-lock.json") for e in found.errors)
+    assert any(e.startswith("Cargo.lock") for e in found.errors)
+
+
 def test_purls_follow_each_ecosystem() -> None:
     assert purl("pypi", "PyYAML") == "pkg:pypi/pyyaml"
     assert purl("pypi", "Zope.Interface") == "pkg:pypi/zope-interface"
