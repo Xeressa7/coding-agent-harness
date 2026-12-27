@@ -146,7 +146,7 @@ Arayüz hesap yapmaz: "ayda ~N iş", uygunluk ve neden çekirdekte saf işlevdir
 
 1. (Karar verildi: A, bekleyenler gözleriyle.)
 2. Görevdeki sekmenin adı "İş başında" mı.
-3. Bölüşüm her görevde mi onaya gelsin, yalnız ilk kez mi.
+3. (Karar verildi: bölüşüm otomatik, onay ekranı uygulanmaz. İşçi sormadan yazar.)
 4. Devirde varsayılan: "yalnız bu görev" mi, "kadroda da değişsin" mi.
 5. Takılan parçada varsayılan eylem: yeniden denemek mi, lidere vermek mi.
 6. Tek model bağlıyken Denetçi kartı ne göstersin (çizilmedi).
