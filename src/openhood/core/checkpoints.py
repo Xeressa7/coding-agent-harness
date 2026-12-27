@@ -80,7 +80,8 @@ class Skipped:
 
     path: str
     # "occupied": other content stands there now; "target_missing": the folder the link pointed to
-    # is gone; "blocked": it cannot be read or changed (in use, no permission, behind a link);
+    # is gone; "blocked": it cannot be read or is behind a link; "in_use": the system refused to
+    # replace or delete it, usually because a program has it open: worth trying again;
     # new files that may be somebody's only copy: "link_lost" while a linked folder is missing,
     # "rules_lost" while an ignore file could not be put back
     reason: str
@@ -243,19 +244,25 @@ class Checkpoints:
         after = self._snapshot()  # gölge indeks geri alınmış hâli bilsin
         self.uncovered = self._uncovered(after)
         skipped = tuple(Skipped(_git_name(p), why) for p, why in done.skipped.items())
-        dropped = bool(point.pending) and not done.rewritten and not done.removed
+        waiting = any(s.reason == "in_use" for s in skipped)  # it can still come back
+        changed = bool(done.rewritten or done.removed)
+        dropped = bool(point.pending) and not changed and not waiting
+        # New files that are still here were left on purpose; an earlier point must not see them
+        # as made by its task.
+        left = [path for status, path in self._diff(point.tree, after.tree) if status == "A"]
         if skipped and not dropped:
             # The later points go, but not the knowledge of where their links were.
             were_links = [p for later in ended[1:] for p, t in later.links or () if t]
             pending = tuple(s.path for s in skipped)
-            kept = _union([point.kept, were_links])
+            again = {_key(p) for p in pending}
+            shown = [p for p in left if not any(k in again for k in _keys_up(p))]
+            kept = _union([point.kept, were_links, shown])
             self._points[index:] = [replace(point, pending=pending, kept=kept)]
         else:
-            # New files that are still here were left on purpose; an earlier point must not see
-            # them as made by its task.
-            left = [path for status, path in self._diff(point.tree, after.tree) if status == "A"]
-            self._forget_from(index, [*left, *(s.path for s in skipped)])
-            if not dropped and not done.rewritten and not done.removed:
+            if point.links is None:  # junctions already reported for an old point
+                left += [s.path for s in skipped if s.path in map(_git_name, after.links)]
+            self._forget_from(index, left)
+            if not dropped and not changed:
                 return None  # only files that were ignored all along
         # A link that gave way to restored files is part of their return, not a change of its own.
         removed = [r for r in done.removed if not any(_covers(r, w) for w in done.rewritten)]
@@ -429,7 +436,7 @@ class Checkpoints:
         writable = [
             path
             for status, path in changes
-            if status != "A" and self._can_write(point, path, known, done)
+            if status != "A" and self._can_write(point, status, path, known, done)
         ]
         if not writable:
             return
@@ -444,7 +451,7 @@ class Checkpoints:
         except CheckpointUnavailable:  # a file in use, for example: git still writes the others
             differs = {path for _, path in self._diff(point.tree, self._snapshot().tree)}
             for path in (p for p in writable if p in differs):
-                done.skip(path, "blocked")
+                done.skip(path, "in_use")
         done.rewritten += [path for path in writable if path not in done.skipped]
 
     def _delete_file(self, path: str, done: _Outcome) -> None:
@@ -459,13 +466,18 @@ class Checkpoints:
         try:
             os.unlink(links.long_path(place))
         except OSError:
-            done.skip(path, "blocked")
+            done.skip(path, "in_use")
             return
         done.removed.append(path)
         _prune_empty_dirs(self.root, place.parent)
 
     def _can_write(
-        self, point: _Point, path: str, known: dict[str, links.Kind], done: _Outcome
+        self,
+        point: _Point,
+        status: str,
+        path: str,
+        known: dict[str, links.Kind],
+        done: _Outcome,
     ) -> bool:
         """True when git can write `path` inside the project without destroying anything there.
 
@@ -482,7 +494,7 @@ class Checkpoints:
             try:
                 links.remove_link(self.root / blocker)
             except OSError:
-                done.skip(path, "blocked")
+                done.skip(path, "in_use")
                 return False
             known.clear()
         found = links.kind(self.root / path)
@@ -495,17 +507,21 @@ class Checkpoints:
         elif found in ("junction", "unknown"):
             done.skip(path, "blocked")
             return False
+        elif status == "D" and found != "missing":  # an ignored file written after the deletion
+            done.skip(path, "occupied")
+            return False
         return True
 
     def _remove_junction(self, path: str, target: str, done: _Outcome) -> None:
         place = self.root / path
         above = links.obstacle(self.root, path.rpartition("/")[0], {})
+        if above is not None or not self._points_to(path, target):  # changed since the snapshot
+            done.skip(path, "blocked")
+            return
         try:
-            if above is not None or not self._points_to(path, target):
-                raise OSError("changed since the snapshot")
             links.remove_link(place)
         except OSError:
-            done.skip(path, "blocked")
+            done.skip(path, "in_use")
             return
         done.removed.append(path)
 
@@ -532,7 +548,7 @@ class Checkpoints:
                 elif found == "junction":
                     links.remove_link(place)
             except OSError:
-                done.skip(path, "occupied")
+                done.skip(path, "in_use" if found == "junction" else "occupied")
                 return
             try:
                 os.makedirs(links.long_path(place.parent), exist_ok=True)

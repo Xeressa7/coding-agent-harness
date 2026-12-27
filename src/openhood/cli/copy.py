@@ -1937,7 +1937,8 @@ UNDO_NONE = "Geri alınacak değişiklik yok"
 UNDO_SKIP_REASONS = {
     "occupied": "yerinde başka içerik var, silinmedi",
     "target_missing": "bağlantının hedefi artık yok",
-    "blocked": "okunamıyor, kullanımda ya da bağlantının arkasında",
+    "blocked": "okunamıyor ya da bağlantının arkasında",
+    "in_use": "başka bir programda açık olabilir, kapatınca yeniden denenebilir",
     "link_lost": "bağlı bir klasör kayıp, tek kopya olabilir, silinmedi",
     "rules_lost": "yok sayma dosyası geri gelmedi, silinmedi",
 }

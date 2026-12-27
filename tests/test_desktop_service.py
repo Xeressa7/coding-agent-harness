@@ -6,6 +6,7 @@ izin akışı, inceleme, terminal, dosya sınırı, ayarlarda anahtar çıkmamas
 
 import asyncio
 import json
+import sys
 from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path
 
@@ -731,6 +732,22 @@ async def test_going_back_says_what_stayed_and_keeps_the_task(
     assert again["ok"] is False
     assert again["text"].startswith(copy.undo_dropped([("veri", "occupied")]))
     assert (await writing.get(f"/api/sessions/{session_id}/timeline"))["steps"] == []
+
+
+@pytest.mark.anyio
+@pytest.mark.skipif(sys.platform != "win32", reason="open files can be deleted elsewhere")
+async def test_going_back_waits_for_a_file_that_a_program_has_open(writing: Api) -> None:
+    session_id = await written(writing)
+    note = writing.service.active / "notlar.txt"
+    url = f"/api/sessions/{session_id}/timeline"
+    with note.open(encoding="utf-8"):
+        for _ in range(2):
+            reply = await writing.post(f"{url}/restore", index=0)
+            assert reply["ok"] is False
+            assert copy.undo_skipped([("notlar.txt", "in_use")]) in reply["text"]
+            assert "kapatınca" in reply["text"] and len((await writing.get(url))["steps"]) == 1
+    assert (await writing.post(f"{url}/restore", index=0))["ok"] is True
+    assert not note.exists() and (await writing.get(url))["steps"] == []
 
 
 @pytest.mark.anyio

@@ -5,7 +5,8 @@ import os
 import shutil
 import subprocess
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -194,21 +195,104 @@ def test_a_symlink_replaced_by_a_folder_comes_back(
     assert (root / "data").is_symlink() and read(outside / "keep.txt") == "keep"
 
 
-@windows_only
-def test_a_changed_file_in_use_does_not_block_the_earlier_step(
-    points: Checkpoints, root: Path
+@contextmanager
+def in_use(path: Path) -> Iterator[None]:
+    """While this runs nobody can replace or delete `path`."""
+    if sys.platform == "win32":
+        with path.open(encoding="utf-8"):  # like an office program: no sharing for delete
+            yield
+        return
+    if os.geteuid() == 0:
+        pytest.skip("root can write to a read-only folder")
+    path.parent.chmod(0o555)
+    try:
+        yield
+    finally:
+        path.parent.chmod(0o755)
+
+
+@pytest.mark.parametrize("timeline", [False, True])
+@pytest.mark.parametrize("status", ["changed", "new"])
+def test_a_file_in_use_comes_back_once_the_program_is_closed(
+    points: Checkpoints, root: Path, timeline: bool, status: str
 ) -> None:
-    write(root / "b.txt", "b")
+    report = root / "docs" / "report.txt"
+    write(root / "docs" / "other.txt", "o")
+    if status == "changed":
+        write(report, "original")
     points.save("one")
     write(root / "a.txt", "a1")
     points.save("two")
     write(root / "a.txt", "a2")
-    write(root / "b.txt", "b2")
-    with (root / "b.txt").open(encoding="utf-8"):
-        assert reasons(points.undo()) == {"b.txt": "blocked"}
+    write(report, "damaged")
+
+    def back() -> Restored | None:
+        return points.restore_to(1) if timeline else points.undo()
+
+    with in_use(report):
+        assert reasons(back()) == {"docs/report.txt": "in_use"}
         assert read(root / "a.txt") == "a1"
-        again = points.undo()
-        assert again is not None and again.dropped and len(points) == 1
+        write(root / "a.txt", "edited by the user")
+        for _ in range(2):
+            again = back()
+            assert reasons(again) == {"docs/report.txt": "in_use"}
+            assert again is not None and not again.dropped and len(points) == 2
+        points = resumed(points)
+    assert read(report) == "damaged"
+
+    last = back()
+
+    assert last is not None and not last.skipped and len(points) == 1
+    assert (read(report) if status == "changed" else report.exists()) == (
+        "original" if status == "changed" else False
+    )
+    assert read(root / "a.txt") == "edited by the user"
+
+
+@windows_only
+def test_a_junction_in_use_does_not_cost_the_files_it_replaced(
+    points: Checkpoints, root: Path, outside: Path, dir_link: Link, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write(root / "data" / "old.txt", "old")
+    points.save("task")
+    shutil.rmtree(root / "data")
+    dir_link(outside, root / "data")
+
+    def refuse(path: object) -> None:
+        raise PermissionError(13, "in use")
+
+    monkeypatch.setattr(links, "remove_link", refuse)
+    for _ in range(3):
+        assert "in_use" in reasons(points.undo()).values() and len(points) == 1
+    monkeypatch.undo()
+    restored = points.undo()
+    assert restored is not None and not restored.skipped
+    assert read(root / "data" / "old.txt") == "old"
+
+
+def test_a_given_up_file_is_put_back_by_the_earlier_step(points: Checkpoints, root: Path) -> None:
+    """Only new files are protected from earlier points, not what a retry could not restore."""
+    two_tasks_with_an_obstacle(points, root)
+    points.undo()
+    points.undo()  # given up: b.txt is still a folder with ignored content
+    assert len(points) == 1
+    shutil.rmtree(root / "b.txt")
+    write(root / "b.txt", "something else")
+    restored = points.undo()
+    assert restored is not None and not restored.skipped and read(root / "b.txt") == "b"
+
+
+def test_a_new_ignored_file_in_the_place_of_a_deleted_one_is_not_overwritten(
+    points: Checkpoints, root: Path
+) -> None:
+    write(root / "s.txt", "old")
+    points.save("task")
+    (root / "s.txt").unlink()
+    write(root / ".gitignore", "s.txt\n")
+    points.changes()  # the deletion is seen, then the user writes a file of the same name
+    write(root / "s.txt", "written by the user")
+    assert reasons(points.undo()) == {"s.txt": "occupied"}
+    assert read(root / "s.txt") == "written by the user"
 
 
 # ------------------------------------------------------------------ 2. files that became visible
@@ -229,6 +313,28 @@ def test_a_file_shown_by_the_first_undo_survives_the_second(
     restored = points.undo()
     assert restored is not None and restored.rewritten == ("a.txt",) and not restored.removed
     assert read(root / ".env") == "KEY"
+
+
+@pytest.mark.parametrize("new_task", [False, True])
+def test_a_file_shown_by_a_partial_undo_survives_a_restore_to_the_start(
+    points: Checkpoints, root: Path, new_task: bool
+) -> None:
+    write(root / "b.txt", "b")
+    points.save("zero")
+    write(root / "a.txt", "a1")
+    points.save("one")
+    write(root / ".gitignore", ".env\n*.db\n")
+    write(root / ".env", "KEY")
+    (root / "b.txt").unlink()
+    write(root / "b.txt" / "x.txt", "x")
+    write(root / "b.txt" / ".gitignore", "*.txt\n.gitignore\n")  # keeps the folder in place
+    assert "b.txt" in reasons(points.undo()) and not (root / ".gitignore").exists()
+    if new_task:
+        points.save("new")
+        write(root / "n.txt", "n")
+    points = resumed(points)
+    points.restore_to(0)
+    assert read(root / ".env") == "KEY" and read(root / "a.txt") == "a0"
 
 
 def test_an_ignored_file_in_a_renamed_folder_survives_every_undo(
@@ -413,7 +519,7 @@ def test_no_new_file_is_deleted_while_the_ignore_file_is_in_use(
     write(root / "new.txt", "n")
     with (root / ".gitignore").open(encoding="utf-8"):
         found = reasons(points.undo())
-    assert found == {".gitignore": "blocked", ".env": "rules_lost", "new.txt": "rules_lost"}
+    assert found == {".gitignore": "in_use", ".env": "rules_lost", "new.txt": "rules_lost"}
     assert read(root / ".env") == "KEY"
     restored = points.undo()  # the file is free now
     assert restored is not None and not restored.skipped and restored.removed == ("new.txt",)

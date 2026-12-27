@@ -178,7 +178,7 @@ def test_a_file_in_use_is_reported_and_the_point_is_kept(points: Checkpoints, ro
     points.save("task")
     write(root / "log.txt", "x")
     with (root / "log.txt").open(encoding="utf-8"):
-        assert reasons(points.undo()) == {"log.txt": "blocked"}
+        assert reasons(points.undo()) == {"log.txt": "in_use"}
         assert len(points) == 1
     restored = points.undo()
     assert restored is not None and restored.removed == ("log.txt",) and not restored.skipped
