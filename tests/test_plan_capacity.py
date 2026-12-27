@@ -629,7 +629,7 @@ def advise_session(
         load_limits=load_limits,
         sessions_dir=tmp_path / "logs",
         role_ready=lambda name: (name in ready, ""),
-        save_roles=lambda roles, main: saved.append((roles, main)),
+        save_roles=lambda roles, main, anatomy: saved.append((roles, main)),
     )
 
 
@@ -709,7 +709,7 @@ async def test_apply_main_rolls_the_main_model_back_when_saving_fails(tmp_path: 
         tmp_path, [], main=("chatgpt", "gpt-6-luna"), models=_models("gpt-6.2-sol")
     )
 
-    def broken(roles: dict[str, str], main: str | None) -> None:
+    def broken(*args: object) -> None:
         raise OSError("disk full")
 
     session._save_roles = broken  # type: ignore[reportPrivateUsage]
@@ -724,7 +724,7 @@ def test_remember_roles_merges_into_the_saved_settings(monkeypatch: pytest.Monke
     kept: list[Settings] = []
     monkeypatch.setattr(app, "load_settings", lambda: Settings(roles={"refine": "cheap"}))
     monkeypatch.setattr(app, "save_settings", lambda s: kept.append(s))
-    app.remember_roles({"compact": f"{GO}/deepseek-v4.1-flash"}, "chatgpt/gpt-6.2-sol")
+    app.remember_roles({"compact": f"{GO}/deepseek-v4.1-flash"}, "chatgpt/gpt-6.2-sol", ())
     (saved,) = kept
     assert saved.roles == {"refine": "cheap", "compact": f"{GO}/deepseek-v4.1-flash"}
     assert (saved.provider, saved.model) == ("chatgpt", "gpt-6.2-sol")
