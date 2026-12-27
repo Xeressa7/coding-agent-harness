@@ -118,6 +118,8 @@ class Loaded:
     problems: tuple[str, ...] = ()
     leader_order_is_user: bool = False
     user_providers: frozenset[str] = field(default_factory=lambda: frozenset())
+    # provider -> models whose allowance the user's file sets: these win over live data
+    user_models: dict[str, frozenset[str]] = field(default_factory=lambda: {})
 
 
 def _builtin_raw() -> dict[str, Any]:
@@ -170,8 +172,9 @@ def load(user_path: Path | None = None) -> Loaded:
         table = PlanTable.model_validate(_merge(_builtin_raw(), user))
     except ValidationError as exc:
         return Loaded(builtin, tuple(f"{user_path.name} {line}" for line in _where(exc)))
-    names = frozenset(_table(user.get("providers")))
-    return Loaded(table, (), "leader_order" in user, names)
+    given = _table(user.get("providers"))
+    models = {p: frozenset(_table(_table(raw).get("models"))) for p, raw in given.items()}
+    return Loaded(table, (), "leader_order" in user, frozenset(given), models)
 
 
 _active = Loaded(load_builtin())

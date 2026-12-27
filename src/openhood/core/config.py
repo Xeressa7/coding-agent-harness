@@ -22,6 +22,8 @@ OPENHOOD_HOME = Path.home() / ".openhood"
 LEGACY_HOME = Path.home() / ".harness"
 DEFAULT_SETTINGS_PATH = OPENHOOD_HOME / "settings.json"
 PLANS_FILE = OPENHOOD_HOME / "plans.toml"  # the user's corrections to the plan table
+# Plan fields of the last model lists (llm/live_plans.py), for runs without the network.
+LIVE_PLANS_FILE = OPENHOOD_HOME / "cache" / "live-plans.json"
 CATALOG_FILE = OPENHOOD_HOME / "catalog.json"  # cached price/context catalog (0600)
 LEARNED_BUDGETS_FILE = OPENHOOD_HOME / "learned_budgets.json"  # window budgets learned (0600)
 PROVIDER_LIMITS_FILE = OPENHOOD_HOME / "provider_limits.json"  # used-up providers (0600)

@@ -15,7 +15,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date
 
-from openhood.llm import plan_table, pricing
+from openhood.llm import live_plans, plan_table, pricing
 from openhood.messages import TokenUsage
 
 # Monthly dollar allowance per model and the share of the month a window holds, from the plan
@@ -48,9 +48,39 @@ DEFAULT_GATE_PCT = 20.0  # keep in step with PlanConfig.gate_window_pct
 
 
 def allowance(provider: str | None, model: str | None) -> float | None:
-    """Monthly dollar allowance of a model on its plan; None when the table does not list it
-    (a share is never estimated)."""
-    return ALLOWANCE_USD.get(provider or "", {}).get(pricing.base_id(model))
+    """Monthly dollar allowance of a model on its plan: the user's plans.toml, else the
+    provider's own list for the user's tier, else the built-in table. None when unlimited or
+    not known (a share is never estimated)."""
+    key, name = provider or "", pricing.base_id(model)
+    table = ALLOWANCE_USD.get(key, {}).get(name)
+    if name in plan_table.active().user_models.get(key, ()):
+        return table
+    facts = pricing.live_facts(provider, model)
+    if facts is None:
+        return table
+    if facts.unlimited:
+        return None
+    given = facts.allowance.get(live_plans.tier())
+    return table if given is None else (given or None)
+
+
+def not_included(provider: str, model: str) -> bool:
+    """The user's plan tier gives the model no allowance at all."""
+    facts = pricing.live_facts(provider, model)
+    if facts is None or facts.allowance.get(live_plans.tier()) != 0:
+        return False
+    return allowance(provider, model) is None
+
+
+def unlimited(provider: str, model: str) -> bool:
+    facts = pricing.live_facts(provider, model)
+    return facts is not None and facts.unlimited and allowance(provider, model) is None
+
+
+def trains(provider: str, model: str) -> bool:
+    """Whether prompts sent to the model are used to train it: never chosen automatically."""
+    facts = pricing.live_facts(provider, model)
+    return facts is not None and facts.training
 
 
 def has_allowances(provider: str | None) -> bool:
@@ -58,6 +88,10 @@ def has_allowances(provider: str | None) -> bool:
 
 
 def reference_cost(provider: str | None, model: str | None) -> float | None:
+    """The reference task at list price. A model the provider's own list describes is priced at
+    its base price (`base_cost`): its long-context price is per call, the task is many calls."""
+    if pricing.live_facts(provider, model) is not None:
+        return base_cost(provider, model)
     return pricing.cost_usd(pricing.price_provider(provider), model, REFERENCE_TASK)
 
 
@@ -142,8 +176,8 @@ def superseded(provider: str, model: str) -> Superseded | None:
     if fam is None or mine is None or born is None:
         return None
     best: Superseded | None = None
-    for other_provider, other in pricing.PRICES:
-        if other_provider != provider or other == model or parse_id(other)[0] != line:
+    for other in pricing.known_models(provider):
+        if other == model or parse_id(other)[0] != line:
             continue
         date, theirs = pricing.release_date(provider, other), unit_cost(provider, other)
         if date is None or theirs is None or date <= born or pricing.is_deprecated(provider, other):
@@ -188,9 +222,14 @@ def is_specialized(model: str | None) -> bool:
 
 
 def usable(provider: str, model: str) -> bool:
-    """A model a coding agent could be given: priced, a general text model, in production, able
-    to call tools (when the catalog says), with room, and not replaced by a newer cheaper one."""
-    if not base_cost(provider, model) or is_specialized(model):
+    """A model a coding agent could be given and that the price list knows."""
+    return bool(reference_cost(provider, model)) and fits(provider, model)
+
+
+def fits(provider: str, model: str) -> bool:
+    """A general text model, in production, able to call tools (when the catalog says), with
+    room, and not replaced by a newer cheaper one."""
+    if is_specialized(model):
         return False
     if pricing.is_deprecated(provider, model) or pricing.status(provider, model) is not None:
         return False
@@ -243,7 +282,7 @@ def current_of(provider: str, model: str, served: Sequence[str] = ()) -> str:
     if not gone:
         return model
     owner = pricing.price_provider(provider)
-    pool = list(served) or [m for p, m in pricing.PRICES if p == owner]
+    pool = list(served) or pricing.known_models(owner or "")
     same = [
         m
         for m in pool
@@ -267,8 +306,11 @@ def derive_tiers_from_prices(provider: str, served: Sequence[str]) -> dict[str, 
 def unverified(provider: str, served: Sequence[str]) -> list[str]:
     """Current models a plan with allowances serves but whose quota share is not documented:
     listed for the user to pick by hand, never recommended."""
-    known = ALLOWANCE_USD.get(provider, {})
-    return [m for m in candidates(provider, served) if m not in known]
+    return [
+        m
+        for m in candidates(provider, served)
+        if allowance(provider, m) is None and not unlimited(provider, m) and not trains(provider, m)
+    ]
 
 
 def derive_tiers(
@@ -293,10 +335,10 @@ def derive_tiers(
         if served and served_id(model, served) not in served:
             continue
         cost = reference_cost(provider, model)
-        if cost is None or not usable(provider, model):
+        if cost is None or not usable(provider, model) or trains(provider, model):
             continue
-        share = month_share_pct(provider, model, cost) or 0.0
-        if share / fraction <= gate_pct:
+        share = month_share_pct(provider, model, cost)
+        if share is not None and share / fraction <= gate_pct:
             ranked.append((share, model))
     ranked.sort()
     if not ranked:

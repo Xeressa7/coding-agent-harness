@@ -398,6 +398,14 @@ def write(tmp_path: Path, text: str) -> Path:
     return path
 
 
+def test_price_tiers_ignore_the_long_context_price(monkeypatch: pytest.MonkeyPatch) -> None:
+    low = pricing.Tiered(pricing.Price(0.1, 0.01, 0.5), 272_000, pricing.Price(9, 0.9, 45))
+    monkeypatch.setitem(pricing.PRICES, ("acme", "alpha-1"), low)
+    monkeypatch.setitem(pricing.PRICES, ("acme", "beta-1"), pricing.Price(3, 0.3, 12))
+    tiers = plans.derive_tiers_from_prices("acme", ["alpha-1", "beta-1"])
+    assert tiers is not None and tiers["cheap"] == "alpha-1"
+
+
 def test_a_user_provider_enters_the_advice(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setitem(pricing.PRICES, ("acme", "acme-fast"), pricing.Price(0.01, 0.001, 0.02))
     monkeypatch.setitem(pricing.PRICES, ("acme", "acme-pro"), pricing.Price(3, 0.3, 12))

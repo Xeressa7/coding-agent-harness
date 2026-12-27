@@ -13,7 +13,7 @@ from openhood.core import checkpoints
 from openhood.core.config import Settings, load_settings, save_settings
 from openhood.core.roles import activate_plan_table
 from openhood.environments import worktrees
-from openhood.llm import catalog, credentials, plan_table, providers
+from openhood.llm import catalog, credentials, live_plans, plan_table, providers
 
 
 @pytest.fixture(autouse=True)
@@ -26,9 +26,11 @@ def plan_data(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]
 
     monkeypatch.setattr(cli, "PLANS_FILE", tmp_path / "plans.toml")
     monkeypatch.setattr(cli, "CATALOG_FILE", tmp_path / "catalog.json")
+    monkeypatch.setattr(cli, "LIVE_PLANS_FILE", tmp_path / "live-plans.json")
     monkeypatch.setattr(cli, "LEARNED_BUDGETS_FILE", tmp_path / "learned_budgets.json")
     monkeypatch.setattr(cli, "refresh_catalog", offline)
     yield
+    live_plans.reset()
     catalog.reset()
     activate_plan_table(plan_table.Loaded(plan_table.load_builtin()))
 

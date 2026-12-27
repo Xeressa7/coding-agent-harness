@@ -15,18 +15,20 @@ local model may be too weak for a side job, so the default is off.
 
 A connected provider the plan table cannot place is never dropped silently: tiers are derived
 from its served models and the price table when possible, else it is listed in `Advice.unplanned`.
-Plan data (tiers, allowances, subscriptions, leader order) comes from `llm/plan_table.py`.
+Plan data (tiers, allowances, subscriptions, leader order) comes from `llm/plan_table.py`; where
+a provider's own model list carries plan fields (`llm/live_plans.py`), those come first and every
+chat model it serves is judged. A model that trains on prompts is listed, never recommended.
 """
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime
 from typing import Any, Literal, cast
 
 from openhood.core import capacity as gate
 from openhood.core.provider_limits import ProviderLimit
 from openhood.core.roles import PROFILES, ROLES, PlanConfig, Target
-from openhood.llm import catalog, plan_table, plans, pricing
+from openhood.llm import catalog, live_plans, plan_table, plans, pricing
 from openhood.llm.limits import LimitWindow
 from openhood.llm.providers import PROVIDERS
 
@@ -111,6 +113,9 @@ class RoleAdvice:
     list_usd: float | None = None  # reference task at list price (peak included)
     peak: bool = False
     free: bool = False  # a local model: no cost, no quota
+    factor: float = 1.0  # peak multiplier in force
+    limited_regions: bool = False  # not offered everywhere
+    unlimited: bool = False  # the plan puts no quota on it
 
     @property
     def label(self) -> str:
@@ -142,6 +147,75 @@ class Unverified:
 
     provider: str
     model: str
+    reason: Literal["unknown", "not_included"] = "unknown"  # not_included: not in this tier
+
+
+@dataclass(frozen=True)
+class Candidate:
+    """One model of a plan with everything known about it, for choosing a role."""
+
+    provider: str
+    model: str
+    name: str
+    family: str
+    release_date: str
+    description: str
+    context: int | None
+    efforts: tuple[str, ...]
+    task_usd: float | None  # the reference task at the base price
+    month_pct: float | None  # its share of the monthly allowance; None: not known
+    unlimited: bool
+    training: bool
+    zdr: bool | None
+    limited_regions: bool
+    featured: bool
+
+
+def _chat_models(provider: str) -> list[str]:
+    """Every chat model with tool support in the provider's own list; empty without one."""
+    return [
+        m
+        for m, facts in live_plans.models(provider).items()
+        if facts.kind == "chat" and pricing.tool_call(provider, m) is not False
+    ]
+
+
+def _served(models: Sequence[str], listed: Sequence[str]) -> list[str]:
+    return [m for m in models if not listed or plans.served_id(m, listed) in listed]
+
+
+def candidate_rows(provider: str, served: Sequence[str] = ()) -> tuple[Candidate, ...]:
+    """The models of a plan, smallest quota share first, unknown shares last. Without the
+    provider's own list these are the models of the plan table."""
+    names = _chat_models(provider) or list(plans.ALLOWANCE_USD.get(provider, {}))
+    rows: list[Candidate] = []
+    for model in _served(names, served):
+        model = plans.served_id(model, served)
+        facts = pricing.live_facts(provider, model) or live_plans.PlanFacts(model)
+        cost = plans.reference_cost(provider, model)
+        unlimited = plans.unlimited(provider, model)
+        share = None if cost is None else plans.month_share_pct(provider, model, cost)
+        rows.append(
+            Candidate(
+                provider,
+                model,
+                facts.name or model,
+                facts.family,
+                pricing.release_date(provider, model) or "",
+                facts.description,
+                pricing.context_window(provider, model),
+                facts.efforts,
+                cost,
+                0.0 if unlimited else share,
+                unlimited,
+                facts.training,
+                facts.zdr,
+                facts.limited_regions,
+                facts.featured,
+            )
+        )
+    rows.sort(key=lambda r: (r.month_pct is None, r.month_pct or 0.0, r.model))
+    return tuple(rows)
 
 
 @dataclass(frozen=True)
@@ -181,6 +255,9 @@ class Advice:
     table_problems: tuple[str, ...] = ()  # plans.toml and `advisor` setting problems
     measured: Mapping[str, Mapping[str, float]] = field(default_factory=lambda: {})
     limited: tuple[ProviderLimit, ...] = ()  # connected providers kept out: refused for a limit
+    training: tuple[str, ...] = ()  # served models that train on prompts: hand picks only
+    live_age: int | None = None  # days since a provider's list was read, when a day or more
+    live_expired: bool = False  # so old that its prices are not used
 
     def role_map(self) -> dict[str, str]:
         """The `roles` setting this advice stands for."""
@@ -208,15 +285,55 @@ def _used(windows: Sequence[LimitWindow]) -> tuple[float | None, str]:
 
 def _pool(provider: str, tiers: Mapping[str, str] | None, listed: Sequence[str]) -> list[str]:
     """Models worth judging on a provider: its tiers and its plan allowances, and, when the
-    provider's own list is known, only what it serves."""
+    provider's own list is known, only what it serves. A provider whose list carries plan fields
+    offers every chat model with tool support."""
     names = list(dict.fromkeys((tiers or {}).values()))
+    names += [m for m in _chat_models(provider) if m not in names]
     names += [m for m in plans.ALLOWANCE_USD.get(provider, {}) if m not in names]
     names += [
         m
         for p, m in pricing.PRICES
         if p == provider and pricing.is_deprecated(p, m) and m not in names and m in listed
     ]
-    return [m for m in names if not listed or plans.served_id(m, listed) in listed]
+    return _served(names, listed)
+
+
+def _leader_models(
+    provider: str, tiers: Mapping[str, str] | None, listed: Sequence[str]
+) -> list[str]:
+    """Leader candidates of a provider, in the order to try them. A plan with allowances: from
+    the dearest reference task down (list price stands in for strength; quota share would favour
+    a model with a small allowance), without the model kept for cheap side jobs."""
+    if not plans.has_allowances(provider):
+        names = [tiers["balanced"]] if tiers and "balanced" in tiers else []
+    else:
+
+        def rank(model: str) -> tuple[float, float]:
+            cost = plans.reference_cost(provider, model) or 0.0
+            return cost, plans.allowance(provider, model) or 0.0
+
+        found = tiers or {}
+        side = found.get("cheap") if found.get("cheap") != found.get("strong") else None
+        rest = [
+            m
+            for m in plans.ALLOWANCE_USD.get(provider, {})
+            if plans.usable(provider, m) and m != side
+        ]
+        names = sorted(rest, key=rank, reverse=True)
+    return [
+        m
+        for m in _served(names, listed)
+        if not plans.trains(provider, plans.served_id(m, listed))
+        and _has_quota(provider, plans.served_id(m, listed))
+    ]
+
+
+def _has_quota(provider: str, model: str) -> bool:
+    """On a plan with allowances, only a model with a known allowance, or explicitly without a
+    limit, may be chosen for the user."""
+    if not plans.has_allowances(provider):
+        return True
+    return plans.allowance(provider, model) is not None or plans.unlimited(provider, model)
 
 
 def _stale(table_date: str, now: datetime) -> StaleNote | None:
@@ -231,6 +348,7 @@ def _stale(table_date: str, now: datetime) -> StaleNote | None:
 
 def advise(inputs: AdvisorInputs) -> Advice:
     plan, now = inputs.plan, inputs.now
+    live_plans.set_tier(plan.opencode_go)  # allowances below are read for this tier
     loaded = plan_table.active()
     table = loaded.table
     subscriptions = table.subscriptions()
@@ -311,8 +429,9 @@ def advise(inputs: AdvisorInputs) -> Advice:
     def advice(role: str, provider: str, model: str, v: gate.Verdict) -> RoleAdvice:
         used, label = _used(live.get(provider, ()))
         cost = plans.reference_cost(provider, model)
-        factor = pricing.peak_factor(provider, now)
+        factor = pricing.peak_factor(provider, now, model)
         served = plans.served_id(model, inputs.served.get(provider, ()))
+        facts = pricing.live_facts(provider, model)
         return RoleAdvice(
             role,
             Target(provider, served),
@@ -321,6 +440,9 @@ def advise(inputs: AdvisorInputs) -> Advice:
             label,
             None if cost is None else cost * factor,
             factor > 1,
+            factor=factor,
+            limited_regions=facts is not None and facts.limited_regions,
+            unlimited=plans.unlimited(provider, model),
         )
 
     def rank(provider: str) -> int:
@@ -329,30 +451,25 @@ def advise(inputs: AdvisorInputs) -> Advice:
     # -- leader: only providers the order names
     leader: RoleAdvice | None = None
     for provider in sorted(connected, key=rank):
-        tiers = tiers_of.get(provider)
-        if not tiers or provider not in order or provider in inputs.limited:
+        if provider not in order or provider in inputs.limited:
             continue
-        want = "strong" if plans.has_allowances(provider) else "balanced"
-        if want not in tiers:
-            continue
-        model = tiers["strong" if plans.has_allowances(provider) else "balanced"]
-        found = verdict(provider, model, leader=True)
         used, _ = _used(live.get(provider, ()))
         if used is not None and used >= plan.cheap_only:
-            found = gate.Verdict(
-                provider,
-                model,
-                found.capacity,
-                (*found.reasons, gate.Reason("full", value=used, limit=plan.cheap_only)),
-                found.quota_unknown,
-            )
-        if found.ok:
-            leader = advice("main", provider, model, found)
+            continue
+        for model in _leader_models(
+            provider, tiers_of.get(provider), inputs.served.get(provider, ())
+        ):
+            found = verdict(provider, model, leader=True)
+            if found.ok:
+                leader = advice("main", provider, model, found)
+                break
+        if leader is not None:
             break
 
     # -- side roles: cheapest passing model across all connected providers
     options: list[tuple[tuple[int, int, float], RoleAdvice]] = []
     excluded: list[gate.Verdict] = []
+    skipped: dict[tuple[str, str], Unverified] = {}
     for provider, model in free.items():
         local = RoleAdvice("side", Target(provider, model), gate.Verdict(provider, model, None),
                            None, "", 0.0, False, True)  # fmt: skip
@@ -360,16 +477,32 @@ def advise(inputs: AdvisorInputs) -> Advice:
     for provider in connected:
         if provider in inputs.limited:
             continue
-        for model in _pool(provider, tiers_of.get(provider), inputs.served.get(provider, ())):
+        tiers = tiers_of.get(provider)
+        listed = inputs.served.get(provider, ())
+        judged: set[str] = set()
+        for model in _pool(provider, tiers, listed):
+            served = plans.served_id(model, listed)  # what would really be called
+            if served in judged or plans.trains(provider, served):
+                continue
+            judged.add(served)
+            if not _has_quota(provider, served):
+                reason = "not_included" if plans.not_included(provider, served) else "unknown"
+                skipped[(provider, served)] = Unverified(provider, served, reason)
+                continue
             found = verdict(provider, model)
             if not found.ok:
                 excluded.append(found)
+                continue
+            # Outside its tiers, only a model that would do as one is chosen for the user.
+            if model not in (tiers or {}).values() and not plans.fits(provider, served):
                 continue
             item = advice("side", provider, model, found)
             # Prepaid plans before metered APIs; inside a group, models with a known quota share
             # first (their quota is otherwise idle; a ChatGPT window also feeds the leader).
             tier = 0 if provider in subscriptions else 1
-            if found.capacity is not None and found.capacity.month_pct is not None:
+            if item.unlimited:
+                key = (tier, 0, 0.0)
+            elif found.capacity is not None and found.capacity.month_pct is not None:
                 key = (tier, 0, found.capacity.month_pct)
             elif item.list_usd is not None:
                 key = (tier, 1, item.list_usd)
@@ -381,8 +514,7 @@ def advise(inputs: AdvisorInputs) -> Advice:
     if options:
         best = options[0][1]
         for role in SIDE_ROLES:
-            roles[role] = RoleAdvice(role, best.target, best.verdict, best.used, best.used_label,
-                                     best.list_usd, best.peak, best.free)  # fmt: skip
+            roles[role] = replace(best, role=role)
 
     # -- hand picks for a hard task: strongest passing model of each connected provider
     hard: list[RoleAdvice] = []
@@ -391,6 +523,9 @@ def advise(inputs: AdvisorInputs) -> Advice:
         if not tiers or "strong" not in tiers or provider in inputs.limited:
             continue
         model = tiers["strong"]
+        served = plans.served_id(model, inputs.served.get(provider, ()))
+        if plans.trains(provider, served) or not _has_quota(provider, served):
+            continue
         found = verdict(provider, model)
         if found.ok and (leader is None or (provider, model) != tuple(leader.target[:2])):
             hard.append(advice("hard", provider, model, found))
@@ -398,6 +533,18 @@ def advise(inputs: AdvisorInputs) -> Advice:
     peak: PeakNote | None = None
     if "deepseek" in connected and pricing.in_peak("deepseek", now):
         peak = PeakNote("deepseek", pricing.PEAK_MULTIPLIER, pricing.peak_ends("deepseek", now))
+
+    training = tuple(
+        f"{p}/{m}"
+        for p in connected
+        for m in dict.fromkeys(
+            plans.served_id(n, inputs.served.get(p, ()))
+            for n in _served(_chat_models(p), inputs.served.get(p, ()))
+        )
+        if plans.trains(p, m)
+    )
+    ages = [a for p in connected if (a := live_plans.age_days(p))]
+    live_age = max(ages, default=None)
 
     held = {p: inputs.limited[p] for p in connected if p in inputs.limited}
     stale = _stale(table.updated, now)
@@ -432,11 +579,14 @@ def advise(inputs: AdvisorInputs) -> Advice:
         inputs.chatgpt_plan,
         tuple(infos),
         tuple(unplanned),
-        tuple(unverified),
+        tuple({**{(u.provider, u.model): u for u in unverified}, **skipped}.values()),
         tuple(order),
         order_source,  # pyright: ignore[reportArgumentType]
         stale,
         problems,
         {p: dict(v) for p, v in inputs.learned.items() if v},
         tuple(held.values()),
+        training,
+        live_age,
+        live_age is not None and live_age >= live_plans.PRICE_MAX_DAYS,
     )

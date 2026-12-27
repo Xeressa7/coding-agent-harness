@@ -25,7 +25,7 @@ from typing import Literal, NamedTuple, Protocol
 from openhood.llm import plans, pricing
 from openhood.llm.limits import LimitWindow
 
-ReasonKind = Literal["window", "leader", "deprecated", "superseded", "full", "unknown"]
+ReasonKind = Literal["window", "leader", "deprecated", "superseded", "unknown"]
 SourceKind = Literal["measured", "provider", "docs", "estimate", "unknown"]
 
 MIN_SAMPLES = 3  # past tasks needed before they replace the reference task

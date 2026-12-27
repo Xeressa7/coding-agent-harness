@@ -300,7 +300,7 @@ async def list_models(
         case "opencode":
             catalog = await load_catalog(provider.name, http)
             return await list_opencode_models(
-                provider.url(env), http, provider.api_key(env), catalog
+                provider.url(env), http, provider.api_key(env), catalog, provider.name
             )
 
 
