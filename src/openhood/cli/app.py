@@ -96,6 +96,7 @@ from openhood.core.config import (
     CATALOG_FILE,
     DEFAULT_SESSIONS_HOME,
     LEARNED_BUDGETS_FILE,
+    LIVE_PLANS_FILE,
     OPENHOOD_HOME,
     PLANS_FILE,
     PROVIDER_LIMITS_FILE,
@@ -156,7 +157,7 @@ from openhood.environments.live_client import (
     run_dir,
     send_message,
 )
-from openhood.llm import plan_table
+from openhood.llm import live_plans, plan_table
 from openhood.llm.base import LLMClient, LLMError, ModelInfo
 from openhood.llm.catalog import refresh as refresh_catalog
 from openhood.llm.catalog import use_cache as use_catalog_cache
@@ -423,6 +424,9 @@ def chat_session(
     language follows the user's message), so a run's instructions do not vary per machine."""
     settings = load_settings()
     use_catalog_cache(CATALOG_FILE)  # last fetched prices, no network at startup
+    role_config = parse_config(settings.roles, settings.role_budgets, settings.plan)
+    live_plans.load_cache(LIVE_PLANS_FILE)
+    live_plans.set_tier(role_config.plan.opencode_go)
     activate_plan_table(plan_table.load(PLANS_FILE))
     limits = LimitStore(PROVIDER_LIMITS_FILE)
     return ChatSession(
@@ -452,7 +456,7 @@ def chat_session(
         max_steps=config.max_steps,
         checkpoints=checkpoints,
         subagent_args=settings.subagent_args,
-        role_config=parse_config(settings.roles, settings.role_budgets, settings.plan),
+        role_config=role_config,
         advisor_config=parse_advisor_config(settings.advisor),
         plans_file=PLANS_FILE,
         refresh_catalog=lambda: refresh_catalog(http, CATALOG_FILE),
@@ -480,15 +484,23 @@ def open_in_browser(url: str) -> None:
     typer.launch(url)
 
 
-def remember_roles(roles: dict[str, str], main: str | None) -> None:
-    """`/model advise apply`: the accepted role map (and main model) become saved settings."""
+def remember_roles(roles: dict[str, str], main: str | None, anatomy: Anatomy | None) -> None:
+    """`/model advise apply`: the accepted role map, the main model and the layers it opened
+    become saved settings, in one write."""
     saved = load_settings()
     merged = {**(saved.roles if isinstance(saved.roles, dict) else {}), **roles}
     update: dict[str, Any] = {"roles": merged}
     if main is not None:
         provider, _, model = main.partition("/")
         update |= {"provider": provider, "model": model, "effort": None}
+    if anatomy is not None:
+        update["anatomy"] = saved_anatomy(anatomy)
     save_settings(saved.model_copy(update=update))
+
+
+def saved_anatomy(anatomy: Anatomy) -> str | None:
+    """The settings value of a chosen anatomy: the product default is not stored."""
+    return None if is_product_default(anatomy) else anatomy.name
 
 
 def remember(session: ChatSession) -> None:
@@ -503,7 +515,7 @@ def remember(session: ChatSession) -> None:
         effort = session.effort  # the effort of the saved model, picked in the chat
     anatomy = saved.anatomy
     if session.anatomy_chosen:
-        anatomy = None if is_product_default(session.anatomy) else session.anatomy.name
+        anatomy = saved_anatomy(session.anatomy)
     save_settings(
         saved.model_copy(
             update={

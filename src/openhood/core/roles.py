@@ -28,7 +28,7 @@ from typing import Any, Literal, NamedTuple, cast
 from openhood.core import capacity as gate
 from openhood.core.budget_store import BudgetStore
 from openhood.core.events import HarnessIntervened
-from openhood.llm import plan_table, plans, pricing
+from openhood.llm import live_plans, plan_table, plans, pricing
 from openhood.llm.base import LLMClient
 from openhood.llm.limits import LimitWindow
 from openhood.llm.providers import PROVIDERS
@@ -156,6 +156,7 @@ class PlanConfig:
     gate_window_pct: float = 20.0  # a task may take at most this share of a window's remainder
     min_tasks: float = 30.0  # a leader model must leave room for this many tasks this month
     chatgpt: str = ""  # ChatGPT plan type the user declares (plus, pro, team); a label only
+    opencode_go: str = "go"  # OpenCode Go tier (`plan."opencode-go"`): sets the allowances
 
 
 @dataclass(frozen=True)
@@ -262,7 +263,12 @@ def _parse_plan(raw: dict[str, Any], problems: list[str]) -> PlanConfig:
                 kept[key] = value.strip().lower()
             else:
                 problems.append(f"plan.chatgpt: expected one of {', '.join(CHATGPT_PLANS)}")
-        elif key not in PlanConfig.__dataclass_fields__:
+        elif key == "opencode-go":
+            if isinstance(value, str) and value.strip().lower() in live_plans.TIERS:
+                kept["opencode_go"] = value.strip().lower()
+            else:
+                problems.append(f"plan.opencode-go: expected one of {', '.join(live_plans.TIERS)}")
+        elif key not in PlanConfig.__dataclass_fields__ or key == "opencode_go":
             problems.append(f"plan.{key}: unknown field")
         elif number is None or number <= 0:
             problems.append(f"plan.{key}: expected a positive number")

@@ -3517,7 +3517,7 @@ WATCH_NOT_FOUND = "Bulunamadı"
 # --- /model advise ----------------------------------------
 ADVISE_TITLE = "Model önerisi"
 ADVISE_USAGE = (
-    "Kullanım: `/model advise` önerir, `/model advise apply` roller ayarını yazar, "
+    "Kullanım: `/model advise` önerir, `/model advise apply` rolleri yazıp katmanları açar, "
     "`/model advise --yenile` benchmark karnesini tazeler."
 )
 ADVISE_NOTHING = "Bağlı sağlayıcı yok. `/connect` ile bir plan ya da anahtar ekle."
@@ -3527,9 +3527,18 @@ ADVISE_HEAD_ROLES = "Öneri"
 ADVISE_HEAD_HARD = "Zor iş için elle seç"
 ADVISE_HEAD_EXCLUDED = "Önerilmedi"
 ADVISE_HOW = (
-    "Uygula: `/model advise apply` (roller) · `/model advise apply main` (ana model dahil)."
+    "Uygula: `/model advise apply` (roller ve katmanları) · "
+    "`/model advise apply main` (ana model dahil)."
 )
-ADVISE_LAYER_OFF = "Model rolleri katmanı kapalı. /anatomy ile aç, yoksa roller çalışmaz."
+ADVISE_LAYER_OFF = (
+    "Model rolleri ya da alt ajan katmanı kapalı, roller çalışmaz. "
+    "`/model advise apply` ikisini de açar."
+)
+ADVISE_LAYERS_FAILED = "Katmanlar açılamadı, hiçbir ayar yazılmadı"
+ADVISE_HEAD_TRAINING = "İstemleri eğitimde kullanır, önerilmedi"
+ADVISE_TRAINING_NOTE = "gönderdiklerin model eğitiminde kullanılır, istersen elle seç"
+ADVISE_LIMITED_REGIONS = "her bölgede sunulmuyor"
+ADVISE_UNLIMITED = "kota sınırı yok"
 ADVISE_ROLE_LABELS = {"main": _ROLE_NAMES["main"], **ROLE_LABELS}
 ADVISE_HEAD_UNPLANNED = "Planı bilinmeyen sağlayıcılar"
 ADVISE_ORDER_SOURCES = {
@@ -3687,7 +3696,7 @@ def _advise_why(item: "RoleAdvice", plan: tuple[str, str] | None = None) -> str:
         )
         parts.append(f"referans görev ≈ ${item.list_usd:.2f} {tag('estimate')} ({note})")
     if item.peak:
-        parts.append(f"zirve saati {pricing.PEAK_MULTIPLIER:g}× fiyat {tag('docs')}")
+        parts.append(f"zirve saati {item.factor:g}× fiyat {tag('docs')}")
     if item.used is not None:
         parts.append(f"{_window_name(item.used_label)} %{item.used:.0f} dolu {tag('provider')}")
     else:
@@ -3696,6 +3705,10 @@ def _advise_why(item: "RoleAdvice", plan: tuple[str, str] | None = None) -> str:
         parts.append(f"{unknown} {tag('unknown')}")
     if item.verdict.capacity is None and item.role == "main":
         parts.append(GATE_NOT_APPLIED)
+    if item.unlimited:
+        parts.append(f"{ADVISE_UNLIMITED} {tag('provider')}")
+    if item.limited_regions:
+        parts.append(f"{ADVISE_LIMITED_REGIONS} {tag('provider')}")
     if plan is not None and item.target.provider == "chatgpt":
         kind = CHATGPT_PLAN_SOURCES.get(plan[1], plan[1])
         parts.append(f"ChatGPT {plan[0].capitalize()} planı ({kind})")
@@ -3753,6 +3766,9 @@ def advise_panel(advice: "Advice", when: datetime, layer_on: bool) -> str:
         lines += [
             f"- `{u.provider}/{u.model}` · {ADVISE_UNVERIFIED_NOTE}" for u in advice.unverified
         ]
+    if advice.training:
+        lines += ["", f"**{ADVISE_HEAD_TRAINING}**"]
+        lines += [f"- `{label}` · {ADVISE_TRAINING_NOTE}" for label in advice.training]
     if advice.table_problems:
         lines += ["", f"**{ADVISE_PROBLEMS_HEAD}**"]
         lines += [f"- {p}" for p in advice.table_problems]
@@ -3774,6 +3790,10 @@ def split_warning(text: str) -> tuple[str, str]:
 def advise_applied(roles: Mapping[str, str], main: str | None) -> str:
     done = ", ".join(f"{ROLE_LABELS[r]} {g.CURRENT} `{m}`" for r, m in roles.items())
     return f"Roller yazıldı: {done}" + (f". Ana model {g.CURRENT} `{main}`" if main else "")
+
+
+def advise_layers_opened(titles: Sequence[str]) -> str:
+    return f"Katmanlar açıldı: {', '.join(titles)}"
 
 
 def advise_summary(choice: str, leader: str, roles: Mapping[str, str]) -> str:

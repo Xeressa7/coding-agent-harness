@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any, Literal, Union
 import httpx
 from pydantic import BaseModel, ConfigDict
 
+from openhood.llm import live_plans
 from openhood.llm.base import Effort, LLMError, ModelInfo, default_effort
 from openhood.llm.chat_completions import StreamingChatCompletionsLLM
 from openhood.llm.responses import ResponsesLLM
@@ -240,10 +241,10 @@ class OpenCodeLLM:
             return self._adapter
         entry = (await self._catalog()).get(self._model)
         route = entry.route if entry else guess_route(self._model)
+        facts = live_plans.of(self._provider_name, self._model)
+        efforts = (facts.efforts if facts else ()) or (entry.efforts if entry else ())
         effort = self._effort or (
-            default_effort(self._model, entry.efforts, provider=self._provider_name)
-            if entry
-            else None
+            default_effort(self._model, efforts, provider=self._provider_name) if efforts else None
         )
         match route:
             case "responses":
@@ -328,10 +329,12 @@ async def list_opencode_models(
     http: httpx.AsyncClient,
     api_key: str | None,
     catalog: Catalog,
+    provider: str = "opencode",
 ) -> list[ModelInfo]:
-    """OpenCode'un o an sunduğu modeller; ad, API biçimi ve effort katalogdan.
+    """OpenCode'un o an sunduğu modeller; ad ve API biçimi katalogdan, effort ve bağlam
+    önce sağlayıcının kendi listesinden (Go).
 
-    Gemini modelleri listelenmez: Google API biçimini konuşan adaptör yok.
+    Gemini modelleri ve sohbet dışı modeller (embedding, decision) listelenmez.
     """
     headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
     try:
@@ -343,27 +346,32 @@ async def list_opencode_models(
             f"HTTP {response.status_code}: {response.text[:500]}", status=response.status_code
         )
     entries: list[dict[str, Any]] = response.json().get("data") or []
+    if provider == "opencode-go":  # Zen's plan fields are not relied on
+        live_plans.use(provider, entries)
     models: list[ModelInfo] = []
     for entry in entries:
         model_id = str(entry.get("id") or "")
         if not model_id:
             continue
         known = catalog.get(model_id)
+        facts = live_plans.of(provider, model_id.lower())
         route = known.route if known else guess_route(model_id)
-        if route == "google":
+        if route == "google" or (facts is not None and facts.kind != "chat"):
             continue
+        efforts = (facts.efforts if facts else ()) or (known.efforts if known else ())
+        windows = [w for w in (known and known.context, facts and facts.context) if w]
         notes = [ROUTE_LABELS[route]] + (["ücretsiz"] if known and known.free else [])
         models.append(
             ModelInfo(
                 slug=model_id,
                 display_name=known.name if known else model_id,
                 description=" · ".join(notes),
-                default_effort=default_effort(model_id, known.efforts, provider="opencode")
-                if known
+                default_effort=default_effort(model_id, efforts, provider="opencode")
+                if efforts
                 else None,
-                efforts=[Effort(name=name) for name in (known.efforts if known else ())],
+                efforts=[Effort(name=name) for name in efforts],
                 images=known.images if known else None,
-                context_window=known.context if known else None,
+                context_window=min(windows) if windows else None,
                 max_output=known.output if known else None,
             )
         )

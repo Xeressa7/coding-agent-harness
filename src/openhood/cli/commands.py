@@ -87,7 +87,7 @@ from openhood.core.session_log import (
 )
 from openhood.environments.git import git_environment, safe_git_args
 from openhood.environments.local import shutdown_all
-from openhood.llm import plan_table
+from openhood.llm import live_plans, plan_table
 from openhood.llm.base import LLMClient, LLMError, ModelInfo
 from openhood.llm.chatgpt_auth import DEFAULT_PATH as CHATGPT_CREDENTIALS
 from openhood.llm.credentials import (
@@ -350,6 +350,7 @@ class CommandReply:
 
 
 SOURCE_LABELS = copy.SOURCE_LABELS
+ADVISE_LAYERS = ("model_roles", "subagents")  # without them an applied role never runs
 
 
 def is_command(text: str) -> bool:
@@ -435,7 +436,7 @@ class ChatSession:
         subagent_args: Mapping[str, Sequence[str]] | None = None,
         role_config: RoleConfig | None = None,
         role_ready: Callable[[str], tuple[bool, str]] | None = None,
-        save_roles: Callable[[dict[str, str], str | None], None] | None = None,
+        save_roles: Callable[[dict[str, str], str | None, Anatomy | None], None] | None = None,
         chatgpt_plan: Callable[[], str | None] | None = None,
         advisor_config: AdvisorConfig | None = None,
         plans_file: Path | None = None,
@@ -495,6 +496,7 @@ class ChatSession:
             budget_store=budget_store,
             plan_of=self._plan_name,
         )
+        live_plans.set_tier(self.roles.config.plan.opencode_go)
         self._limit_store = limit_store
         self._advisor_config = advisor_config or AdvisorConfig()
         self._plans_file = plans_file
@@ -702,6 +704,7 @@ class ChatSession:
         """A throw-away session (a comparison arm): its model, effort and layer choices are never
         written to the user's saved settings."""
         self._save_choice = None
+        self._save_roles = None
 
     def _save(self) -> None:
         if self._save_choice is not None:
@@ -1184,9 +1187,9 @@ class ChatSession:
     async def _advise(
         self, args: list[str], on_progress: Callable[[str], None] | None = None
     ) -> CommandReply:
-        """`/model advise`: shows a role map. `apply` writes it (and with `main` switches the
-        main model); the harness never applies it on its own. `--yenile` rebuilds the
-        benchmark scorecard instead."""
+        """`/model advise`: shows a role map. `apply` writes it, opens the layers the roles
+        need (and with `main` switches the main model); the harness never applies it on its
+        own. `--yenile` rebuilds the benchmark scorecard instead."""
         if len(args) == 1 and args[0].casefold() in ("--yenile", "--refresh"):
             return await self._scorecard(on_progress)
         action = args[0].casefold() if args else ""
@@ -1198,7 +1201,8 @@ class ChatSession:
         if action == "":
             self._log_advice(advice, "shown")
             when = self.roles.now().astimezone()
-            text = copy.advise_panel(advice, when, self.anatomy.model_roles)
+            layers_on = self.anatomy.model_roles and self.anatomy.subagents
+            text = copy.advise_panel(advice, when, layers_on)
             return CommandReply(text, view="panel", title=copy.ADVISE_TITLE)
         roles = advice.role_map()
         if not roles:
@@ -1214,20 +1218,40 @@ class ChatSession:
             if (self.provider.name, self.model) != (provider, model):
                 return CommandReply(f"{copy.ADVISE_SWITCH_FAILED}: {switched.text}".rstrip(": "))
             switched_note = switched.text
-        try:
-            if self._save_roles is not None:
-                self._save_roles(roles, main)
-        except OSError as exc:
-            if main:  # keep the state consistent: the main model goes back where it was
+        layers = (self.anatomy, self.anatomy_chosen, self.tools, self.permissions)
+        grants = (self.session_grants, self.dropped_grants)
+
+        def undo() -> None:
+            """Keeps the state consistent: layers and main model go back where they were."""
+            rebuild = self.anatomy != layers[0] or bool(main)
+            self.anatomy, self.anatomy_chosen, self.tools, self.permissions = layers
+            self.session_grants, self.dropped_grants = grants
+            if main:
                 self.provider, self.model, self.effort, self.model_chosen = before
+            if rebuild:
                 self._rebuild()
+            if main:
                 with contextlib.suppress(OSError):
                     self._save()
+
+        try:
+            opened = self._open_layers(ADVISE_LAYERS)
+        except Exception as exc:  # building the tools: the chat goes on as it was
+            undo()
+            return CommandReply(f"{copy.ADVISE_LAYERS_FAILED}: {copy.error_text(exc)}")
+        try:
+            if self._save_roles is not None:
+                self._save_roles(roles, main, self.anatomy if opened else None)
+        except OSError as exc:
+            undo()
             return CommandReply(f"{copy.ADVISE_SAVE_FAILED}: {copy.error_text(exc)}")
         parsed = parse_config(roles)
         self.roles.config = replace(self.roles.config, roles=parsed.roles)
         self._log_advice(advice, "apply main" if main else "apply")
         note = copy.advise_applied(roles, main)
+        if opened:
+            titles = [copy.label_of(copy.LAYER_TITLES, layer) for layer in opened]
+            note += f"\n{copy.advise_layers_opened(titles)}"
         return CommandReply(f"{note}\n{switched_note}" if switched_note else note)
 
     def _log_advice(self, advice: Advice, choice: str) -> None:
@@ -1581,14 +1605,25 @@ class ChatSession:
         except ValueError:
             return CommandReply(copy.not_found(copy.KIND_ANATOMY, argument, "/anatomy"))
         if picked.name != self.anatomy.name:
-            self.anatomy = picked
-            self.anatomy_chosen = True
-            self.tools = self._build_tools(picked)
-            # The tool list changed: session grants do not carry over; `--allow` is re-applied.
-            self.permissions = self._new_permissions()
-            self._rebuild()
+            self._use_anatomy(picked)
         self._save()
         return CommandReply(copy.anatomy_set(self._anatomy_label(), len(self._tool_names())))
+
+    def _use_anatomy(self, picked: Anatomy) -> None:
+        """Switches the running chat to other layers; saving is the caller's job."""
+        tools = self._build_tools(picked)  # first: a failure leaves the chat as it was
+        self.anatomy, self.anatomy_chosen, self.tools = picked, True, tools
+        # The tool list changed: session grants do not carry over; `--allow` is re-applied.
+        self.permissions = self._new_permissions()
+        self._rebuild()
+
+    def _open_layers(self, wanted: tuple[str, ...]) -> list[str]:
+        """Opens the layers that are closed, keeping the others; returns the ones it opened."""
+        closed = [layer for layer in wanted if not getattr(self.anatomy, layer)]
+        if closed:
+            base = build_menu(self.anatomy).base
+            self._use_anatomy(get_preset(compose(base, {*self.anatomy_layers(), *closed})))
+        return closed
 
     def apply_layers(self, on: frozenset[str]) -> CommandReply:
         """The layer menu closed with this set open: switch to it and say what changed."""

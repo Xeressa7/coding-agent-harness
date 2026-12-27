@@ -14,6 +14,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
+from openhood.llm import live_plans
 from openhood.messages import TokenUsage
 
 
@@ -151,7 +152,24 @@ PEAK_MULTIPLIER = 2.0
 PEAK_HOURS_UTC = ((1, 4), (6, 10))  # weekdays, [start, end)
 
 
+def live_facts(provider: str | None, model: str | None) -> live_plans.PlanFacts | None:
+    """What the provider's own list says about a model (a dated alias included)."""
+    key = price_provider(provider) or ""
+    return live_plans.of(key, (model or "").lower()) or live_plans.of(key, base_id(model))
+
+
+def known_models(provider: str) -> list[str]:
+    """Ids this module can name for a provider: its own chat list when known, else the priced."""
+    live = live_plans.models(provider)
+    if live:
+        return [m for m, f in live.items() if f.kind == "chat" and not f.training]
+    return [m for p, m in PRICES if p == provider]
+
+
 def release_date(provider: str | None, model: str | None) -> str | None:
+    facts = live_facts(provider, model)
+    if facts is not None and facts.release_date:
+        return facts.release_date
     found = META.get((price_provider(provider) or "", base_id(model)))
     return found[0] if found else None
 
@@ -184,8 +202,15 @@ def peak_ends(provider: str | None, at: datetime) -> datetime | None:
     return moment.replace(hour=end, minute=0, second=0, microsecond=0)
 
 
-def peak_factor(provider: str | None, at: datetime | None) -> float:
-    return PEAK_MULTIPLIER if at is not None and in_peak(provider, at) else 1.0
+def peak_factor(provider: str | None, at: datetime | None, model: str | None = None) -> float:
+    """The price multiplier at `at`: the provider's own rules for the model when it gives them,
+    else DeepSeek's."""
+    if at is None:
+        return 1.0
+    facts = live_facts(provider, model) if model else None
+    if facts is not None and facts.price is not None:
+        return max((r.factor for r in facts.peak if r.applies(at)), default=1.0)
+    return PEAK_MULTIPLIER if in_peak(provider, at) else 1.0
 
 
 # Context window (tokens) per priced pair; only the live catalog fills it (llm/catalog.py).
@@ -233,7 +258,10 @@ def use_fallback() -> None:
 
 
 def tool_call(provider: str | None, model: str | None) -> bool | None:
-    """True/False when the catalog says whether the model can call tools; None: unknown."""
+    """True/False when known whether the model can call tools; None: unknown."""
+    facts = live_facts(provider, model)
+    if facts is not None and facts.tools is not None:
+        return facts.tools
     return TOOL_CALL.get((price_provider(provider) or "", base_id(model)))
 
 
@@ -243,6 +271,9 @@ def text_output(provider: str | None, model: str | None) -> bool | None:
 
 
 def context_window(provider: str | None, model: str | None) -> int | None:
+    facts = live_facts(provider, model)
+    if facts is not None and facts.context:
+        return facts.context
     return CONTEXT.get((price_provider(provider) or "", base_id(model)))
 
 
@@ -259,12 +290,19 @@ def base_id(model: str | None) -> str:
     a model this table prices: `glm-4-0520` and other unknown ids stay as they are."""
     text = (model or "").lower()
     found = _DATED.match(text)
-    if found and _date_like(found.group(2)) and found.group(1) in _priced_ids:
+    if (
+        found
+        and _date_like(found.group(2))
+        and (found.group(1) in _priced_ids or live_plans.listed(found.group(1)))
+    ):
         return found.group(1)
     return text
 
 
 def _entry(provider: str | None, model: str | None) -> Entry | None:
+    facts = live_facts(provider, model)
+    if facts is not None and facts.price is not None:
+        return Price(*facts.price)
     key = (provider or "", (model or "").lower())
     return PRICES.get(key) or PRICES.get((key[0], base_id(model)))
 
@@ -312,7 +350,7 @@ def cost_usd(
     cached = min(usage.cached_tokens or 0, usage.input_tokens)
     fresh = usage.input_tokens - cached
     base = (fresh * price.input + cached * price.cached + usage.output_tokens * price.output) / 1e6
-    return base * peak_factor(provider, at)
+    return base * peak_factor(provider, at, model)
 
 
 def total_cost(costs: Iterable[float | None]) -> float | None:
