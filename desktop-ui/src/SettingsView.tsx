@@ -34,7 +34,7 @@ export function SettingsView() {
   const groups = [...new Set(data.layers.map((l) => l.group))];
 
   return (
-    <Page title={T("DESKTOP_SETTINGS_TITLE")} note={data.busy ? T("DESKTOP_SETTINGS_BUSY") : T("DESKTOP_SETTINGS_SCOPE")}>
+    <Page title={T("DESKTOP_SETTINGS_TITLE")} note={data.busy ? T("DESKTOP_SETTINGS_BUSY") : category === "crew" ? undefined : T("DESKTOP_SETTINGS_SCOPE")}>
       <Chips value={category} onPick={setCategory} options={categories} />
       {status && <p className="note small">{status}</p>}
       {category === "crew" && <CrewSetupView session={session} />}

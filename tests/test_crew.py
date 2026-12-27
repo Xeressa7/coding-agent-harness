@@ -689,18 +689,11 @@ async def test_a_part_leaves_a_line_in_the_conversation(desk: Desk, child: Path)
     assert view["totals"]["tally"] == "1 bitti" and view["leader"]["headline"]
 
 
-async def test_the_role_cards_carry_one_sentence_and_a_short_provider_name(desk: Desk) -> None:
+async def test_the_role_rows_name_the_provider_shortly(desk: Desk) -> None:
     data = await desk.get("/api/crew")
     worker = next(r for r in data["roles"] if r["role"] == "worker")
-    assert worker["why"] == copy.DESKTOP_CREW_WHY_OFF and worker["training"] is False
     assert worker["provider_label"] == copy.provider_label("openai")
-    offered = data["proposal"]["designer"]
-    assert offered["why"] == copy.DESKTOP_CREW_NEEDS["designer"]
-    assert not any(char.isdigit() for char in offered["why"])
-    await desk.post("/api/crew/role", role="worker", value="openai/gpt-6-luna")
-    data = await desk.get("/api/crew")
-    worker = next(r for r in data["roles"] if r["role"] == "worker")
-    assert worker["why"] == copy.DESKTOP_CREW_WHY_PICKED
+    assert worker["training"] is False
 
 
 def test_a_model_the_plan_cannot_carry_is_refused_in_a_few_words() -> None:

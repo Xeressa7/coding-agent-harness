@@ -24,7 +24,7 @@ interface Art {
 }
 
 export const ART: Record<CrewRole, Art> = {
-  main: { dark: mainDark, light: mainLight, head: [0.407, 0.1, 0.15], eyes: [[570, 66, 36, 26]] },
+  main: { dark: mainDark, light: mainLight, head: [0.425, 0.095, 0.17], eyes: [[570, 66, 36, 26]] },
   worker: { dark: workerDark, light: workerLight, head: [0.425, 0.39, 0.22], eyes: [[654, 412, 88, 50]] },
   researcher: { dark: researcherDark, light: researcherLight, head: [0.449, 0.171, 0.195], eyes: [[714, 210, 74, 36]] },
   designer: { dark: designerDark, light: designerLight, head: [0.437, 0.155, 0.23], eyes: [[552, 136, 52, 52], [786, 172, 40, 46]] },

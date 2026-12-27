@@ -316,18 +316,29 @@ export interface CrewChoice {
   provider: string;
   provider_label: string;
   model: string;
-  effort?: string | null;
-  why: string;
+  effort: string | null;
+  training: boolean;
+}
+
+export interface CrewRow extends CrewChoice {
+  role: CrewRole;
+  label: string;
+  /** One or two sentences, written by the model that proposed the crew. */
+  reason: string;
+  /** Who takes the job when this model's quota runs out. */
+  fallback: { provider: string; model: string; effort: string | null; reason: string } | null;
   tasks_per_month: number | null;
   unlimited: boolean;
-  training: boolean;
-  inputs: CrewInputs;
 }
 
 export interface CrewSetup {
-  roles: (CrewChoice & { role: CrewRole; label: string })[];
-  proposal: Partial<Record<CrewRole, CrewChoice>>;
-  layers_on: boolean;
+  status: "none" | "thinking" | "proposed" | "on";
+  proposed_by: { provider: string; model: string } | null;
+  roles: CrewRow[];
+  /** Connected providers that have plan sizes; `plan` is null until the person says which. */
+  plans: { provider: string; plan: string | null; options: string[] }[];
+  /** Why the last proposal failed. */
+  error?: string;
 }
 
 export interface CrewCandidate {

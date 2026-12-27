@@ -79,17 +79,17 @@ export function CrewView({ session }: { session: Session }) {
     const seconds = since(part.state === "running", part.started_at, part.elapsed_s, now);
     const dark = part.state === "waiting";
     return (
-      <article key={part.id ?? `${part.call_id}-${index}`} className={`cr-card ${dark ? "dark" : ""} ${part.state === "failed" ? "bk failed" : ""}`}>
+      <article key={part.id ?? `${part.call_id}-${index}`} className={`cr-card cr-part ${dark ? "dark" : ""} ${part.state === "failed" ? "bk failed" : ""}`}>
         <Picture role={part.role} mod={look.picture} />
         <div className="cr-body">
           <h2>
             <span className="cr-no">{index + 1}</span>
             {part.role_label}
-            {part.model && <small className="mono">{part.model}</small>}
+            {part.model && <small className="mono" title={part.model}>{part.model}</small>}
           </h2>
-          <p className="cr-task">{part.title}</p>
+          <p className="cr-task" title={part.title}>{part.title}</p>
           <p className="cr-line" title={line(part)}>{line(part)}</p>
-          {part.denials.length > 0 && <p className="cr-line errc">{T("DESKTOP_CREW_DENIED")}: {[...new Set(part.denials)].join(", ")}</p>}
+          {part.denials.length > 0 && <p className="cr-line errc" title={part.denials.join(", ")}>{T("DESKTOP_CREW_DENIED")}: {[...new Set(part.denials)].join(", ")}</p>}
           <footer>
             <State tone={look.tone} text={part.state_label} />
             {part.background && part.state === "running" && <span className="muted">{T("DESKTOP_CREW_BACKGROUND")}</span>}
@@ -173,35 +173,33 @@ export function CrewView({ session }: { session: Session }) {
                 ))}
               </ul>
             )}
-            <div className="cr-grid">
-              <article className={`cr-card leader strip ${leader.state === "waiting" ? "bk asks" : ""} ${leader.state === "failed" ? "bk failed" : ""}`}>
-                <Picture role="main" mod={LEADER[leader.state].picture} />
-                <div className="cr-body">
-                  <h2>
-                    {L("ROLE_CREW_LABELS", "main")}
-                    {leader.model && <small className="mono">{leader.model}</small>}
-                  </h2>
-                  <p className="cr-headline">{view.not_split ? T("DESKTOP_CREW_NOT_SPLIT") : leader.headline}</p>
-                  {view.not_split && <p className="cr-line">{T("DESKTOP_CREW_NOT_SPLIT_TEXT")}</p>}
-                  {leader.state === "waiting" && (
-                    <p>
-                      <button type="button" className="cr-u" onClick={() => app.go({ page: "session", id: session.id, view: "work" })}>
-                        {T("DESKTOP_CREW_ANSWER")}
-                      </button>
-                    </p>
-                  )}
-                  <footer>
-                    <State tone={LEADER[leader.state].tone} text={leader.state_label} />
-                    <span className="cr-measure">{measure(elapsed, leader.cost_usd)}</span>
-                  </footer>
-                </div>
-              </article>
-            </div>
+            <article className={`cr-card leader ${leader.state === "waiting" ? "bk asks" : ""} ${leader.state === "failed" ? "bk failed" : ""}`}>
+              <Picture role="main" mod={LEADER[leader.state].picture} />
+              <div className="cr-body">
+                <h2>
+                  {L("ROLE_CREW_LABELS", "main")}
+                  {leader.model && <small className="mono">{leader.model}</small>}
+                </h2>
+                <p className="cr-headline">{view.not_split ? T("DESKTOP_CREW_NOT_SPLIT") : leader.headline}</p>
+                {view.not_split && <p className="cr-line">{T("DESKTOP_CREW_NOT_SPLIT_TEXT")}</p>}
+                {leader.state === "waiting" && (
+                  <p>
+                    <button type="button" className="cr-u" onClick={() => app.go({ page: "session", id: session.id, view: "work" })}>
+                      {T("DESKTOP_CREW_ANSWER")}
+                    </button>
+                  </p>
+                )}
+                <footer>
+                  <State tone={LEADER[leader.state].tone} text={leader.state_label} />
+                  <span className="cr-measure">{measure(elapsed, leader.cost_usd)}</span>
+                </footer>
+              </div>
+            </article>
 
             {parts.length > 0 && (
               <>
                 <h2 className="cap rule cr-rule">{T("DESKTOP_CREW_PARTS")}</h2>
-                {parts.length > MAX_CARDS ? <ol className="plain cr-rows">{parts.map(row)}</ol> : <div className="cr-grid">{parts.map(card)}</div>}
+                {parts.length > MAX_CARDS ? <ol className="plain cr-rows">{parts.map(row)}</ol> : <div className="cr-parts">{parts.map(card)}</div>}
               </>
             )}
 

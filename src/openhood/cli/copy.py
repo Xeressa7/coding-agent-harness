@@ -1607,7 +1607,6 @@ def role_note(code: str, label: str) -> str:
 CREW_LAYER_OFF = "model rolleri katmanı kapalı, parça kayıtlı ana modelle çalışır"
 
 # Desktop crew screens (docs/tasarim/roller).
-DESKTOP_CREW_SUBTITLE = "Hangi işi hangi model yapar"
 DESKTOP_CREW_DUTIES = {
     "main": "işi böler, sırayı verir",
     "worker": "kodu yazar",
@@ -1622,18 +1621,6 @@ DESKTOP_CREW_ANIMALS = {
     "designer": "bukalemun",
     "reviewer": "baykuş",
 }
-DESKTOP_CREW_NEEDS = {
-    "main": "Planı kurup sırayı veren role güçlü bir model gerekir.",
-    "worker": "En çok çalışan rol, bu yüzden kotayı az yoran bir model seçilir.",
-    "researcher": "Yalnız okuyup aradığı için hafif bir model yeter.",
-    "designer": "Ekrana bakacağı için görsel alabilen bir model gerekir.",
-    "reviewer": "İşçiden ayrı bir model olur, böylece kimse kendi işini denetlemez.",
-}
-DESKTOP_CREW_WHY_OFF = "Kadro kapalı, bu işi de lider modeli yapıyor."
-DESKTOP_CREW_WHY_PICKED = "Bu modeli sen seçtin."
-DESKTOP_CREW_WHY_PINNED = "Ayarlarındaki sabit model bütün parçalarda kullanılıyor."
-DESKTOP_CREW_WHY_STAYS = "Ayrı bir model atanamadı, lider modeliyle çalışır."
-DESKTOP_CREW_WHY_SHARED = "İşçiyle aynı modelde kalıyor, ayrı bir model bulunamadı."
 DESKTOP_CREW_EFFORTS = {
     "": "varsayılan",
     "none": "kapalı",
@@ -1650,16 +1637,24 @@ DESKTOP_CREW_PER_MONTH = "ayda ~{n} iş"
 DESKTOP_CREW_UNLIMITED = "sınırsız"
 DESKTOP_CREW_NO_QUOTA = "kota okunamıyor"
 DESKTOP_CREW_TRAINING_TAG = "yazdıkların eğitimde kullanılır"
-DESKTOP_CREW_ACCEPT = "Kadroyu kabul et"
-DESKTOP_CREW_ACCEPTED = "Kadro önerilenle aynı"
-DESKTOP_CREW_ACCEPT_HINT = "Sen kabul etmeden hiçbir şey değişmez."
-DESKTOP_CREW_ACCEPTED_HINT = "Yeni görevler bu kadroyla başlar."
-DESKTOP_CREW_SUGGESTED = "Öneri"
-DESKTOP_CREW_OFF_TITLE = "Kadro şu an çalışmıyor: bütün işi ana model yapıyor."
-DESKTOP_CREW_OFF_TEXT = (
-    "Aşağıda önerilen kadro var. Kabul edince katmanlar açılır ve roller işe başlar."
+DESKTOP_CREW_INTRO = (
+    "Kadroda lider büyük işleri her role uygun modellere dağıtır. Kadro yoksa her işi tek model "
+    "yapar."
 )
-DESKTOP_CREW_NO_PROPOSAL = "Kadro önerebilmek için bir sağlayıcı bağla."
+DESKTOP_CREW_PROPOSE = "Kadro öner"
+DESKTOP_CREW_COMPARING = "Modeller karşılaştırılıyor"
+DESKTOP_CREW_PROPOSAL = (
+    "Bu bir öneri. Kabul edersen lider büyük işleri bu modellere dağıtır, yoksa her işi tek model "
+    "yapar."
+)
+DESKTOP_CREW_PROPOSED_BY = "Bu kadroyu {model} önerdi"
+DESKTOP_CREW_FALLBACK = "Kota biterse: {model}"
+DESKTOP_CREW_PLAN_QUESTION = "{provider} planın hangisi?"
+DESKTOP_CREW_PLAN_UNKNOWN = "Bilmiyorum"
+DESKTOP_CREW_ACCEPT = "Kadroyu kabul et"
+DESKTOP_CREW_AGAIN = "Yeniden öner"
+DESKTOP_CREW_ON = "Kadro açık, sonraki görevden itibaren geçerli"
+DESKTOP_CREW_TURN_OFF = "Kadroyu kapat"
 DESKTOP_CREW_CHANGE = "Değiştir"
 DESKTOP_CREW_CHANGE_ROLE = "modelini değiştir"
 DESKTOP_CREW_LOADING = "Kadro okunuyor…"

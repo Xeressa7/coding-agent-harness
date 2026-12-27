@@ -1,16 +1,16 @@
-// Settings > Kadro: the leader card and the four role cards. Until the layers are open the cards
-// show the proposal; after that the crew at work, with the proposal beside it where it differs.
+// Settings > Kadro. No crew until you ask for one; then the proposal to accept or drop; then the
+// crew at work. The sidecar says which of these it is, and tells when that changes.
 import { useState } from "react";
 import { post } from "./api";
-import { Head, Picture, ROLES } from "./CrewArt";
+import { Head, ROLES } from "./CrewArt";
 import { CrewDrawer } from "./CrewDrawer";
 import { lost, quota, thinking } from "./crewText";
 import { useApp } from "./ctx";
 import { L, T } from "./texts";
-import type { CrewChoice, CrewRole, CrewSetup, Outcome } from "./types";
+import type { CrewRole, CrewSetup, Outcome } from "./types";
 import { useResource } from "./ui";
 
-const differs = (a: CrewChoice, b: CrewChoice) => a.provider !== b.provider || a.model !== b.model;
+const UNSURE = "openhood.crew.plan-unknown";
 
 export function CrewSetupView({ session }: { session: string | undefined }) {
   const app = useApp();
@@ -18,7 +18,9 @@ export function CrewSetupView({ session }: { session: string | undefined }) {
   const { data, failed, reload } = useResource<CrewSetup>("/api/crew", { session }, tick);
   const [editing, setEditing] = useState<CrewRole | null>(null);
   const [status, setStatus] = useState<Outcome | null>(null);
-  const [applying, setApplying] = useState(false);
+  const [sending, setSending] = useState(false);
+  // "Bilmiyorum" is remembered in this window only: the sidecar has nothing to record.
+  const [unsure, setUnsure] = useState<string[]>(() => JSON.parse(localStorage.getItem(UNSURE) ?? "[]") as string[]);
   const busy = Boolean(session && app.sessions[session]?.working);
 
   if (!data) {
@@ -32,112 +34,147 @@ export function CrewSetupView({ session }: { session: string | undefined }) {
     );
   }
 
-  const off = !data.layers_on;
-  const cards = ROLES.flatMap((role) => {
-    const current = data.roles.find((r) => r.role === role);
-    if (!current) return [];
-    const offered = data.proposal[role];
-    const changed = offered !== undefined && differs(offered, current);
-    // The same model keeps the level it already has.
-    const proposed = offered && !changed ? { ...offered, effort: offered.effort ?? current.effort } : offered;
-    // A role already as proposed keeps the proposal's sentence: it was accepted, not hand-picked.
-    const kept = offered && !changed ? { ...current, why: offered.why } : current;
-    return [{ role, current, shown: off && proposed ? proposed : kept, suggestion: !off && changed ? offered : undefined, changed }];
-  });
-  const offered = Object.keys(data.proposal).length > 0;
-  const pending = off ? offered : cards.some((c) => c.changed);
-
-  const accept = async () => {
-    setApplying(true);
+  const act = async (path: "propose" | "apply" | "dismiss" | "off") => {
+    setSending(true);
     setStatus(null);
     try {
-      const main = cards.some((c) => c.role === "main" && c.changed);
-      setStatus(await post<Outcome>("/api/crew/apply", { main }, { session }));
+      const reply = await post<Outcome>(`/api/crew/${path}`, {}, { session });
+      // What went well shows as the next state of the page: only a refusal needs words.
+      if (!reply.ok) setStatus(reply);
       app.bump();
+      await reload();
     } catch (e) {
       setStatus({ ok: false, text: lost(e) });
     } finally {
-      setApplying(false);
-      void reload();
+      setSending(false);
     }
   };
-  const acceptButton = (
-    <button type="button" className="btn primary" disabled={!pending || busy || applying} onClick={() => void accept()}>
-      {pending ? T("DESKTOP_CREW_ACCEPT") : T("DESKTOP_CREW_ACCEPTED")}
+  const button = (path: "propose" | "apply" | "dismiss" | "off", text: string, kind: "btn primary" | "btn" | "cr-u") => (
+    <button type="button" className={kind} disabled={sending || busy} onClick={() => void act(path)}>
+      {T(text)}
     </button>
   );
+  const tell = async (provider: string, plan: string) => {
+    setSending(true);
+    setStatus(null);
+    try {
+      const reply = await post<Outcome>("/api/crew/plan", { provider, plan }, { session });
+      if (!reply.ok) setStatus(reply);
+      await reload();
+    } catch (e) {
+      setStatus({ ok: false, text: lost(e) });
+    } finally {
+      setSending(false);
+    }
+  };
+  const skip = (provider: string) => {
+    const next = [...unsure, provider];
+    localStorage.setItem(UNSURE, JSON.stringify(next));
+    setUnsure(next);
+  };
+  // One question at a time, and only before a proposal is asked for.
+  const ask = (data.plans ?? []).find((p) => p.plan === null && !unsure.includes(p.provider));
+  const proposedBy = data.proposed_by && (
+    <p className="cr-lead">{T("DESKTOP_CREW_PROPOSED_BY").replace("{model}", data.proposed_by.model)}</p>
+  );
+  const refusal = status?.text || data.error;
+  const rows = ROLES.flatMap((role) => data.roles.filter((r) => r.role === role));
+  const edited = rows.find((r) => r.role === editing);
 
   return (
-    <div className="cr">
-      <p className="muted cr-sub">{T("DESKTOP_CREW_SUBTITLE")}</p>
-      {off && (
-        <section className="cr-notice bk" role="status">
-          <div>
-            <strong>{T("DESKTOP_CREW_OFF_TITLE")}</strong>
-            <p className="muted">{offered ? T("DESKTOP_CREW_OFF_TEXT") : T("DESKTOP_CREW_NO_PROPOSAL")}</p>
-          </div>
-          {offered ? (
-            acceptButton
-          ) : (
-            <button type="button" className="btn primary" onClick={app.connect}>{T("DESKTOP_CONN_DIALOG_OPEN")}</button>
+    <div className="cr cr-setup">
+      {data.status === "thinking" ? (
+        <p className="cr-comparing muted" role="status">
+          <span className="spin" aria-hidden="true" />
+          {T("DESKTOP_CREW_COMPARING")}
+        </p>
+      ) : data.status === "proposed" || data.status === "on" ? (
+        <>
+          {data.status === "on" && (
+            <p className="cr-lead" role="status">
+              <span className="lamp" aria-hidden="true" />
+              {T("DESKTOP_CREW_ON")}
+            </p>
           )}
-        </section>
-      )}
-      {status && <p className={`cr-status ${status.ok ? "muted" : "errc"}`} role="status">{status.text}</p>}
-
-      <div className="cr-grid">
-        {cards.map(({ role, shown, suggestion }) => (
-          <article key={role} className={`cr-card ${role === "main" ? "leader" : ""}`}>
-            <Picture role={role} />
-            <div className="cr-body">
-              <h2>
-                {L("ROLE_CREW_LABELS", role)}
-                <small>{L("DESKTOP_CREW_DUTIES", role)}</small>
-              </h2>
-              <p className="cr-model">{shown.model}</p>
-              <p className="cr-meta">
-                {shown.provider_label} · {thinking(shown.effort)}
-              </p>
-              {shown.training && <p><span className="cr-flag">{T("DESKTOP_CREW_TRAINING_TAG")}</span></p>}
-              <p className="cr-why">{shown.why}</p>
-              {suggestion && (
-                <p className="cr-suggest">
-                  <span className="wd" aria-hidden="true" />
-                  <span>
-                    {T("DESKTOP_CREW_SUGGESTED")}: <b>{suggestion.model}</b> · {suggestion.provider_label} · {quota(suggestion)}
-                  </span>
+          <div role="status">
+            {proposedBy}
+            {data.status === "proposed" && <p className="muted">{T("DESKTOP_CREW_PROPOSAL")}</p>}
+          </div>
+          <ul className="plain cr-crew">
+            {rows.map((row) => (
+              <li key={row.role}>
+                <div className="cr-crew-head">
+                  <Head role={row.role} size={48} />
+                  <h2>{L("ROLE_CREW_LABELS", row.role)}</h2>
+                </div>
+                <p className="cr-model">{row.model}</p>
+                <p className="muted">
+                  {row.provider_label} · {thinking(row.effort)}
                 </p>
-              )}
-              <footer>
-                <b>{quota(shown)}</b>
-                <button type="button" className="cr-u" onClick={() => setEditing(role)} aria-label={`${L("ROLE_CREW_LABELS", role)} ${T("DESKTOP_CREW_CHANGE_ROLE")}`}>
-                  {T("DESKTOP_CREW_CHANGE")}
+                {row.training && <p><span className="cr-flag">{T("DESKTOP_CREW_TRAINING_TAG")}</span></p>}
+                <p className="cr-reason">{row.reason}</p>
+                {row.fallback && (
+                  <p className="cr-fallback muted" title={row.fallback.reason}>
+                    {T("DESKTOP_CREW_FALLBACK").replace("{model}", row.fallback.model)}
+                  </p>
+                )}
+                <footer>
+                  <span className="cr-measure">{quota(row)}</span>
+                  <button type="button" className="cr-u" onClick={() => setEditing(row.role)} aria-label={`${L("ROLE_CREW_LABELS", row.role)} ${T("DESKTOP_CREW_CHANGE_ROLE")}`}>
+                    {T("DESKTOP_CREW_CHANGE")}
+                  </button>
+                </footer>
+              </li>
+            ))}
+          </ul>
+          <div className="cr-actions">
+            {data.status === "on" ? (
+              button("off", "DESKTOP_CREW_TURN_OFF", "btn")
+            ) : (
+              <>
+                {button("apply", "DESKTOP_CREW_ACCEPT", "btn primary")}
+                {button("propose", "DESKTOP_CREW_AGAIN", "btn")}
+                {button("dismiss", "DESKTOP_CREW_CANCEL", "cr-u")}
+              </>
+            )}
+          </div>
+        </>
+      ) : (
+        <>
+          <p className="cr-lead">{T("DESKTOP_CREW_INTRO")}</p>
+          {ask ? (
+            <div role="group" aria-labelledby="cr-plan">
+              <p id="cr-plan">{T("DESKTOP_CREW_PLAN_QUESTION").replace("{provider}", L("DESKTOP_CONN_NAMES", ask.provider))}</p>
+              <div className="cr-actions">
+                {ask.options.map((option) => (
+                  <button key={option} type="button" className="chip cr-plan" disabled={sending || busy} onClick={() => void tell(ask.provider, option)}>
+                    {option}
+                  </button>
+                ))}
+                <button type="button" className="chip" onClick={() => skip(ask.provider)}>
+                  {T("DESKTOP_CREW_PLAN_UNKNOWN")}
                 </button>
-              </footer>
+              </div>
             </div>
-          </article>
-        ))}
-      </div>
-
-      {!off && (
-        <div className="cr-actions">
-          {acceptButton}
-          <span className="muted">{pending ? T("DESKTOP_CREW_ACCEPT_HINT") : T("DESKTOP_CREW_ACCEPTED_HINT")}</span>
-        </div>
+          ) : (
+            <div className="cr-actions">{button("propose", "DESKTOP_CREW_PROPOSE", "btn primary")}</div>
+          )}
+        </>
       )}
+      {refusal && <p className="cr-status errc" role="alert">{refusal}</p>}
       {busy && <p className="muted">{T("CREW_BUSY")}</p>}
 
-      {editing && (
+      {edited && (
         <CrewDrawer
-          role={editing}
+          role={edited.role}
           session={session}
           busy={busy}
-          current={cards.find((c) => c.role === editing)!.current}
-          head={<Head role={editing} size={48} />}
+          current={edited}
+          head={<Head role={edited.role} size={48} />}
           onClose={() => setEditing(null)}
-          onSaved={(outcome) => {
+          onSaved={() => {
             setEditing(null);
-            setStatus(outcome);
+            setStatus(null);
             app.bump();
             void reload();
           }}

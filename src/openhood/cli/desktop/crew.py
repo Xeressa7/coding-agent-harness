@@ -73,18 +73,7 @@ def _training(target: Target) -> bool:
     return facts is not None and facts.training
 
 
-def _why(role: str, target: Target, worker: Target, picked: bool) -> str:
-    """The one sentence on a role card; it never carries a number."""
-    if picked:
-        return copy.DESKTOP_CREW_WHY_PICKED
-    if role == "designer" and inputs_of(target.provider, target.model)["image"] is not True:
-        return copy.CREW_IMAGE_UNKNOWN
-    if role == "reviewer" and pricing.base_id(target.model) == pricing.base_id(worker.model):
-        return copy.DESKTOP_CREW_WHY_SHARED
-    return copy.DESKTOP_CREW_NEEDS[role]
-
-
-def _role_row(session: ChatSession, role: str, target: Target, reason: str, why: str) -> JSON:
+def _role_row(session: ChatSession, role: str, target: Target, reason: str) -> JSON:
     verdict = session.roles.verdict(target, leader=role == "main")
     capacity = verdict.capacity
     return {
@@ -94,9 +83,8 @@ def _role_row(session: ChatSession, role: str, target: Target, reason: str, why:
         "provider_label": copy.provider_label(target.provider),
         "model": target.model,
         "effort": target.effort,
-        "reason": reason,
-        "why": why,
         "training": _training(target),
+        "reason": reason,
         "tasks_per_month": _per_month(capacity.month_pct if capacity else None),
         "unlimited": plans.unlimited(target.provider, target.model),
         "inputs": inputs_of(target.provider, target.model),
@@ -111,15 +99,9 @@ def _proposal(advice: Advice) -> JSON:
     for role in SHOWN_ROLES:
         item = items.get(role)
         if item is not None:
-            worker = items.get("worker", item)
             out[role] = {
                 "provider": item.target.provider,
-                "provider_label": copy.provider_label(item.target.provider),
                 "model": item.target.model,
-                "effort": item.target.effort,
-                "why": _why(role, item.target, worker.target, False),
-                "unlimited": item.unlimited,
-                "training": _training(item.target),
                 "reason": copy.advise_why(item, advice.chatgpt_plan),
                 "inputs": inputs_of(item.target.provider, item.target.model),
                 "tasks_per_month": _per_month(
@@ -140,25 +122,17 @@ async def current(session: ChatSession) -> JSON:
     await session.roles.refresh_quota()
     layers_on = session.anatomy.model_roles
     rows: list[JSON] = []
-    worker = session.roles.resolve("worker").model if layers_on else _main_target(session)
     for role in SHOWN_ROLES:
         if role == "main":
             target, reason = _main_target(session), copy.CREW_MAIN_REASON
-            why = copy.DESKTOP_CREW_NEEDS[role]
         elif not layers_on:
             target, reason = _main_target(session), copy.CREW_LAYER_OFF
-            why = copy.DESKTOP_CREW_WHY_OFF
         else:
             route = session.roles.resolve(role)
             target, reason = route.model, route.reason
-            if route.target is None:
-                why = copy.DESKTOP_CREW_WHY_STAYS
-            else:
-                why = _why(role, target, worker, route.rule == "override")
             if pinned := session.pinned_model():
                 target, reason = _pinned(session, pinned), copy.CREW_PINNED
-                why = copy.DESKTOP_CREW_WHY_PINNED
-        rows.append(_role_row(session, role, target, reason, why))
+        rows.append(_role_row(session, role, target, reason))
     return {
         "roles": rows,
         "proposal": _proposal(advice),
