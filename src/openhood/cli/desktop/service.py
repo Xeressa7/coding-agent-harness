@@ -135,6 +135,7 @@ class DesktopService:
         self._projects_file = projects_file  # None: kept in memory, never written
         self._pins_file = pins_file
         self._spare: ChatSession | None = first  # the session the next tab will use
+        self._crew_setup = first.crew_setup  # one proposal for the whole app session
         self._first = first.root
         self._first_dir = first.sessions_dir
         self._home_dir = first.sessions_dir.parent
@@ -221,8 +222,11 @@ class DesktopService:
 
     def _build_session(self, root: Path) -> ChatSession:
         if same_folder(root, self._first) or self._make_session_in is None:
-            return self._make_session()
-        return self._make_session_in(root)
+            session = self._make_session()
+        else:
+            session = self._make_session_in(root)
+        session.crew_setup = self._crew_setup
+        return session
 
     def _ensure_spare(self) -> ChatSession:
         """The session kept ready for the next tab: always one of the active project."""
@@ -417,23 +421,64 @@ class DesktopService:
         return await crew_data.candidates(self._crew_session(session_id), role)
 
     async def set_role(self, session_id: str | None, role: str, value: str) -> JSON | None:
+        editing = self._crew_setup.proposal is not None
         return await self._change_crew(
             session_id,
             lambda session: crew_data.set_role(session, role, value),
-            main=role == "main",
+            main=role == "main" and not editing,
+            share=not editing,
         )
 
-    async def apply_crew(self, session_id: str | None, main: bool) -> JSON | None:
-        return await self._change_crew(
-            session_id, lambda session: crew_data.apply(session, main), main=main
-        )
+    async def apply_crew(self, session_id: str | None) -> JSON | None:
+        return await self._change_crew(session_id, crew_data.apply, main=True)
+
+    async def propose_crew(self, session_id: str | None) -> JSON | None:
+        """Starts the proposal and answers at once: a model may take minutes, and a task must
+        not wait for it."""
+
+        async def start(session: ChatSession) -> JSON:
+            ticket = session.begin_proposal()
+            if ticket is None:
+                return {"ok": False, "text": copy.CREW_ALREADY_THINKING}
+            self._later(self._run_proposal(session, ticket))
+            return {"ok": True, "text": copy.CREW_STARTED}
+
+        return await self._change_crew(session_id, start, share=False)
+
+    async def _run_proposal(self, session: ChatSession, ticket: int) -> None:
+        try:
+            await session.run_proposal(ticket)
+        finally:
+            self.publish({"type": "crew_setup"})
+
+    async def dismiss_crew(self, session_id: str | None) -> JSON | None:
+        async def change(session: ChatSession) -> JSON:
+            return crew_data.dismiss(session)
+
+        return await self._change_crew(session_id, change, share=False)
+
+    async def set_plan(
+        self, session_id: str | None, provider: str, plan: str | None
+    ) -> JSON | None:
+        async def change(session: ChatSession) -> JSON:
+            return crew_data.set_plan(session, provider, plan)
+
+        return await self._change_crew(session_id, change)
+
+    async def crew_off(self, session_id: str | None) -> JSON | None:
+        async def change(session: ChatSession) -> JSON:
+            return crew_data.off(session)
+
+        return await self._change_crew(session_id, change, off=True)
 
     async def _change_crew(
         self,
         session_id: str | None,
         change: Callable[[ChatSession], Awaitable[JSON]],
         *,
-        main: bool,
+        main: bool = False,
+        share: bool = True,
+        off: bool = False,
     ) -> JSON | None:
         """Runs one change of the crew; None for a session that is closed. A change waits on the
         network and rebuilds the agent: a task sent meanwhile starts after it (`setup`)."""
@@ -446,8 +491,8 @@ class DesktopService:
             if self._in_use(session):  # it waited behind another change
                 return {"ok": False, "text": copy.CREW_BUSY}
             reply = await change(session)
-            if reply["ok"]:
-                self._share_crew(session, main)
+            if reply["ok"] and share:
+                self._share_crew(session, main, off=off)
         self.publish({"type": "crew_setup"})
         return reply
 
@@ -456,17 +501,17 @@ class DesktopService:
         entry = next((e for e in self.opened if e.tab.session is session), None)
         return session.children_running or (entry is not None and entry.tab.running)
 
-    def _share_crew(self, source: ChatSession, main: bool) -> None:
+    def _share_crew(self, source: ChatSession, main: bool, *, off: bool = False) -> None:
         """Every session that has not started yet works with the crew just saved, so the page
         never says "on" for a task that would run without it."""
         for entry in self.opened:
             session = entry.tab.session
             if entry.tab.blank and session is not source and not session.setup.locked():
-                session.adopt_crew(source, main=main)
+                session.adopt_crew(source, main=main, off=off)
             if entry.tab.blank or session is source:
                 self._touch(entry)  # its label and layers may have changed
         if self._spare is not None and not self._spare.setup.locked():
-            self._spare.adopt_crew(source, main=main)
+            self._spare.adopt_crew(source, main=main, off=off)
 
     # ------------------------------------------------------------------ sessions (open, run)
 

@@ -36,6 +36,7 @@ from openhood.llm.base import (
 
 if TYPE_CHECKING:  # advisor pulls in the provider registry; only the annotations need it
     from openhood.core.advisor import Advice, RoleAdvice, StaleNote, Unplanned
+    from openhood.core.crew_proposal import Proposal
     from openhood.core.model_scorecard import Refresh, Score, Scorecard
     from openhood.core.provider_limits import ProviderLimit
 
@@ -1574,6 +1575,7 @@ def role_note(code: str, label: str) -> str:
         "outside_harness": f"{label} kendi modeliyle çalışır, ekip için seçilen model uygulanmadı",
         "model_pinned": "`subagent_args` ayarındaki model kullanıldı, rolün modeli uygulanmadı",
         "no_provider": "lider modeli alt ajana verilemiyor, kayıtlı ana model kullanıldı",
+        "quota_fallback": f"{label} kotası doldu, bu parça yedek modelle çalışıyor",
     }
     return notes.get(code, code)
 
@@ -1594,6 +1596,96 @@ CREW_CHANGING = "Ekip ayarı yazılıyor, görev hemen ardından başlayacak"
 CREW_PINNED = "`subagent_args` ayarındaki model kullanılıyor"
 CREW_PARTS_STOPPED = "Ekip parçaları durduruldu"
 CREW_NO_DESIGNER = "Görsel girdi alan uygun model yok."
+CREW_PICKED = "sen seçtin"
+CREW_THINKING = "Model kadroyu seçiyor"
+CREW_STARTED = "Kadro önerisi hazırlanıyor."
+CREW_ALREADY_THINKING = "Kadro önerisi zaten hazırlanıyor."
+CREW_NO_PROPOSAL = "Bekleyen bir kadro önerisi yok. Önce `/model advise` ile öneri iste."
+CREW_DISMISSED = "Kadro önerisi bırakıldı, hiçbir ayar değişmedi."
+CREW_OFF_DONE = "Kadro kapatıldı: model rolleri ve alt ajan katmanları artık kapalı."
+CREW_NO_ELIGIBLE = "Bağlı modellerin hiçbiri lider olamıyor, bu yüzden öneri istenmedi."
+CREW_PROPOSAL_TITLE = "Kadro önerisi"
+CREW_PROPOSAL_HOW = (
+    "Kabul et: `/model advise apply` · Kurala göre hesaplanan panel: `/model advise --rules`."
+)
+
+
+def crew_proposal_failed(code: str, detail: str = "") -> str:
+    head = "Kadro önerisi alınamadı"
+    if code == "timeout":
+        return f"{head}: model süresi içinde cevap vermedi."
+    if code == "invalid":
+        return f"{head}: model iki denemede de kurallara uyan bir kadro vermedi."
+    return f"{head}: model çağrısı başarısız ({detail})."
+
+
+def crew_proposal_edited(role: str, model: str) -> str:
+    return (
+        f"Öneride {ROLE_CREW_LABELS[role]} {g.CURRENT} `{model}` oldu. "
+        "Kabul edene kadar hiçbir ayar yazılmaz."
+    )
+
+
+def crew_quota(provider: str, month_pct: float | None, unlimited: bool, allowances: bool) -> str:
+    if unlimited:
+        return ADVISE_UNLIMITED
+    if month_pct:
+        return f"ayda ~{int(100 / month_pct)} görev"
+    if provider == "chatgpt":
+        return "kota okunamıyor"
+    return "kota payı bilinmiyor" if allowances else "kullandıkça ödenir"
+
+
+def crew_proposal_cost(proposal: "Proposal") -> str:
+    cost = pricing.format_cost(proposal.cost_usd)
+    provider = proposal.by.provider
+    if proposal.cost_usd is None and plan_table.active().table.kind_of(provider) == "subscription":
+        cost = SUBSCRIPTION_NOTE
+    return f"Maliyet: {cost} ({proposal.input_tokens} girdi, {proposal.output_tokens} çıktı token)"
+
+
+def crew_plan_unknown(providers: Sequence[str]) -> str:
+    names = ", ".join(providers)
+    return f"{names} plan kademen bilinmiyor; settings.json'daki `plan` ayarıyla belirtebilirsin."
+
+
+def crew_plan_set(provider: str, plan: str | None) -> str:
+    if plan is None:
+        return f"{provider} plan bilgisi silindi."
+    return f"{provider} planın `{plan}` olarak kaydedildi."
+
+
+def crew_bad_plan(provider: str, plan: str) -> str:
+    return f"Böyle bir plan yok: {provider} {plan}"
+
+
+def crew_proposal_panel(
+    proposal: "Proposal", quotas: Mapping[str, str], unknown: Sequence[str] = ()
+) -> str:
+    lines = [f"Öneren: `{proposal.by.label}`", ""]
+    for role, label in ROLE_CREW_LABELS.items():
+        pick = proposal.picks.get(role)
+        if pick is None:
+            lines.append(f"- {label}: {CREW_NO_DESIGNER}")
+            continue
+        effort = f" ({pick.target.effort})" if pick.target.effort else ""
+        lines.append(f"- {label} {g.CURRENT} `{pick.target.label}`{effort} · {quotas[role]}")
+        lines.append(f"  {pick.reason or CREW_PICKED}")
+        if pick.fallback is not None:
+            why = f" · {pick.fallback_reason}" if pick.fallback_reason else ""
+            lines.append(f"  Yedek {g.CURRENT} `{pick.fallback.label}`{why}")
+    lines.append("")
+    if unknown:
+        lines.append(crew_plan_unknown(unknown))
+    lines += [crew_proposal_cost(proposal), CREW_PROPOSAL_HOW]
+    return "\n".join(lines)
+
+
+def crew_proposal_summary(by: str, roles: Mapping[str, str]) -> str:
+    picked = ", ".join(f"{r} {m}" for r, m in roles.items())
+    return f"kadro önerisi · {by} · " + (picked or "sonuç yok")
+
+
 CREW_FLAGS_BROKEN = (
     "Ekip parçasının rolü eksik ya da tutarsız, parça başlatılmadı. "
     "Ayarlardaki `subagent_args` değerini denetle."
@@ -3732,7 +3824,8 @@ WATCH_NOT_FOUND = "Bulunamadı"
 # --- /model advise ----------------------------------------
 ADVISE_TITLE = "Model önerisi"
 ADVISE_USAGE = (
-    "Kullanım: `/model advise` önerir, `/model advise apply` rolleri yazıp katmanları açar, "
+    "Kullanım: `/model advise` modelden kadro önerisi ister, `/model advise apply` öneriyi "
+    "kabul eder, `/model advise --rules` kurala göre hesaplanan paneli gösterir, "
     "`/model advise --yenile` benchmark karnesini tazeler."
 )
 ADVISE_NOTHING = "Bağlı sağlayıcı yok. `/connect` ile bir plan ya da anahtar ekle."
@@ -3742,12 +3835,12 @@ ADVISE_HEAD_ROLES = "Öneri"
 ADVISE_HEAD_HARD = "Zor iş için elle seç"
 ADVISE_HEAD_EXCLUDED = "Önerilmedi"
 ADVISE_HOW = (
-    "Uygula: `/model advise apply` (roller ve katmanları) · "
-    "`/model advise apply main` (ana model dahil)."
+    "Uygula: `/model advise --rules apply` (roller ve katmanları) · "
+    "`/model advise --rules apply main` (ana model dahil)."
 )
 ADVISE_LAYER_OFF = (
     "Model rolleri ya da alt ajan katmanı kapalı, roller çalışmaz. "
-    "`/model advise apply` ikisini de açar."
+    "`/model advise --rules apply` ikisini de açar."
 )
 ADVISE_LAYERS_FAILED = "Katmanlar açılamadı, hiçbir ayar yazılmadı"
 ADVISE_HEAD_TRAINING = "İstemleri eğitimde kullanır, önerilmedi"

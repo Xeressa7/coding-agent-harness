@@ -259,11 +259,29 @@ def create_desktop_app(service: DesktopService, token: str, port: int | None = N
     async def set_role(role: Text, value: Text, session: str | None = None) -> Any:
         return found(await service.set_role(session, role, value))
 
-    @app.post("/api/crew/apply")
-    async def apply_crew(
-        main: Annotated[bool, Body(embed=True)] = False, session: str | None = None
+    @app.post("/api/crew/propose")
+    async def propose_crew(session: str | None = None) -> Any:
+        return found(await service.propose_crew(session))
+
+    @app.post("/api/crew/plan")
+    async def set_plan(
+        provider: Text,
+        plan: Annotated[str | None, Body(embed=True)] = None,
+        session: str | None = None,
     ) -> Any:
-        return found(await service.apply_crew(session, main))
+        return found(await service.set_plan(session, provider, plan))
+
+    @app.post("/api/crew/apply")
+    async def apply_crew(session: str | None = None) -> Any:
+        return found(await service.apply_crew(session))
+
+    @app.post("/api/crew/dismiss")
+    async def dismiss_crew(session: str | None = None) -> Any:
+        return found(await service.dismiss_crew(session))
+
+    @app.post("/api/crew/off")
+    async def crew_off(session: str | None = None) -> Any:
+        return found(await service.crew_off(session))
 
     # ---------------------------------------------------------------- layer experiment
 

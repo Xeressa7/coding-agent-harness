@@ -476,7 +476,7 @@ def crew_session(
         load_prompt=lambda anatomy: "talimat",
         sessions_dir=root.with_name(root.name + "-logs"),
         role_ready=lambda name: (name == "openai", "anahtar yok"),
-        save_roles=lambda roles, main, layers: saved.append((roles, main, tuple(layers))),
+        save_roles=lambda roles, main, layers, *_: saved.append((roles, main, tuple(layers))),
         permission_mode=PermissionMode.BYPASS,
         **more,
     )
@@ -571,17 +571,9 @@ async def test_a_left_conversation_forgets_its_parts(child: Path) -> None:
     assert feed.drain() == [] and not feed.busy
 
 
-async def test_the_current_crew_and_its_proposal(desk: Desk) -> None:
+async def test_saved_roles_with_the_layers_closed_are_not_a_crew(desk: Desk) -> None:
     data = await desk.get("/api/crew")
-    roles = {row["role"]: row for row in data["roles"]}
-    assert list(roles) == ["main", "worker", "researcher", "designer", "reviewer"]
-    assert roles["worker"]["label"] == "İşçi"
-    assert roles["main"]["model"] == "gpt-5.5"
-    assert roles["worker"]["reason"] == copy.CREW_LAYER_OFF
-    assert set(roles["main"]["inputs"]) == {"image", "video", "audio"}
-    assert roles["main"]["tasks_per_month"] is None
-    assert data["proposal"]["designer"]["model"] == "gpt-6.2-sol"
-    assert data["layers_on"] is False
+    assert (data["status"], data["roles"], data["layers_on"]) == ("none", [], False)
 
 
 async def test_candidates_say_why_one_does_not_fit(desk: Desk) -> None:
@@ -598,7 +590,7 @@ async def test_setting_one_role_saves_it_and_opens_the_layers(desk: Desk) -> Non
     assert reply["ok"] is True
     assert desk.saved == [({"worker": "openai/gpt-6-luna"}, None, ("model_roles", "subagents"))]
     data = await desk.get("/api/crew")
-    assert data["layers_on"] is True
+    assert data["layers_on"] is True and data["status"] == "on"
     worker = next(r for r in data["roles"] if r["role"] == "worker")
     assert worker["model"] == "gpt-6-luna"
 
@@ -615,12 +607,10 @@ async def test_an_unusable_choice_is_refused(desk: Desk) -> None:
     assert desk.saved == []
 
 
-async def test_accepting_the_proposal_writes_every_role(desk: Desk) -> None:
-    reply = await desk.post("/api/crew/apply", main=False)
-    assert reply["ok"] is True
-    ((roles, main, layers),) = desk.saved
-    assert set(roles) == set(ROLES) and main is None
-    assert layers == ("model_roles", "subagents")
+async def test_there_is_nothing_to_accept_before_a_proposal(desk: Desk) -> None:
+    reply = await desk.post("/api/crew/apply")
+    assert reply == {"ok": False, "text": copy.CREW_NO_PROPOSAL.replace("`", "")}
+    assert desk.saved == []
 
 
 # ---------------------------------------------------------------- terminal

@@ -194,6 +194,8 @@ class RoleConfig:
     roles: Mapping[str, str | Target] = field(default_factory=lambda: {})
     budgets: Mapping[str, RoleBudget] = field(default_factory=lambda: {})
     plan: PlanConfig = field(default_factory=PlanConfig)
+    # who stands in when a role's provider runs out (`main`: the leader)
+    fallbacks: Mapping[str, Target] = field(default_factory=lambda: {})
     problems: tuple[str, ...] = ()  # rejected entries; they are ignored, never half-applied
 
 
@@ -223,7 +225,9 @@ def _check_effort(target: Target) -> str | None:
     return None
 
 
-def parse_config(roles: Any = None, budgets: Any = None, plan: Any = None) -> RoleConfig:
+def parse_config(
+    roles: Any = None, budgets: Any = None, plan: Any = None, fallbacks: Any = None
+) -> RoleConfig:
     """Validates the three settings; never raises. A bad entry is dropped and listed in
     `problems`, the rest of the settings stay in force."""
     problems: list[str] = []
@@ -267,10 +271,22 @@ def parse_config(roles: Any = None, budgets: Any = None, plan: Any = None) -> Ro
                 max_tokens=int(tokens) if tokens else None,
                 max_plan_percent=kept.get("max_plan_percent"),
             )
+    spares: dict[str, Target] = {}
+    for role, value in _mapping(fallbacks, "role_fallbacks", problems).items():
+        try:
+            target = parse_target(str(value))
+        except ValueError as exc:
+            problems.append(f"role_fallbacks.{role}: {exc}")
+            continue
+        if role not in ("main", *CREW_ROLES) or _check_effort(target):
+            problems.append(f"role_fallbacks.{role}: not a role or not a level of the provider")
+        else:
+            spares[role] = target
     return RoleConfig(
         parsed_roles,
         parsed_budgets,
         _parse_plan(_mapping(plan, "plan", problems), problems),
+        spares,
         tuple(problems),
     )
 
@@ -430,8 +446,10 @@ class RoleRouter:
         render: gate.Renderer | None = None,
         budget_store: BudgetStore | None = None,
         plan_of: Callable[[str], str] = lambda provider: "",
+        held: Callable[[], Mapping[str, object]] = lambda: {},
     ) -> None:
         self.config = config
+        self._held = held  # providers that refused for a used-up allowance
         self._store = budget_store
         self._plan_of = plan_of  # plan type of a provider ("plus", "pro"...), "" if unknown
         self._render: gate.Renderer = render or gate.PlainRenderer()
@@ -523,6 +541,10 @@ class RoleRouter:
                 )
                 if kind == "main":
                     self._observe(target.provider)
+
+    def record_call(self, cost: float | None) -> None:
+        """A side call outside the roles: it counts in the session cost, not as a task sample."""
+        self._book(cost)
 
     def now(self) -> datetime:
         return datetime.fromtimestamp(self._clock(), UTC)
@@ -670,6 +692,35 @@ class RoleRouter:
         """The decision for a role at this moment; pure (no event, no client).
 
         context_tokens: size of the context the call would carry, if known."""
+        route = self._route(role, context_tokens)
+        out = route.model.provider
+        if role not in CREW_ROLES or out not in self._held():
+            return route
+        spare = self.fallback_for(role) or self.fallback_for("main", needs=_NEEDS.get(role))
+        if spare is None:
+            return route
+        note = self._render.note("quota_fallback", out)
+        return Route(
+            role, route.main, spare, "route", route.rule, route.tier, None, note, route.quota,
+            price_known=_rank(spare) is not None,
+        )  # fmt: skip
+
+    def fallback_for(self, role: str, *, needs: str | None = None) -> Target | None:
+        """The stored stand-in of a role (`main`: the leader) that can run now. The handover of
+        a running leader is to be built on this."""
+        spare = self.config.fallbacks.get(role)
+        needs = needs or _NEEDS.get(role)
+        if (
+            spare is None
+            or spare.provider in self._held()
+            or spare in self._broken
+            or not self._ready(spare.provider)[0]
+            or (needs is not None and _takes(spare, needs) is False)
+        ):
+            return None
+        return spare
+
+    def _route(self, role: str, context_tokens: int | None) -> Route:
         if role not in ROLES:
             raise ValueError(f"unknown role: {role}")
         refresh_profiles()

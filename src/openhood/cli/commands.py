@@ -24,7 +24,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from openhood.cli import copy
 from openhood.cli import glyphs as g
@@ -37,8 +37,15 @@ from openhood.cli.themes import THEME_FILE, available, palette_for, theme_name
 from openhood.cli.tool_rows import is_blocked
 from openhood.cli.watch import WatchServer
 from openhood.core import capacity as gate
+from openhood.core import crew_proposal
 from openhood.core import model_scorecard as scorecard
-from openhood.core.advisor import Advice, AdvisorConfig, AdvisorInputs, advise
+from openhood.core.advisor import (
+    Advice,
+    AdvisorConfig,
+    AdvisorInputs,
+    advise,
+    candidate_rows,
+)
 from openhood.core.agent import Agent, part_event
 from openhood.core.anatomy import (
     DEFAULT_PRESET,
@@ -71,6 +78,9 @@ from openhood.core.project_context import ctx_command
 from openhood.core.provider_limits import LimitStore, ProviderLimit
 from openhood.core.pruning import PRUNE_KEEP_STEPS, estimate_tokens, prune
 from openhood.core.roles import (
+    CHATGPT_PLANS,
+    CREW_ROLES,
+    SHARED_ROLE,
     RoleConfig,
     RoleRouter,
     RoleStatus,
@@ -90,7 +100,7 @@ from openhood.core.session_log import (
 )
 from openhood.environments.git import git_environment, git_program, safe_git_args
 from openhood.environments.local import shutdown_all
-from openhood.llm import live_plans, plan_table
+from openhood.llm import live_plans, plan_table, plans, pricing
 from openhood.llm.base import LLMClient, LLMError, ModelInfo
 from openhood.llm.chatgpt_auth import DEFAULT_PATH as CHATGPT_CREDENTIALS
 from openhood.llm.credentials import (
@@ -102,7 +112,7 @@ from openhood.llm.credentials import (
 )
 from openhood.llm.limits import LimitWindow
 from openhood.llm.providers import PROVIDERS, Provider, probe_local, readiness
-from openhood.messages import Message, UserMessage
+from openhood.messages import Message, TokenUsage, UserMessage
 from openhood.tools.base import ToolRegistry, short
 from openhood.tools.file_state import FileTracker
 from openhood.tools.skill import SkillSet, SkillTool, invocation_text
@@ -355,6 +365,7 @@ class CommandReply:
 
 SOURCE_LABELS = copy.SOURCE_LABELS
 ADVISE_LAYERS = ("model_roles", "subagents")  # without them an applied role never runs
+PLAN_OPTIONS = {"chatgpt": CHATGPT_PLANS, "opencode-go": live_plans.TIERS}
 
 
 def is_command(text: str) -> bool:
@@ -444,13 +455,15 @@ class ChatSession:
         subagent_args: Mapping[str, Sequence[str]] | None = None,
         role_config: RoleConfig | None = None,
         role_ready: Callable[[str], tuple[bool, str]] | None = None,
-        save_roles: Callable[[dict[str, str], str | None, Sequence[str]], None] | None = None,
+        save_roles: Callable[..., None] | None = None,
         chatgpt_plan: Callable[[], str | None] | None = None,
         advisor_config: AdvisorConfig | None = None,
         plans_file: Path | None = None,
         refresh_catalog: Callable[[], Awaitable[object]] | None = None,
         budget_store: BudgetStore | None = None,
         limit_store: LimitStore | None = None,
+        close_layers: Callable[[Sequence[str]], None] | None = None,
+        save_plan: Callable[[str, str | None], None] | None = None,
     ) -> None:
         """checkpoints: a snapshot before every task (`/undo`). Off for single-task runs (-p):
         nothing to undo, and the snapshot cost stays out of experiment timings.
@@ -479,6 +492,10 @@ class ChatSession:
         self._limits: tuple[str, float, list[LimitWindow]] | None = None  # provider, time, data
         self._other_limits: dict[str, tuple[float, list[LimitWindow]]] = {}  # not the main one
         self._save_roles = save_roles
+        self._close_layers = close_layers
+        self._save_plan = save_plan
+        # The window shares one object between its sessions: a proposal belongs to the app.
+        self.crew_setup = crew_proposal.CrewSetup()
         self._chatgpt_plan = chatgpt_plan
         self._login = login
         self._open_url = open_url
@@ -507,6 +524,7 @@ class ChatSession:
             render=_GateWords(),
             budget_store=budget_store,
             plan_of=self._plan_name,
+            held=self._limited,
         )
         live_plans.set_tier(self.roles.config.plan.opencode_go)
         self._limit_store = limit_store
@@ -739,6 +757,8 @@ class ChatSession:
         written to the user's saved settings."""
         self._save_choice = None
         self._save_roles = None
+        self._close_layers = None
+        self._save_plan = None
 
     def _save(self) -> None:
         if self._save_choice is not None:
@@ -1229,58 +1249,345 @@ class ChatSession:
     async def _advise(
         self, args: list[str], on_progress: Callable[[str], None] | None = None
     ) -> CommandReply:
-        """`/model advise`: shows a role map. `apply` writes it, opens the layers the roles
-        need (and with `main` switches the main model); the harness never applies it on its
-        own. `--yenile` rebuilds the benchmark scorecard instead."""
-        if len(args) == 1 and args[0].casefold() in ("--yenile", "--refresh"):
+        """`/model advise`: asks a model for a crew; `apply` accepts it. `--rules` is the panel
+        computed by fixed rules (`--rules apply` writes it), `--yenile` rebuilds the benchmark
+        scorecard. Nothing is applied without `apply`."""
+        words = [a.casefold() for a in args]
+        if words in (["--yenile"], ["--refresh"]):
             return await self._scorecard(on_progress)
-        action = args[0].casefold() if args else ""
-        if action not in ("", "apply") or (action == "apply" and args[1:] not in ([], ["main"])):
+        rules = words[:1] == ["--rules"]
+        if rules:
+            words = words[1:]
+        if words not in ([], ["apply"], ["apply", "main"]):
             return CommandReply(copy.ADVISE_USAGE)
+        if rules:
+            return await self._advise_rules(words)
+        if words:
+            return await self.accept_crew()
+        ticket = self.begin_proposal()
+        if ticket is None:
+            return CommandReply(copy.CREW_ALREADY_THINKING, failed=True)
+        if on_progress is not None:
+            on_progress(copy.CREW_THINKING)
+        await self.run_proposal(ticket)
+        setup = self.crew_setup
+        if setup.proposal is None:
+            return CommandReply(setup.error or copy.CREW_DISMISSED, failed=True)
+        unknown = [row["provider"] for row in self.plans() if row["plan"] is None]
+        quotas = self._proposal_quotas(setup.proposal)
+        text = copy.crew_proposal_panel(setup.proposal, quotas, unknown)
+        return CommandReply(text, view="panel", title=copy.CREW_PROPOSAL_TITLE)
+
+    async def _advise_rules(self, words: list[str]) -> CommandReply:
         advice = await self._advice()
         if not advice.inputs["connected"]:
             return CommandReply(copy.ADVISE_NOTHING, failed=True)
-        if action == "":
+        if not words:
             self._log_advice(advice, "shown")
             when = self.roles.now().astimezone()
             layers_on = self.anatomy.model_roles and self.anatomy.subagents
             text = copy.advise_panel(advice, when, layers_on)
             return CommandReply(text, view="panel", title=copy.ADVISE_TITLE)
-        if self.children_running:
-            return CommandReply(copy.CREW_PARTS_RUNNING, failed=True)
         roles = advice.role_map()
-        wants_main = args[1:] == ["main"]
+        wants_main = words[1:] == ["main"]
         no_leader = copy.ADVISE_MAIN_NO_LEADER if wants_main and advice.leader is None else ""
         if not roles:
             return CommandReply(f"{copy.ADVISE_APPLY_NOTHING}\n{no_leader}".rstrip(), failed=True)
-        main = advice.leader.label if wants_main and advice.leader else None
-        switched_note = ""
-        before = (self.provider, self.model, self.effort, self.model_chosen)
-        if main:
-            # Switch first, unsaved: `save_roles` below is the one write.
-            switched = await self._select_model(main, ask_effort=False, save=False)
-            provider, _, model = main.partition("/")
-            if (self.provider.name, self.model) != (provider, model):
-                text = f"{copy.ADVISE_SWITCH_FAILED}: {switched.text}".rstrip(": ")
-                return CommandReply(text, failed=True)
-            switched_note = switched.text
-
-        def switch_back() -> None:
-            self.provider, self.model, self.effort, self.model_chosen = before
-            self._rebuild()
-
-        opened, problem = self._write_roles(roles, main, switch_back if main else None)
+        main = advice.leader.target if wants_main and advice.leader else None
+        problem, opened, switched = await self._apply_roles(roles, main)
         if problem:
             return CommandReply(problem, failed=True)
         self._log_advice(advice, "apply main" if main else "apply")
+        note = self._with_opened(copy.advise_applied(roles, main.label if main else None), opened)
+        return CommandReply("\n".join(x for x in (note, switched, no_leader) if x))
+
+    async def _apply_roles(
+        self,
+        roles: dict[str, str],
+        main: Target | None,
+        *,
+        with_effort: bool = False,
+        fallbacks: dict[str, str] | None = None,
+    ) -> tuple[str, list[str], str]:
+        """Writes roles, the leader and the layers in one save: (problem, layers opened, what
+        the model switch said). On a problem nothing changes. `with_effort`: the leader's
+        effort is part of the choice."""
+        if self.children_running:
+            return copy.CREW_PARTS_RUNNING, [], ""
+        switched_note, label = "", None
+        before = (self.provider, self.model, self.effort, self.model_chosen, self.effort_chosen)
+
+        def switch_back() -> None:
+            self.provider, self.model, self.effort, self.model_chosen, self.effort_chosen = before
+            self._rebuild()
+
+        if main is not None:
+            label = main.label
+            # Switch first, unsaved: `save_roles` below is the one write.
+            switched = await self._select_model(label, ask_effort=False, save=False)
+            if (self.provider.name, self.model) != (main.provider, main.model):
+                return f"{copy.ADVISE_SWITCH_FAILED}: {switched.text}".rstrip(": "), [], ""
+            switched_note = switched.text
+            if with_effort:
+                if main.effort != self.effort:
+                    self.effort = main.effort
+                    self._rebuild()
+                    switched_note = copy.model_set(self.label)
+                self.effort_chosen = True
+                if main.effort:
+                    label = f"{label}#{main.effort}"
+        opened, problem = self._write_roles(roles, label, switch_back if main else None, fallbacks)
+        return problem, opened, switched_note
+
+    # ------------------------------------------------------------ crew proposal
+
+    def crew_status(self) -> str:
+        """none, thinking, proposed or on."""
+        setup = self.crew_setup
+        if setup.thinking:
+            return "thinking"
+        if setup.proposal is not None:
+            return "proposed"
+        saved = any(role in self.roles.config.roles for role in (*CREW_ROLES, SHARED_ROLE))
+        on = self.anatomy.model_roles and self.anatomy.subagents
+        return "on" if on and saved else "none"
+
+    def begin_proposal(self) -> int | None:
+        """Marks a proposal as being made; None when one already is."""
+        return None if self.crew_setup.thinking else self.crew_setup.start()
+
+    async def run_proposal(self, ticket: int) -> None:
+        """Asks a model for a crew and keeps the answer; a dismissed one is thrown away."""
+        setup = self.crew_setup
+        proposal: crew_proposal.Proposal | None = None
+        error = ""
+        try:
+            proposal, error = await self._propose()
+        except asyncio.CancelledError:
+            if ticket == setup.ticket:
+                setup.thinking = False
+            raise
+        except Exception as exc:  # reading lists and quotas: the chat goes on
+            error = copy.crew_proposal_failed("model", copy.error_text(exc))
+        if ticket != setup.ticket:
+            return
+        setup.thinking, setup.proposal, setup.error = False, proposal, error
+
+    async def _propose(self) -> tuple[crew_proposal.Proposal | None, str]:
+        advice = await self._advice()
+        if not advice.inputs["connected"]:
+            return None, copy.ADVISE_NOTHING
+        await self.roles.refresh_quota()
+        held = self._limited()
+        connected = [p for p in advice.inputs["connected"] if p not in held]
+        # One key opens Go and Zen: with a Go plan, Zen would bill a balance nobody asked for.
+        if "opencode-go" in connected and self.provider.name != "opencode":
+            connected = [p for p in connected if p != "opencode"]
+        main = Target(self.provider.name, self.model, self.effort)
+        used = {
+            name: max(
+                (w.percent for w in self.roles.windows(name) if w.percent is not None),
+                default=None,
+            )
+            for name in connected
+        }
+        listed = crew_proposal.listing(
+            {name: candidate_rows(name, self.served(name)) for name in connected},
+            {name: self._models.get(name, []) for name in connected},
+            lambda target, leader: self.roles.verdict(target, leader=leader),
+            used,
+            main,
+        )
+        if not any("main" not in m.refused for m in listed):
+            return None, copy.CREW_NO_ELIGIBLE
+        by = main  # the session's own main model proposes
+        found = next((m for m in listed if m.id == by.label), None)
+        if found is not None and "high" in found.efforts:
+            by = by._replace(effort="high")
+        plans_now = {row["provider"]: row["plan"] for row in self.plans()}
+        llm = None
+        try:
+            llm = self._make_llm(PROVIDERS[by.provider], by.model, by.effort)
+            picks, usages = await crew_proposal.ask(llm, listed, plans_now)
+        except crew_proposal.ProposalFailed as exc:
+            self._log_proposal(by, {}, self._book_proposal(by, exc.usages), exc)
+            return None, copy.crew_proposal_failed(exc.code, exc.detail)
+        except LLMError as exc:  # the client could not be built
+            return None, copy.crew_proposal_failed("model", copy.error_text(exc))
+        finally:
+            if llm is not None:
+                await close_client(llm)
+        cost = self._book_proposal(by, usages)
+        proposal = crew_proposal.Proposal(
+            picks,
+            by,
+            cost,
+            sum(u.input_tokens or 0 for u in usages if u),
+            sum(u.output_tokens or 0 for u in usages if u),
+        )
+        self._log_proposal(by, picks, cost, None)
+        return proposal, ""
+
+    def _book_proposal(self, by: Target, usages: Sequence[TokenUsage | None]) -> float | None:
+        provider = pricing.price_provider(by.provider)
+        cost = pricing.total_cost(
+            pricing.cost_usd(provider, by.model, usage, self.roles.now()) for usage in usages
+        )
+        self.roles.record_call(cost)
+        return cost
+
+    def _log_proposal(
+        self,
+        by: Target,
+        picks: Mapping[str, crew_proposal.Pick],
+        cost: float | None,
+        failure: crew_proposal.ProposalFailed | None,
+    ) -> None:
+        models = {role: pick.target.label for role, pick in picks.items()}
+        data: dict[str, Any] = {"by": by.label, "picks": models, "cost_usd": cost}
+        if failure is not None:
+            data |= {"error": failure.code, "detail": failure.detail}
+        self.log.write(
+            HarnessIntervened(
+                step=0,
+                layer="model_roles",
+                action="propose",
+                summary=copy.crew_proposal_summary(by.label, models),
+                data=data,
+                timestamp=datetime.now(UTC),
+            )
+        )
+
+    def _proposal_quotas(self, proposal: crew_proposal.Proposal) -> dict[str, str]:
+        """Each proposed role's quota words for the terminal."""
+        out: dict[str, str] = {}
+        for role, pick in proposal.picks.items():
+            target = pick.target
+            capacity = self.roles.verdict(target, leader=role == "main").capacity
+            out[role] = copy.crew_quota(
+                target.provider,
+                capacity.month_pct if capacity else None,
+                plans.unlimited(target.provider, target.model),
+                plans.has_allowances(target.provider),
+            )
+        return out
+
+    def plans(self) -> list[dict[str, Any]]:
+        """The plan of each connected subscription that has tiers; None: not known."""
+        out: list[dict[str, Any]] = []
+        for name, options in PLAN_OPTIONS.items():
+            if not self.roles.ready(name)[0]:
+                continue
+            if name == "chatgpt":
+                found = self._plan_of_chatgpt()
+                plan = found[0] if found else None
+            else:
+                plan = self.roles.config.plan.opencode_go
+            out.append({"provider": name, "plan": plan, "options": list(options)})
+        return out
+
+    def set_plan(self, provider: str, plan: str | None) -> CommandReply:
+        """The `plan` setting: what the sign-in does not tell."""
+        options = PLAN_OPTIONS.get(provider)
+        if options is None or (plan is not None and plan not in options):
+            return CommandReply(copy.crew_bad_plan(provider, plan or ""), failed=True)
+        try:
+            if self._save_plan is not None:
+                self._save_plan(provider, plan)
+        except OSError as exc:
+            return CommandReply(f"{copy.ADVISE_SAVE_FAILED}: {copy.error_text(exc)}", failed=True)
+        current = self.roles.config.plan
+        if provider == "chatgpt":
+            current = replace(current, chatgpt=plan or "")
+        else:
+            current = replace(current, opencode_go=plan or live_plans.TIERS[0])
+            live_plans.set_tier(current.opencode_go)
+        self.roles.config = replace(self.roles.config, plan=current)
+        return CommandReply(copy.crew_plan_set(provider, plan))
+
+    def edit_proposal(self, role: str, target: Target) -> None:
+        """The user changes one role of the proposal; nothing is written."""
+        proposal = self.crew_setup.proposal
+        if proposal is not None:
+            old = proposal.picks.get(role)
+            pick = crew_proposal.Pick(target)
+            if old is not None and old.fallback and old.fallback.provider != target.provider:
+                pick = replace(pick, fallback=old.fallback, fallback_reason=old.fallback_reason)
+            picks = {**proposal.picks, role: pick}
+            self.crew_setup.proposal = replace(proposal, picks=picks)
+
+    def dismiss_crew(self) -> CommandReply:
+        self.crew_setup.drop()
+        return CommandReply(copy.CREW_DISMISSED)
+
+    async def accept_crew(self) -> CommandReply:
+        """Writes the proposal: every role, the leader and the layers, in one save."""
+        setup = self.crew_setup
+        proposal = setup.proposal
+        if proposal is None:
+            return CommandReply(copy.CREW_NO_PROPOSAL, failed=True)
+        roles = {r: label for r in CREW_ROLES if (label := proposal.label_of(r))}
+        leader = proposal.picks.get("main")
+        spares = {
+            r: label
+            for r in crew_proposal.PROPOSAL_ROLES
+            if (label := proposal.fallback_label_of(r))
+        }
+        problem, opened, switched = await self._apply_roles(
+            roles, leader.target if leader else None, with_effort=True, fallbacks=spares
+        )
+        if problem:
+            return CommandReply(problem, failed=True)
+        setup.drop()
+        setup.accepted = proposal
+        self.log.write(
+            HarnessIntervened(
+                step=0,
+                layer="model_roles",
+                action="accept",
+                summary=copy.crew_proposal_summary(proposal.by.label, roles),
+                data={"picks": {r: p.target.label for r, p in proposal.picks.items()}},
+                timestamp=datetime.now(UTC),
+            )
+        )
+        main = proposal.label_of("main")
         note = self._with_opened(copy.advise_applied(roles, main), opened)
-        return CommandReply("\n".join(x for x in (note, switched_note, no_leader) if x))
+        return CommandReply("\n".join(x for x in (note, switched) if x))
+
+    def crew_off(self) -> CommandReply:
+        """Closes the two crew layers, here and in the settings; other layers stay."""
+        if self.children_running:
+            return CommandReply(copy.CREW_PARTS_RUNNING, failed=True)
+        before = (self.anatomy, self.anatomy_chosen, self.tools, self.permissions)
+        grants = (self.session_grants, self.dropped_grants)
+        try:
+            self.close_crew_layers()
+            if self._close_layers is not None:
+                self._close_layers(ADVISE_LAYERS)
+        except Exception as exc:  # tools or the settings file: everything stays as it was
+            self.anatomy, self.anatomy_chosen, self.tools, self.permissions = before
+            self.session_grants, self.dropped_grants = grants
+            self._rebuild()
+            return CommandReply(f"{copy.ADVISE_SAVE_FAILED}: {copy.error_text(exc)}", failed=True)
+        self.crew_setup.drop()
+        return CommandReply(copy.CREW_OFF_DONE)
+
+    def close_crew_layers(self) -> None:
+        """This chat only; `anatomy_chosen` keeps meaning what the user chose as before."""
+        wanted = set(self.anatomy_layers())
+        if wanted.isdisjoint(ADVISE_LAYERS):
+            return
+        chosen = self.anatomy_chosen
+        base = build_menu(self.anatomy).base
+        self._use_anatomy(get_preset(compose(base, wanted - set(ADVISE_LAYERS))))
+        self.anatomy_chosen = chosen
 
     def _write_roles(
         self,
         roles: dict[str, str],
         main: str | None,
         switch_back: Callable[[], None] | None = None,
+        fallbacks: dict[str, str] | None = None,
     ) -> tuple[list[str], str]:
         """Opens the layers roles need and saves the entries: (layers opened, problem). On a
         problem everything goes back as it was, the main model too (`switch_back`)."""
@@ -1304,7 +1611,10 @@ class ChatSession:
             return [], f"{copy.ADVISE_LAYERS_FAILED}: {copy.error_text(exc)}"
         try:
             if self._save_roles is not None:
-                self._save_roles(roles, main, ADVISE_LAYERS)
+                if fallbacks is None:
+                    self._save_roles(roles, main, ADVISE_LAYERS)
+                else:  # a whole new crew: its stand-ins replace the stored ones
+                    self._save_roles(roles, main, ADVISE_LAYERS, fallbacks)
         except OSError as exc:
             undo()
             return [], f"{copy.ADVISE_SAVE_FAILED}: {copy.error_text(exc)}"
@@ -1312,6 +1622,9 @@ class ChatSession:
         self.anatomy_chosen = layers[1]
         entries = {**self.roles.config.roles, **parse_config(roles).roles}  # as saved: merged
         self.roles.config = replace(self.roles.config, roles=entries)
+        if fallbacks is not None:
+            spares = parse_config(fallbacks=fallbacks).fallbacks
+            self.roles.config = replace(self.roles.config, fallbacks=spares)
         return opened, ""
 
     @staticmethod
@@ -1701,15 +2014,18 @@ class ChatSession:
         table = self.tools.subagents
         return await asyncio.to_thread(table.stop_running) if table is not None else 0
 
-    def adopt_crew(self, source: "ChatSession", *, main: bool) -> None:
+    def adopt_crew(self, source: "ChatSession", *, main: bool, off: bool = False) -> None:
         """Takes over the crew another chat of this window just saved: the role map, the layers
-        it needs and, with `main`, the leader. Nothing is written to the settings here."""
+        it needs and, with `main`, the leader; `off`: it was turned off there. Nothing is
+        written to the settings here."""
         if source is self:
             return
         self.roles.config = source.roles.config
         chosen = self.anatomy_chosen
         if source.anatomy.model_roles and source.anatomy.subagents and not self.children_running:
             self._open_layers(ADVISE_LAYERS)
+        elif off and not self.children_running:
+            self.close_crew_layers()
         self.anatomy_chosen = chosen
         leader = (source.provider, source.model, source.effort)
         if main and leader != (self.provider, self.model, self.effort):
@@ -2008,10 +2324,6 @@ class ChatSession:
     def served(self, provider: str) -> tuple[str, ...]:
         """Model ids of a provider's list, if it was loaded (no network)."""
         return tuple(m.slug for m in self._models.get(provider, ()))
-
-    async def apply_advice(self, main: bool = False) -> CommandReply:
-        """Accepts the whole proposal: `/model advise apply`."""
-        return await self._advise(["apply", "main"] if main else ["apply"])
 
     def assign_role(self, role: str, model: str) -> CommandReply:
         """Sets one role's model (`provider/model`), opening the layers it needs to run."""
