@@ -1,10 +1,10 @@
 """`@` file mentions: project file listing and matching (pure; no widgets)."""
 
-import os
 import re
 import subprocess
 from pathlib import Path
 
+from openhood.environments import links
 from openhood.environments.git import git_environment, safe_git_args
 
 SKIP_DIRS = {
@@ -25,7 +25,8 @@ MENTION = re.compile(r"(?:^|\s)@(\S*)$")
 
 
 def project_files(root: Path, limit: int = FILE_LIMIT) -> list[str]:
-    """Relative POSIX paths: git's view (tracked + untracked, ignores honored) or a walk."""
+    """Relative POSIX paths: git's view (tracked + untracked, ignores honored) or a walk; files
+    behind a folder link are left out (Git for Windows walks into junctions)."""
     try:
         done = subprocess.run(
             [
@@ -44,15 +45,17 @@ def project_files(root: Path, limit: int = FILE_LIMIT) -> list[str]:
             check=True,
         )
         names = [n for n in done.stdout.decode("utf-8", "replace").split("\0") if n]
+        known: dict[str, links.Kind] = {}
+        names = [n for n in names if links.obstacle(root, n.rpartition("/")[0], known) is None]
         if names:
             return sorted(names)[:limit]
     except (OSError, subprocess.SubprocessError):
         pass
     found: list[str] = []
-    for folder, dirs, files in os.walk(root):
-        dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS)
-        base = Path(folder).relative_to(root)
-        found.extend((base / name).as_posix() for name in sorted(files))
+    for folder, dirs, files in links.walk(root):
+        dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
+        base = folder.relative_to(root)
+        found.extend((base / name).as_posix() for name in files)
         if len(found) >= limit:
             break
     return found[:limit]

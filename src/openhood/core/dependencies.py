@@ -29,6 +29,8 @@ from urllib.parse import quote
 
 import yaml
 
+from openhood.environments import links
+
 SKIP_DIRS = {
     ".git",
     ".venv",
@@ -618,6 +620,8 @@ def _walk(root: Path) -> Iterator[Path]:
         except OSError:
             continue
         for entry in entries:
+            if links.is_link(entry) and entry.is_dir():
+                continue
             if entry.is_dir():
                 hidden_ok = entry.name in {".github", "workflows"}
                 if entry.name in SKIP_DIRS or (entry.name.startswith(".") and not hidden_ok):

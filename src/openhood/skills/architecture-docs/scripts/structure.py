@@ -14,8 +14,10 @@ import json
 import math
 import os
 import re
+import stat
 import tomllib
 from collections import Counter, defaultdict
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -140,6 +142,24 @@ class Source:
     entry: str = ""
 
 
+def _is_link(path: str | Path) -> bool:
+    """A symlink or a Windows junction; an entry that cannot be read counts as one."""
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return True
+    reparse = getattr(info, "st_file_attributes", 0) & 0x400  # FILE_ATTRIBUTE_REPARSE_POINT
+    # tag bit 0x20000000: the entry stands for another path
+    return stat.S_ISLNK(info.st_mode) or bool(reparse and info.st_reparse_tag & 0x20000000)
+
+
+def _walk(root: Path) -> Iterator[tuple[Path, list[str], list[str]]]:
+    """`os.walk` that leaves folder links out (on Python 3.12 it enters junctions)."""
+    for folder, dirs, files in os.walk(root):
+        dirs[:] = [d for d in dirs if not _is_link(os.path.join(folder, d))]
+        yield Path(folder), dirs, files
+
+
 def _safe_path(root: Path, path: Path) -> Path | None:
     """The resolved path when it is a regular file inside `root` (no FIFO, no link out)."""
     try:
@@ -200,15 +220,15 @@ def walk(root: Path) -> tuple[list[str], dict[str, str], Counter[str]]:
     files: list[str] = []
     manifests: dict[str, str] = {}
     tests: Counter[str] = Counter()
-    for folder, dirs, names in os.walk(root):
-        rel_dir = Path(folder).relative_to(root).as_posix()
+    for folder, dirs, names in _walk(root):
+        rel_dir = folder.relative_to(root).as_posix()
         rel_dir = "" if rel_dir == "." else rel_dir
         dirs[:] = sorted(
             d for d in dirs
             if d not in SKIP_DIRS and not d.startswith(".") and not d.endswith(".egg-info")
         )  # fmt: skip
         for name in sorted(names):
-            if name.startswith(".") or not _regular(Path(folder) / name, root):
+            if name.startswith(".") or not _regular(folder / name, root):
                 continue
             rel = f"{rel_dir}/{name}" if rel_dir else name
             if name in MANIFESTS:
@@ -569,12 +589,12 @@ def build(root: Path) -> dict[str, object]:
 
 def _prisma_files(root: Path) -> list[str]:
     found: list[str] = []
-    for folder, dirs, names in os.walk(root):
+    for folder, dirs, names in _walk(root):
         dirs[:] = [d for d in dirs if d not in SKIP_DIRS and not d.startswith(".")]
         found += [
-            (Path(folder) / n).relative_to(root).as_posix()
+            (folder / n).relative_to(root).as_posix()
             for n in names
-            if n.endswith(".prisma") and _regular(Path(folder) / n, root)
+            if n.endswith(".prisma") and _regular(folder / n, root)
         ]
     return found[:5]
 

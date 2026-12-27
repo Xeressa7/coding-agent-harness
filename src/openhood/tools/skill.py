@@ -30,6 +30,7 @@ from typing import Any, cast
 import yaml
 from pydantic import Field
 
+from openhood.environments import links
 from openhood.tools.base import StrictParams, Tool, ToolError, ToolOutput, short
 
 SKILL_FILE = "SKILL.md"
@@ -69,12 +70,12 @@ class Skill:
 
     def files(self) -> list[str]:
         """Klasördeki yan dosyalar (SKILL.md hariç), göreli ve sıralı."""
-        found = sorted(
+        found = (folder / name for folder, _, names in links.walk(self.folder) for name in names)
+        return sorted(
             p.relative_to(self.folder).as_posix()
-            for p in self.folder.rglob("*")
+            for p in found
             if p.is_file() and p != self.path and not _hidden(p, self.folder)
         )
-        return found
 
 
 @dataclass(frozen=True)

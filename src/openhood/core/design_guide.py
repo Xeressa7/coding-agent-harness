@@ -54,6 +54,7 @@ from openhood.core.design_entry import (
     structure_digest,
 )
 from openhood.core.design_jobs import Job, JobResult
+from openhood.environments import links
 from openhood.environments.git import git_environment, safe_git_args
 from openhood.environments.local import command_environment
 from openhood.messages import ToolCall, ToolResult
@@ -636,6 +637,22 @@ def _clip(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 20] + "\n… (kısaltıldı)"
 
 
+def _named_documents(root: Path) -> list[Path]:
+    """Markdown files under `docs/` whose name says plan, decision or design, in path order."""
+    found = sorted(
+        folder / name
+        for folder, _, names in links.walk(root / "docs")
+        for name in names
+        if name.endswith(".md")
+    )
+    wanted = r"plan|karar|decision|adr|mimari|architecture|tasarim|design"
+    return [
+        p
+        for p in found
+        if re.search(wanted, checks.fold(p.name)) and DOC not in p.relative_to(root).as_posix()
+    ]
+
+
 class DesignGuide:
     """Durum makinesi; model çağırmaz. Bir `Agent.run` görevi boyunca yaşar."""
 
@@ -1159,19 +1176,8 @@ class DesignGuide:
         add(readmes[0] if readmes else None)
         if not self.agents_md_loaded:
             add(next((p for p in (root / "AGENTS.md", root / "CLAUDE.md") if p.is_file()), None))
-        docs = root / "docs"
-        if docs.is_dir():
-            named = [
-                p
-                for p in sorted(docs.rglob("*.md"))
-                if re.search(
-                    r"plan|karar|decision|adr|mimari|architecture|tasarim|design",
-                    checks.fold(p.name),
-                )
-                and DOC not in p.relative_to(root).as_posix()
-            ]
-            for p in named[:2]:
-                add(p)
+        for p in _named_documents(root)[:2]:
+            add(p)
         add(self._entry_file())
         for path in project_documents(root, 3):
             add(path)
