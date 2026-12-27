@@ -6,7 +6,6 @@ Pencere (Electron) bunları `DesktopService` üzerinden görür, testi `test_des
 import asyncio
 import json
 import os
-import sys
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -1194,11 +1193,6 @@ def test_compare_copy_rejects_a_file_swapped_for_a_symlink_after_listing(
     assert not (target / "degisen.txt").exists()
 
 
-@pytest.mark.xfail(
-    sys.platform == "win32",
-    reason="open product gap: secure_fs checks the path and then opens it on Windows",
-    strict=True,
-)
 def test_memory_read_does_not_follow_a_folder_swapped_for_a_symlink(
     tmp_path: Path,
     dir_link: Callable[[Path, Path], None],
