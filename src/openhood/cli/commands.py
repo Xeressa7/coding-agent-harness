@@ -1951,7 +1951,9 @@ class ChatSession:
         if restored is None:
             return "\n\n".join([copy.UNDO_NONE, *extra])
         skipped = [(s.path, s.reason) for s in restored.skipped]
-        if skipped:
+        if restored.dropped:
+            extra.insert(0, copy.undo_dropped(skipped))
+        elif skipped:
             extra.insert(0, copy.undo_skipped(skipped))
         files = [*restored.rewritten, *restored.removed]
         if not files:
@@ -1972,8 +1974,9 @@ class ChatSession:
         if on_progress is not None:
             on_progress(copy.DEPS_SCANNING)
         found = await asyncio.to_thread(scan_dependencies, self.root)
+        linked = f"\n\n{copy.deps_linked(found.linked)}" if found.linked else ""
         if not found.dependencies:
-            return copy.deps_none(found.unparsed)
+            return copy.deps_none(found.unparsed) + linked
         reports, error = await check_dependencies(
             found,
             refresh="refresh" in flags,
@@ -1981,9 +1984,9 @@ class ChatSession:
             on_progress=on_progress,
         )
         if names:
-            return deps_detail(reports, names[0])
+            return deps_detail(reports, names[0]) + linked
         view = deps_table if "all" in flags else deps_summary
-        return view(reports, found.unparsed, found.errors, error)
+        return view(reports, found.unparsed, found.errors, error) + linked
 
     async def deps_notice(self) -> str | None:
         """Startup status line: from the cache only (no network); None when nothing needs care."""

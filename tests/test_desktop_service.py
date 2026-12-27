@@ -708,12 +708,13 @@ async def test_going_back_says_what_stayed_and_keeps_the_task(
 ) -> None:
     folder, outside = writing.service.active, tmp_path / "disarida"
     outside.mkdir()
+    (folder / ".gitignore").write_text("*.db\n", encoding="utf-8")
     dir_link(outside, folder / "veri")
     dir_link(outside, folder / "ortak")
     session_id = await written(writing)
     remove_link(folder / "veri")
     (folder / "veri").mkdir()
-    (folder / "veri" / "tek-kopya.txt").write_text("x", encoding="utf-8")
+    (folder / "veri" / "tek-kopya.db").write_text("x", encoding="utf-8")
 
     reply = await writing.post(f"/api/sessions/{session_id}/timeline/restore", index=0)
 
@@ -721,10 +722,15 @@ async def test_going_back_says_what_stayed_and_keeps_the_task(
     assert copy.undo_skipped([("veri", "occupied")]) in reply["text"]
     assert copy.undo_uncovered(["ortak"]) in reply["text"]
     assert not (folder / "notlar.txt").exists()  # the rest went back
-    assert (folder / "veri" / "tek-kopya.txt").exists()
+    assert (folder / "veri" / "tek-kopya.db").exists()
     assert len((await writing.get(f"/api/sessions/{session_id}/timeline"))["steps"]) == 1
     notes = writing.service._entry(session_id).tab.session.agent.notes  # type: ignore[union-attr]  # pyright: ignore[reportPrivateUsage]
     assert any("could NOT be put back" in note and "`veri`" in note for note in notes)
+
+    again = await writing.post(f"/api/sessions/{session_id}/timeline/restore", index=0)
+    assert again["ok"] is False
+    assert again["text"].startswith(copy.undo_dropped([("veri", "occupied")]))
+    assert (await writing.get(f"/api/sessions/{session_id}/timeline"))["steps"] == []
 
 
 @pytest.mark.anyio

@@ -852,6 +852,8 @@ class DesktopService:
         skipped = [(s.path, s.reason) for s in restored.skipped] if restored else []
         if restored is None:
             text = copy.DESKTOP_TIMELINE_NOTHING
+        elif restored.dropped:
+            text = copy.undo_dropped(skipped)
         else:
             files = [*restored.rewritten, *restored.removed]
             shown = ", ".join(f"`{p}`" for p in files[:20]) + (
@@ -864,8 +866,8 @@ class DesktopService:
                 )
             done = copy.desktop_restore_partial if skipped else copy.desktop_restore_done
             text = done(restored.label, len(files))
-        if skipped:
-            text = f"{text} {copy.undo_skipped(skipped)}"
+            if skipped:
+                text = f"{text} {copy.undo_skipped(skipped)}"
         if points.uncovered:
             text = f"{text} {copy.undo_uncovered(points.uncovered)}"
         await entry.tab.refresh_review()

@@ -16,7 +16,12 @@ from functools import lru_cache
 from openhood.cli import copy
 from openhood.cli.commands import ChatSession
 from openhood.cli.diff_view import DiffLine, diff_lines, diff_stat
-from openhood.core.checkpoints import Checkpoints, CheckpointUnavailable, FileChange
+from openhood.core.checkpoints import (
+    Checkpoints,
+    CheckpointUnavailable,
+    ExistedBefore,
+    FileChange,
+)
 
 MAX_HISTORY = 50  # decisions kept for the list of recent reviews
 MAX_ROWS = 2000  # a longer diff is cut; the file itself is untouched
@@ -131,6 +136,8 @@ class Review:
             return copy.desktop_reject_failed(path)
         try:
             await asyncio.to_thread(points.revert, path)
+        except ExistedBefore:
+            return copy.desktop_reject_existed(path)
         except (CheckpointUnavailable, ValueError, OSError) as exc:
             return copy.desktop_reject_failed(str(exc))
         self.items = [c for c in self.items if c.path != path]

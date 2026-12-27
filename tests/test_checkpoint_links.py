@@ -122,6 +122,7 @@ def test_a_link_pointed_elsewhere_points_back(
     assert read(root / "ln" / "keep.txt") == "keep" and read(tmp_path / "other" / "o.txt") == "o"
 
 
+@windows_only  # on Linux git tracks the symlink itself, see test_checkpoint_retry.py
 def test_a_folder_that_replaced_a_link_is_never_deleted(
     points: Checkpoints, root: Path, outside: Path, dir_link: Link
 ) -> None:
@@ -194,7 +195,8 @@ def test_a_folder_with_ignored_content_is_not_wiped_to_bring_a_file_back(
     assert read(root / "a.txt" / "local.db") == "ignored but real"
 
 
-def test_restore_to_keeps_every_point_while_something_is_missing(
+@windows_only
+def test_restore_to_keeps_its_step_while_something_is_missing(
     points: Checkpoints, root: Path, outside: Path, dir_link: Link
 ) -> None:
     dir_link(outside, root / "data")
@@ -204,7 +206,7 @@ def test_restore_to_keeps_every_point_while_something_is_missing(
     points.save("two")
     write(root / "a.txt", "changed")
     assert reasons(points.restore_to(0)) == {"data": "occupied"}
-    assert len(points) == 2 and read(root / "a.txt") == "a"
+    assert len(points) == 1 and read(root / "a.txt") == "a"
     assert read(root / "data" / "only-copy.txt") == "precious"
 
 
@@ -285,7 +287,7 @@ def test_a_point_without_a_link_list_refuses_instead_of_guessing(
     dir_link(outside, root / "data")
     resumed = Checkpoints(root, home=tmp_path / "shadow", session="s")
     resumed.load(expected=True)
-    assert reasons(resumed.undo()) == {"data/keep.txt": "blocked"}
+    assert reasons(resumed.undo()) == {"data": "blocked"}
     assert len(resumed) == 1 and links.is_link(root / "data")
     assert read(outside / "keep.txt") == "keep"
 
@@ -524,18 +526,22 @@ def chat(root: Path, tmp_path: Path, points: Checkpoints) -> ChatSession:
 async def test_undo_says_what_stayed_and_what_it_does_not_cover(
     points: Checkpoints, root: Path, outside: Path, tmp_path: Path, dir_link: Link
 ) -> None:
+    write(root / ".gitignore", "*.db\n")
     dir_link(outside, root / "data")
     dir_link(outside, root / "shared")
     points.save("task")
     links.remove_link(root / "data")
-    write(root / "data" / "only-copy.txt", "precious")
+    write(root / "data" / "only-copy.db", "precious")
     session = chat(root, tmp_path, points)
 
     reply = (await session.run("/undo")).text
 
     assert copy.undo_skipped([("data", "occupied")]) in reply
     assert copy.undo_uncovered(["shared"]) in reply
+    again = (await session.run("/undo")).text
+    assert copy.undo_dropped([("data", "occupied")]) in again
     assert not session.agent.notes  # nothing went back, so the model hears of no undo
+    assert (await session.run("/undo")).text.startswith(copy.UNDO_NONE)
 
 
 async def test_undo_with_nothing_to_undo_still_names_the_linked_folders(

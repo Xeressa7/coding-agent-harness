@@ -20,11 +20,12 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 import threading
 import time
 from collections.abc import Iterable, Iterator, Mapping
 from contextlib import suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import cast
 
@@ -52,6 +53,8 @@ _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)  # no console flash from
 _GITLINK_MODE = "160000"  # a nested git repository: no file content to show or revert
 _ABSENT_MODE = "000000"
 _SYMLINK_MODE = "120000"
+# Commands that hold `index.lock`; after any other one the lock belongs to another process.
+_LOCKING = frozenset({"add", "checkout", "update-index", "write-tree"})
 _LONE_SURROGATE = re.compile("[\ud800-\udfff]")
 _TREE_ID = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")  # sha-1 or sha-256 object id
 POINTS_VERSION = 1
@@ -67,13 +70,19 @@ class CheckpointUnavailable(Exception):
     """git yok, zaman aşımı ya da git hatası: kontrol noktası bu oturumda kullanılamaz."""
 
 
+class ExistedBefore(CheckpointUnavailable):
+    """The file only became visible: it was ignored before the task, so it is not deleted."""
+
+
 @dataclass(frozen=True)
 class Skipped:
     """A path that was left as it is, because putting it back was not possible or not safe."""
 
     path: str
     # "occupied": other content stands there now; "target_missing": the folder the link pointed to
-    # is gone; "blocked": it cannot be read or changed (in use, no permission, behind a link)
+    # is gone; "blocked": it cannot be read or changed (in use, no permission, behind a link);
+    # new files that may be somebody's only copy: "link_lost" while a linked folder is missing,
+    # "rules_lost" while an ignore file could not be put back
     reason: str
 
 
@@ -82,7 +91,8 @@ class Restored:
     label: str  # geri alınan turun isteği (kısaltılmış)
     rewritten: tuple[str, ...]  # tur öncesi içeriği geri yazılan dosyalar
     removed: tuple[str, ...]  # turda yaratılıp silinen dosyalar
-    skipped: tuple[Skipped, ...] = ()  # not put back; the point is kept while there are any
+    skipped: tuple[Skipped, ...] = ()  # not put back; the next undo tries only these again
+    dropped: bool = False  # that second try changed nothing: the point is given up
     uncovered: tuple[str, ...] = ()  # linked or unreadable folders whose files undo cannot see
 
     def summary(self) -> str:
@@ -127,6 +137,11 @@ class _Point:
     at: float = 0.0
     # (junction, target) pairs; "" is a folder that could not be read. None: not recorded.
     links: tuple[tuple[str, str], ...] | None = None
+    targets: tuple[str, ...] = ()  # real folders that linked folders led to at that time
+    pending: tuple[str, ...] = ()  # partly restored: only these paths are still to be put back
+    # Files (or folders of files) an undo of a later task left in place: never deleted when this
+    # point or an earlier one is restored.
+    kept: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -177,6 +192,7 @@ class Checkpoints:
         geç kalan bir kayıt iptal dönüşünden sonra geç ekleme yapmaz."""
         try:
             state = self._snapshot()
+            targets = self._link_targets(state)
         except CheckpointUnavailable as exc:
             self.broken = str(exc)
             raise
@@ -184,9 +200,7 @@ class Checkpoints:
             if cancelled is not None and cancelled.is_set():
                 return state.tree
             found = tuple(sorted(state.links.items()))
-            if self._points and self._points[-1].links == found:
-                found = self._points[-1].links  # one shared list, also in the points file
-            self._points.append(_Point(state.tree, _short(label), time.time(), found))
+            self._points.append(_Point(state.tree, _short(label), time.time(), found, targets))
             self._store()
         return state.tree
 
@@ -203,23 +217,87 @@ class Checkpoints:
         self.uncovered = self._uncovered(now)
         try:
             while self._points:
-                restored = self._go_back(self._points[-1], now)
-                if restored is None or not restored.skipped:
-                    self._points.pop()  # forgotten only once the folder is really back
+                restored = self._restore(len(self._points) - 1, now)
                 if restored is not None:
                     return restored
             return None
         finally:
             self._store()
 
-    def _go_back(self, point: _Point, now: _State) -> Restored | None:
-        """Puts the folder back to `point`; None when nothing differs."""
+    def _restore(self, index: int, now: _State) -> Restored | None:
+        """Goes back to point `index` and forgets it with the later ones; None when nothing
+        differs. While some paths are missing the point stays, but only for those paths: edits
+        made in the meantime are not touched. A second try that changes nothing gives it up."""
+        ended = self._points[index:]
+        point = replace(
+            ended[0],
+            targets=_union(p.targets for p in ended),
+            kept=_union(p.kept for p in ended),
+            pending=ended[0].pending if len(ended) == 1 else (),
+        )
+        done = self._go_back(point, ended, now)
+        if done is None and not point.pending:
+            self._forget_from(index, ())
+            return None
+        done = done or _Outcome()
+        after = self._snapshot()  # gölge indeks geri alınmış hâli bilsin
+        self.uncovered = self._uncovered(after)
+        skipped = tuple(Skipped(_git_name(p), why) for p, why in done.skipped.items())
+        dropped = bool(point.pending) and not done.rewritten and not done.removed
+        if skipped and not dropped:
+            # The later points go, but not the knowledge of where their links were.
+            were_links = [p for later in ended[1:] for p, t in later.links or () if t]
+            pending = tuple(s.path for s in skipped)
+            kept = _union([point.kept, were_links])
+            self._points[index:] = [replace(point, pending=pending, kept=kept)]
+        else:
+            # New files that are still here were left on purpose; an earlier point must not see
+            # them as made by its task.
+            left = [path for status, path in self._diff(point.tree, after.tree) if status == "A"]
+            self._forget_from(index, [*left, *(s.path for s in skipped)])
+            if not dropped and not done.rewritten and not done.removed:
+                return None  # only files that were ignored all along
+        # A link that gave way to restored files is part of their return, not a change of its own.
+        removed = [r for r in done.removed if not any(_covers(r, w) for w in done.rewritten)]
+        return Restored(
+            point.label,
+            tuple(_git_name(p) for p in done.rewritten),
+            tuple(_git_name(p) for p in removed),
+            skipped,
+            dropped,
+            self.uncovered,
+        )
+
+    def _forget_from(self, index: int, left: Iterable[str]) -> None:
+        """Drops the points from `index` on; what they keep, and `left`, goes to the one before."""
+        kept = [p.kept for p in self._points[index:]]
+        del self._points[index:]
+        if self._points:
+            last = self._points[-1]
+            self._points[-1] = replace(last, kept=_union([last.kept, *kept, left]))
+
+    def _go_back(self, point: _Point, ended: list[_Point], now: _State) -> _Outcome | None:
+        """Puts the folder back to `point`; None when nothing differs. `ended`: that point and
+        the later ones."""
         changes = self._diff(point.tree, now.tree)
         fresh, gone = self._link_changes(point, now)
+        if point.pending:
+            wanted = {_key(p) for p in point.pending}
+            changes = [c for c in changes if any(k in wanted for k in _keys_up(c[1]))]
+            fresh = {p: t for p, t in fresh.items() if _key(p) in wanted}
+            gone = {p: t for p, t in gone.items() if _key(p) in wanted}
+        else:
+            kept = {_key(p) for p in point.kept}
+            behind = {_key(p) for p in now.links} if point.links is None else set[str]()
+            changes = [
+                (status, path)
+                for status, path in changes
+                if not any(k in kept and (status == "A" or k in behind) for k in _keys_up(path))
+            ]
         if not changes and not fresh and not gone:
             return None
         try:
-            return self._put_back(point, now, changes, fresh, gone)
+            return self._put_back(point, ended, now, changes, fresh, gone)
         except OSError as e:
             raise CheckpointUnavailable(str(e)) from e
 
@@ -241,11 +319,12 @@ class Checkpoints:
     def _put_back(
         self,
         point: _Point,
+        ended: list[_Point],
         now: _State,
         changes: list[tuple[str, str]],
         fresh: Mapping[str, str],
         gone: Mapping[str, str],
-    ) -> Restored:
+    ) -> _Outcome:
         """Writes the folder back to `point`: created files go, changed and deleted ones return.
 
         Every path is checked right before it is touched; one that is not safe is skipped."""
@@ -255,30 +334,33 @@ class Checkpoints:
             done.skip(path, "occupied")
         rules: list[tuple[str, str]] = []
         rest: list[tuple[str, str]] = []
-        for change in self._without_occupied(point, now, changes, repositories, done):
+        for change in self._without_occupied(ended, now, changes, repositories, done):
             is_rule = change[1].rpartition("/")[2] == ".gitignore"
             (rules if is_rule else rest).append(change)
         # The old ignore rules come first, outer folders before inner ones: they tell which of the
         # "new" files the task did not create but only stopped ignoring.
+        lost = "link_lost" if self._missing_targets(point, changes) else ""
         for depth in sorted({path.count("/") for _, path in rules}):
-            self._apply(point, [c for c in rules if c[1].count("/") == depth], done)
+            self._apply(point, [c for c in rules if c[1].count("/") == depth], done, lost)
+            if not lost and any(path in done.skipped for _, path in rules):
+                lost = "rules_lost"
         kept = self._ignored(fresh)
         for path, target in fresh.items():
             if path not in kept and path not in repositories:
                 self._remove_junction(path, target, done)
-        self._apply(point, rest, done)
+        self._apply(point, rest, done, lost)
         for path, target in gone.items():
             self._recreate_junction(path, target, done)
-        # A link that gave way to restored files is part of their return, not a change of its own.
-        removed = [r for r in done.removed if not any(_covers(r, w) for w in done.rewritten)]
-        after = self._snapshot()  # gölge indeks geri alınmış hâli bilsin
-        self.uncovered = self._uncovered(after)
-        return Restored(
-            point.label,
-            tuple(_git_name(p) for p in done.rewritten),
-            tuple(_git_name(p) for p in removed),
-            tuple(Skipped(_git_name(p), why) for p, why in done.skipped.items()),
-            self.uncovered,
+        return done
+
+    def _missing_targets(self, point: _Point, changes: list[tuple[str, str]]) -> bool:
+        """True when a folder that was linked is gone: a new file may be the only copy of what
+        was in it. One inside the project that this restore brings back does not count."""
+        back = [str(self.root / path) for status, path in changes if status != "A"]
+        return any(
+            not os.path.isdir(links.long_path(target))
+            and not any(links.within(path, target) for path in back)
+            for target in point.targets
         )
 
     def _linked_repositories(
@@ -297,7 +379,7 @@ class Checkpoints:
 
     def _without_occupied(
         self,
-        point: _Point,
+        ended: list[_Point],
         now: _State,
         changes: list[tuple[str, str]],
         repositories: set[str],
@@ -305,15 +387,20 @@ class Checkpoints:
     ) -> list[tuple[str, str]]:
         """Leaves out what stands where a link was (it may be the only copy of the linked files)
         and what lies in a folder that could not be read then or cannot be read now."""
-        held = {_key(p): (p, "occupied" if t else "blocked") for p, t in point.links or ()}
+        was_link = {_key(p): p for point in ended for p, t in point.links or () if t}
+        kept_files = {_key(p): p for point in ended for p in point.kept}
+        held = {_key(p): (p, "blocked") for p, t in ended[0].links or () if not t}
         held |= {_key(p): (p, "blocked") for p, t in now.links.items() if not t}
         held |= {_key(p): (p, "occupied") for p in repositories}
-        symlinks = self._deleted_symlinks(point, now) if changes else set[str]()
+        if ended[0].links is None:  # the old version stored files behind a junction
+            held |= {_key(p): (p, "blocked") for p in now.links}
         kept: list[tuple[str, str]] = []
         for status, path in changes:
-            found = next((held[k] for k in _keys_up(path) if k in held), None)
-            if found is None and status == "A":
-                over = next((a for a in _parents(path) if a in symlinks), None)
+            keys = list(_keys_up(path))
+            found = next((held[k] for k in keys if k in held), None)
+            if found is None and status != "D":  # something real is there now
+                over = next((was_link[k] for k in keys if k in was_link), None)
+                over = over or next((kept_files[k] for k in keys if k in kept_files), None)
                 found = (over, "occupied") if over else None
             if found is None:
                 kept.append((status, path))
@@ -321,29 +408,30 @@ class Checkpoints:
                 done.skip(*found)
         return kept
 
-    def _deleted_symlinks(self, point: _Point, now: _State) -> set[str]:
-        return {
-            path
-            for old_mode, new_mode, _, _, _, path in self._raw(point.tree, now.tree)
-            if old_mode == _SYMLINK_MODE and new_mode == _ABSENT_MODE
-        }
-
-    def _apply(self, point: _Point, changes: list[tuple[str, str]], done: _Outcome) -> None:
-        """Deletes the created files of `changes`, then writes the others back."""
+    def _apply(
+        self, point: _Point, changes: list[tuple[str, str]], done: _Outcome, lost: str
+    ) -> None:
+        """Deletes the created files of `changes`, then writes the others back. `lost`: the
+        reason why no file may be deleted, if any."""
         created = [path for status, path in changes if status == "A"]
         ignored = self._ignored(created)
         if ignored:  # not created by the task, only visible because it changed the ignore rules
             self._forget(ignored)
         for path in created:
             if path not in ignored:
-                self._delete_file(path, done)
+                if lost:
+                    done.skip(path, lost)
+                else:
+                    self._delete_file(path, done)
         known: dict[str, links.Kind] = {}
         writable = [
             path
             for status, path in changes
             if status != "A" and self._can_write(point, path, known, done)
         ]
-        if writable:
+        if not writable:
+            return
+        try:
             self._git(
                 "checkout",
                 point.tree,
@@ -351,7 +439,11 @@ class Checkpoints:
                 "--pathspec-file-nul",
                 stdin="\0".join(writable).encode(),
             )
-            done.rewritten += writable
+        except CheckpointUnavailable:  # a file in use, for example: git still writes the others
+            differs = {path for _, path in self._diff(point.tree, self._snapshot().tree)}
+            for path in (p for p in writable if p in differs):
+                done.skip(path, "blocked")
+        done.rewritten += [path for path in writable if path not in done.skipped]
 
     def _delete_file(self, path: str, done: _Outcome) -> None:
         place = self.root / path
@@ -448,20 +540,27 @@ class Checkpoints:
                 return
             done.rewritten.append(path)
 
+    def _symlinked_folders(self, state: _State) -> list[str]:
+        """Symlinks of the snapshot that lead to a folder; git stores them as links itself."""
+        rows = (r.partition("\t") for r in self._git("ls-tree", "-r", "-z", state.tree).split("\0"))
+        return [
+            path
+            for meta, _, path in rows
+            if meta.startswith(_SYMLINK_MODE) and os.path.isdir(links.long_path(self.root / path))
+        ]
+
+    def _link_targets(self, state: _State) -> tuple[str, ...]:
+        """The existing folders that the links of the snapshot lead to."""
+        found = [t for t in state.links.values() if t and os.path.isdir(links.long_path(t))]
+        for path in self._symlinked_folders(state):
+            found.append(links.plain_path(os.path.realpath(links.long_path(self.root / path))))
+        return _union([found])
+
     def _uncovered(self, state: _State) -> tuple[str, ...]:
         """Folders undo cannot look into: links that lead out of the project, unreadable ones."""
-        found = [
-            p for p, t in state.links.items() if not t or links.outside(self.root / p, self.root)
-        ]
-        for line in self._git("ls-tree", "-r", "-z", state.tree).split("\0"):
-            meta, _, path = line.partition("\t")
-            place = self.root / path
-            if (
-                meta.startswith(_SYMLINK_MODE)
-                and os.path.isdir(links.long_path(place))
-                and links.outside(place, self.root)
-            ):
-                found.append(path)
+        found = [p for p, t in state.links.items() if not t]
+        linked = [*(p for p, t in state.links.items() if t), *self._symlinked_folders(state)]
+        found += [p for p in linked if links.outside(self.root / p, self.root)]
         return tuple(sorted(_git_name(p) for p in found))
 
     def discard(self) -> None:
@@ -484,19 +583,27 @@ class Checkpoints:
         if path is None:
             return
         kept = self._points[-MAX_STORED_POINTS:]
-        lists: dict[tuple[tuple[str, str], ...], int] = {}  # each different list is written once
+        # Each different list is written once.
+        lists: dict[tuple[tuple[str, str], ...], int] = {}
+        paths: dict[tuple[str, ...], int] = {}
         for point in kept:
             if point.links is not None:
                 lists.setdefault(point.links, len(lists))
+            for names in (point.targets, point.pending, point.kept):
+                paths.setdefault(names, len(paths))
         data = {
             "version": POINTS_VERSION,
             "links": list(lists),
+            "paths": list(paths),
             "points": [
                 {
                     "tree": p.tree,
                     "label": p.label,
                     "at": p.at,
                     "links": None if p.links is None else lists[p.links],
+                    "targets": paths[p.targets],
+                    "pending": paths[p.pending],
+                    "kept": paths[p.kept],
                 }
                 for p in kept
             ],
@@ -553,6 +660,7 @@ class Checkpoints:
         if not isinstance(found, list):
             return None
         lists = _stored_links(whole.get("links"))
+        paths = _stored_paths(whole.get("paths"))
         items = cast("list[object]", found)
         written = len(items)
         items = items[-MAX_STORED_POINTS:]  # the newest ones: the oldest are the least useful
@@ -569,10 +677,18 @@ class Checkpoints:
                 and isinstance(at, int | float)
                 and not isinstance(at, bool)
             ):
-                which = record.get("links")
-                known = isinstance(which, int) and 0 <= which < len(lists)
-                recorded = lists[cast(int, which)] if known else None
-                points.append(_Point(tree, _short(label), float(at), recorded))
+                points.append(
+                    _Point(
+                        tree,
+                        _short(label),
+                        float(at),
+                        _pick(lists, record.get("links")),
+                        *(
+                            _pick(paths, record.get(n)) or ()
+                            for n in ("targets", "pending", "kept")
+                        ),
+                    )
+                )
         return points, written
 
     def _known_trees(self, trees: list[str]) -> set[str]:
@@ -635,9 +751,7 @@ class Checkpoints:
                 raise ValueError(index)
             now = self._snapshot_locked()
             self.uncovered = self._uncovered(now)
-            restored = self._go_back(self._points[index], now)
-            if restored is None or not restored.skipped:
-                del self._points[index:]  # forgotten only once the folder is really back
+            restored = self._restore(index, now)
             self._store()
             return restored
 
@@ -684,7 +798,7 @@ class Checkpoints:
             if above is not None and above[1] != "missing":
                 raise ValueError(path)
             # content that took the place of a link may be the only copy of the linked files
-            was_link = {_key(p) for p, _ in (self._points[0].links or ())} if self._points else {}
+            was_link = {_key(p) for first in self._points[:1] for p, _ in first.links or ()}
             if (
                 links.kind(target) in ("folder", "junction", "unknown")
                 or (target / ".git").exists()
@@ -697,12 +811,28 @@ class Checkpoints:
             if not wanted[4]:
                 raise CheckpointUnavailable(f"{path}: iç depoya dönüşmüş, geri alınamaz.")
             if wanted[0] == "A":
+                kept = {_key(k) for point in self._points for k in point.kept}
+                if any(k in kept for k in _keys_up(path)) or self._was_ignored(path):
+                    raise ExistedBefore(path)
                 if above is None and links.kind(target) != "missing":
                     os.unlink(links.long_path(target))
                 _prune_empty_dirs(self.root, target.parent)
             else:
                 self._git("checkout", self._points[0].tree, "--", path)
             self._snapshot_locked()  # the shadow index learns the reverted state
+
+    def _was_ignored(self, path: str) -> bool:
+        """True when the ignore files of the first snapshot leave `path` out."""
+        with tempfile.TemporaryDirectory(prefix="openhood-rules-") as raw:
+            for folder in ["", *_parents(path)]:
+                name = f"{folder}/.gitignore" if folder else ".gitignore"
+                row = self._git("ls-tree", "-z", self._points[0].tree, "--", name).split()
+                os.makedirs(links.long_path(Path(raw, folder)), exist_ok=True)
+                if row and row[0].startswith("100"):
+                    text = self._git("cat-file", "blob", row[2])
+                    with open(links.long_path(Path(raw, name)), "wb") as stream:
+                        stream.write(text.encode())
+            return bool(self._ignored([path], Path(raw)))
 
     def _raw_changes(self) -> list[tuple[str, str, str, str, bool]]:
         """(status, path, old id, new id, revertable) against the first snapshot."""
@@ -834,8 +964,9 @@ class Checkpoints:
     def _target(self, path: str) -> str:
         return links.junction_target(self.root / path)
 
-    def _ignored(self, paths: Iterable[str]) -> set[str]:
-        """Which of `paths` the project's ignore rules leave out, tracked or not."""
+    def _ignored(self, paths: Iterable[str], folder: Path | None = None) -> set[str]:
+        """Which of `paths` the ignore rules of the project (or `folder`) leave out, tracked or
+        not."""
         names: dict[str, list[str]] = {}
         for path in paths:
             names.setdefault(f"./{_git_name(path)}", []).append(path)  # `./`: never magic
@@ -850,6 +981,7 @@ class Checkpoints:
             literal=False,  # not supported here; the names are taken literally anyway
             index="none",  # a folder that was a nested repository in the index is an error here
             accept=(0, 1),
+            work_tree=folder,
         )
         return {path for name in out.split("\0") for path in names.get(name, ())}
 
@@ -873,8 +1005,10 @@ class Checkpoints:
         literal: bool = True,
         index: str | None = None,
         accept: tuple[int, ...] = (0,),
+        work_tree: Path | None = None,
     ) -> str:
-        env = {**git_environment(), "GIT_DIR": str(self._git_dir), "GIT_WORK_TREE": str(self.root)}
+        folder = work_tree or self.root
+        env = {**git_environment(), "GIT_DIR": str(self._git_dir), "GIT_WORK_TREE": str(folder)}
         if index is not None:
             env["GIT_INDEX_FILE"] = str(self._git_dir / index)
         # a file name like `a[1].txt` is a name, never a glob
@@ -882,7 +1016,7 @@ class Checkpoints:
         try:
             done = subprocess.run(
                 ["git", *GIT_SAFE_ARGS, *_GIT_CONFIG, *pathspecs, *args],
-                cwd=self.root,
+                cwd=folder,
                 env=env,
                 input=stdin,
                 capture_output=True,
@@ -893,8 +1027,9 @@ class Checkpoints:
         except FileNotFoundError as e:
             raise CheckpointUnavailable("git bulunamadı; geri alma için git kurulu olmalı.") from e
         except subprocess.TimeoutExpired as e:
-            with suppress(OSError):  # the stopped git leaves its lock, every later call would fail
-                (self._git_dir / "index.lock").unlink(missing_ok=True)
+            if args[0] in _LOCKING:  # the stopped git leaves its lock, later calls would fail
+                with suppress(OSError):
+                    (self._git_dir / "index.lock").unlink(missing_ok=True)
             raise _too_slow(GIT_TIMEOUT_SECONDS) from e
         except (OSError, subprocess.SubprocessError) as e:
             raise CheckpointUnavailable(f"git çalıştırılamadı: {e}") from e
@@ -930,6 +1065,26 @@ def _keys_up(path: str) -> Iterator[str]:
     """`_key` of the path and of every folder above it."""
     yield _key(path)
     yield from map(_key, _parents(path))
+
+
+def _union(lists: Iterable[Iterable[str]]) -> tuple[str, ...]:
+    return tuple(sorted({item for items in lists for item in items}))
+
+
+def _pick[T](lists: list[T], index: object) -> T | None:
+    """One of the stored lists; None for an index the file does not have."""
+    return lists[index] if isinstance(index, int) and 0 <= index < len(lists) else None
+
+
+def _stored_paths(raw: object) -> list[tuple[str, ...]]:
+    """The path lists of a points file; they are only compared with, never opened."""
+    lists = cast("list[object]", raw) if isinstance(raw, list) else []
+    return [
+        tuple(p for p in cast("list[object]", item) if isinstance(p, str))
+        if isinstance(item, list)
+        else ()
+        for item in lists
+    ]
 
 
 def _covers(folder: str, path: str) -> bool:

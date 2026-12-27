@@ -102,6 +102,7 @@ class Scan:
     manifests: list[str] = field(default_factory=lambda: list[str]())
     unparsed: list[str] = field(default_factory=lambda: list[str]())  # model okumalı
     errors: list[str] = field(default_factory=lambda: list[str]())  # bozuk dosyalar
+    linked: list[str] = field(default_factory=lambda: list[str]())  # linked folders, not scanned
 
 
 def purl(ecosystem: str, name: str) -> str:
@@ -611,7 +612,8 @@ def _parser_for(rel: Path) -> Parser | None:
     return None
 
 
-def _walk(root: Path) -> Iterator[Path]:
+def _walk(root: Path, linked: list[str]) -> Iterator[Path]:
+    """Files to look at; folder links are not entered, their paths go to `linked`."""
     stack = [(root, 0)]
     while stack:
         folder, depth = stack.pop()
@@ -620,13 +622,13 @@ def _walk(root: Path) -> Iterator[Path]:
         except OSError:
             continue
         for entry in entries:
-            if links.is_link(entry) and entry.is_dir():
-                continue
             if entry.is_dir():
                 hidden_ok = entry.name in {".github", "workflows"}
                 if entry.name in SKIP_DIRS or (entry.name.startswith(".") and not hidden_ok):
                     continue
-                if depth < MAX_DEPTH:
+                if links.is_link(entry):
+                    linked.append(entry.relative_to(root).as_posix())
+                elif depth < MAX_DEPTH:
                     stack.append((entry, depth + 1))
             elif entry.is_file():
                 yield entry
@@ -637,7 +639,7 @@ def scan(root: Path) -> Scan:
     root = root.resolve()
     result = Scan(root)
     locks: dict[Path, list[tuple[str, dict[str, str], str]]] = {}
-    files = sorted(_walk(root))
+    files = sorted(_walk(root, result.linked))
     for path in files:
         rel = path.relative_to(root)
         if path.name in LOCKS:

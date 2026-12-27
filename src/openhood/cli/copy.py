@@ -1938,6 +1938,8 @@ UNDO_SKIP_REASONS = {
     "occupied": "yerinde başka içerik var, silinmedi",
     "target_missing": "bağlantının hedefi artık yok",
     "blocked": "okunamıyor, kullanımda ya da bağlantının arkasında",
+    "link_lost": "bağlı bir klasör kayıp, tek kopya olabilir, silinmedi",
+    "rules_lost": "yok sayma dosyası geri gelmedi, silinmedi",
 }
 DIFF_NO_REPO = "Git deposu değil ya da commit yok"
 DIFF_CLEAN = "Değişiklik yok"
@@ -1989,10 +1991,25 @@ def undo_done(files: Sequence[str], remaining: int) -> str:
 
 def undo_skipped(paths: Sequence[tuple[str, str]]) -> str:
     """The (path, reason) pairs an undo or restore left as they are, and what to do next."""
+    return (
+        f"Geri alınamayanlar: {_skipped_paths(paths)}. "
+        "Engeli kaldırıp yeniden dene, yalnız bunlar denenir."
+    )
+
+
+def undo_dropped(paths: Sequence[tuple[str, str]]) -> str:
+    """The second try of a partial undo changed nothing: its task is given up."""
+    what = (
+        f"Yeniden denendi, yine geri alınamadı: {_skipped_paths(paths)}."
+        if paths
+        else "Önceki geri almadan kalan bir şey yok."
+    )
+    return f"{what} Görev listeden çıktı, sonraki geri alma bir önceki göreve geçer."
+
+
+def _skipped_paths(paths: Sequence[tuple[str, str]]) -> str:
     shown = ", ".join(f"`{p}` ({label_of(UNDO_SKIP_REASONS, why)})" for p, why in paths[:20])
-    if len(paths) > 20:
-        shown += f" … +{len(paths) - 20}"
-    return f"Geri alınamayanlar: {shown}. Görev listede duruyor, engeli kaldırıp yeniden dene."
+    return shown + (f" … +{len(paths) - 20}" if len(paths) > 20 else "")
 
 
 def undo_uncovered(folders: Sequence[str]) -> str:
@@ -2014,6 +2031,12 @@ def undo_note(label: str, shown: str) -> str:
 
 def diff_failed(detail: str) -> str:
     return f"git çalışmadı · {detail}"
+
+
+def deps_linked(folders: Sequence[str]) -> str:
+    shown = ", ".join(f"`{f}`" for f in folders[:5])
+    more = f" … +{len(folders) - 5}" if len(folders) > 5 else ""
+    return f"Bağlı klasörler taranmadı: {shown}{more}"
 
 
 def deps_none(unparsed: Sequence[str]) -> str:
@@ -3422,6 +3445,10 @@ def desktop_review_broken(reason: str) -> str:
 
 def desktop_reject_text(path: str) -> str:
     return f"`{path}` görevden önceki hâline döner. Bu işlem geri alınamaz."
+
+
+def desktop_reject_existed(path: str) -> str:
+    return f"`{path}` silinmedi: görevden önce de vardı, yalnız yok sayılıyordu."
 
 
 def desktop_reject_failed(reason: str) -> str:

@@ -1,6 +1,7 @@
 """Bağımlılıklar: dosya kataloğu, kilitler, sürüm kuralları, ecosyste.ms sorgusu, `/deps`."""
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -9,6 +10,7 @@ import pytest
 
 from openhood.cli import copy
 from openhood.cli import glyphs as g
+from openhood.cli.commands import ChatSession
 from openhood.cli.deps_view import SECTION_ROWS, deps_detail, deps_notice, deps_summary, deps_table
 from openhood.core import dependency_lookup
 from openhood.core.dependencies import (
@@ -341,13 +343,12 @@ async def test_offline_and_network_errors_never_invent_status(tmp_path: Path) ->
     assert g.ALERT in deps_table(reports, [], [], error)
 
 
-async def test_chat_command_shows_the_table_offline(tmp_path: Path) -> None:
-    from openhood.cli.commands import ChatSession
+def deps_session(tmp_path: Path) -> ChatSession:
     from openhood.core.anatomy import get_preset
     from openhood.llm.providers import get_provider
     from openhood.llm.scripted import ScriptedLLM
 
-    session = ChatSession(
+    return ChatSession(
         root=tmp_path,
         anatomy=get_preset("bash"),
         provider=get_provider("chatgpt"),
@@ -358,6 +359,10 @@ async def test_chat_command_shows_the_table_offline(tmp_path: Path) -> None:
         load_prompt=lambda anatomy: "talimat",
         sessions_dir=tmp_path / "logs",
     )
+
+
+async def test_chat_command_shows_the_table_offline(tmp_path: Path) -> None:
+    session = deps_session(tmp_path)
     empty = await session.run("/deps offline")
     write(tmp_path, "requirements.txt", "httpx==0.28.1\n")
     table = await session.run("/deps all offline")
@@ -374,6 +379,24 @@ async def test_chat_command_shows_the_table_offline(tmp_path: Path) -> None:
     assert "### `httpx`" in detail.text and "0.28.1" in detail.text
     assert len(steps) == 2 and steps[1] == "Kullanım sayılıyor"  # step 1: the scan text of /deps
     assert await session.deps_notice() is None
+
+
+async def test_the_folders_left_out_because_they_are_links_are_named(
+    tmp_path: Path, dir_link: Callable[[Path, Path], None]
+) -> None:
+    root, outside = tmp_path / "project", tmp_path / "outside"
+    write(outside, "package.json", '{"dependencies": {"left-pad": "1.0.0"}}')
+    write(root, "packages/readme.md", "x")
+    dir_link(outside, root / "packages" / "web")
+    dir_link(outside, root / "node_modules")  # skipped anyway: not worth a line
+    line = copy.deps_linked(["packages/web"])
+    session = deps_session(root)
+
+    assert (await session.run("/deps offline")).text == f"{copy.DEPS_NONE}\n\n{line}"
+    write(root, "requirements.txt", "httpx==0.28.1\n")
+    for command in ("/deps offline", "/deps all offline", "/deps left-pad offline"):
+        assert (await session.run(command)).text.endswith(line)
+    assert scan(root).linked == ["packages/web"]
 
 
 def synthetic_reports() -> list[Report]:
