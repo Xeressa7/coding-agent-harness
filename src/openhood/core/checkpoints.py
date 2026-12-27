@@ -44,6 +44,7 @@ _GIT_CONFIG = (
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)  # no console flash from a windowed app
 _GITLINK_MODE = "160000"  # a nested git repository: no file content to show or revert
 _ABSENT_MODE = "000000"
+_GLOB = re.compile(r"[*?\[\]\\]|^[#!]| $")  # escaped in an exclude pattern
 _TREE_ID = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")  # sha-1 or sha-256 object id
 POINTS_VERSION = 1
 MAX_STORED_POINTS = 500  # only the newest points are written and read back
@@ -428,7 +429,7 @@ class Checkpoints:
         entries: list[tuple[str, str, str, str, str, str]] = []
         for index in range(0, len(fields) - 1, 2):
             meta = fields[index].split()  # ":100644 100644 <old> <new> <status>"
-            if len(meta) == 5:
+            if len(meta) == 5 and not self._through_junction(fields[index + 1]):
                 entries.append(
                     (meta[0][1:], meta[1], meta[2], meta[3], meta[4][0], fields[index + 1])
                 )
@@ -452,8 +453,43 @@ class Checkpoints:
             except OSError as e:
                 raise CheckpointUnavailable(f"görüntü klasörü yazılamadı: {e}") from e
             self._git("init", "--quiet")
+        if os.name == "nt":
+            self._exclude_junctions()
         self._git("add", "--all", "--", ".")
         return self._git("write-tree").strip()
+
+    def _exclude_junctions(self) -> None:
+        """Git for Windows walks into junctions, so undo would rewrite and delete files outside
+        the folder (and a junction loop never ends): keep them out of the shadow repo."""
+        found = _junctions(self.root)
+        exclude = self._git_dir / "info" / "exclude"
+        try:
+            exclude.parent.mkdir(exist_ok=True)
+            lines = "".join(f"/{_GLOB.sub(r'\\\g<0>', path)}\n" for path in found)
+            exclude.write_text(lines, encoding="utf-8", newline="\n")
+        except OSError as e:
+            raise CheckpointUnavailable(f"görüntü klasörü yazılamadı: {e}") from e
+        if found:  # tracked before the junction appeared, or by an earlier version
+            self._git(
+                "rm",
+                "-r",
+                "-f",
+                "--cached",
+                "--quiet",
+                "--ignore-unmatch",
+                "--pathspec-from-file=-",
+                "--pathspec-file-nul",
+                stdin="\0".join(found).encode(),
+            )
+
+    def _through_junction(self, path: str) -> bool:
+        """True when `path` or a folder above it (inside the root) is a junction now."""
+        current = self.root
+        for part in path.split("/"):
+            current = current / part
+            if current.is_junction():
+                return True
+        return False
 
     def _diff(self, before: str, after: str) -> list[tuple[str, str]]:
         return [
@@ -488,6 +524,26 @@ class Checkpoints:
             error = done.stderr.decode("utf-8", "replace").strip().splitlines()
             raise CheckpointUnavailable(f"git {args[0]}: {error[-1] if error else 'hata'}")
         return done.stdout.decode("utf-8", "replace")
+
+
+def _junctions(root: Path) -> list[str]:
+    """Every junction under `root`, relative with "/", without walking into any of them."""
+    found: list[str] = []
+    pending = [""]
+    while pending:
+        folder = pending.pop()
+        try:
+            with os.scandir(root / folder) as entries:
+                for entry in entries:
+                    if entry.name != ".git" and entry.is_dir(follow_symlinks=False):
+                        rel = f"{folder}{entry.name}"
+                        if entry.is_junction():
+                            found.append(rel)
+                        else:
+                            pending.append(f"{rel}/")
+        except OSError:
+            continue
+    return found
 
 
 def _short(text: str, limit: int = 60) -> str:

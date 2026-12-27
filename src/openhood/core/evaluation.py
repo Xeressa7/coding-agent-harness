@@ -18,8 +18,10 @@ import configparser
 import hashlib
 import json
 import math
+import os
 import re
 import secrets
+import shlex
 import shutil
 import subprocess
 import sys
@@ -526,6 +528,21 @@ _CONFIG_NAMES = frozenset(
 _SKIPPED_DIRS = frozenset({".git", ".venv", "node_modules", "__pycache__"})
 
 
+def _drop_outward_links(work: Path) -> None:
+    """Removes folder links (symlinks or junctions) leading out of `work`, never their targets:
+    restoring configs and copying tests would otherwise delete or write files outside."""
+    base = work.resolve()
+    for folder, dirs, _ in os.walk(work):
+        for name in list(dirs):
+            path = Path(folder) / name
+            junction = path.is_junction()
+            if name in _SKIPPED_DIRS or not (junction or path.is_symlink()):
+                continue
+            dirs.remove(name)  # os.walk would follow a junction
+            if not path.resolve().is_relative_to(base):
+                path.rmdir() if junction else path.unlink()
+
+
 def _restore_config(work: Path, original: Path | None) -> None:
     for path in list(work.rglob("*")):
         relative = path.relative_to(work)
@@ -573,7 +590,9 @@ def _grading_ini(out: Path, work: Path, original: Path | None) -> Path:
         parser.add_section("pytest")
     kept = parser.get("pytest", "pythonpath", fallback="").split()
     parser.set("pytest", "xfail_strict", "true")  # an unexpected pass is a failure
-    parser.set("pytest", "pythonpath", " ".join([str(work), *(str(work / k) for k in kept)]))
+    # pytest splits this with shlex: backslashes and spaces must survive it.
+    paths = [work, *(work / k for k in kept)]
+    parser.set("pytest", "pythonpath", " ".join(shlex.quote(p.as_posix()) for p in paths))
     ini = out / "pytest.ini"
     with ini.open("w", encoding="utf-8") as f:
         parser.write(f)
@@ -602,6 +621,7 @@ def _grade(work: Path, tests_dir: Path, original: Path | None = None) -> tuple[b
     inside the test process."""
     if not tests_dir.is_dir():
         return False, f"{tests_dir}: tests/ klasörü yok."
+    _drop_outward_links(work)
     _restore_config(work, original)
     shutil.copytree(tests_dir, work, dirs_exist_ok=True)
     drop = ("PYTEST_ADDOPTS", "PYTEST_PLUGINS", "PYTHONPATH", "PYTHONSTARTUP")
@@ -633,7 +653,8 @@ def _grade(work: Path, tests_dir: Path, original: Path | None = None) -> tuple[b
                 [*command, *_hidden_test_paths(tests_dir)],
                 cwd=work,
                 capture_output=True,
-                text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=120,
                 env=env,
             )

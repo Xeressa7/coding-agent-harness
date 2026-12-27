@@ -58,12 +58,17 @@ class CompareRefused(Exception):
     """The comparison cannot start; the text is plain words for the window."""
 
 
+def _is_link(path: Path) -> bool:
+    return path.is_symlink() or path.is_junction()
+
+
 def project_files(root: Path) -> list[tuple[Path, int]]:
-    """Every regular file that would be copied with its size; symlinks are left out."""
+    """Every regular file that would be copied with its size; symlinks and junctions are left
+    out."""
     found: list[tuple[Path, int]] = []
     total = 0
     for folder, names, files in os.walk(root):
-        names[:] = [n for n in names if n not in SKIP_DIRS and not (Path(folder) / n).is_symlink()]
+        names[:] = [n for n in names if n not in SKIP_DIRS and not _is_link(Path(folder) / n)]
         for name in files:
             path = Path(folder) / name
             try:
@@ -399,7 +404,8 @@ class Comparison:
                 shell=True,
                 cwd=root,
                 capture_output=True,
-                text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=CHECK_SECONDS,
                 creationflags=_NO_WINDOW,
             )

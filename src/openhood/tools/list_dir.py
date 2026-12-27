@@ -110,7 +110,7 @@ class ListDir(Tool[ListDirParams]):
         for entry in raw:
             try:
                 is_dir = entry.is_dir()
-                is_link = entry.is_symlink()
+                is_link = entry.is_symlink() or entry.is_junction()
             except OSError:
                 continue
             if self._skipped(entry, is_dir):

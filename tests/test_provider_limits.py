@@ -3,6 +3,7 @@ and the pickers that act on it."""
 
 import json
 import stat
+import sys
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -190,7 +191,8 @@ def test_store_writes_privately_and_a_reply_deletes_the_record(tmp_path: Path) -
     store = LimitStore(path, clock=lambda: NOW)
     error = UsageLimitError("quota", "usage_limit_reached", "x", plan="plus")
     store.limit_hit("chatgpt", error)
-    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    if sys.platform != "win32":  # Windows keeps the profile folder's ACL instead of modes
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
     again = LimitStore(path, clock=lambda: NOW)
     held = again.get("chatgpt")
     assert held is not None and held.plan == "plus" and held.hit_at == NOW

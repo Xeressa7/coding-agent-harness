@@ -1,6 +1,7 @@
 """Ortak test ayarı: hiçbir test gerçek ~/.harness klasörüne kayıt ya da ayar yazmaz/okumaz."""
 
 import os
+import sys
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
@@ -76,6 +77,21 @@ def symlink() -> Callable[[str | Path, Path], None]:
             if os.name == "nt" and getattr(error, "winerror", None) == 1314:
                 pytest.skip("symlinks need a privilege on this Windows account")
             raise
+
+    return make
+
+
+@pytest.fixture
+def dir_link() -> Callable[[Path, Path], None]:
+    """`dir_link(target, link)`: a junction on Windows (needs no privilege), else a symlink."""
+
+    def make(target: Path, link: Path) -> None:
+        if sys.platform == "win32":
+            import _winapi
+
+            _winapi.CreateJunction(str(target), str(link))
+        else:
+            link.symlink_to(target, target_is_directory=True)
 
     return make
 

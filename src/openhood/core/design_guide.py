@@ -1226,7 +1226,7 @@ class DesignGuide:
         walk = self.root
         for part in relative.parts:  # a link anywhere on the way is refused
             walk = walk / part
-            if walk.is_symlink():
+            if walk.is_symlink() or walk.is_junction():
                 return False
         try:
             return target.resolve() == (self.root / DOC).resolve()
