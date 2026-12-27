@@ -198,6 +198,9 @@ def test_the_delegation_guidance_is_only_there_with_the_layer() -> None:
     off = build_instructions(get_preset("bash")).text()
     on = build_instructions(get_preset("bash+subagents")).text()
     assert "`agent`" not in off and "`agent`" in on
+    for told in ("never ask the user", "independent changes", "broad search", "reviewer reads"):
+        assert told in on
+    assert "separate files" in on and "run the tests and checks yourself" in on
 
 
 def test_a_child_gets_its_role_brief_and_no_delegation_guidance(
