@@ -13,6 +13,7 @@ import threading
 import time
 from collections import deque
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import IO, Any, Protocol, cast
 
@@ -273,10 +274,17 @@ class SubagentTable:
         self._next = 1
         self._registered = False  # atexit hook is registered on first start
 
+    @property
+    def running(self) -> list[Subagent]:
+        return [agent for agent in list(self._agents.values()) if not agent.finished]
+
+    @property
+    def has_room(self) -> bool:
+        return len(self.running) < MAX_SUBAGENTS
+
     def _check_room(self) -> None:
-        running = [agent for agent in self._agents.values() if not agent.finished]
-        if len(running) >= MAX_SUBAGENTS:
-            names = ", ".join(agent.agent_id for agent in running)
+        if not self.has_room:
+            names = ", ".join(agent.agent_id for agent in self.running)
             raise RuntimeError(
                 f"At most {MAX_SUBAGENTS} sub-agents can run at once ({names}); "
                 "wait for one or stop one first."
@@ -329,6 +337,22 @@ class SubagentTable:
 
     def background(self) -> list[Subagent]:
         return [agent for agent in self._agents.values() if agent.background]
+
+    def uncollected(self) -> list[Subagent]:
+        """Background children whose end the model has not been told yet, running ones too."""
+        return [agent for agent in self.background() if not agent.collected]
+
+    def forget(self) -> None:
+        """The conversation that started them was left: no result is owed to anyone."""
+        for agent in self._agents.values():
+            agent.collected = True
+
+    def stop_running(self) -> int:
+        """Stops the children that still run, at the same time; returns how many there were."""
+        running = self.running
+        with ThreadPoolExecutor(max_workers=MAX_SUBAGENTS) as pool:
+            list(pool.map(lambda agent: agent.stop(), running))
+        return len(running)
 
     def stop_all(self) -> None:
         for agent in self._agents.values():

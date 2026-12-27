@@ -17,6 +17,7 @@ import secrets
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 from collections import Counter
 from collections.abc import Awaitable, Callable, Mapping, Sequence
@@ -455,6 +456,8 @@ class ChatSession:
         nothing to undo, and the snapshot cost stays out of experiment timings.
         role_policy: this process is a crew part; it limits every tool call."""
         self._role_policy = role_policy
+        # Held while the crew or the model is being changed; a task waits for it to start.
+        self.setup = asyncio.Lock()
         self.root = root
         self._use_checkpoints = checkpoints
         self.max_steps = max_steps  # step budget per task (against a looping model)
@@ -551,10 +554,19 @@ class ChatSession:
     def _role_launch(self, harness: str, role: str = "worker") -> Launch:
         """The role decision for a freshly launched sub-agent. A model the user pinned in
         `subagent_args` (`-m x`, `--model x`, `--model=x`) is left alone: no decision at all."""
-        given = (self._subagent_args or {}).get(harness, ())
-        if any(a in ("-m", "--model") or a.startswith(("--model=", "-m")) for a in given):
-            return Launch()
+        if harness == "openhood" and self.pinned_model():
+            return self.roles.unrouted(harness, role, "model_pinned")
         return self.roles.subagent_launch(harness, role)
+
+    def pinned_model(self) -> str:
+        """The model `subagent_args` forces on every openhood child; empty when there is none."""
+        given = list((self._subagent_args or {}).get("openhood", ()))
+        for index, flag in enumerate(given):
+            if flag in ("-m", "--model"):
+                return given[index + 1] if index + 1 < len(given) else flag
+            if flag.startswith(("--model=", "-m")):
+                return flag.removeprefix("--model=").removeprefix("-m").removeprefix("=")
+        return ""
 
     def _role_window(self, target: Target) -> int | None:
         """Context window of a model from the model lists already loaded (no network)."""
@@ -1231,6 +1243,8 @@ class ChatSession:
             layers_on = self.anatomy.model_roles and self.anatomy.subagents
             text = copy.advise_panel(advice, when, layers_on)
             return CommandReply(text, view="panel", title=copy.ADVISE_TITLE)
+        if self.children_running:
+            return CommandReply(copy.CREW_PARTS_RUNNING, failed=True)
         roles = advice.role_map()
         wants_main = args[1:] == ["main"]
         no_leader = copy.ADVISE_MAIN_NO_LEADER if wants_main and advice.leader is None else ""
@@ -1660,6 +1674,8 @@ class ChatSession:
         except ValueError:
             return CommandReply(copy.not_found(copy.KIND_ANATOMY, argument, "/anatomy"))
         if picked.name != self.anatomy.name:
+            if self.children_running:
+                return CommandReply(copy.CREW_PARTS_RUNNING, failed=True)
             self._use_anatomy(picked)
         self._save()
         return CommandReply(copy.anatomy_set(self._anatomy_label(), len(self._tool_names())))
@@ -1671,6 +1687,32 @@ class ChatSession:
         # The tool list changed: session grants do not carry over; `--allow` is re-applied.
         self.permissions = self._new_permissions()
         self._rebuild()
+
+    @property
+    def children_running(self) -> bool:
+        """A sub-agent works right now: it may write files, and new tools would lose it."""
+        return self.tools.subagents is not None and bool(self.tools.subagents.running)
+
+    async def stop_children(self) -> int:
+        """Stops every running sub-agent of this chat; returns how many there were."""
+        table = self.tools.subagents
+        return await asyncio.to_thread(table.stop_running) if table is not None else 0
+
+    def adopt_crew(self, source: "ChatSession", *, main: bool) -> None:
+        """Takes over the crew another chat of this window just saved: the role map, the layers
+        it needs and, with `main`, the leader. Nothing is written to the settings here."""
+        if source is self:
+            return
+        self.roles.config = source.roles.config
+        chosen = self.anatomy_chosen
+        if source.anatomy.model_roles and source.anatomy.subagents and not self.children_running:
+            self._open_layers(ADVISE_LAYERS)
+        self.anatomy_chosen = chosen
+        leader = (source.provider, source.model, source.effort)
+        if main and leader != (self.provider, self.model, self.effort):
+            self.provider, self.model, self.effort = leader
+            self.model_chosen = source.model_chosen
+            self._rebuild()
 
     def _open_layers(self, wanted: tuple[str, ...]) -> list[str]:
         """Opens the layers that are closed, keeping the others; returns the ones it opened."""
@@ -1686,7 +1728,10 @@ class ChatSession:
         added, removed, resets = layer_changes(menu.on, on)
         if not added and not removed:
             return CommandReply()
-        self._anatomy(compose(menu.base, set(on) | (set(self.anatomy_layers()) - layer_names())))
+        wanted = set(on) | (set(self.anatomy_layers()) - layer_names())
+        reply = self._anatomy(compose(menu.base, wanted))
+        if reply.failed:
+            return reply
         return CommandReply(copy.layers_applied(added, removed, resets))
 
     def anatomy_layers(self) -> list[str]:
@@ -1917,6 +1962,8 @@ class ChatSession:
         layers_on = {layer for layer in LAYERS if getattr(self.anatomy, layer)}
         turning_on = "memory" not in layers_on
         reply = self._anatomy(compose(base, layers_on ^ {"memory"}))
+        if reply.failed:
+            return reply
         if not turning_on:
             return replace(reply, text=copy.MEMORY_OFF)
         problems: list[str] = []
@@ -1965,6 +2012,8 @@ class ChatSession:
 
     def assign_role(self, role: str, model: str) -> CommandReply:
         """Sets one role's model (`provider/model`), opening the layers it needs to run."""
+        if self.children_running:
+            return CommandReply(copy.CREW_PARTS_RUNNING, failed=True)
         opened, problem = self._write_roles({role: model}, None)
         if problem:
             return CommandReply(problem, failed=True)
@@ -1981,8 +2030,14 @@ class ChatSession:
         return CommandReply(self._with_opened(copy.crew_assigned(role, model), opened))
 
     def _forget_parts(self) -> None:
+        """The conversation is left: its parts have nobody to work for and are stopped."""
         if self.tools.parts is not None:
             self.tools.parts.forget()
+        table = self.tools.subagents
+        if table is not None:
+            table.forget()
+            if table.running:  # may take seconds: not on the caller's loop
+                threading.Thread(target=table.stop_running, daemon=True).start()
 
     def flush_parts(self) -> list[SubagentPart]:
         """Sub-agent progress that arrived while no turn was running: logged and returned."""
@@ -2041,6 +2096,8 @@ class ChatSession:
             return copy.UNDO_CHAT_ONLY
         if self.checkpoints.broken is not None:
             return copy.undo_disabled(self.checkpoints.broken)
+        if self.children_running:
+            return copy.UNDO_PARTS_RUNNING
         try:
             restored = await asyncio.to_thread(self.checkpoints.undo)
         except CheckpointUnavailable as exc:
@@ -2133,6 +2190,7 @@ class ChatSession:
     async def aclose(self, *, own_only: bool = False) -> None:
         """`close` plus the model client: the active one and any replaced one still closing."""
         self.close(own_only=own_only)
+        self.flush_parts()  # how the parts stopped here ended
         self.log.release()
         if self._closing:
             await asyncio.gather(*self._closing, return_exceptions=True)

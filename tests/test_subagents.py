@@ -347,7 +347,7 @@ async def test_background_start_poll_and_finish(fakes: Path, project: Path) -> N
     assert started.result.content.startswith("Sub-agent a1 (claude) started in the background")
     assert started.details["agent_id"] == "a1"
 
-    running = await tools.call(call("agent_output", agent_id="a1"))
+    running = await tools.call(call("agent_output", agent_id="a1", wait_seconds=0))
     assert "a1 · claude · running" in running.content
     listing = await tools.call(call("agent_output"))
     assert listing.content.startswith("a1 · claude · running")

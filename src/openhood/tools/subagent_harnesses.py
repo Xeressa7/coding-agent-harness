@@ -11,6 +11,7 @@ from openhood.environments.programs import find_program
 from openhood.tools.base import ToolError
 
 STDERR_TAIL = 1500  # stderr characters kept in error results
+PROVIDER_ERROR = "provider"
 
 # Same interpreter as the parent; `openhood` may not be on PATH in a venv.
 OPENHOOD_COMMAND = [sys.executable, "-c", "from openhood.cli.app import main; main()"]
@@ -31,6 +32,7 @@ class SubagentResult:
     log_path: str | None = None
     permission_denials: tuple[str, ...] = ()
     exit_code: int | None = None
+    error_kind: str | None = None  # PROVIDER_ERROR when the model or its provider refused
 
     def details(self) -> dict[str, Any]:
         """Measurements for the session log."""
@@ -169,4 +171,5 @@ def build_result(
         log_path=str(log_path) if log_path else None,
         permission_denials=_denials(data.get("permission_denials")),
         exit_code=exit_code,
+        error_kind=str(data["error_kind"]) if data.get("error_kind") else None,
     )

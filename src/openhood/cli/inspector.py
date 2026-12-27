@@ -50,7 +50,8 @@ def intervention_summary(event: HarnessIntervened) -> str:
     """A harness layer stepped in; every front end prints this."""
     layer = LAYER_NAMES.get(event.layer, event.layer)
     text = copy.intervention_text(event.layer, event.summary, event.data)
-    return f"{layer}: {text} · {copy.action_label(event.layer, event.action)}"
+    label = copy.action_label(event.layer, event.action)
+    return f"{layer}: {text}" + (f" · {label}" if label else "")
 
 
 def compaction_summary(event: ContextCompacted) -> str:

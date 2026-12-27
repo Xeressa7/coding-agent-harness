@@ -26,8 +26,16 @@ def view(state: CrewState) -> JSON:
     leader["role_label"] = copy.ROLE_CREW_LABELS["main"]
     leader["state_label"] = copy.LEADER_STATE_LABELS[leader["state"]]
     for part in data["parts"]:
-        part["role_label"] = copy.label_of(copy.ROLE_CREW_LABELS, part["role"])
+        part["role_label"] = copy.role_name(part["role"])
         part["state_label"] = copy.PART_STATE_LABELS[part["state"]]
+    data["notes"] = [
+        {
+            "code": note["code"],
+            "role": note["role"],
+            "text": copy.crew_note(note["code"], note["role"], note["summary"]),
+        }
+        for note in data["notes"]
+    ]
     return data
 
 
@@ -44,6 +52,14 @@ def _per_month(share: float | None) -> int | None:
 
 def _main_target(session: ChatSession) -> Target:
     return Target(session.provider.name, session.model, session.effort)
+
+
+def _pinned(session: ChatSession, value: str) -> Target:
+    """The model the user's `subagent_args` force on every part."""
+    try:
+        return parse_target(value)
+    except ValueError:  # a bare model name of the main provider
+        return Target(session.provider.name, value)
 
 
 def _role_row(session: ChatSession, role: str, target: Target, reason: str) -> JSON:
@@ -82,6 +98,11 @@ def _proposal(advice: Advice) -> JSON:
     return out
 
 
+def is_on(session: ChatSession) -> bool:
+    """Whether a task of this session has the crew: both layers are open."""
+    return session.anatomy.model_roles and session.anatomy.subagents
+
+
 async def current(session: ChatSession) -> JSON:
     """Who would take each role now, and what accepting the proposal would write."""
     advice = await session.advice()
@@ -96,11 +117,13 @@ async def current(session: ChatSession) -> JSON:
         else:
             route = session.roles.resolve(role)
             target, reason = route.model, route.reason
+            if pinned := session.pinned_model():
+                target, reason = _pinned(session, pinned), copy.CREW_PINNED
         rows.append(_role_row(session, role, target, reason))
     return {
         "roles": rows,
         "proposal": _proposal(advice),
-        "layers_on": session.anatomy.model_roles and session.anatomy.subagents,
+        "layers_on": is_on(session),
     }
 
 

@@ -207,7 +207,13 @@ class Anatomy(BaseModel):
                 crew=self.model_roles and subagent_launch is not None,
                 recall=subagent_recall,
             )
-        return ToolRegistry(tools, shutdown=environment.shutdown, jobs=environment.jobs, parts=feed)
+        return ToolRegistry(
+            tools,
+            shutdown=environment.shutdown,
+            jobs=environment.jobs,
+            parts=feed,
+            subagents=environment.subagents if feed is not None else None,
+        )
 
 
 PRESETS: dict[str, Anatomy] = {

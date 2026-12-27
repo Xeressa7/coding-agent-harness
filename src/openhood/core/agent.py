@@ -834,6 +834,37 @@ class Agent:
         crew, self._crew_events = self._crew_events, []
         return [*(self._roles.take_events() if self._roles is not None else []), *crew]
 
+    def _late_results(self) -> tuple[list[str], list[str]]:
+        """(agent ids, texts) of background parts that ended without the model reading them."""
+        found = self._delegate.late_results() if self._delegate is not None else []
+        return [part for part, _ in found], [limit_output(text) or text for _, text in found]
+
+    def _open_parts_note(self) -> str | None:
+        """What the model is told once when it would finish while parts are open."""
+        if self._delegate is None or not self._delegate.open_parts():
+            return None
+        ended, results = self._late_results()
+        running = [f"{p.agent_id} ({short(p.prompt, 60)})" for p in self._delegate.open_parts()]
+        lines = ["[harness] You are about to finish, but not every part you handed out is done."]
+        if running:
+            later = (
+                "They are stopped when you finish."
+                if self.unattended
+                else "Otherwise their results only reach you with the user's next message."
+            )
+            lines.append(
+                f"Still running: {', '.join(running)}. Wait for what the task needs with "
+                f"agent_output, stop the rest with agent_stop. {later}"
+            )
+        if results:
+            lines += ["Ended, and you have not read the result:", *results]
+        lines.append("Take this into account, then give your final answer.")
+        self._crew_event(
+            "parts_open", "the model was about to finish with open parts", "warn",
+            running=[p.agent_id for p in self._delegate.open_parts()], ended=ended,
+        )  # fmt: skip
+        return "\n\n".join(lines)
+
     def _worker_writes(self) -> frozenset[str]:
         """Write tools a worker started now may have: the ones this session may use itself. A
         tool the user's PreToolUse hooks check is left out: those hooks do not run in a part."""
@@ -845,13 +876,13 @@ class Agent:
             self._crew_event(code, "a worker started by this session cannot write files")
         return allowed
 
-    def _crew_event(self, code: str, summary: str, **data: object) -> None:
+    def _crew_event(self, code: str, summary: str, action: str = "skip", **data: object) -> None:
         """A crew matter for the record; front ends word it from `code` (cli/copy.py)."""
         self._crew_events.append(
             HarnessIntervened(
                 step=self._step,
                 layer="subagents",
-                action="skip",
+                action=action,
                 summary=summary,
                 data={"code": code, **data},
                 timestamp=datetime.now(UTC),
@@ -1034,6 +1065,16 @@ class Agent:
                         action = "keep" if task == request else "rewrite"
                         refined = (action, f"{which} gönderildi{cost}")
             chosen = task  # harness notları eklenmeden önce: kullanıcının (seçtiği) metni
+            self._step = 0
+            ended, late = self._late_results()
+            if late:
+                self.notes.append(
+                    "[harness] Parts you handed out earlier ended after your last answer. This is "
+                    "their output, not the user's words:\n\n" + "\n\n".join(late)
+                )
+                self._crew_event(
+                    "late_results", "results of earlier parts were delivered", "inject", ended=ended
+                )
             if self.notes:
                 task = "\n\n".join([*self.notes, task])
                 self.notes.clear()
@@ -1077,7 +1118,7 @@ class Agent:
                 anatomy=self._anatomy,
                 root=str(self._root) if self._root else None,
                 fingerprint=self.fingerprint,
-                request=request if chosen != request else None,
+                request=request if chosen != request or late else None,
                 instructions=self.instructions.summary(),
                 agent_role=self._agent_role,
                 timestamp=datetime.now(UTC),
@@ -1089,6 +1130,7 @@ class Agent:
         compaction_floor = 0  # context size after the last compaction of this turn
         compaction_failed = False  # one failed attempt per turn is enough
         empty_nudged = False  # the "empty reply" note is given once per turn
+        parts_told = False  # so is the note about parts that are still open
         try:
             if self._checkpoints is not None and self._checkpoints.broken is None:
                 checkpoint_cancel = threading.Event()
@@ -1373,6 +1415,12 @@ class Agent:
                         continue
                     for item in move.notes:
                         yield self._guide_event(step, item)
+                if not calls and not parts_told and (note := self._open_parts_note()):
+                    parts_told = True
+                    self.history.append(UserMessage(text=note))
+                    for decision in self._drain_roles():
+                        yield decision
+                    continue
                 if not calls:
                     missing = (
                         finish.check(reply.text) if finish is not None and guide is None else None
@@ -1412,7 +1460,8 @@ class Agent:
                         batch = []
                     ticket = _Ticket(call, category, summary)
                     batch.append(ticket)
-                    verdict = guard.check(call) if guard else None
+                    waiting = self._tools.is_waiting(call)  # asking again is how one waits
+                    verdict = guard.check(call) if guard and not waiting else None
                     ticket.verdict = verdict
                     if verdict is not None:
                         yield HarnessIntervened(
@@ -1626,6 +1675,9 @@ class Agent:
                     outcome="kesildi" if call.id in self._started_calls else "iptal edildi",
                     timestamp=datetime.now(UTC),
                 )
+            # How the stopped parts ended belongs to this task, not to the next one.
+            for left in [*self._drain_roles(), *self._drain_parts(step)]:
+                yield left
             self._task_ok = False
             yield TaskFinished(
                 reason="cancelled",
@@ -1635,6 +1687,8 @@ class Agent:
             )
             raise
         except Exception as exc:
+            for left in [*self._drain_roles(), *self._drain_parts(step)]:
+                yield left
             self._task_ok = False
             yield TaskFinished(
                 reason="error",

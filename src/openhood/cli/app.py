@@ -67,7 +67,13 @@ from openhood.cli.eval_report import (
     summary_table,
     task_table,
 )
-from openhood.cli.headless import OUTPUT_FORMATS, STOP_REASONS, exit_code, result_object
+from openhood.cli.headless import (
+    OUTPUT_FORMATS,
+    STOP_REASONS,
+    error_kind_of,
+    exit_code,
+    result_object,
+)
 from openhood.cli.inspector import (
     code_blocks_summary,
     compaction_summary,
@@ -134,6 +140,7 @@ from openhood.core.events import (
     PermissionRequested,
     PromptRefined,
     QuestionAsked,
+    SubagentPart,
     TaskFinished,
     TaskStarted,
     ToolFinished,
@@ -752,6 +759,7 @@ def run_once(
     events: list[Event] = []
     log_path: Path | None = None
     failure: str | None = None
+    failure_kind: str | None = None
 
     def sink(event: Event) -> None:
         events.append(event)
@@ -759,7 +767,7 @@ def run_once(
             print(event.model_dump_json(), flush=True)
 
     async def run() -> TurnOutcome | None:
-        nonlocal log_path, failure, config
+        nonlocal log_path, failure, failure_kind, config
         async with httpx.AsyncClient(timeout=120) as http:
             if auto:
                 classify_llm = make_llm(
@@ -812,7 +820,7 @@ def run_once(
                     sink=sink if machine else None,
                 )
             except FAILURES as exc:
-                failure = str(exc)
+                failure, failure_kind = str(exc), error_kind_of(exc)
                 errors.print(Text(copy.failure_line(exc), style="h.error"))
                 return None
             finally:
@@ -829,7 +837,7 @@ def run_once(
         interrupted = True
         errors.print(copy.STOPPED)
     except FAILURES as exc:
-        failure = str(exc)
+        failure, failure_kind = str(exc), error_kind_of(exc)
         errors.print(Text(copy.failure_line(exc), style="h.error"))
     except Exception as exc:  # whatever happens, a machine reader still gets its result object
         failure = f"{type(exc).__name__}: {exc}"
@@ -843,6 +851,7 @@ def run_once(
             duration_ms=round((time.perf_counter() - started) * 1000),
             failure=failure,
             interrupted=interrupted,
+            error_kind=failure_kind,
         )
         print(json.dumps(result, ensure_ascii=False), flush=True)
         code = exit_code(result["stop_reason"], result["permission_denied"])
@@ -971,6 +980,10 @@ async def run_turn(
                 elif isinstance(event, CodeBlocksSaved):
                     status.stop()
                     console.print(Text(code_blocks_summary(event), style="h.muted"))
+                elif isinstance(event, SubagentPart):
+                    if event.phase != "progress":
+                        status.stop()
+                        render(console, event)
                 elif isinstance(event, ContextCompacted):
                     status.stop()
                     console.print(
@@ -1024,6 +1037,12 @@ async def run_turn(
 def tool_trace(event: ToolFinished) -> Text:
     line = live_outcome(event, project_root())
     return Text(f"  {line}", style="h.warn" if event.result.is_error else "h.muted")
+
+
+def show_parts(session: ChatSession) -> None:
+    """Background parts that started or ended since the last turn (also written to the log)."""
+    for event in session.flush_parts():
+        render(console, event)
 
 
 def _question(event: QuestionAsked) -> str | None:
@@ -1192,6 +1211,7 @@ async def plain_loop(session: ChatSession, live_folder: Path | None = None) -> N
             current = asyncio.current_task()
             if current is not None:
                 current.uncancel()
+            await session.stop_children()  # its background parts too
             errors.print(copy.STOPPED)
         finally:
             running = False
@@ -1262,10 +1282,12 @@ async def plain_loop(session: ChatSession, live_folder: Path | None = None) -> N
             console.print(Text(notice, style="h.warn"))
         while True:
             await serve_inbox()
+            show_parts(session)
             try:
                 question = console.input(Text(f"{g.PROMPT} ", style="h.user")).strip()
             except EOFError:
                 break
+            show_parts(session)  # what ended while the prompt waited
             await serve_inbox()
             if not question:
                 continue

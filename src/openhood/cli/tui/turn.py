@@ -69,6 +69,7 @@ from openhood.messages import ImageAttachment
 # Layers whose lines stay in the flow panel: the step limit has its own closing note, retries and
 # output limits fire often and say little. A checkpoint is not an intervention at all.
 FLOW_ONLY_LAYERS = frozenset({"step_limit", "retry", "output_limit", "output_spill"})
+PARTS_INTERVAL = 0.5  # seconds between looks at background parts while no turn runs
 NOTE_CHARS = 200  # a harness note stays one dim line
 
 
@@ -338,6 +339,19 @@ class TurnMixin(CommandsMixin):
         entry = await self.add_flow(f"{g.RUNNING} {copy.tool_verb(call.name, 'running')}")
         self._tool_entries[call.id] = (entry, line, group)
 
+    async def show_idle_parts(self) -> None:
+        """Background parts go on after the turn: how they end shows in the chat, not only at
+        the next message. During a turn the turn itself shows them."""
+        if self.busy or not self.session.parts_busy:
+            return
+        for event in self.session.flush_parts():
+            await self.on_part(event)
+            if event.phase not in ("started", "progress"):
+                line = copy.part_line(
+                    event.role, event.title, event.phase, event.result, event.denials
+                )
+                await self.show_harness_note(shorten(safe_display(line), NOTE_CHARS))
+
     async def on_part(self, event: SubagentPart) -> None:
         """A sub-agent moved: its running row says what it is doing."""
         if event.phase in ("started", "progress"):
@@ -462,7 +476,8 @@ class TurnMixin(CommandsMixin):
             self.screen.clear_selection()
             self.notify(copy.toast_copied(len(selected)), timeout=2)
             return
-        if self.screen is not self.screen_stack[0] or self.busy or self.permission_block:
+        busy = self.busy or self.session.children_running
+        if self.screen is not self.screen_stack[0] or busy or self.permission_block:
             await self.action_stop()
             return
         editor = self.query_one(ComposeInput)
@@ -507,6 +522,9 @@ class TurnMixin(CommandsMixin):
                     self._record_cancelled_turn(self._active_question, self._active_events)
                 self.turn_failed = True
                 await self.end_turn(question)
+        if self.session.children_running:  # parts that outlive the task stop with it
+            await self.session.stop_children()
+            self.notice(copy.CREW_PARTS_STOPPED, timeout=3)
 
     async def action_quit(self) -> None:
         await self.action_stop()

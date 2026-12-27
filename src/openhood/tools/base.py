@@ -31,6 +31,7 @@ from openhood.environments.jobs import JobTable
 from openhood.messages import ToolCall, ToolResult, ToolSpec
 
 if TYPE_CHECKING:
+    from openhood.environments.subagents import SubagentTable
     from openhood.tools.subagent_progress import PartFeed
 
 # Aracın ne tür iş yaptığı; izin kuralı ve zaman çizelgesindeki şeridi bundan çıkar.
@@ -225,6 +226,10 @@ class Tool[P: BaseModel](ABC):
         """True when this very call is covered by a choice the user already made (the crew)."""
         return False
 
+    def is_waiting(self, params: P) -> bool:
+        """True while repeating this very call is the way to wait, not a loop."""
+        return False
+
     def spec(self) -> ToolSpec:
         """Aracın modele tanıtımı: ad, açıklama, girdilerin JSON Schema'sı."""
         return ToolSpec(
@@ -247,11 +252,13 @@ class ToolRegistry:
         shutdown: Callable[[], None] | None = None,
         jobs: JobTable | None = None,
         parts: "PartFeed | None" = None,
+        subagents: "SubagentTable | None" = None,
     ) -> None:
         self._tools = {tool.name: tool for tool in tools}
         self._shutdown = shutdown
         self.jobs = jobs  # the environment's background jobs, for a front end that lists them
         self.parts = parts  # sub-agent progress; None without the delegation tools
+        self.subagents = subagents  # the children themselves; None without the tools
 
     def shutdown(self) -> None:
         """Stops what these tools started (running commands, background jobs) and nothing else:
@@ -271,14 +278,22 @@ class ToolRegistry:
 
     def needs_no_question(self, call: ToolCall) -> bool:
         """See `Tool.needs_no_question`; False when the call cannot be read."""
+        read = self._read(call)
+        return read is not None and read[0].needs_no_question(read[1])
+
+    def is_waiting(self, call: ToolCall) -> bool:
+        """See `Tool.is_waiting`; False when the call cannot be read."""
+        read = self._read(call)
+        return read is not None and read[0].is_waiting(read[1])
+
+    def _read(self, call: ToolCall) -> tuple[Tool[Any], BaseModel] | None:
         tool = self._tools.get(call.name)
         if tool is None:
-            return False
+            return None
         try:
-            params = tool.params_model.model_validate_json(call.arguments)
+            return tool, tool.params_model.model_validate_json(call.arguments)
         except ValidationError:
-            return False
-        return tool.needs_no_question(params)
+            return None
 
     def describe(self, call: ToolCall) -> tuple[ToolCategory | None, str]:
         """Çağrının kategorisi ve kısa anlatımı; argüman bozuksa anlatım boş kalır."""

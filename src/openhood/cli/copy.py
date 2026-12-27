@@ -635,6 +635,7 @@ ACTIONS = {
     "stage": "aşama geçildi",
     "reprompt": "modelden düzeltme istendi",
     "degrade": "Açık soruya düşürüldü",
+    "unrouted": "rolün modeli uygulanmadı",
     "done": "rehber bitti",
 }
 # Instruction section kinds (core/instructions.py); the order is the order in the instructions.
@@ -1507,6 +1508,7 @@ _ROLE_NAMES = {
     "researcher": "Araştırmacı",
     "designer": "Tasarımcı",
     "reviewer": "Denetçi",
+    "claude": "Claude Code",  # another harness: no crew role
 }
 # Same ids and order as core/roles.py ROLES and CREW_ROLES.
 SIDE_ROLES = ("compact", "refine", "worker", "researcher", "designer", "reviewer")
@@ -1528,6 +1530,10 @@ LEADER_STATE_LABELS = {
     "failed": "Takıldı",
     "stopped": "Durdu",
 }
+
+
+def role_name(role: str) -> str:
+    return label_of(_ROLE_NAMES, role)
 
 
 def part_step(steps: int) -> str:
@@ -1565,6 +1571,9 @@ def role_note(code: str, label: str) -> str:
     notes = {
         "reviewer_differs": "denetçi işçiden farklı bir model olsun",
         "needs_image": f"{label} görsel girdi almıyor",
+        "outside_harness": f"{label} kendi modeliyle çalışır, ekip için seçilen model uygulanmadı",
+        "model_pinned": "`subagent_args` ayarındaki model kullanıldı, rolün modeli uygulanmadı",
+        "no_provider": "lider modeli alt ajana verilemiyor, kayıtlı ana model kullanıldı",
     }
     return notes.get(code, code)
 
@@ -1578,6 +1587,12 @@ CREW_TRAINING = "Yazdıkların model eğitiminde kullanılır."
 CREW_QUOTA_UNKNOWN = "Kota payı bilinmiyor."
 CREW_UNKNOWN_ROLE = "Böyle bir rol yok."
 CREW_BUSY = "Bu oturumda görev sürüyor. Bitince ya da durdurunca değiştirebilirsin."
+CREW_PARTS_RUNNING = (
+    "Arka planda ekip parçası çalışıyor. Bitince ya da durdurunca değiştirebilirsin."
+)
+CREW_CHANGING = "Ekip ayarı yazılıyor, görev hemen ardından başlayacak"
+CREW_PINNED = "`subagent_args` ayarındaki model kullanılıyor"
+CREW_PARTS_STOPPED = "Ekip parçaları durduruldu"
 CREW_NO_DESIGNER = "Görsel girdi alan uygun model yok."
 CREW_FLAGS_BROKEN = (
     "Ekip parçasının rolü eksik ya da tutarsız, parça başlatılmadı. "
@@ -1768,7 +1783,12 @@ GUIDE_ACTIONS = {
 }
 
 
+CREW_ACTIONS = {"warn": "modele hatırlatıldı", "inject": "modele iletildi"}
+
+
 def action_label(layer: str, action: str) -> str:
+    if layer == "subagents":
+        return CREW_ACTIONS.get(action, "")
     if layer == "design_guide" and action in GUIDE_ACTIONS:
         return GUIDE_ACTIONS[action]
     return ACTIONS.get(action, action)
@@ -2033,6 +2053,9 @@ MEMORY_NO_CTX = "`ctx` yok"
 MEMORY_NO_CONFIG = "`context.yaml` yok · `ctx bootstrap --project <ad>`"
 UNDO_CHAT_ONLY = "Geri alma yalnız oturumda var"
 UNDO_NONE = "Geri alınacak değişiklik yok"
+UNDO_PARTS_RUNNING = (
+    "Ekip parçası hâlâ dosyalara yazıyor olabilir. Bitince ya da durdurunca geri alabilirsin."
+)
 UNDO_SKIP_REASONS = {
     "occupied": "yerinde başka içerik var, silinmedi",
     "target_missing": "bağlantının hedefi artık yok",
@@ -2933,7 +2956,15 @@ CREW_NOTES = {
     "worker_read_only": "Bu oturum dosya yazamıyor, işçi de yazamaz. Yalnız okuyup rapor verir.",
     "worker_hooked": "Kancaların dosya yazmayı denetliyor ve ekip parçalarında çalışmıyor. "
     "Bu yüzden işçi dosya yazamaz.",
+    "parts_open": "Lider bitirmek üzereydi ama açık parçalar vardı, bir kez hatırlatıldı.",
+    "late_results": "Önceki görevin geç biten parçalarının sonucu lidere iletildi.",
 }
+
+
+def crew_note(code: str | None, role: str | None, summary: str) -> str:
+    """One line on the crew view saying why the crew did not work as it was set up."""
+    text = CREW_NOTES.get(code or "", summary)
+    return f"{label_of(_ROLE_NAMES, role)}: {text}" if role else text
 
 
 def intervention_text(layer: str, summary: str, data: Mapping[str, Any] | None) -> str:

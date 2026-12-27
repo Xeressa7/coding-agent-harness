@@ -456,6 +456,21 @@ class AgentTool(Tool[AgentParams]):
         if self._on_finished is not None:
             self._on_finished(result, launch.token)
 
+    def open_parts(self) -> list[Subagent]:
+        """Background parts whose result the model has not seen."""
+        return self._table.uncollected()
+
+    def late_results(self) -> list[tuple[str, str]]:
+        """(agent id, result) of ended background parts nobody read; each is told once."""
+        late: list[tuple[str, str]] = []
+        for process in self._table.uncollected():
+            if process.finished:
+                process.collected = True
+                output = _output(_settled(process), process.elapsed, agent_id=process.agent_id)
+                head = f"Sub-agent {process.agent_id} ({short(process.prompt, 60)}) has ended:"
+                late.append((process.agent_id, f"{head}\n{output.content}"))
+        return late
+
     def _watcher(self, params: AgentParams, plan: _Plan, launch: Launch) -> PartWatcher | None:
         if self._feed is None:
             return None
@@ -504,7 +519,11 @@ class AgentTool(Tool[AgentParams]):
 class AgentOutputParams(StrictParams):
     agent_id: str = Field(default="", description="Sub-agent id (e.g. a1); empty: list all")
     wait_seconds: int = Field(
-        default=0, ge=0, le=60, description="Maximum wait for the sub-agent to finish (seconds)"
+        default=60,
+        ge=0,
+        le=60,
+        description="Maximum wait for the sub-agent to finish (seconds); returns as soon as it "
+        "has. Call again while it is still running",
     )
 
 
@@ -522,6 +541,10 @@ class AgentOutput(Tool[AgentOutputParams]):
 
     def describe(self, params: AgentOutputParams) -> str:
         return params.agent_id or "alt ajanlar"
+
+    def is_waiting(self, params: AgentOutputParams) -> bool:
+        process = self._table.get(params.agent_id)
+        return process is not None and not process.finished
 
     async def run(self, params: AgentOutputParams) -> ToolOutput:
         if not params.agent_id:
@@ -581,6 +604,7 @@ class AgentStop(Tool[AgentStopParams]):
             head = f"{process.agent_id} had already finished."
         else:
             await asyncio.to_thread(process.stop)
+            process.collected = True
             head = f"{process.agent_id} stopped."
         return ToolOutput(
             head,

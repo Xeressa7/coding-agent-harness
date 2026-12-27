@@ -242,6 +242,12 @@ while "wait" in prompt and not Path(gate).exists():
 if "many" in prompt:
     for n in range(500):
         say(kind="tool_started", call=call(n), summary=f"file {n}")
+if "compact" in prompt:
+    say(kind="context_compacted", step=1, cost_usd=1.0)
+if "refused" in prompt:
+    say(type="result", subtype="error", is_error=True, error="429", error_kind="provider",
+        session_id="s1", num_turns=1, total_cost_usd=0.25)
+    sys.exit(1)
 if "crash" in prompt:
     print("boom", file=sys.stderr)
     sys.exit(3)
@@ -444,7 +450,11 @@ TOKEN = "belirtec"
 
 
 def crew_session(
-    root: Path, script: list[AssistantMessage], saved: list[Any], anatomy: str
+    root: Path,
+    script: list[AssistantMessage],
+    saved: list[Any],
+    anatomy: str,
+    **more: Any,
 ) -> ChatSession:
     async def served(provider: object) -> list[ModelInfo]:
         names = ("gpt-6.3-astra", "gpt-6.2-sol", "gpt-6-luna")
@@ -463,6 +473,7 @@ def crew_session(
         role_ready=lambda name: (name == "openai", "anahtar yok"),
         save_roles=lambda roles, main, layers: saved.append((roles, main, tuple(layers))),
         permission_mode=PermissionMode.BYPASS,
+        **more,
     )
 
 
