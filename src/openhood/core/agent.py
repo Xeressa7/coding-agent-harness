@@ -1749,10 +1749,10 @@ class Agent:
     def _same_part(self, call: ToolCall, batch: list["_Ticket"]) -> bool:
         """A second message to a session that is already in the batch waits for the first."""
         part = self._part_params(call)
+        if part is None or not part.session_id:
+            return False
         others = [self._part_params(ticket.call) for ticket in batch]
-        return bool(part and part.session_id) and any(
-            other and other.session_id == part.session_id for other in others
-        )
+        return any(other and other.session_id == part.session_id for other in others)
 
     async def _settle(
         self,

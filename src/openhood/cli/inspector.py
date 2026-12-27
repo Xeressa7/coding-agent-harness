@@ -27,6 +27,7 @@ from openhood.core.events import (
     PromptRefined,
     QuestionAsked,
     Steered,
+    SubagentPart,
     TaskFinished,
     TaskStarted,
     ToolFinished,
@@ -279,6 +280,10 @@ def _event_html(event: Event, previous: ContextAssembled | None = None) -> str:
             detail = f"<p>{escape(code_blocks_summary(event))}</p>"
         case HarnessIntervened(step=step):
             title = f"Openhood araya girdi · adım {step} · {intervention_summary(event)}"
+        case SubagentPart(phase=phase):
+            title = copy.part_line(event.role, event.title, phase, event.result, event.denials)
+            used = " · ".join(x for x in (event.provider, event.model, event.effort) if x)
+            detail = _pre("\n".join(x for x in (used, event.action) if x)) if used else ""
         case TaskFinished():
             title = f"{copy.label_of(copy.FINISH_LABELS, event.reason)} · {event.steps} adım"
             detail = _pre(event.error) if event.error else ""

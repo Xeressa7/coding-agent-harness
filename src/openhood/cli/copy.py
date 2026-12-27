@@ -1557,7 +1557,7 @@ def part_activity(role: str, action: str) -> str:
 
 def part_line(role: str, title: str, phase: str, result: str, denials: Sequence[str]) -> str:
     """Flow/plain line of a part that started or ended."""
-    state = PART_STATE_LABELS["running" if phase == "started" else phase].lower()
+    state = PART_STATE_LABELS.get(phase, PART_STATE_LABELS["running"]).lower()
     parts = [f"{label_of(_ROLE_NAMES, role)} {state}", title]
     if denials:
         parts.append(f"izin verilmedi: {', '.join(dict.fromkeys(denials))}")

@@ -486,6 +486,16 @@ async def test_stop_reaches_a_part_that_outlives_its_task(window: Window) -> Non
 # ---------------------------------------------------------------- terminal
 
 
+async def test_the_report_of_a_crew_session_can_be_written(make: Any) -> None:
+    from openhood.cli.inspector import write_report
+
+    session = make(script_of(agent_call("a", title="Başlık")))
+    for event in await collect(session.agent):
+        session.log.write(event)
+    page = write_report(session.log.path).read_text(encoding="utf-8")
+    assert "İşçi bitti · Başlık" in page and "gpt-6-luna" in page
+
+
 async def test_the_plain_chat_prints_parts_that_ended_between_turns(
     child: Path,  # noqa: F811
     make: Any,
