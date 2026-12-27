@@ -22,8 +22,10 @@ from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 from time import perf_counter
-from typing import Any
+from typing import Any, Literal
 from uuid import uuid4
+
+from pydantic import ValidationError
 
 from openhood.core.anatomy import Anatomy
 from openhood.core.checkpoints import Checkpoints, CheckpointUnavailable
@@ -134,7 +136,7 @@ from openhood.tools.base import (
     short,
 )
 from openhood.tools.skill import SkillSet, SkillTool, skill_index
-from openhood.tools.subagent import AgentTool
+from openhood.tools.subagent import AgentParams, AgentTool
 from openhood.tools.subagent_progress import PartUpdate
 
 # Hafızanın "dosyaya dokununca hatırlat" kancası hangi araçlarda çalışır (ctx'in araç adlarıyla).
@@ -144,6 +146,7 @@ PART_POLL_SECONDS = 0.25  # how often sub-agent progress is read while the agent
 
 # What a model-side call hands to `Agent._pump` for each event it wants the consumer to see.
 Emit = Callable[[Event], Awaitable[None]]
+BatchKind = Literal["read", "agent", "none"]
 
 
 class Agent:
@@ -1446,13 +1449,15 @@ class Agent:
                     )
                     return
 
-                # Consecutive read-only calls run together; anything else (write, command,
-                # question, permission ask) first settles the batch, so results stay in call order.
+                # Consecutive read-only calls run together, and so do consecutive foreground
+                # sub-agents; anything else (write, command, question) runs alone. A change of
+                # kind first settles the batch, so results stay in call order.
                 batch: list[_Ticket] = []
+                kind: BatchKind = "none"
                 for call in calls:
                     category, summary = self._tools.describe(call)
-                    parallel = self._runs_in_parallel(call)
-                    if not parallel:
+                    before, kind = kind, self._batch_kind(call)
+                    if kind == "none" or kind != before or self._same_part(call, batch):
                         async for event in self._settle(batch, step, tests, finish, guard):
                             yield event
                         for decision in self._drain_roles():  # a sub-agent launched by these calls
@@ -1567,7 +1572,7 @@ class Agent:
                                 details=given.details,
                             )
                             ticket.duration = perf_counter() - asked_at
-                    if not parallel:
+                    if kind == "none":
                         async for event in self._settle(batch, step, tests, finish, guard):
                             yield event
                         for decision in self._drain_roles():  # a sub-agent launched by these calls
@@ -1724,6 +1729,29 @@ class Agent:
             and tool.parallel_safe
             and self.permissions.read_only(call.name)
             and question_of(call) is None
+        )
+
+    def _batch_kind(self, call: ToolCall) -> BatchKind:
+        """What the call may run together with: other reads, other sub-agents, or nothing."""
+        if self._runs_in_parallel(call):
+            return "read"
+        part = self._part_params(call)
+        return "agent" if part and not part.background and not part.live_id else "none"
+
+    def _part_params(self, call: ToolCall) -> AgentParams | None:
+        if self._delegate is None or call.name != self._delegate.name:
+            return None
+        try:
+            return AgentParams.model_validate_json(call.arguments)
+        except ValidationError:
+            return None
+
+    def _same_part(self, call: ToolCall, batch: list["_Ticket"]) -> bool:
+        """A second message to a session that is already in the batch waits for the first."""
+        part = self._part_params(call)
+        others = [self._part_params(ticket.call) for ticket in batch]
+        return bool(part and part.session_id) and any(
+            other and other.session_id == part.session_id for other in others
         )
 
     async def _settle(

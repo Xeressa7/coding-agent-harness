@@ -274,6 +274,7 @@ class AgentTool(Tool[AgentParams]):
         self._crew = crew
         self._recall: Recall = recall or _no_recall
         self._sessions: dict[str, PartIdentity] = {}  # session id -> what it started as
+        self._queue = asyncio.Lock()  # foreground launches, one at a time
         # Write tools a worker may get: what the leader may use itself (set by its Agent).
         self.leader_writes: Callable[[], frozenset[str]] = _no_writes
 
@@ -346,6 +347,37 @@ class AgentTool(Tool[AgentParams]):
         if params.live_id:
             return await self._run_live(params)
         plan = self._plan(params)
+        if params.background:
+            process, note, isolated = await self._launch(params, plan)
+        else:  # more parts than slots: the rest wait here, first come first served
+            async with self._queue:
+                while not self._table.has_room:
+                    await asyncio.sleep(POLL_SECONDS)
+                process, note, isolated = await self._launch(params, plan)
+        if params.background:
+            content = (
+                f"Sub-agent {process.agent_id} ({plan.harness}) started in the background. "
+                f"Read it with agent_output (agent_id {process.agent_id}), "
+                "stop it with agent_stop."
+            )
+            if note:
+                content += f"\n{note}"
+            return ToolOutput(
+                content,
+                summary=f"{process.agent_id} · {plan.harness} · çalışıyor",
+                details={
+                    "agent_id": process.agent_id,
+                    "harness": plan.harness,
+                    "running": True,
+                    "isolated": isolated,
+                },
+            )
+        await _wait(process, None)
+        process.collected = True
+        return _output(_settled(process), process.elapsed, note=note)
+
+    async def _launch(self, params: AgentParams, plan: _Plan) -> tuple[SubagentProcess, str, bool]:
+        """Starts the child: (process, note for the model, whether it has its own worktree)."""
         harness = HARNESSES[plan.harness]
         known = plan.known
         if known is None:
@@ -422,27 +454,7 @@ class AgentTool(Tool[AgentParams]):
         process.owner = functools.partial(self._ended, plan, launch, watcher)
         if self._on_started is not None and known is None and launch.token is not None:
             self._on_started(launch.token)
-        if params.background:
-            content = (
-                f"Sub-agent {process.agent_id} ({harness.name}) started in the background. "
-                f"Read it with agent_output (agent_id {process.agent_id}), "
-                "stop it with agent_stop."
-            )
-            if note:
-                content += f"\n{note}"
-            return ToolOutput(
-                content,
-                summary=f"{process.agent_id} · {harness.name} · çalışıyor",
-                details={
-                    "agent_id": process.agent_id,
-                    "harness": harness.name,
-                    "running": True,
-                    "isolated": worktree is not None,
-                },
-            )
-        await _wait(process, None)
-        process.collected = True
-        return _output(_settled(process), process.elapsed, note=note)
+        return process, note, worktree is not None
 
     def _ended(
         self, plan: _Plan, launch: Launch, watcher: PartWatcher | None, result: SubagentResult

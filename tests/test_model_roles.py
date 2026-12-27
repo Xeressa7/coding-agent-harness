@@ -654,6 +654,8 @@ class FakeChild:
 
 
 class FakeTable:
+    has_room = True
+
     def __init__(self, *children: FakeChild, fail_first: bool = False) -> None:
         self.children = list(children)
         self.argv: list[list[str]] = []

@@ -195,6 +195,97 @@ async def test_waiting_for_a_running_child_is_not_a_loop(make: Any) -> None:
     assert all("running" in text for text in finished(events)[1:])
 
 
+# ---------------------------------------------------------------- parts at the same time
+
+
+def order(events: list[Event]) -> list[str]:
+    return [e.call.id for e in events if isinstance(e, ToolFinished)]
+
+
+def most_at_once(events: list[Event]) -> int:
+    running, most = set[str](), 0
+    for event in parts(events):
+        (running.add if event.phase in ("started", "progress") else running.discard)(event.part_id)
+        most = max(most, len(running))
+    return most
+
+
+async def test_foreground_parts_of_one_reply_run_together(child: Path, make: Any) -> None:  # noqa: F811
+    calls = [agent_call(f"wait {n}", title=str(n)) for n in range(5)]
+    agent = make(script_of(*calls)).agent
+    seen: list[Event] = []
+
+    async def run() -> None:
+        async for event in agent.run("iş"):
+            seen.append(event)
+
+    task = asyncio.ensure_future(run())
+    await until(lambda: len(parts(seen, "started")) == 3)
+    await asyncio.sleep(0.4)
+    states = [p["state"] for p in crew_view(seen)["parts"]]
+    assert states == ["running"] * 3 + ["waiting"] * 2  # the rest queue, none fails
+    (child / "gate").write_text("go", encoding="utf-8")
+    await asyncio.wait_for(task, 30)
+    assert order(seen) == [c.id for c in calls]
+    assert all(f"done: wait {n}" in text for n, text in enumerate(finished(seen)))
+    assert most_at_once(seen) == 3
+    assert [p.title for p in parts(seen, "started")] == list("01234")
+
+
+async def test_stopping_a_task_stops_every_part_and_starts_no_waiting_one(
+    child: Path,  # noqa: F811
+    make: Any,
+) -> None:
+    session = make(script_of(*[agent_call(f"wait {n}") for n in range(5)]))
+    seen: list[Event] = []
+
+    async def run() -> None:
+        async for event in session.agent.run("iş"):
+            seen.append(event)
+
+    task = asyncio.ensure_future(run())
+    await until(lambda: len(parts(seen, "started")) == 3)
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+    assert not session.children_running
+    assert len(parts(seen, "stopped")) == 3
+    await asyncio.sleep(0.3)
+    assert len(argvs(child)) <= 3
+    assert {p["state"] for p in crew_view(seen)["parts"]} == {"stopped"}
+
+
+async def test_a_change_of_kind_settles_what_came_before(make: Any) -> None:
+    calls = (
+        call("list_dir", "1"),
+        call("list_dir", "2", path="."),
+        agent_call("a"),
+        agent_call("b"),
+        call("write_file", path="x.txt", content="x"),
+        agent_call("c"),
+        agent_call("d", background=True),
+        call("agent_output", agent_id="a4"),
+    )
+    events = await collect(make(script_of(*calls)).agent)
+    assert order(events) == [c.id for c in calls]
+    ends = [e.call.id for e in events if isinstance(e, ToolFinished)]
+    starts = [e.call_id for e in parts(events, "started")]
+    assert starts == ["c-a", "c-b", "c-c", "c-d"] and ends[-1] == "c-agent_output"
+    kinds = [(e.kind, getattr(e, "call_id", "") or e.call.id) for e in events
+             if e.kind in ("tool_finished", "subagent_part")]  # type: ignore[union-attr]  # fmt: skip
+    write = kinds.index(("tool_finished", "c-write_file"))
+    assert kinds.index(("tool_finished", "c-b")) < write < kinds.index(("subagent_part", "c-c"))
+
+
+async def test_two_messages_to_one_part_do_not_overlap(make: Any) -> None:
+    script = [
+        step(agent_call("a")),
+        step(agent_call("b", session_id="s1"), agent_call("c", session_id="s1")),
+        END,
+    ]
+    events = await collect(make(script).agent)
+    assert most_at_once(events) == 1 and len(parts(events, "done")) == 3
+
+
 # ---------------------------------------------------------------- cost
 
 
