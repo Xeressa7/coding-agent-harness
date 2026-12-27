@@ -135,7 +135,7 @@ def _contrast(a: str, b: str) -> float:
 
 def test_every_text_color_is_readable_on_background_and_surface() -> None:
     """WCAG 1.4.3: normal metin >= 4.5:1. Soluk metin dahil; çerçeve rengi metin değil."""
-    from openhood.cli.themes import PALETTES
+    from openhood.cli.themes import DESKTOP_PALETTES, PALETTES
 
     text_roles = (
         "primary",
@@ -149,7 +149,7 @@ def test_every_text_color_is_readable_on_background_and_surface() -> None:
     )
     failures = [
         f"{palette.name}.{role} {getattr(palette, role)} / {ground} {ratio:.2f}"
-        for palette in PALETTES.values()
+        for palette in (*PALETTES.values(), *DESKTOP_PALETTES.values())
         for role in text_roles
         for ground in (palette.background, palette.surface)
         if (ratio := _contrast(getattr(palette, role), ground)) < 4.5

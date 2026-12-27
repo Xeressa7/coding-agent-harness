@@ -330,14 +330,14 @@ async def test_settings_show_connections_but_never_a_key(
     text = json.dumps(data)
     assert "cok-gizli" not in text
     assert all(set(c) == {"name", "label", "ready"} for c in data["connections"])
-    assert data["layers"] and {t["value"] for t in data["themes"]} >= {"violet"}
+    assert data["layers"] and [t["value"] for t in data["themes"]] == ["dark", "light"]
 
 
 @pytest.mark.anyio
 async def test_the_theme_is_picked_and_pushed_to_the_window(api: Api, tmp_path: Path) -> None:
     api.service._settings_path = tmp_path / "ayar.toml"  # pyright: ignore[reportPrivateUsage]
     queue = api.service.subscribe()
-    assert (await api.post("/api/settings/theme", value="violet"))["ok"] is True
+    assert (await api.post("/api/settings/theme", value="light"))["ok"] is True
     assert (await api.post("/api/settings/theme", value="yok-boyle-tema"))["ok"] is False
     assert queue.get_nowait() == {"type": "theme"}
     css = (await api.client.get("/theme.css", params={"token": TOKEN})).text

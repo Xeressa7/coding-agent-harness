@@ -54,7 +54,7 @@ from openhood.cli.desktop.viewmodel import Message
 from openhood.cli.diff_view import DiffLine, edit_diff
 from openhood.cli.layer_menu import build_menu
 from openhood.cli.summary import cost_text, elapsed
-from openhood.cli.themes import desktop_css, palette_for
+from openhood.cli.themes import DESKTOP_PALETTES, desktop_css
 from openhood.core.checkpoints import CheckpointUnavailable
 from openhood.core.compaction import estimate_context
 from openhood.core.config import is_unsafe_root, project_sessions_dir
@@ -258,7 +258,7 @@ class DesktopService:
         return out
 
     def theme_css(self) -> str:
-        return desktop_css(palette_for(self._theme))
+        return desktop_css(DESKTOP_PALETTES[self._theme])
 
     # ------------------------------------------------------------------ session snapshots
 
@@ -1156,7 +1156,7 @@ class DesktopService:
         return settings_data.set_layers(self._settings_session(session_id), frozenset(on))
 
     def set_theme(self, name: str) -> bool:
-        if palette_for(name).name != name:
+        if name not in DESKTOP_PALETTES:
             return False
         self._theme = name
         settings_data.save_theme(name, self._settings_path)
