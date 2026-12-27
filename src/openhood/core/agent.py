@@ -134,6 +134,7 @@ from openhood.tools.base import (
     short,
 )
 from openhood.tools.skill import SkillSet, SkillTool, skill_index
+from openhood.tools.subagent import AgentTool
 from openhood.tools.subagent_progress import PartUpdate
 
 # Hafızanın "dosyaya dokununca hatırlat" kancası hangi araçlarda çalışır (ctx'in araç adlarıyla).
@@ -176,6 +177,7 @@ class Agent:
         environment: str | None = None,
         roles: RoleRouter | None = None,
         design_texts: GuideTexts | None = None,
+        agent_role: str | None = None,
     ) -> None:
         """root: harness'ın kendisinin dosya yazdığı çalışma dizini (seviye 0 kod blokları).
 
@@ -199,7 +201,10 @@ class Agent:
         environment: önceki ajanın ortam bölümü (`Agent.environment`). Model/effort/katman
         değişiminde ajan yeniden kurulur; ortam bölümü oturum başındaki hâliyle taşınır (yalnız
         model satırı güncellenir), böylece sistem talimatı ve önbellek değişmez.
+
+        agent_role: the crew role this process works as; recorded with every task.
         """
+        self._agent_role = agent_role
         if anatomy is not None and anatomy.save_code_blocks and root is None:
             raise ValueError("Kod bloklarını kaydeden anatomi bir çalışma dizini (root) ister.")
         self._model_label = model_label
@@ -215,6 +220,11 @@ class Agent:
         self._tools = tools
         self._parts = tools.parts  # sub-agent progress to publish, when delegating
         self.permissions = permissions
+        self._crew_events: list[HarnessIntervened] = []  # to publish at the next safe moment
+        delegate = tools.get(AgentTool.name)
+        self._delegate = delegate if isinstance(delegate, AgentTool) else None
+        if self._delegate is not None:
+            self._delegate.leader_writes = self._worker_writes
         self._max_steps = max_steps
         # Anatomisiz kurulan ajan (testler, eski çağıranlar) katmanlarda varsayılanları kullanır.
         self._layers = anatomy if anatomy is not None else Anatomy(name="varsayılan")
@@ -272,6 +282,7 @@ class Agent:
         self._design_notice_given = False
         self._design_declined = False  # the user said no to the offer: not asked again
         self._guide: DesignGuide | None = None
+        self._step = 0  # of the running turn
 
     @property
     def prepared(self) -> bool:
@@ -820,7 +831,32 @@ class Agent:
 
     def _drain_roles(self) -> list[HarnessIntervened]:
         """Role decisions made since the last call (compaction, refinement, sub-agent launch)."""
-        return self._roles.take_events() if self._roles is not None else []
+        crew, self._crew_events = self._crew_events, []
+        return [*(self._roles.take_events() if self._roles is not None else []), *crew]
+
+    def _worker_writes(self) -> frozenset[str]:
+        """Write tools a worker started now may have: the ones this session may use itself. A
+        tool the user's PreToolUse hooks check is left out: those hooks do not run in a part."""
+        own = self.permissions.writable(attended=not self.unattended)
+        hooks = self._hooks.hooks if self._hooks is not None else None
+        allowed = frozenset(t for t in own if hooks is None or not hooks.checks(t))
+        if not allowed:
+            code = "worker_hooked" if own else "worker_read_only"
+            self._crew_event(code, "a worker started by this session cannot write files")
+        return allowed
+
+    def _crew_event(self, code: str, summary: str, **data: object) -> None:
+        """A crew matter for the record; front ends word it from `code` (cli/copy.py)."""
+        self._crew_events.append(
+            HarnessIntervened(
+                step=self._step,
+                layer="subagents",
+                action="skip",
+                summary=summary,
+                data={"code": code, **data},
+                timestamp=datetime.now(UTC),
+            )
+        )
 
     async def _window(self) -> int | None:
         """Context window of the model; asked once per turn, and only for a context big enough
@@ -1043,6 +1079,7 @@ class Agent:
                 fingerprint=self.fingerprint,
                 request=request if chosen != request else None,
                 instructions=self.instructions.summary(),
+                agent_role=self._agent_role,
                 timestamp=datetime.now(UTC),
             )
         except BaseException:
@@ -1104,6 +1141,7 @@ class Agent:
                 offer = not (self._design_forced_now or self.unattended)
                 guide_move = await guide.start(offer=offer)
             for step in self._steps():
+                self._step = step
                 # Araya giren mesajlar model çağrılmadan önce geçmişe girer: adım sınırı,
                 # araç sonuçlarının tamamlandığı ve geçmişin tutarlı olduğu tek andır.
                 for steered in self._take_steering(step):

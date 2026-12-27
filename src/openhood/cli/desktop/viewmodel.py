@@ -341,7 +341,8 @@ class SessionView:
                         outcome,
                         seconds,
                     )
-            case HarnessIntervened(step=at, layer=layer, summary=text, action=action):
+            case HarnessIntervened(step=at, layer=layer, summary=summary, action=action):
+                text = copy.intervention_text(layer, summary, event.data)
                 self.interventions.append(Intervention(at, layer, text))
                 del self.interventions[:-MAX_INTERVENTIONS]
                 if layer in CHAT_LAYERS:

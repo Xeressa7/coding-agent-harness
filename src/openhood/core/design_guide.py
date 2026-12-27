@@ -57,6 +57,7 @@ from openhood.core.design_jobs import Job, JobResult
 from openhood.environments import links
 from openhood.environments.git import git_environment, safe_git_args
 from openhood.environments.local import command_environment
+from openhood.environments.programs import find_program
 from openhood.messages import ToolCall, ToolResult
 from openhood.tools import skill as skills_module
 from openhood.tools.base import ToolOutput
@@ -525,7 +526,7 @@ def find_python() -> str | None:
     if exe and not getattr(sys, "frozen", False) and "python" in Path(exe).name.lower():
         return exe
     for name in ("python3", "python"):
-        found = shutil.which(name)
+        found = find_program(name)
         if found and _runs(found):
             return found
     return None

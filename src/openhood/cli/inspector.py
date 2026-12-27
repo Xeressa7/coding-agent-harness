@@ -49,7 +49,8 @@ SECTION_KINDS = copy.SECTION_KINDS
 def intervention_summary(event: HarnessIntervened) -> str:
     """A harness layer stepped in; every front end prints this."""
     layer = LAYER_NAMES.get(event.layer, event.layer)
-    return f"{layer}: {event.summary} · {copy.action_label(event.layer, event.action)}"
+    text = copy.intervention_text(event.layer, event.summary, event.data)
+    return f"{layer}: {text} · {copy.action_label(event.layer, event.action)}"
 
 
 def compaction_summary(event: ContextCompacted) -> str:

@@ -65,7 +65,7 @@ from openhood.core.events import (
 )
 from openhood.core.instructions import Instructions, style_section
 from openhood.core.metrics import read_stats, work_stats
-from openhood.core.permissions import Decision, PermissionManager, PermissionMode
+from openhood.core.permissions import Decision, PermissionManager, PermissionMode, RolePolicy
 from openhood.core.project_context import ctx_command
 from openhood.core.provider_limits import LimitStore, ProviderLimit
 from openhood.core.pruning import PRUNE_KEEP_STEPS, estimate_tokens, prune
@@ -84,6 +84,7 @@ from openhood.core.session_log import (
     fork_session,
     history_from_events,
     list_sessions,
+    part_identity,
     read_session,
 )
 from openhood.environments.git import git_environment, safe_git_args
@@ -104,7 +105,7 @@ from openhood.messages import Message, UserMessage
 from openhood.tools.base import ToolRegistry, short
 from openhood.tools.file_state import FileTracker
 from openhood.tools.skill import SkillSet, SkillTool, invocation_text
-from openhood.tools.subagent import Launch
+from openhood.tools.subagent import Launch, PartIdentity
 
 LLMFactory = Callable[[Provider, str, str | None], LLMClient]
 ModelLoader = Callable[[Provider], Awaitable[list[ModelInfo]]]
@@ -436,6 +437,7 @@ class ChatSession:
         thinking: str | None = None,
         style: str | None = None,
         permission_mode: PermissionMode = PermissionMode.DEFAULT,
+        role_policy: RolePolicy | None = None,
         max_steps: int = CHAT_STEP_LIMIT,
         checkpoints: bool = True,
         subagent_args: Mapping[str, Sequence[str]] | None = None,
@@ -450,7 +452,9 @@ class ChatSession:
         limit_store: LimitStore | None = None,
     ) -> None:
         """checkpoints: a snapshot before every task (`/undo`). Off for single-task runs (-p):
-        nothing to undo, and the snapshot cost stays out of experiment timings."""
+        nothing to undo, and the snapshot cost stays out of experiment timings.
+        role_policy: this process is a crew part; it limits every tool call."""
+        self._role_policy = role_policy
         self.root = root
         self._use_checkpoints = checkpoints
         self.max_steps = max_steps  # step budget per task (against a looping model)
@@ -532,6 +536,16 @@ class ChatSession:
             subagent_launch=self._role_launch if anatomy.model_roles else None,
             subagent_started=self.roles.subagent_started if anatomy.model_roles else None,
             subagent_done=self.roles.child_done if anatomy.model_roles else None,
+            subagent_recall=self._recall_part,
+        )
+
+    def _recall_part(self, session_id: str) -> PartIdentity | None:
+        """What a crew part of an earlier run started as, from its own log."""
+        ran = part_identity(self.log_of(session_id))
+        if ran is None or ran.agent_role is None:
+            return None
+        return PartIdentity(
+            "openhood", ran.agent_role, ran.provider, ran.model, ran.effort, own=False
         )
 
     def _role_launch(self, harness: str, role: str = "worker") -> Launch:
@@ -635,6 +649,7 @@ class ChatSession:
             window_loader=self._context_window,
             environment=environment,
             design_texts=copy.DESIGN_TEXTS,
+            agent_role=self._role_policy.role if self._role_policy else None,
         )
 
     async def _context_window(self) -> ContextBudget | None:
@@ -689,7 +704,9 @@ class ChatSession:
         return dropped
 
     def _new_permissions(self) -> PermissionManager:
-        permissions = PermissionManager(self.root, self.tools, self.permission_mode)
+        permissions = PermissionManager(
+            self.root, self.tools, self.permission_mode, self._role_policy
+        )
         self._apply_allowed(permissions)
         kept = {n for n in self._tool_names() if permissions.policy(n) is Decision.ALLOW}
         lost = sorted(self.session_grants - kept)
@@ -2202,10 +2219,13 @@ class ChatSession:
 
     def resume_session(self, session_id: str) -> CommandReply | None:
         """`-p --session`: the session id is the log file name (no suffix); None when missing."""
-        path = self.sessions_dir / f"{session_id}.jsonl"
-        if Path(session_id).name != session_id or not path.is_file():
-            return None
-        return self._resume_path(path)
+        path = self.log_of(session_id)
+        return self._resume_path(path) if path.is_file() else None
+
+    def log_of(self, session_id: str) -> Path:
+        """The log file of a session id; the folder itself for an id that is not a plain name."""
+        plain = bool(session_id) and Path(session_id).name == session_id and ":" not in session_id
+        return self.sessions_dir / (f"{session_id}.jsonl" if plain else "")
 
     def _resume(self, argument: str) -> CommandReply:
         sessions = self._recent_sessions()
@@ -2353,7 +2373,8 @@ def transcript_markdown(events: list[Event]) -> str:
             lines.append(f"- {mark} `{what}`" + (f" → {event.outcome}" if event.outcome else ""))
         elif isinstance(event, HarnessIntervened):
             layer = copy.label_of(copy.LAYER_TITLES, event.layer)
-            lines.append(f"- {g.INTERVENTION} {layer}: {event.summary}")
+            text = copy.intervention_text(event.layer, event.summary, event.data)
+            lines.append(f"- {g.INTERVENTION} {layer}: {text}")
     return "\n".join(lines).strip() + "\n"
 
 

@@ -1335,8 +1335,9 @@ LAYER_LONG = {
     "gövdeyi gerektiğinde skill aracıyla yükler.",
     "minimal_prompt": "Taban talimatın yerine eski dört cümlelik metin kullanılır. Yeni "
     "tabanın etkisini ölçmek için deney kolu.",
-    "subagents": "Başka ajanlara (openhood, claude) iş verme araçları açılır. Alt ajan "
-    "izinleri ayarlardan gelir.",
+    "subagents": "Başka ajanlara (openhood, claude) iş verme araçları açılır. openhood alt "
+    "ajanının iznini rolü belirler: işçi proje dosyalarını yazar, ötekiler yalnız okur. "
+    "Claude'un izinleri ayarlardan gelir.",
     "subagent_worktrees": "Alt ajanlar açıkken her alt ajan paylaşılan kökte değil, projenin "
     "aynı commit'inden açılan ayrı bir git çalışma ağacında çalışır. Süreç bitince "
     "değişiklikler ağaçla birlikte silinir. Git deposu ya da commit yoksa paylaşılan köke "
@@ -1578,6 +1579,14 @@ CREW_QUOTA_UNKNOWN = "Kota payı bilinmiyor."
 CREW_UNKNOWN_ROLE = "Böyle bir rol yok."
 CREW_BUSY = "Bu oturumda görev sürüyor. Bitince ya da durdurunca değiştirebilirsin."
 CREW_NO_DESIGNER = "Görsel girdi alan uygun model yok."
+CREW_FLAGS_BROKEN = (
+    "Ekip parçasının rolü eksik ya da tutarsız, parça başlatılmadı. "
+    "Ayarlardaki `subagent_args` değerini denetle."
+)
+
+
+def crew_not_a_part(session_id: str) -> str:
+    return f"{session_id} bu rolde çalışmış bir ekip parçası değil, devam ettirilmedi"
 
 
 def crew_over_plan(why: str) -> str:
@@ -2917,6 +2926,20 @@ def native_status_idle(label: str) -> str:
 
 def native_task_heading(number: int) -> str:
     return f"{TASK} {number}"
+
+
+# Crew matters in a task's record; core gives the code, the words are here.
+CREW_NOTES = {
+    "worker_read_only": "Bu oturum dosya yazamıyor, işçi de yazamaz. Yalnız okuyup rapor verir.",
+    "worker_hooked": "Kancaların dosya yazmayı denetliyor ve ekip parçalarında çalışmıyor. "
+    "Bu yüzden işçi dosya yazamaz.",
+}
+
+
+def intervention_text(layer: str, summary: str, data: Mapping[str, Any] | None) -> str:
+    """What a harness layer did: the catalog's words for a crew matter, else its own summary."""
+    code = str((data or {}).get("code", ""))
+    return CREW_NOTES.get(code, summary) if layer == "subagents" else summary
 
 
 def native_intervention(layer: str, summary: str) -> str:

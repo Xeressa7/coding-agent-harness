@@ -97,6 +97,13 @@ def _number(value: Any) -> float | None:
     return float(value) if isinstance(value, int | float) and not isinstance(value, bool) else None
 
 
+def whole_cost(seen: float | None, reported: float | None) -> float | None:
+    """What a child spent: its result leaves summaries of a long conversation out, a crashed or
+    stopped one has no result at all, and a child that prints no events only has the result."""
+    known = [cost for cost in (seen, reported) if cost is not None]
+    return max(known) if known else None
+
+
 class PartWatcher:
     """Follows one child (environments/subagents.py calls it from the child's reader thread).
 
@@ -107,6 +114,15 @@ class PartWatcher:
         self._feed = feed
         self._now = first
         self.streams = first.harness == "openhood"
+
+    @property
+    def cost_usd(self) -> float | None:
+        return self._now.cost_usd
+
+    @property
+    def now(self) -> PartUpdate:
+        """The part as last seen: also the model the child said it runs on."""
+        return self._now
 
     def begin(self) -> None:
         self._feed.push(self._now)
@@ -134,10 +150,11 @@ class PartWatcher:
         if kind == "task_started":
             named = {
                 key: value
-                for key in ("provider", "model", "effort")
+                for key in ("provider", "model")
                 if isinstance(value := event.get(key), str)
             }
-            return replace(now, **named)
+            effort = event.get("effort", now.effort)  # null says: the model's default
+            return replace(now, **named, effort=effort if isinstance(effort, str) else None)
         if kind == "model_started" and isinstance(step := event.get("step"), int):
             return replace(now, steps=step)
         if kind in ("model_replied", "context_compacted"):
@@ -164,7 +181,7 @@ class PartWatcher:
             phase = "done"
         # A failure says why; a refused permission still carries the child's answer.
         why = result.error if phase == "failed" and not result.permission_denials else None
-        cost = result.total_cost_usd
+        self._now = now = replace(now, cost_usd=whole_cost(now.cost_usd, result.total_cost_usd))
         self._feed.push(
             replace(
                 now,
@@ -172,7 +189,6 @@ class PartWatcher:
                 subtype=result.subtype,
                 result=one_line(why or result.result),
                 steps=now.steps if result.num_turns is None else result.num_turns,
-                cost_usd=now.cost_usd if cost is None else cost,
                 denials=result.permission_denials,
             )
         )

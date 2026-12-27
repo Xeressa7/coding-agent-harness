@@ -23,7 +23,6 @@ import atexit
 import contextlib
 import os
 import re
-import shutil
 import signal
 import sys
 import threading
@@ -42,6 +41,7 @@ from openhood.environments.processes import (
     kill_marked,
     spawn_options,
 )
+from openhood.environments.programs import find_program
 from openhood.environments.subagents import SubagentTable
 
 ORPHAN_GRACE_SECONDS = 1.0  # komut bittikten sonra çıktı borularının kapanması için süre
@@ -50,9 +50,9 @@ ORPHAN_GRACE_SECONDS = 1.0  # komut bittikten sonra çıktı borularının kapan
 def find_bash() -> Path | None:
     """Kullanılacak bash; bulunamazsa None."""
     if sys.platform != "win32":
-        found = shutil.which("bash")
+        found = find_program("bash")
         return Path(found) if found else None
-    git = shutil.which("git")
+    git = find_program("git")
     candidates = [Path(git).resolve().parent.parent / "bin" / "bash.exe"] if git else []
     candidates.append(
         Path(os.environ.get("PROGRAMFILES", r"C:\Program Files")) / "Git/bin/bash.exe"

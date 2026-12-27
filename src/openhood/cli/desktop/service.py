@@ -27,7 +27,7 @@ from openhood.cli.desktop.compare import Comparison
 from openhood.cli.desktop.connections import kind_of as connection_kind
 from openhood.cli.desktop.connections import links
 from openhood.cli.desktop.customizations import load_customizations
-from openhood.cli.desktop.files import MAX_ENTRIES, is_secret, list_dir, read_log
+from openhood.cli.desktop.files import MAX_ENTRIES, list_dir, read_log
 from openhood.cli.desktop.memory import load_memory, read_note, search
 from openhood.cli.desktop.overview import GitInfo, project_overview, read_git
 from openhood.cli.desktop.projects import (
@@ -63,7 +63,7 @@ from openhood.core.session_log import SessionSummary, list_sessions
 from openhood.environments.local import shutdown_all
 from openhood.llm.credentials import key_source
 from openhood.llm.providers import PROVIDERS
-from openhood.tools.base import short
+from openhood.tools.base import is_secret, short
 
 JSON = dict[str, Any]
 PUSH_DELAY = 0.05  # seconds: a burst of changes becomes one message

@@ -20,13 +20,13 @@ kapanır ve farkları ölçülebilir.
 
 import asyncio
 import re
-import shutil
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
 from openhood.core import secure_fs
 from openhood.core.hooks import additional_context, run_process
+from openhood.environments.programs import find_program
 
 INSTRUCTION_FILES = ("AGENTS.md", "CLAUDE.md")
 MAX_INSTRUCTION_CHARS = 20_000
@@ -107,7 +107,7 @@ def load_instructions(root: Path) -> Instructions | None:
 
 
 def ctx_command() -> str | None:
-    return shutil.which("ctx")
+    return find_program("ctx")
 
 
 def _run_ctx(command: str, args: list[str], payload: dict[str, object], cwd: Path) -> str:

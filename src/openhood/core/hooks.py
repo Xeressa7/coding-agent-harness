@@ -150,6 +150,11 @@ class Hooks:
     def __bool__(self) -> bool:
         return bool(self.pre or self.post)
 
+    def checks(self, tool: str) -> bool:
+        """Whether a PreToolUse hook looks at this tool, so it could block a call."""
+        names = (CLAUDE_TOOL_NAMES.get(tool, tool), tool)
+        return any(rule.matches(*names) for rule in self.pre)
+
     def count(self) -> int:
         return sum(len(rule.commands) for rule in (*self.pre, *self.post))
 

@@ -91,6 +91,7 @@ from openhood.core.anatomy import (
     PRESETS,
     Anatomy,
     compose,
+    crew_anatomy,
     get_preset,
     is_product_default,
 )
@@ -146,11 +147,11 @@ from openhood.core.instructions import (
     style_section,
     user_section,
 )
-from openhood.core.permissions import PermissionMode
+from openhood.core.permissions import PermissionMode, RolePolicy
 from openhood.core.private_files import private_dir
 from openhood.core.provider_limits import LimitStore
 from openhood.core.roles import RoleRouter, Target, activate_plan_table, parse_config, parse_target
-from openhood.core.session_log import SessionLogger, list_sessions, read_session
+from openhood.core.session_log import SessionLogger, list_sessions, part_identity, read_session
 from openhood.environments.hardening import make_undumpable
 from openhood.environments.live_client import (
     LiveError,
@@ -182,6 +183,7 @@ from openhood.llm.scripted import ScriptedLLM
 from openhood.messages import AssistantMessage, ImageAttachment, ToolCall
 from openhood.tools.ask_user import pick_answer
 from openhood.tools.base import short
+from openhood.tools.subagent import AGENT_ROLE_ENV, CREW, agent_depth
 
 app = typer.Typer(help=copy.HELP_APP, no_args_is_help=False)
 localize.install()
@@ -420,11 +422,13 @@ def chat_session(
     *,
     checkpoints: bool = True,
     personal: bool = True,
+    policy: RolePolicy | None = None,
 ) -> ChatSession:
     """Chat with the real model; model list and client share one HTTP connection.
 
     `personal=False` (-p): reply language and style are not read from personal settings (the
-    language follows the user's message), so a run's instructions do not vary per machine."""
+    language follows the user's message), so a run's instructions do not vary per machine.
+    `policy`: this process is a crew part; layers and permissions follow its role."""
     settings = load_settings()
     use_catalog_cache(CATALOG_FILE)  # last fetched prices, no network at startup
     role_config = parse_config(settings.roles, settings.role_budgets, settings.plan)
@@ -434,7 +438,7 @@ def chat_session(
     limits = LimitStore(PROVIDER_LIMITS_FILE)
     return ChatSession(
         root=root,
-        anatomy=config.anatomy,
+        anatomy=config.anatomy if policy is None else crew_anatomy(config.anatomy, policy),
         provider=config.provider,
         model=config.model,
         effort=config.effort,
@@ -455,7 +459,8 @@ def chat_session(
         panel=settings.panel,
         thinking=settings.thinking,
         style=settings.style if personal else None,
-        permission_mode=config.permission_mode,
+        permission_mode=config.permission_mode if policy is None else PermissionMode.DEFAULT,
+        role_policy=policy,
         max_steps=config.max_steps,
         checkpoints=checkpoints,
         subagent_args=settings.subagent_args,
@@ -481,6 +486,26 @@ def personal_instructions(settings: Settings) -> Callable[[Anatomy], Instruction
         return built if user is None else built.add(user)
 
     return load
+
+
+def crew_policy(role: str | None, writes: str | None) -> RolePolicy | None:
+    """The role this process was delegated, from the flags its leader put last. A part whose
+    flags went missing (an extra flag of the user swallowed them) does not start."""
+    expected = os.environ.get(AGENT_ROLE_ENV) if agent_depth() >= 1 else None
+    if role is None and writes is None and expected is None:
+        return None
+    if role not in CREW or (expected is not None and role != expected):
+        raise typer.BadParameter(copy.CREW_FLAGS_BROKEN, param_hint="--agent-role")
+    return RolePolicy(role, frozenset(name for name in (writes or "").split(",") if name))
+
+
+def crew_root() -> Path:
+    """A part works in the folder its leader works in, never in a wider repository around it."""
+    root = Path.cwd().resolve()
+    if is_unsafe_root(root):
+        errors.print(Text(copy.HOME_FOLDER_REFUSED, style="h.warn"))
+        raise typer.Exit(2)
+    return root
 
 
 def open_in_browser(url: str) -> None:
@@ -631,6 +656,8 @@ def root_command(
         int,
         typer.Option("--max-steps", min=1, help=copy.HELP_OPT_MAX_STEPS),
     ] = CHAT_STEP_LIMIT,
+    agent_role: Annotated[str | None, typer.Option("--agent-role", hidden=True)] = None,
+    agent_writes: Annotated[str | None, typer.Option("--agent-writes", hidden=True)] = None,
     show_version: Annotated[
         bool,
         typer.Option(
@@ -655,12 +682,17 @@ def root_command(
         raise typer.BadParameter(copy.ONLY_WITH_PRINT, param_hint=hint)
     if session_id is not None and continue_:
         raise typer.BadParameter(copy.conflicts_with("--continue"), param_hint="--session")
+    policy = crew_policy(agent_role, agent_writes)
+    if policy is not None and (prompt is None or continue_):
+        raise typer.BadParameter(copy.CREW_FLAGS_BROKEN, param_hint="--agent-role")
     config = replace(
         resolve_config(
             model, effort, anatomy_name, permission_flag(permission_mode, skip_permissions)
         ),
         max_steps=max_steps,
     )
+    if policy is not None and model and not effort:
+        config = replace(config, effort=None)  # the role's effort, not the user's saved one
     if prompt is not None:
         command = known_command(prompt)
         if command is not None:  # commands change the chat session; -p runs one task
@@ -674,7 +706,8 @@ def root_command(
             images=load_images(image),
             output_format=output_format,
             session_id=session_id,
-            auto=auto,
+            auto=auto and policy is None,
+            policy=policy,
         )
     else:
         if image:
@@ -701,11 +734,15 @@ def run_once(
     output_format: str = "text",
     session_id: str | None = None,
     auto: bool = False,
+    policy: RolePolicy | None = None,
 ) -> None:
     """One task. `quiet` (-p): the answer goes to stdout, everything else to stderr.
 
     `output_format` json/stream-json: stdout gets JSON only (see headless.py)."""
-    root = project_root() if quiet else start_session(config.label)
+    if policy is not None:
+        root = crew_root()
+    else:
+        root = project_root() if quiet else start_session(config.label)
     if not quiet and config.permission_mode is PermissionMode.BYPASS:
         console.print(Text(BYPASS_WARNING, style="h.warn.strong"))
     if not quiet:
@@ -746,7 +783,15 @@ def run_once(
                     )
                 )
             # single task: no /undo; reply language does not depend on personal settings
-            session = chat_session(root, config, http, checkpoints=False, personal=False)
+            session = chat_session(
+                root, config, http, checkpoints=False, personal=False, policy=policy
+            )
+            if policy is not None and session_id is not None:
+                before = part_identity(session.log_of(session_id))
+                if before is None or before.agent_role != policy.role:
+                    failure = copy.crew_not_a_part(session_id)
+                    errors.print(Text(copy.failure_line(failure), style="h.error"))
+                    return None
             reply = session.resume_session(session_id) if session_id is not None else None
             if session_id is not None and (reply is None or not reply.reset):
                 failure = reply.text if reply else copy.session_missing(session_id)
@@ -755,7 +800,8 @@ def run_once(
             if resume:
                 session.resume_latest()
             log_path = session.log.path
-            grant(session, allow)
+            if policy is None:  # a part's rights come from its role alone
+                grant(session, allow)
             try:
                 return await run_turn(
                     session.agent,

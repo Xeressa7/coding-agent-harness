@@ -639,13 +639,14 @@ class FakeChild:
 
     def __init__(self, agent_id: str, cost: float, subtype: str = "success") -> None:
         self.agent_id, self.harness, self.prompt = agent_id, "openhood", "p"
-        self.background = self.stopped = self.reported = False
-        self.launch_token: object = None
+        self.background = self.stopped = self.reported = self.collected = False
+        self.owner: object = None
+        self.cost_seen: float | None = None
         self.finished, self.exit_code, self.elapsed, self.stderr = True, 0, 0.1, ""
         error = str(subtype == "error").lower()
         self.stdout = (
             f'{{"type": "result", "subtype": "{subtype}", "is_error": {error}, '
-            f'"result": "ok", "total_cost_usd": {cost}}}'
+            f'"result": "ok", "session_id": "s1", "total_cost_usd": {cost}}}'
         )
 
 
@@ -675,7 +676,7 @@ def child_tool(rig: Rig, table: FakeTable, tmp_path: Path):  # noqa: ANN201
     )
 
 
-async def test_resumed_subagent_gets_no_new_model_flag_and_the_child_cost_is_booked(
+async def test_a_resumed_subagent_keeps_its_model_and_its_cost_counts_for_the_role(
     tmp_path: Path,
 ) -> None:
     from openhood.tools.subagent import AgentParams
@@ -685,8 +686,10 @@ async def test_resumed_subagent_gets_no_new_model_flag_and_the_child_cost_is_boo
     tool = child_tool(rig, table, tmp_path)
     await tool.run(AgentParams(harness="openhood", prompt="p"))
     await tool.run(AgentParams(harness="openhood", prompt="p", session_id="s1"))
-    assert "-m" in table.argv[0] and "-m" not in table.argv[1]
-    assert rig.router.spent["worker"].cost_usd == 0.25  # only the routed child is a role call
+    kept = ["-m", "openai/gpt-6.2-sol", "--effort", "default"]
+    assert table.argv[0][6:8] == kept[:2]
+    assert table.argv[1][6:12] == ["--session", "s1", *kept]
+    assert rig.router.spent["worker"].cost_usd == 0.5
     assert rig.router.quota().used == pytest.approx(50)  # the ledger saw both children
     assert len(rig.router.take_events()) == 1  # the resumed launch made no decision
 

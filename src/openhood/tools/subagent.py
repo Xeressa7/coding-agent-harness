@@ -1,29 +1,32 @@
 """agent, agent_output, agent_stop: delegate work to another harness as a sub-agent process.
 
 Children get `OPENHOOD_AGENT_DEPTH`; an openhood at depth >= 1 does not offer these tools.
+An openhood child works in a crew role; what the role may do is enforced in the child
+(core/permissions.py), from flags this module puts after every other one.
 With `live_id` the message goes to an interactive openhood chat the user already has open."""
 
 import asyncio
 import functools
 import os
 import secrets
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from collections.abc import Callable
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
 from pydantic import Field
 
 from openhood.environments.live_client import LiveError, find_live
-from openhood.environments.subagents import LiveCall, Subagent, SubagentTable
+from openhood.environments.subagents import Subagent, SubagentProcess, SubagentTable
 from openhood.environments.worktrees import create_worktree, remove_worktree
 from openhood.tools.base import CALL_ID, StrictParams, Tool, ToolError, ToolOutput, short
 from openhood.tools.subagent_harnesses import HARNESSES, SubagentResult, build_result
-from openhood.tools.subagent_progress import PartFeed, PartUpdate, PartWatcher
+from openhood.tools.subagent_progress import PartFeed, PartUpdate, PartWatcher, whole_cost
 
 AGENT_DEPTH_ENV = "OPENHOOD_AGENT_DEPTH"
 AGENT_ROLE_ENV = "OPENHOOD_AGENT_ROLE"  # the child adds this role's brief to its instructions
 CREW = ("worker", "researcher", "designer", "reviewer")  # core/roles.py CREW_ROLES
+WRITER = "worker"  # the one role that may change files
 TITLE_WIDTH = 40
 LIVE_PREFIX = "openhood-live:"
 LIVE_SENDER = "openhood"  # how a live session names this agent in its approval question
@@ -62,6 +65,44 @@ Started = Callable[[Any], None]  # the child really started (token of its Launch
 Finished = Callable[[SubagentResult, Any], None]  # its result, once (token of its Launch)
 
 
+@dataclass(frozen=True)
+class PartIdentity:
+    """What a sub-agent session started as; a follow-up keeps all of it."""
+
+    harness: str
+    role: str
+    provider: str | None = None
+    model: str | None = None
+    effort: str | None = None
+    token: Any = None  # of its first launch
+    own: bool = True  # started by this very leader, not read back from a log
+
+    def flags(self) -> list[str]:
+        if not self.provider or not self.model:
+            return []
+        return ["-m", f"{self.provider}/{self.model}", "--effort", self.effort or "default"]
+
+
+Recall = Callable[[str], PartIdentity | None]  # a session id this process did not start
+
+
+@dataclass(frozen=True)
+class _Plan:
+    """Who does one call: decided the same way for the check, the question and the run."""
+
+    harness: str
+    role: str
+    known: PartIdentity | None = None  # set for a follow-up
+
+
+def _no_writes() -> frozenset[str]:
+    return frozenset()
+
+
+def _no_recall(session_id: str) -> PartIdentity | None:
+    return None
+
+
 def _no_launch(harness: str, role: str) -> Launch:
     return Launch()
 
@@ -82,22 +123,21 @@ async def _wait(process: Subagent, seconds: float | None) -> None:
         raise
 
 
-def _result_of(process: Subagent) -> SubagentResult:
-    return build_result(
+def _settled(process: Subagent) -> SubagentResult:
+    """Result of an ended child. The first call also hands it to the owner (session, cost), so
+    that happens exactly once, whoever notices the end first."""
+    result = build_result(
         process.harness,
         process.stdout,
         process.stderr,
         process.exit_code,
         stopped=process.stopped,
     )
-
-
-def _report(process: Subagent, result: SubagentResult, done: Finished | None) -> None:
-    """Hands a finished child's result to the owner once (a live-session call is not ours)."""
-    if done is None or process.reported or isinstance(process, LiveCall):
-        return
-    process.reported = True
-    done(result, process.launch_token)
+    result = replace(result, total_cost_usd=whole_cost(process.cost_seen, result.total_cost_usd))
+    if not process.reported and process.owner is not None:
+        process.reported = True
+        process.owner(result)
+    return result
 
 
 def _header(result: SubagentResult, elapsed: float) -> str:
@@ -149,7 +189,9 @@ def _output(
 
 class AgentParams(StrictParams):
     harness: str = Field(
-        description="Harness to run as the sub-agent",
+        default="openhood",
+        description="Harness to run as the sub-agent. claude only when the user asked for it by "
+        "name: it takes no role and none of the models chosen for the roles",
         json_schema_extra={"enum": list(HARNESSES)},
     )
     prompt: str = Field(
@@ -160,12 +202,13 @@ class AgentParams(StrictParams):
     session_id: str | None = Field(
         default=None,
         description="session_id from an earlier result of the same harness: continue that "
-        "sub-agent's conversation with prompt as the follow-up",
+        "sub-agent's conversation with prompt as the follow-up; it keeps its role and model",
     )
     role: str = Field(
         default="worker",
-        description="Who does this part: worker writes code, researcher reads and searches, "
-        "designer does interface work, reviewer checks a finished change",
+        description="Who does this part: worker changes files, researcher reads and searches, "
+        "designer plans interface work, reviewer checks a finished change. Only worker writes; "
+        "none runs commands or uses the network",
         json_schema_extra={"enum": list(CREW)},
     )
     title: str = Field(default="", description="A few words naming this part")
@@ -187,8 +230,8 @@ class AgentTool(Tool[AgentParams]):
     description = (
         "Delegates a task to another coding-agent harness (a sub-agent) running as a separate "
         f"process in the working directory; returns its final answer. Harnesses: "
-        f"{', '.join(HARNESSES)}. The sub-agent runs non-interactively: tools that need "
-        "permission it was not pre-granted are denied and reported as permission_denials. "
+        f"{', '.join(HARNESSES)}. The sub-agent runs non-interactively: what it may not do is "
+        "denied and reported as permission_denials. "
         "Foreground calls wait until it finishes. The result carries a session_id; pass it back "
         "to send a follow-up to the same sub-agent. With live_id the prompt is instead sent into "
         "a chat the user already has open; their approval is needed and it runs there. When the "
@@ -211,10 +254,11 @@ class AgentTool(Tool[AgentParams]):
         on_started: Started | None = None,
         on_finished: Finished | None = None,
         feed: PartFeed | None = None,
-        briefs: Mapping[str, str] | None = None,
+        crew: bool = False,
+        recall: Recall | None = None,
     ) -> None:
-        """feed: where a child's progress goes; briefs: role texts for harnesses that take them
-        on the command line (openhood reads its own from AGENT_ROLE_ENV).
+        """feed: where a child's progress goes; crew: the user turned the crew on, so a role of
+        it starts without a question; recall: looks up a session this process did not start.
 
         launch_args: decided per fresh launch (not for a resumed `session_id`, which keeps
         the model its session started with); on_started: told once the child really started;
@@ -227,7 +271,11 @@ class AgentTool(Tool[AgentParams]):
         self._worktrees = worktrees
         self._on_finished = on_finished
         self._feed = feed
-        self._briefs = briefs or {}
+        self._crew = crew
+        self._recall: Recall = recall or _no_recall
+        self._sessions: dict[str, PartIdentity] = {}  # session id -> what it started as
+        # Write tools a worker may get: what the leader may use itself (set by its Agent).
+        self.leader_writes: Callable[[], frozenset[str]] = _no_writes
 
     def describe(self, params: AgentParams) -> str:
         follow = (
@@ -237,37 +285,103 @@ class AgentTool(Tool[AgentParams]):
             params.title or params.prompt, 70
         )
 
-    async def run(self, params: AgentParams) -> ToolOutput:
-        if agent_depth() >= 1:
-            raise ToolError("A sub-agent cannot start another sub-agent.")
-        harness = HARNESSES.get(params.harness)
-        if harness is None:
+    def _plan(self, params: AgentParams) -> _Plan:
+        """Harness and role of the call; ToolError for one that must not start."""
+        if params.harness not in HARNESSES:
             raise ToolError(
                 f"No harness named '{params.harness}'. Available: {', '.join(HARNESSES)}"
             )
-        if params.live_id:
-            return await self._run_live(params)
         if params.role not in CREW:
             raise ToolError(f"No role named '{params.role}'. Available: {', '.join(CREW)}")
-        launch = Launch() if params.session_id else self._launch_args(harness.name, params.role)
+        chosen = params.model_fields_set
+        harness, known = params.harness, None
+        if params.session_id:
+            known = self._sessions.get(params.session_id) or self._recall(params.session_id)
+            if known is not None and "harness" not in chosen:
+                harness = known.harness
+            if known is not None and harness != known.harness:
+                raise ToolError(
+                    f"Session {params.session_id} belongs to {known.harness}, not {harness}."
+                )
+        if harness != "openhood":
+            if "role" in chosen:
+                raise ToolError(
+                    f"{harness} takes no role: it works under its own permission rules. Leave "
+                    "role out, or use the openhood harness for this role."
+                )
+            return _Plan(harness, harness, known)
+        if not params.session_id:
+            return _Plan(harness, params.role)
+        if known is None:
+            raise ToolError(
+                f"{params.session_id}: no sub-agent session of this project with a known role. "
+                "Start a new part instead."
+            )
+        if "role" in chosen and params.role != known.role:
+            raise ToolError(
+                f"Session {params.session_id} is a {known.role}; a follow-up cannot change that. "
+                f"Leave role out, or start a new {params.role}."
+            )
+        return _Plan(harness, known.role, known)
+
+    def precheck(self, params: AgentParams) -> str | None:
+        if not params.live_id:
+            self._plan(params)  # raises what the model is told, before the user is asked
+        return None
+
+    def needs_no_question(self, params: AgentParams) -> bool:
+        """With the crew on the user already chose who works, and the role limits what it can
+        do. Another harness, an open chat or a session from an earlier run is still asked."""
+        if not self._crew or params.live_id:
+            return False
+        try:
+            plan = self._plan(params)
+        except ToolError:
+            return False
+        return plan.harness == "openhood" and (plan.known is None or plan.known.own)
+
+    async def run(self, params: AgentParams) -> ToolOutput:
+        if agent_depth() >= 1:
+            raise ToolError("A sub-agent cannot start another sub-agent.")
+        if params.live_id:
+            return await self._run_live(params)
+        plan = self._plan(params)
+        harness = HARNESSES[plan.harness]
+        known = plan.known
+        if known is None:
+            launch = self._launch_args(harness.name, plan.role)
+        else:
+            launch = Launch([], known.token, known.provider, known.model, known.effort)
         flags = [*launch.flags, *self._extra_args(harness.name)]
-        brief = self._briefs.get(params.role)
-        if harness.name == "claude" and brief:
-            # One line: `claude` may be a .cmd shim, which cuts an argument at a newline.
-            flags += ["--append-system-prompt", " ".join(brief.split())]
-        argv = harness.argv(params.prompt, params.session_id, flags)
         env = {
             **os.environ,
             AGENT_DEPTH_ENV: str(agent_depth() + 1),
-            AGENT_ROLE_ENV: params.role,
             "PYTHONUTF8": "1",
             "PYTHONIOENCODING": "utf-8",
         }
+        env.pop(AGENT_ROLE_ENV, None)
+        notes: list[str] = []
+        writes = _no_writes()
+        if harness.name == "openhood":
+            if plan.role == WRITER:
+                writes = self.leader_writes()
+                if not writes:
+                    notes.append(
+                        "This session may not write files itself, so this worker can only read."
+                    )
+            if known is not None:
+                flags += known.flags()
+                if not known.flags():
+                    notes.append("The model this session started with is unknown: saved one used.")
+            # Last, so that no extra flag above can widen the role.
+            flags += [f"--agent-role={plan.role}", f"--agent-writes={','.join(sorted(writes))}"]
+            env[AGENT_ROLE_ENV] = plan.role
+        argv = harness.argv(params.prompt, params.session_id, flags)
         cwd = self._root
         worktree: Path | None = None
         cleanup = None
-        note = ""
-        if self._worktrees:
+        # A crew worker's changes belong to the task: in a worktree they would be thrown away.
+        if self._worktrees and not (self._crew and writes):
             worktree = await asyncio.to_thread(create_worktree, self._root)
             if worktree is not None:
                 cwd = worktree
@@ -275,10 +389,20 @@ class AgentTool(Tool[AgentParams]):
             else:
                 # The layer promises isolation; silently running in the shared tree would
                 # hide that it is off (no git, no commit, timeout or a git failure).
-                note = (
+                notes.append(
                     "Worktree isolation is unavailable (git missing, no commit yet, or a git "
                     "failure); the sub-agent runs in the shared working tree."
                 )
+        note = "\n".join(notes)
+        watcher = self._watcher(params, plan, launch)
+        loop = asyncio.get_running_loop()
+
+        def closed(process: SubagentProcess) -> None:  # reader thread
+            try:
+                loop.call_soon_threadsafe(_settled, process)
+            except RuntimeError:  # the loop is gone, nobody else will do it
+                _settled(process)
+
         try:
             process = self._table.start(
                 harness.name,
@@ -288,14 +412,15 @@ class AgentTool(Tool[AgentParams]):
                 env,
                 background=params.background,
                 cleanup=cleanup,
-                watcher=self._watcher(params, harness.name, launch),
+                watcher=watcher,
+                on_close=closed,
             )
         except (RuntimeError, OSError) as e:
             if cleanup is not None:
                 cleanup()
             raise ToolError(str(e)) from e
-        process.launch_token = launch.token
-        if self._on_started is not None and launch.token is not None:
+        process.owner = functools.partial(self._ended, plan, launch, watcher)
+        if self._on_started is not None and known is None and launch.token is not None:
             self._on_started(launch.token)
         if params.background:
             content = (
@@ -316,19 +441,30 @@ class AgentTool(Tool[AgentParams]):
                 },
             )
         await _wait(process, None)
-        result = _result_of(process)
-        _report(process, result, self._on_finished)
-        return _output(result, process.elapsed, note=note)
+        process.collected = True
+        return _output(_settled(process), process.elapsed, note=note)
 
-    def _watcher(self, params: AgentParams, harness: str, launch: Launch) -> PartWatcher | None:
+    def _ended(
+        self, plan: _Plan, launch: Launch, watcher: PartWatcher | None, result: SubagentResult
+    ) -> None:
+        """A child ended: what a follow-up needs is kept and its cost is booked."""
+        if result.session_id:
+            now = watcher.now if watcher is not None else launch
+            self._sessions[result.session_id] = PartIdentity(
+                plan.harness, plan.role, now.provider, now.model, now.effort, launch.token
+            )
+        if self._on_finished is not None:
+            self._on_finished(result, launch.token)
+
+    def _watcher(self, params: AgentParams, plan: _Plan, launch: Launch) -> PartWatcher | None:
         if self._feed is None:
             return None
         first = PartUpdate(
             part_id=secrets.token_hex(4),
             call_id=CALL_ID.get(),
-            role=params.role,
+            role=plan.role,
             title=short(params.title or params.prompt, TITLE_WIDTH),
-            harness=harness,
+            harness=plan.harness,
             background=params.background,
             provider=launch.provider,
             model=launch.model,
@@ -361,7 +497,8 @@ class AgentTool(Tool[AgentParams]):
                 details={"agent_id": call.agent_id, "harness": call.harness, "running": True},
             )
         await _wait(call, None)
-        return _output(_result_of(call), call.elapsed)
+        call.collected = True
+        return _output(_settled(call), call.elapsed)
 
 
 class AgentOutputParams(StrictParams):
@@ -380,9 +517,8 @@ class AgentOutput(Tool[AgentOutputParams]):
     params_model = AgentOutputParams
     category = "read"
 
-    def __init__(self, table: SubagentTable, on_finished: Finished | None = None) -> None:
+    def __init__(self, table: SubagentTable) -> None:
         self._table = table
-        self._on_finished = on_finished
 
     def describe(self, params: AgentOutputParams) -> str:
         return params.agent_id or "alt ajanlar"
@@ -417,9 +553,8 @@ class AgentOutput(Tool[AgentOutputParams]):
                 summary=f"{process.agent_id} · çalışıyor",
                 details={"agent_id": process.agent_id, "harness": process.harness, "running": True},
             )
-        result = _result_of(process)
-        _report(process, result, self._on_finished)
-        return _output(result, process.elapsed, agent_id=process.agent_id)
+        process.collected = True
+        return _output(_settled(process), process.elapsed, agent_id=process.agent_id)
 
 
 class AgentStopParams(StrictParams):
@@ -464,7 +599,8 @@ def agent_tools(
     on_started: Started | None = None,
     on_finished: Finished | None = None,
     feed: PartFeed | None = None,
-    briefs: Mapping[str, str] | None = None,
+    crew: bool = False,
+    recall: Recall | None = None,
 ) -> list[Tool[Any]]:
     return [
         AgentTool(
@@ -476,8 +612,9 @@ def agent_tools(
             on_started=on_started,
             on_finished=on_finished,
             feed=feed,
-            briefs=briefs,
+            crew=crew,
+            recall=recall,
         ),
-        AgentOutput(table, on_finished),
+        AgentOutput(table),
         AgentStop(table),
     ]

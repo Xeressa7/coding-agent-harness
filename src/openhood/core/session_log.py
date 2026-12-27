@@ -259,6 +259,21 @@ def read_session(path: Path) -> list[Event]:
     return events
 
 
+def part_identity(path: Path) -> TaskStarted | None:
+    """How a crew part's log says it ran (role, model, effort): its last task. None when the file
+    is missing or unreadable, or when any task in it was not run as that role: a conversation of
+    the user is never a part."""
+    try:
+        lines = [raw for raw in path.read_bytes().split(b"\n") if b'"task_started"' in raw]
+        events = [_EVENT.validate_json(raw) for raw in lines]
+    except (OSError, ValueError):
+        return None
+    tasks = [e for e in events if isinstance(e, TaskStarted)]
+    if not tasks or tasks[-1].agent_role is None:
+        return None
+    return tasks[-1] if len({t.agent_role for t in tasks}) == 1 else None
+
+
 def history_from_events(events: Sequence[Event]) -> list[Message]:
     """Kayıttan, oturuma devam etmek için gereken konuşmayı (talimat hariç) yeniden kurar.
 

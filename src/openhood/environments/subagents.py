@@ -14,7 +14,7 @@ import time
 from collections import deque
 from collections.abc import Callable
 from pathlib import Path
-from typing import IO, Protocol, cast
+from typing import IO, Any, Protocol, cast
 
 from openhood.environments.live_client import LiveEntry, deliver
 from openhood.environments.processes import (
@@ -33,6 +33,7 @@ class Watcher(Protocol):
     """Follows a child while it runs; its calls come from the reader thread."""
 
     streams: bool  # read the output line by line
+    cost_usd: float | None  # what the child spent as far as its output says
 
     def begin(self) -> None: ...
 
@@ -56,15 +57,20 @@ class SubagentProcess:
         background: bool,
         cleanup: Callable[[], None] | None = None,
         watcher: Watcher | None = None,
+        on_close: "Callable[[SubagentProcess], None] | None" = None,
     ) -> None:
+        """on_close: called once from the reader thread when the process is over, however it
+        ended (done, crashed, stopped)."""
         self.agent_id = agent_id
+        self._on_close = on_close
         self.harness = harness
         self.prompt = prompt
         self._watcher = watcher
         self.background = background
         self.stopped = False
         self.reported = False  # the owner was handed the result (tools/subagent.py)
-        self.launch_token: object = None  # the owner's note about this launch
+        self.collected = False  # the model was told how it ended
+        self.owner: Callable[[Any], None] | None = None  # takes the result, once
         self._cleanup = cleanup
         self._started = time.monotonic()
         self._ended: float | None = None
@@ -107,6 +113,9 @@ class SubagentProcess:
                     self._watcher.close(
                         self.stdout, self.stderr, self._process.returncode, self.stopped
                     )
+            if self._on_close is not None:
+                with contextlib.suppress(Exception):
+                    self._on_close(self)
             self._done.set()
 
     def _follow(self, watcher: Watcher) -> tuple[bytes, bytes]:
@@ -135,7 +144,12 @@ class SubagentProcess:
 
     @property
     def exit_code(self) -> int | None:
-        return self._process.returncode if self.finished else None
+        return self._process.returncode if self._ended is not None else None
+
+    @property
+    def cost_seen(self) -> float | None:
+        """Spending the child reported while it ran; known even when it left no result."""
+        return self._watcher.cost_usd if self._watcher is not None else None
 
     @property
     def elapsed(self) -> float:
@@ -187,8 +201,10 @@ class LiveCall:
         self.prompt = prompt
         self.background = background
         self.stopped = False
-        self.reported = False  # the owner was handed the result (tools/subagent.py)
-        self.launch_token: object = None  # the owner's note about this launch
+        self.reported = False
+        self.collected = False  # the model was told how it ended
+        self.owner: Callable[[Any], None] | None = None  # its cost and session are not ours
+        self.cost_seen: float | None = None
         self._entry = entry
         self._sender = sender
         self._started = time.monotonic()
@@ -277,6 +293,7 @@ class SubagentTable:
         background: bool,
         cleanup: Callable[[], None] | None = None,
         watcher: Watcher | None = None,
+        on_close: Callable[[SubagentProcess], None] | None = None,
     ) -> SubagentProcess:
         self._check_room()
         if not self._registered:
@@ -292,6 +309,7 @@ class SubagentTable:
             background=background,
             cleanup=cleanup,
             watcher=watcher,
+            on_close=on_close,
         )
         self._next += 1
         self._agents[agent.agent_id] = agent

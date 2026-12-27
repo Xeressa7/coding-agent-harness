@@ -316,7 +316,13 @@ async def test_a_running_child_reports_while_it_runs(child: Path) -> None:
     assert seen.index(done) < seen.index(finished)
     assert finished.result.content.endswith("--- result ---\n## Sonuç\ndone: wait")
     record = json.loads((child / "calls.jsonl").read_text(encoding="utf-8").splitlines()[0])
-    assert record["argv"] == ["--print=wait", "--output-format", "stream-json"]
+    assert record["argv"] == [
+        "--print=wait",
+        "--output-format",
+        "stream-json",
+        "--agent-role=researcher",
+        "--agent-writes=",
+    ]
     assert record["role"] == "researcher"
 
 
