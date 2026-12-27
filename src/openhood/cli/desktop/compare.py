@@ -27,6 +27,7 @@ from openhood.cli.commands import ChatSession
 from openhood.cli.desktop.tab import Tab
 from openhood.cli.layer_menu import build_menu
 from openhood.core.checkpoints import CheckpointUnavailable, FileChange
+from openhood.environments import links
 from openhood.tools.base import short
 
 # Folders that are rebuilt or downloaded: not copied, so a node_modules does not decide the size.
@@ -59,13 +60,14 @@ class CompareRefused(Exception):
 
 
 def project_files(root: Path) -> list[tuple[Path, int]]:
-    """Every regular file that would be copied with its size; symlinks are left out."""
+    """Every regular file that would be copied with its size; symlinks and junctions are left
+    out."""
     found: list[tuple[Path, int]] = []
     total = 0
-    for folder, names, files in os.walk(root):
-        names[:] = [n for n in names if n not in SKIP_DIRS and not (Path(folder) / n).is_symlink()]
+    for folder, names, files in links.walk(root):
+        names[:] = [n for n in names if n not in SKIP_DIRS]
         for name in files:
-            path = Path(folder) / name
+            path = folder / name
             try:
                 info = path.lstat()
             except OSError:
@@ -399,7 +401,8 @@ class Comparison:
                 shell=True,
                 cwd=root,
                 capture_output=True,
-                text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=CHECK_SECONDS,
                 creationflags=_NO_WINDOW,
             )

@@ -2,6 +2,7 @@
 
 import os
 import stat
+import sys
 import time
 from pathlib import Path
 
@@ -20,6 +21,11 @@ dir_fd_only = pytest.mark.skipif(
 
 
 def symlink_or_skip(target: Path, link: Path) -> None:
+    if sys.platform == "win32" and target.is_dir():
+        import _winapi
+
+        _winapi.CreateJunction(str(target), str(link))
+        return
     try:
         link.symlink_to(target)
     except (OSError, NotImplementedError) as exc:

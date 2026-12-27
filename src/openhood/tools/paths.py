@@ -17,6 +17,7 @@ from collections.abc import AsyncGenerator, Iterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 
+from openhood.environments import links
 from openhood.environments.local import command_environment
 from openhood.tools.base import credential_dirs, credential_files
 
@@ -205,15 +206,12 @@ def walk_files(
             return
         for entry in entries:
             rel = _rel(root, Path(entry.path))
-            try:
-                is_dir = entry.is_dir(follow_symlinks=False)
-            except OSError:
-                continue
-            if is_dir:
+            found = links.entry_kind(entry)
+            if found == "folder":
                 if filtered and (skipped_dir(rel) or (ignore and ignore.ignored(rel, is_dir=True))):
                     continue
                 yield from visit(Path(entry.path))
-            elif entry.is_file(follow_symlinks=False):  # like rg: links are not followed
+            elif found == "file" and entry.is_file():  # like rg: links are not followed
                 if ignore and ignore.ignored(rel, is_dir=False):
                     continue
                 if Path(entry.path) in protected_files or any(

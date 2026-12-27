@@ -2024,6 +2024,14 @@ MEMORY_NO_CTX = "`ctx` yok"
 MEMORY_NO_CONFIG = "`context.yaml` yok · `ctx bootstrap --project <ad>`"
 UNDO_CHAT_ONLY = "Geri alma yalnız oturumda var"
 UNDO_NONE = "Geri alınacak değişiklik yok"
+UNDO_SKIP_REASONS = {
+    "occupied": "yerinde başka içerik var, silinmedi",
+    "target_missing": "bağlantının hedefi artık yok",
+    "blocked": "okunamıyor ya da bağlantının arkasında",
+    "in_use": "başka bir programda açık olabilir, kapatınca yeniden denenebilir",
+    "link_lost": "bağlı bir klasör kayıp, tek kopya olabilir, silinmedi",
+    "rules_lost": "yok sayma dosyası geri gelmedi, silinmedi",
+}
 DIFF_NO_REPO = "Git deposu değil ya da commit yok"
 DIFF_CLEAN = "Değişiklik yok"
 DIFF_NEW_FILES = "Yeni dosyalar: "
@@ -2072,6 +2080,37 @@ def undo_done(files: Sequence[str], remaining: int) -> str:
     return f"Geri alındı: {shown}{more}"
 
 
+def undo_skipped(paths: Sequence[tuple[str, str]]) -> str:
+    """The (path, reason) pairs an undo or restore left as they are, and what to do next."""
+    return (
+        f"Geri alınamayanlar: {_skipped_paths(paths)}. "
+        "Engeli kaldırıp yeniden dene, yalnız bunlar denenir."
+    )
+
+
+def undo_dropped(paths: Sequence[tuple[str, str]]) -> str:
+    """The second try of a partial undo changed nothing: its task is given up."""
+    what = (
+        f"Yeniden denendi, yine geri alınamadı: {_skipped_paths(paths)}."
+        if paths
+        else "Önceki geri almadan kalan bir şey yok."
+    )
+    return f"{what} Görev listeden çıktı, sonraki geri alma bir önceki göreve geçer."
+
+
+def _skipped_paths(paths: Sequence[tuple[str, str]]) -> str:
+    shown = ", ".join(f"`{p}` ({label_of(UNDO_SKIP_REASONS, why)})" for p, why in paths[:20])
+    return shown + (f" … +{len(paths) - 20}" if len(paths) > 20 else "")
+
+
+def undo_uncovered(folders: Sequence[str]) -> str:
+    """Folders whose files undo cannot see: links that lead out of the project, unreadable ones."""
+    shown = ", ".join(f"`{p}`" for p in folders[:5])
+    if len(folders) > 5:
+        shown += f" … +{len(folders) - 5}"
+    return f"Geri alma bağlı ya da okunamayan klasörlerin içini kapsamaz: {shown}"
+
+
 def undo_note(label: str, shown: str) -> str:
     """Note for the model on its next turn (appended to the next task); English, keep stable."""
     return (
@@ -2083,6 +2122,12 @@ def undo_note(label: str, shown: str) -> str:
 
 def diff_failed(detail: str) -> str:
     return f"git çalışmadı · {detail}"
+
+
+def deps_linked(folders: Sequence[str]) -> str:
+    shown = ", ".join(f"`{f}`" for f in folders[:5])
+    more = f" … +{len(folders) - 5}" if len(folders) > 5 else ""
+    return f"Bağlı klasörler taranmadı: {shown}{more}"
 
 
 def deps_none(unparsed: Sequence[str]) -> str:
@@ -3493,6 +3538,10 @@ def desktop_reject_text(path: str) -> str:
     return f"`{path}` görevden önceki hâline döner. Bu işlem geri alınamaz."
 
 
+def desktop_reject_existed(path: str) -> str:
+    return f"`{path}` silinmedi: görevden önce de vardı, yalnız yok sayılıyordu."
+
+
 def desktop_reject_failed(reason: str) -> str:
     return f"Geri alınamadı: {reason}"
 
@@ -3537,8 +3586,18 @@ def desktop_restore_text(label: str, later: int) -> str:
     )
 
 
+def desktop_restore_partial(label: str, files: int) -> str:
+    return f"Klasör “{label}” görevinden önceki hâline tam dönmedi ({files} dosya döndü)."
+
+
 def desktop_restore_done(label: str, files: int) -> str:
     return f"Klasör “{label}” görevinden önceki hâline döndü ({files} dosya)."
+
+
+def not_restored_note(paths: Sequence[str]) -> str:
+    """Added to `undo_note` and `restore_note` for the model; English, keep stable."""
+    shown = ", ".join(f"`{p}`" for p in paths[:20])
+    return f" These paths could NOT be put back and are unchanged: {shown}."
 
 
 def restore_note(label: str, shown: str) -> str:

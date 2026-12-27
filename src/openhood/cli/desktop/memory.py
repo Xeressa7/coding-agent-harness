@@ -16,6 +16,7 @@ import yaml
 
 from openhood.core import secure_fs
 from openhood.core.project_context import ctx_command
+from openhood.environments import links
 
 DEFAULT_DIR = ".memory"
 MAX_NOTES = 1000
@@ -70,11 +71,11 @@ def load_memory(root: Path, *, layer_on: bool) -> MemoryState:
     )
     if state.memory_dir is None:
         return state
-    paths = sorted(
-        p
-        for p in state.memory_dir.rglob("*.md")
-        if not SKIP_DIRS & set(p.relative_to(state.memory_dir).parts)
-    )
+    paths: list[Path] = []
+    for folder, dirs, files in links.walk(state.memory_dir):
+        dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
+        paths += [folder / name for name in files if name.endswith(".md")]
+    paths.sort()
     state.truncated = len(paths) > MAX_NOTES
     for path in paths[:MAX_NOTES]:
         note = _note(state.memory_dir, path)

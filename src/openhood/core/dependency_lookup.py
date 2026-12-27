@@ -39,6 +39,7 @@ from openhood.core.dependencies import (
     in_range,
     is_prerelease,
 )
+from openhood.environments import links
 
 API = "https://packages.ecosyste.ms/api/v1"
 # ecosyste.ms varsayılan istemci adını reddeder; kim olduğumuzu söyleriz (kişisel bilgi yok).
@@ -263,10 +264,10 @@ def _import_names(root: Path) -> dict[str, str]:
 
 
 def _source_files(root: Path, suffixes: tuple[str, ...]) -> Iterable[Path]:
-    for path in root.rglob("*"):
-        if path.suffix in suffixes and path.is_file():
-            parts = path.relative_to(root).parts[:-1]
-            if not any(p in SKIP_DIRS or p.startswith(".") for p in parts):
+    for folder, dirs, files in links.walk(root):
+        dirs[:] = [d for d in dirs if d not in SKIP_DIRS and not d.startswith(".")]
+        for path in (folder / name for name in files):
+            if path.suffix in suffixes and path.is_file():
                 yield path
 
 

@@ -16,7 +16,10 @@ def test_importing_the_cli_does_not_load_provider_sdks() -> None:
 
 def test_python_dash_m_openhood_runs_the_cli() -> None:
     out = subprocess.run(
-        [sys.executable, "-m", "openhood", "--help"], capture_output=True, text=True, check=True
+        [sys.executable, "-m", "openhood", "--help"],
+        capture_output=True,
+        encoding="utf-8",  # the CLI writes UTF-8 whatever the console code page is
+        check=True,
     )
 
     assert "Kullanım" in out.stdout

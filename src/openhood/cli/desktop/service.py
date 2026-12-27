@@ -55,7 +55,7 @@ from openhood.cli.desktop.viewmodel import Message
 from openhood.cli.diff_view import DiffLine, edit_diff
 from openhood.cli.layer_menu import build_menu
 from openhood.cli.summary import cost_text, elapsed
-from openhood.cli.themes import desktop_css, palette_for
+from openhood.cli.themes import DESKTOP_PALETTES, desktop_css
 from openhood.core.checkpoints import CheckpointUnavailable
 from openhood.core.compaction import estimate_context
 from openhood.core.config import is_unsafe_root, project_sessions_dir
@@ -276,7 +276,7 @@ class DesktopService:
         return out
 
     def theme_css(self) -> str:
-        return desktop_css(palette_for(self._theme))
+        return desktop_css(DESKTOP_PALETTES[self._theme])
 
     # ------------------------------------------------------------------ session snapshots
 
@@ -908,19 +908,31 @@ class DesktopService:
             restored = await entry.tab.restore_to(index)
         except (ValueError, CheckpointUnavailable) as exc:
             return {"ok": False, "text": copy.undo_failed(copy.error_text(exc))}
+        skipped = [(s.path, s.reason) for s in restored.skipped] if restored else []
         if restored is None:
             text = copy.DESKTOP_TIMELINE_NOTHING
+        elif restored.dropped:
+            text = copy.undo_dropped(skipped)
         else:
             files = [*restored.rewritten, *restored.removed]
             shown = ", ".join(f"`{p}`" for p in files[:20]) + (
                 f" … (+{len(files) - 20})" if len(files) > 20 else ""
             )
-            entry.tab.session.agent.notes.append(copy.restore_note(restored.label, shown))
-            text = copy.desktop_restore_done(restored.label, len(files))
+            left = copy.not_restored_note([path for path, _ in skipped]) if skipped else ""
+            if files:
+                entry.tab.session.agent.notes.append(
+                    copy.restore_note(restored.label, shown) + left
+                )
+            done = copy.desktop_restore_partial if skipped else copy.desktop_restore_done
+            text = done(restored.label, len(files))
+            if skipped:
+                text = f"{text} {copy.undo_skipped(skipped)}"
+        if points.uncovered:
+            text = f"{text} {copy.undo_uncovered(points.uncovered)}"
         await entry.tab.refresh_review()
         self._touch(entry)
         self.publish({"type": "sidebar"})
-        return {"ok": True, "text": text}
+        return {"ok": not skipped, "text": text}
 
     # ------------------------------------------------------------------ terminal
 
@@ -1203,7 +1215,7 @@ class DesktopService:
         return settings_data.set_layers(self._settings_session(session_id), frozenset(on))
 
     def set_theme(self, name: str) -> bool:
-        if palette_for(name).name != name:
+        if name not in DESKTOP_PALETTES:
             return False
         self._theme = name
         settings_data.save_theme(name, self._settings_path)

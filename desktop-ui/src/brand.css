@@ -26,7 +26,7 @@
   --f5: 19px;
   --r-control: 2px; /* buttons and inputs. Panels and blocks are 0 */
 }
-:root[data-mode="light"] { --sink: 6%; --okt: var(--ok); }
+:root[data-mode="light"] { --sink: 3%; --okt: var(--ok); }
 
 /* everything measured is mono (time, tokens, cost, step number, path, model name), everything told is sans */
 .mono, .num { font-family: var(--font-mono); font-size: var(--f2); font-stretch: 85%; font-variant-numeric: tabular-nums; }
