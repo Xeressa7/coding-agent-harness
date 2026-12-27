@@ -1,0 +1,725 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>openhood · kadro ekranları (taslak)</title>
+<style>
+/* Fonts (OFL 1.1) are linked from desktop-ui, as in kartlar.html. Martian Mono: everything measured. Instrument Sans: everything told. */
+@font-face{font-family:"Martian Mono";font-style:normal;font-weight:100 800;font-stretch:75% 112.5%;font-display:block;
+  src:url("../../../desktop-ui/src/fonts/martian-mono-latin-ext.woff2") format("woff2");
+  unicode-range:U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C4,U+2113,U+2C60-2C7F,U+A720-A7FF}
+@font-face{font-family:"Martian Mono";font-style:normal;font-weight:100 800;font-stretch:75% 112.5%;font-display:block;
+  src:url("../../../desktop-ui/src/fonts/martian-mono-latin.woff2") format("woff2");
+  unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
+@font-face{font-family:"Instrument Sans";font-style:normal;font-weight:400 700;font-stretch:75% 100%;font-display:block;
+  src:url("../../../desktop-ui/src/fonts/instrument-sans-latin-ext.woff2") format("woff2");
+  unicode-range:U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C4,U+2113,U+2C60-2C7F,U+A720-A7FF}
+@font-face{font-family:"Instrument Sans";font-style:normal;font-weight:400 700;font-stretch:75% 100%;font-display:block;
+  src:url("../../../desktop-ui/src/fonts/instrument-sans-latin.woff2") format("woff2");
+  unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
+
+*{box-sizing:border-box;margin:0}
+html,body{background:#050505}
+body{font:14.5px/1.5 "Instrument Sans",system-ui,sans-serif}
+ul{list-style:none;padding:0}
+button{font:inherit;color:inherit;background:none;border:0;border-radius:0;cursor:pointer;text-align:left}
+:focus-visible{outline:1.5px solid var(--ac,#62b6e8);outline-offset:3px}
+.mo,h1,h3,.m{font-family:"Martian Mono",monospace}
+
+/* Theme tokens: the base is kartlar.html, state colours come from DESIGN.md. Stain colours are picked from the pictures. */
+.dark{--bg:#0f100e;--s:#161512;--s2:#201f1b;--bay:#0a0b09;--fg:#eae8e0;--mu:#98968b;--ln:#33342e;--ac:#62b6e8;--on:#141513;
+  --ok:#2aa67f;--err:#ec6a4c;--warn:#e3cf4a;--hr:#f0a23b;--isik:#3a372d;--plaka:#1d1c18;--gece:#090908;
+  --blend:lighten;--imgf:contrast(1.08);--imgf2:contrast(1.14);--kontur:url(#kontur-koyu);--soluk:contrast(1.08) grayscale(1) brightness(.42);
+  --lk-lider:#4a63e6;--lk-isci:#2fa3ba;--lk-arastirmaci:#93b85c;--lk-tasarimci:#dba92a;--lk-denetci:#9d88dc;color-scheme:dark}
+.light{--bg:#fafaf7;--s:#f3f2ec;--s2:#e7e6de;--bay:#f1f0ea;--fg:#171a1f;--mu:#5c6670;--ln:#d8d8d0;--ac:#005a8c;--on:#fafaf7;
+  --ok:#17714f;--err:#b5391c;--warn:#7d6600;--hr:#8f5f00;--isik:#ffffff;--plaka:#ffffff;--gece:#fafaf7;
+  --blend:multiply;--imgf:brightness(1.07) contrast(1.15);--imgf2:brightness(1.07) contrast(1.15);--kontur:url(#kontur-acik);--soluk:brightness(1.07) contrast(1.15) grayscale(1) opacity(.32);
+  --lk-lider:#2b4fb0;--lk-isci:#14788f;--lk-arastirmaci:#5d8a2c;--lk-tasarimci:#b08400;--lk-denetci:#6a52b0;color-scheme:light}
+
+/* Draft bar: belongs to the draft only */
+.tb{position:sticky;top:0;z-index:60;display:flex;flex-wrap:wrap;align-items:center;gap:2px 4px;padding:5px 12px;background:#000;
+  font:500 11px/1.6 "Martian Mono",monospace;font-stretch:80%;color:#8b897f}
+.tb b{color:#e3cf4a;letter-spacing:.1em;margin-right:8px}
+.tb i{font-style:normal;letter-spacing:.1em;margin:0 3px 0 12px;color:#6d6b62}
+.tb a{color:#b5b3a8;text-decoration:none;padding:1px 6px;border:1px solid transparent}
+.tb a:hover{color:#fff}
+.tb a[aria-current]{color:#fff;border-color:#8b897f}
+.tb a:focus-visible{outline:1.5px solid #62b6e8;outline-offset:1px}
+
+/* Window: a container, so the 900 px switch works inside a wide browser too */
+.win{container:win/inline-size;position:relative;max-width:1440px;margin:0 auto;background:var(--bg);color:var(--fg);overflow:hidden}
+.win.dar{max-width:900px}
+.bar{height:44px;display:flex;align-items:center;gap:26px;padding:0 16px;background:var(--bay)}
+.logo{display:flex;align-items:center;gap:9px;font:600 14px "Martian Mono",monospace;width:192px;flex:none}
+.wd{display:inline-block;width:9px;height:9px;background:var(--hr);clip-path:polygon(100% 0,100% 100%,0 100%);flex:none}
+.logo .wd{width:15px;height:10px;clip-path:polygon(0 100%,100% 0,100% 100%);border-bottom:1.5px solid var(--fg)}
+.bt{font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.govde{display:flex;min-height:calc(100vh - 74px)}
+.yan{width:224px;flex:none;background:var(--bay);padding:10px 12px 14px;display:flex;flex-direction:column;gap:2px}
+.plaka{background:var(--s);padding:10px 12px 12px;margin-bottom:12px;display:flex;flex-direction:column}
+.plaka b{font:600 13px "Martian Mono",monospace}
+.lb{font:500 11px "Martian Mono",monospace;letter-spacing:.1em;text-transform:uppercase;color:var(--mu)}
+.plaka .yol{font:11px "Martian Mono",monospace;color:var(--mu)}
+.ys{display:flex;align-items:center;gap:11px;padding:7px 12px;font-size:13px;color:var(--fg);text-decoration:none;border-left:2px solid transparent;white-space:nowrap;overflow:hidden}
+.ys span{overflow:hidden;text-overflow:ellipsis}
+.ys svg{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:square;stroke-linejoin:miter}
+.ys[aria-current]{background:var(--s);border-left-color:var(--ac);font-weight:600}
+.yan>.lb{margin:16px 12px 6px}
+.yan .alt{margin-top:auto}
+main{flex:1;min-width:0;padding:22px 28px 44px}
+
+/* Page head: title left, tabs right */
+.bas{display:flex;align-items:baseline;gap:14px 20px;flex-wrap:wrap;margin-bottom:20px}
+h1{font-size:19px;font-weight:600;line-height:1.35}
+h1 small{font:400 14px "Instrument Sans",sans-serif;color:var(--mu);margin-left:12px}
+.meta{font:11px "Martian Mono",monospace;color:var(--mu)}
+.sek{margin-left:auto;display:flex;gap:22px;font-size:13px;color:var(--mu)}
+.sek [aria-current]{color:var(--fg);font-weight:600;border-bottom:1.5px solid var(--ac);padding-bottom:3px}
+
+/* State label: square lamp + word, never colour alone */
+.st{display:inline-flex;align-items:center;gap:8px;font:600 11px "Martian Mono",monospace;letter-spacing:.08em;text-transform:uppercase;white-space:nowrap}
+.l{display:inline-block;width:8px;height:8px;flex:none;background:currentColor}
+.st.bos{color:var(--mu)}.st.bos .l{background:none;border:1.5px solid currentColor}
+.st.canli{color:var(--ac)}.st.canli .l{animation:lamba 1.4s ease-in-out infinite}
+.st.ok{color:var(--ok)}.st.ok .l{background:none;width:10px;height:6px;border-left:1.5px solid;border-bottom:1.5px solid;transform:rotate(-45deg) translate(1px,-2px)}
+.st.err{color:var(--err)}
+.st.warn{color:var(--warn)}
+@keyframes lamba{50%{opacity:.2}}
+.olcu{font:500 11px "Martian Mono",monospace;font-stretch:87.5%;white-space:nowrap}
+.olcu i{font-style:normal}
+.olcu br{display:none}
+.ov{font:600 11px "Martian Mono",monospace;letter-spacing:.08em;text-transform:uppercase;color:var(--warn);border:1px solid var(--warn);padding:0 6px;white-space:nowrap}
+.tag{display:inline-block;font:500 11px "Martian Mono",monospace;border:1px solid var(--mu);padding:1px 6px;margin-top:4px}
+
+/* Buttons */
+.u{font:600 13px "Instrument Sans",sans-serif;border-bottom:1px solid var(--mu);padding:2px 0;white-space:nowrap}
+.u:hover{border-bottom-color:var(--fg)}
+.go,.sec{font:600 13px "Instrument Sans",sans-serif;border-radius:2px;padding:9px 18px}
+.go{background:var(--ac);color:var(--on)}
+.sec{background:var(--s2);color:var(--fg)}
+.go[disabled]{background:var(--s2);color:var(--mu);cursor:default}
+.kutu{display:inline-flex;align-items:center;gap:9px;font-size:13px;cursor:pointer}
+.kutu input{appearance:none;width:14px;height:14px;border:1.5px solid var(--mu);border-radius:0;margin:0;display:grid;place-items:center;cursor:pointer}
+.kutu input:checked{border-color:var(--ac)}
+.kutu input:checked::after{content:"";width:6px;height:6px;background:var(--ac)}
+
+/* Corner brackets: what waits for you or needs a look */
+.bk{--k:var(--warn);position:relative}
+.bk::after{content:"";position:absolute;inset:0;pointer-events:none;z-index:2;background-image:linear-gradient(var(--k),var(--k)),linear-gradient(var(--k),var(--k)),linear-gradient(var(--k),var(--k)),linear-gradient(var(--k),var(--k)),linear-gradient(var(--k),var(--k)),linear-gradient(var(--k),var(--k)),linear-gradient(var(--k),var(--k)),linear-gradient(var(--k),var(--k));
+  background-repeat:no-repeat;background-size:11px 1.5px,1.5px 11px,11px 1.5px,1.5px 11px,11px 1.5px,1.5px 11px,11px 1.5px,1.5px 11px;
+  background-position:0 0,0 0,100% 0,100% 0,0 100%,0 100%,100% 100%,100% 100%}
+.bk.hata{--k:var(--err)}
+
+/* Pictures: the ground of the print melts into the surface. contrast() clips the paper grain, which is what left a seam. */
+.pic{position:relative;aspect-ratio:3/2;overflow:hidden;isolation:isolate;background-color:var(--s);flex:none}
+.pic img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block}
+.av{position:relative;display:inline-block;flex:none;overflow:hidden;isolation:isolate;background:var(--plaka);vertical-align:middle}
+.a48{width:48px;height:48px}.a32{width:32px;height:32px}
+.av img{position:absolute;max-width:none;height:auto;display:block}
+.pic img,.av img{mix-blend-mode:var(--blend);filter:var(--imgf)}
+/* State on the figure. isik: lamp on. kontur: not inked yet. yarim: the print stopped half way. */
+.pic.isik{background-image:radial-gradient(62% 120% at 50% -8%,var(--isik),transparent 70%)}
+.av.isik{background:var(--isik)}
+.kontur img,img.k{filter:var(--kontur);mix-blend-mode:normal}
+.pic img.m{clip-path:inset(0 50% 0 0)}
+.kes{position:absolute;left:50%;top:0;bottom:0;width:1px;background:var(--err)}
+.av .l{position:absolute;right:0;bottom:0;width:9px;height:9px;border:2px solid var(--plaka);box-sizing:content-box}
+.av.isik .l{background:var(--ac);border-color:var(--isik);animation:lamba 1.4s ease-in-out infinite}
+.av.hata .l{background:var(--err)}
+.av.kontur{background:none;outline:1px dashed var(--mu);outline-offset:-1px}
+.av.kontur img{filter:var(--soluk);mix-blend-mode:var(--blend)}
+
+/* Cards (Kadro and İş başında A) */
+.g{display:grid;grid-template-columns:repeat(4,1fr);gap:14px}
+.card{background-color:var(--s);display:flex;flex-direction:column;min-width:0}
+.t{padding:14px 18px 16px;display:flex;flex-direction:column;flex:1;min-width:0}
+h3{font-size:17px;font-weight:600;line-height:1.4}
+h3 small{font:400 14px "Instrument Sans",sans-serif;color:var(--mu);margin-left:12px}
+h3 small.mo{font:500 12px "Martian Mono",monospace;white-space:nowrap}
+.no{color:var(--mu);margin-right:9px;font-weight:500}
+.m{margin-top:12px;font-size:13px;font-weight:600}
+.p{color:var(--mu);font-size:13px}
+.w{margin:10px 0 14px}
+.is{font-weight:600;margin-top:10px;line-height:1.35}
+.not{margin:4px 0 14px}
+.takildi .not{color:var(--fg)}
+.card footer{margin-top:auto;border-top:1px solid var(--ln);padding-top:12px;display:flex;justify-content:space-between;align-items:center;gap:6px 12px;flex-wrap:wrap}
+.card footer>b:first-child:not(.st){font:600 11px "Martian Mono",monospace}
+.ey{display:flex;flex-wrap:wrap;gap:6px 18px;margin:-4px 0 14px}
+.lider{grid-column:1/-1;flex-direction:row}
+.lider .pic{width:46%}
+.lider .t{padding:30px 36px;justify-content:center}
+.lider h3{font-size:26px}
+.lider .m{font-size:18px;margin-top:20px}
+.lider footer{margin-top:14px}
+.alt-satir{display:flex;align-items:center;gap:16px 20px;flex-wrap:wrap;margin-top:22px}
+
+/* İş başında A: the leader strip is the Kadro leader card, lower */
+.serit .pic{width:34%}
+.serit .t{padding:22px 32px}
+.serit h3{font-size:21px}
+.serit .is{font-size:19px;margin-top:12px}
+.serit .not{margin-bottom:16px;max-width:62ch}
+.onay{display:flex;align-items:center;gap:12px 18px;flex-wrap:wrap}
+.onay .kutu{margin-left:6px}
+.kucuk{margin-top:12px}
+.cetvel{display:flex;align-items:center;gap:14px;margin:24px 0 12px}
+.cetvel::after{content:"";order:1;flex:1;height:1px;background:var(--ln)}
+.cetvel .say{order:2;font-size:13px;color:var(--mu)}
+.yokluk{display:flex;align-items:center;gap:12px;margin-top:16px;font-size:13px;color:var(--mu)}
+.yokluk b{color:var(--fg);font-weight:600}
+.yokluk .av+.av{margin-left:-6px}
+.top{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-top:18px;padding-top:14px;border-top:1px solid var(--ln);font-size:13px}
+.top .mo{font-size:12px;font-weight:600;margin-left:8px}
+.kama{display:flex;align-items:baseline;gap:9px;font-size:13px;margin:-6px 0 16px}
+
+/* Devir: the Kadro leader card with its name plate being swapped */
+.devir .pic{width:40%;align-self:flex-start}
+.devir .t{padding:26px 34px 28px;justify-content:flex-start}
+.devir h3{font-size:21px;margin-top:12px}
+.tabela{margin:18px 0 16px;border-top:1px solid var(--ln)}
+.tabela>div{display:grid;grid-template-columns:96px minmax(0,auto) 1fr;gap:4px 18px;align-items:baseline;padding:11px 0;border-bottom:1px solid var(--ln)}
+.tabela .ad{font:600 21px "Martian Mono",monospace;white-space:nowrap}
+.tabela .eski .ad{color:var(--mu);text-decoration:line-through;text-decoration-thickness:1.5px;font-weight:500}
+.tabela .lb{white-space:nowrap}
+.tabela .yeni .lb{color:var(--hr)}
+.devir .onay{margin-top:16px}
+.liste{margin-top:6px;container:liste/inline-size}
+.satir{display:grid;grid-template-columns:48px 190px minmax(0,1fr) 190px 130px;gap:4px 18px;align-items:center;padding:10px 14px 10px 10px;background:var(--s);margin-bottom:2px}
+.satir .k1 b{font:600 13px "Martian Mono",monospace;display:block}
+.satir .k1 span{font:500 11px "Martian Mono",monospace;color:var(--mu)}
+.satir .k2 b{font-weight:600;display:block;line-height:1.35}
+.satir .k4{text-align:right}
+
+/* Değiştir: drawer from the right */
+.perde{position:absolute;inset:0;background:#000a;z-index:20}
+.light .perde{background:#1c1c1880}
+.cek{position:absolute;top:0;right:0;bottom:0;width:620px;max-width:100%;z-index:21;background:var(--bg);box-shadow:-18px 0 40px #0006;display:flex;flex-direction:column;animation:kay .18s ease-out}
+@keyframes kay{from{transform:translateX(28px);opacity:0}}
+.cek header{display:flex;align-items:center;gap:14px;padding:20px 24px 14px}
+.cek header div{flex:1;min-width:0}
+.cek .x{width:32px;height:32px;display:grid;place-items:center}
+.cek .x svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:square}
+.simdi{padding:0 24px 12px;font-size:13px;color:var(--mu);display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+.simdi b{color:var(--fg);font:600 12px "Martian Mono",monospace}
+.cek .ic{flex:1;overflow:auto;padding:0 24px 12px}
+.kolon,.sec-satir{display:grid;grid-template-columns:20px minmax(0,1fr) 178px 124px;gap:0 12px}
+.kolon{padding:8px 0 4px}
+.kolon .lb:last-child,.sec-satir .ay{text-align:right}
+.grup{display:flex;align-items:center;gap:12px;margin:16px 0 2px}
+.grup::after{content:"";flex:1;height:1px;background:var(--ln)}
+.sec-satir{width:100%;padding:8px 0;border-bottom:1px solid var(--ln);align-items:start}
+.sec-satir .ek{grid-column:2/-1;font-size:13px;line-height:1.4;display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;margin-top:2px}
+.sec-satir .ek:empty{display:none}
+.sec-satir .tag{margin:0;white-space:nowrap}
+.sec-satir:hover{background:var(--s)}
+.sec-satir .rd{width:12px;height:12px;border:1.5px solid var(--mu);margin-top:4px;display:grid;place-items:center}
+.sec-satir[aria-checked=true] .rd{border-color:var(--ac)}
+.sec-satir[aria-checked=true] .rd::after{content:"";width:5px;height:5px;background:var(--ac)}
+.sec-satir .ad{font:600 13px "Martian Mono",monospace;display:block}
+.gir{display:flex;gap:11px;font-size:13px;padding-top:1px}
+.gir span{display:inline-flex;align-items:center;gap:5px;color:var(--mu);white-space:nowrap}
+.gir span::before{content:"";width:7px;height:7px;border:1.5px solid currentColor}
+.gir .var{color:var(--fg)}
+.gir .var::before{background:currentColor}
+.sec-satir .ay{font:500 11px "Martian Mono",monospace;padding-top:3px;white-space:nowrap}
+.cek .dip{display:flex;align-items:center;gap:10px 16px;flex-wrap:wrap;padding:14px 24px 18px;border-top:1px solid var(--ln)}
+.dus{display:flex;gap:16px;font-size:13px;margin-right:auto;align-items:baseline}
+.dus button{color:var(--mu);padding-bottom:3px;border-bottom:1.5px solid transparent}
+.dus button[aria-pressed=true]{color:var(--fg);font-weight:600;border-bottom-color:var(--ac)}
+
+/* İş başında B "Gece": one night scene, the light tells the state */
+.gece{background:var(--gece);color:var(--fg);isolation:isolate;margin:0 -28px;padding:8px 22px 20px}
+.gece .ust,.gece .altsira{display:grid;grid-template-columns:repeat(var(--n),1fr)}
+.yer{display:flex;flex-direction:column;justify-content:flex-end;min-width:0}
+.altsira .yer{justify-content:flex-start}
+.et{padding:14px 14px 12px}
+.et h3{font-size:15px}
+.et .is{margin-top:5px}
+.et .not{margin:3px 0 0}
+.et .dl{display:flex;align-items:center;gap:6px 12px;flex-wrap:wrap;margin-top:7px}
+.et .ey{margin:8px 0 0}
+.et.soluk h3,.et.soluk .is{color:var(--mu)}
+.pano{position:relative;aspect-ratio:3/2;margin:0 -6%}
+.pano img{position:absolute;inset:0;width:100%;height:100%;display:block;
+  -webkit-mask-image:linear-gradient(90deg,transparent,#000 11%,#000 89%,transparent);mask-image:linear-gradient(90deg,transparent,#000 11%,#000 89%,transparent)}
+.pano img.ayna{transform:scaleX(-1)}
+.pano img{mix-blend-mode:lighten;filter:contrast(1.22)}
+.pano.bitti img{filter:contrast(1.22) brightness(.4) saturate(.55)}
+.pano.isikli::before{content:"";position:absolute;inset:-12% 4% 0;background:radial-gradient(55% 100% at 50% 0,#fff2cf1f,transparent 70%)}
+.pano img.k{filter:url(#kontur-koyu);mix-blend-mode:normal}
+.pano img.m{clip-path:inset(0 50% 0 0)}
+.gece .karar{margin:14px 6px 4px}
+.karar{background-color:var(--s);padding:18px 22px}
+.karar .is{font-size:17px;margin:8px 0 2px}
+.karar .not{margin-bottom:14px}
+.gece .top{margin:18px 14px 0}
+.gece .yokluk{margin:18px 14px 0}
+
+/* İş başında C "Damla": time drips from the car, the stain is the cost */
+.damla{--H:300px;position:relative;isolation:isolate}
+.damla .kollar{display:grid;grid-template-columns:repeat(var(--n),minmax(0,1fr));gap:0 18px;padding-left:46px}
+.kb{display:flex;flex-direction:column;padding-bottom:12px;min-width:0}
+.kb .kim{display:flex;align-items:center;gap:11px}
+.kb .kim b{font:600 14px "Martian Mono",monospace;display:block}
+.kb .kim .md{font:500 11px "Martian Mono",monospace;font-stretch:87.5%;color:var(--mu);display:block}
+.kb .is{margin:8px 0 0;min-height:2.7em}
+.araba{position:relative;height:112px;overflow:hidden;isolation:isolate;background:var(--bg)}
+.araba img{position:absolute;left:-27%;top:-2px;width:127%;height:auto;display:block}
+.araba img{mix-blend-mode:var(--blend);filter:var(--imgf2)}
+.yollar{position:relative;height:calc(var(--H) + 92px);margin-top:-22px;
+  background:repeating-linear-gradient(to bottom,transparent 0 calc(var(--H)/var(--dk) - 1px),var(--ln) calc(var(--H)/var(--dk) - 1px) calc(var(--H)/var(--dk))) 0 22px/100% var(--H) no-repeat}
+.yollar .kollar{height:100%}
+.dk{position:absolute;left:0;font:500 11px "Martian Mono",monospace;color:var(--mu);transform:translateY(-50%)}
+.yol{position:relative;--y:calc(22px + var(--t)*var(--H))}
+.ip{position:absolute;left:20px;top:0;width:8px;height:var(--y);background:var(--fg);clip-path:polygon(0 0,100% 0,68% 100%,32% 100%);filter:url(#puruz)}
+.dm{position:absolute;left:24px;top:var(--y);width:var(--d);height:var(--d);background:var(--lk);filter:url(#puruz)}
+.calisiyor .dm{border-radius:0 50% 50% 50%;transform:translate(-50%,-18%) rotate(45deg)}
+.bitti .ip{background:var(--mu)}
+.bitti .dm{border-radius:50%;width:calc(var(--d)*1.5);height:calc(var(--d)*.3);transform:translate(-50%,0)}
+.takildi .dm{width:calc(var(--d)*1.5);height:calc(var(--d)*1.5);transform:translate(-50%,-30%);
+  clip-path:polygon(50% 0,60% 30%,88% 12%,72% 42%,100% 52%,72% 62%,90% 92%,58% 74%,48% 100%,40% 72%,8% 90%,28% 58%,0 46%,30% 38%,14% 8%,42% 28%)}
+.bekliyor .ip{height:34px;width:0;background:none;border-left:2px dotted var(--mu);filter:none;clip-path:none;left:23px}
+.bekliyor .dm{top:38px;width:12px;height:12px;background:none;border:1.5px dashed var(--mu);border-radius:0 50% 50% 50%;transform:translate(-50%,0) rotate(45deg);filter:none}
+.dg{position:absolute;left:calc(24px + var(--d)*.75 + 14px);right:0;top:calc(var(--y) - 6px);display:flex;flex-direction:column;gap:3px;align-items:flex-start}
+.bekliyor .dg{top:34px;left:46px}
+.dg .olcu{font-size:12px;font-weight:600}
+.dg .ey{margin:6px 0 0;gap:14px}
+.damla .karar{margin-bottom:18px}
+
+/* Küçük boy */
+.kb-izgara{display:grid;grid-template-columns:repeat(5,1fr);gap:14px}
+.kb-kart{background:var(--s);padding:18px;display:flex;flex-direction:column;gap:12px}
+.kb-kart .cift{display:flex;align-items:flex-end;gap:14px}
+.kb-kart b{font:600 14px "Martian Mono",monospace;display:block}
+.iki{display:grid;grid-template-columns:1fr 1fr;gap:14px 28px}
+.durumlar{display:flex;gap:28px;flex-wrap:wrap;background:var(--s);padding:18px}
+.durumlar>div{display:flex;flex-direction:column;gap:10px}
+.durumlar .cift{display:flex;align-items:flex-end;gap:12px}
+.sohbet li{display:flex;gap:12px;padding:10px 0;border-bottom:1px solid var(--ln)}
+.sohbet .kim{font:600 12px "Martian Mono",monospace}
+.sohbet .kim span{font-weight:500;color:var(--mu);margin-left:8px}
+.sohbet p{max-width:62ch}
+.gorevsat{display:flex;align-items:center;gap:14px;padding:12px 14px;background:var(--s);margin-bottom:2px;flex-wrap:wrap}
+.gorevsat b{font-weight:600;flex:1;min-width:200px}
+.yigin{display:flex}
+.yigin .av{margin-left:-5px;outline:2px solid var(--s)}
+.yigin .av:first-child{margin-left:0}
+
+/* 900 px */
+@container win (max-width:1000px){
+  .logo{width:auto}
+  .yan{width:52px;padding:10px 8px}
+  .yan .plaka,.yan .lb,.ys span{display:none}
+  .ys{padding:9px 0;justify-content:center;border-left-width:2px}
+  main{padding:18px 20px 36px}
+  .sek{gap:16px}
+  .g{grid-template-columns:1fr 1fr}
+  .lider .pic,.serit .pic{width:42%;align-self:flex-start}
+  .lider .t{padding:20px 22px}
+  .lider h3{font-size:21px}
+  .lider h3 small{display:block;margin:2px 0 0}
+  .lider .m{font-size:15px;margin-top:12px}
+  .serit .is{font-size:17px}
+  .devir{flex-direction:column}
+  .devir .pic{width:100%;aspect-ratio:5/2}
+  .devir .pic img{object-position:50% 0}
+  .tabela>div{grid-template-columns:104px 1fr}
+  .tabela .p{grid-column:2}
+  .cek{width:100%}
+  .gece{margin:0 -20px;padding:4px 10px 18px}
+  .gece .ust,.gece .altsira{grid-template-columns:1fr 1fr}
+  .gece .bos-yer{display:none}
+  .et{padding:12px 10px 10px}
+  .damla .kollar{gap:0 10px;padding-left:40px}
+  .kb .kim{flex-direction:column;align-items:flex-start;gap:6px}
+  .kb .is{font-size:13px;min-height:4.2em}
+  .dg{left:calc(24px + var(--d)*.75 + 8px)}
+  .dg .olcu br{display:inline}
+  .dg .olcu i{display:none}
+  .araba img{left:-48%;width:178%}
+  .kb-izgara{grid-template-columns:repeat(3,1fr)}
+  .iki{grid-template-columns:1fr}
+}
+@container liste (max-width:820px){
+  .satir{grid-template-columns:48px minmax(0,1fr) auto;row-gap:2px}
+  .satir .av{grid-row:1/3}
+  .satir .k2{grid-column:2;grid-row:2}
+  .satir .k3{grid-column:3;grid-row:1;justify-self:end}
+  .satir .k4{grid-column:3;grid-row:2}
+}
+@media (prefers-reduced-motion:reduce){
+  *,*::before,*::after{animation:none!important;transition:none!important}
+}
+#hata{position:fixed;left:0;right:0;bottom:0;z-index:99;background:#7a1010;color:#fff;font:12px monospace;padding:6px 10px;white-space:pre-wrap}
+</style>
+</head>
+<body>
+<!-- Filters used by CSS. kontur-*: the picture as an uninked outline. puruz: rough ink edge. -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+  <defs>
+    <filter id="kontur-koyu" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB">
+      <feColorMatrix type="matrix" values="0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  .9 .35 .1 0 -.13"/>
+      <feGaussianBlur stdDeviation="1.3"/>
+      <feComponentTransfer result="t"><feFuncA type="linear" slope="10" intercept="-2"/></feComponentTransfer>
+      <feMorphology in="t" operator="erode" radius="1" result="e"/>
+      <feComposite in="t" in2="e" operator="out" result="cizgi"/>
+      <feFlood flood-color="#8d8b80" x="1%" y="1.5%" width="98%" height="97%"/>
+      <feComposite in2="cizgi" operator="in"/>
+    </filter>
+    <filter id="kontur-acik" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB">
+      <feColorMatrix type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  -.1 -.6 -.3 0 .9"/>
+      <feGaussianBlur stdDeviation="1.3"/>
+      <feComponentTransfer result="t"><feFuncA type="linear" slope="10" intercept="-2"/></feComponentTransfer>
+      <feMorphology in="t" operator="erode" radius="1" result="e"/>
+      <feComposite in="t" in2="e" operator="out" result="cizgi"/>
+      <feFlood flood-color="#6b7178" x="1%" y="1.5%" width="98%" height="97%"/>
+      <feComposite in2="cizgi" operator="in"/>
+    </filter>
+    <filter id="puruz" x="-30%" y="-10%" width="160%" height="120%">
+      <feTurbulence type="fractalNoise" baseFrequency=".5" numOctaves="2" seed="7" result="n"/>
+      <feDisplacementMap in="SourceGraphic" in2="n" scale="3.2" xChannelSelector="R" yChannelSelector="G"/>
+    </filter>
+  </defs>
+</svg>
+<nav class="tb" id="tb" aria-label="Taslak gezinme"></nav>
+<div class="win dark" id="win"></div>
+<script>
+'use strict';
+window.onerror=function(m,s,l){var d=document.getElementById('hata')||document.body.appendChild(Object.assign(document.createElement('div'),{id:'hata'}));d.textContent+=m+' @'+l+'\n'};
+
+/* The crew. This table is the only place that names the pictures: swap an animal here.
+   bas: head crop [centre x, centre y, width] as fractions of the picture. goz: eyes [cx, cy, rx, ry] in picture pixels (1536x1024). */
+const ART='kadro/';
+const ROLES={
+  lider:      {ad:'Lider',      gorev:'işi böler, sırayı verir', hayvan:'karga',     koyu:'lider-koyu.webp',            acik:'lider-acik.webp',            bas:[.407,.100,.150], goz:[[570,66,36,26]]},
+  isci:       {ad:'İşçi',       gorev:'kodu yazar',              hayvan:'karınca',   koyu:'isci-koyu.webp',             acik:'isci-acik.webp',             bas:[.422,.408,.150], goz:[[654,412,88,50]]},
+  arastirmaci:{ad:'Araştırmacı',gorev:'okur ve arar',            hayvan:'rakun',     koyu:'arastirmaci-koyu.webp', acik:'arastirmaci-acik.webp',bas:[.449,.171,.195], goz:[[714,210,74,36]]},
+  tasarimci:  {ad:'Tasarımcı',  gorev:'arayüze bakar',           hayvan:'bukalemun', koyu:'tasarimci-koyu.webp',         acik:'tasarimci-acik.webp',        bas:[.443,.146,.195], goz:[[552,136,52,52],[786,172,40,46]]},
+  denetci:    {ad:'Denetçi',    gorev:'sonucu denetler',         hayvan:'baykuş',    koyu:'denetci-koyu.webp',           acik:'denetci-acik.webp',          bas:[.345,.186,.250], goz:[[497,130,60,60],[660,150,60,60]]},
+};
+const SIRA=['lider','isci','arastirmaci','tasarimci','denetci'];
+
+/* Example catalogue. ayda: jobs a month the plan carries (null: the provider does not report quota). */
+const MODELS={
+  sol:   {ad:'GPT-6.2 Sol',        sag:'ChatGPT',     ayda:null,girdi:['görsel'],guc:3},
+  astra: {ad:'GPT-6.3 Astra',      sag:'ChatGPT',     ayda:null,girdi:['görsel','ses'],guc:3},
+  glm:   {ad:'GLM-5.3',            sag:'OpenCode Go', ayda:83,  girdi:[],guc:3},
+  glmf:  {ad:'GLM-5.3-Flash',      sag:'OpenCode Go', ayda:220, girdi:['görsel','video'],guc:2},
+  dsf:   {ad:'DeepSeek V4.1 Flash',sag:'OpenCode Go', ayda:400, girdi:['görsel'],guc:2},
+  hy:    {ad:'Hy4.1 flash',        sag:'OpenCode Go', ayda:850, girdi:['görsel'],guc:1},
+  argon: {ad:'Gemini 4 Argon',     sag:'OpenCode Go', ayda:2,   girdi:['görsel','video','ses'],guc:3},
+  beam:  {ad:'Beam Contributor',   sag:'OpenCode Go', ucretsiz:true,girdi:[],guc:2},
+  iceman:{ad:'Iceman Contributor', sag:'OpenCode Go', ucretsiz:true,girdi:[],guc:1},
+};
+const kadro={
+  lider:      {model:'sol',  dusunme:'yüksek',neden:'Planı kuran role güçlü bir model gerekir.'},
+  isci:       {model:'dsf',  dusunme:'yüksek',neden:'En çok çalışan rol, kotayı en az yoran modelde.'},
+  arastirmaci:{model:'hy',   dusunme:'kapalı',neden:'Yalnız okuyup aradığı için hafif model yeter.'},
+  tasarimci:  {model:'astra',dusunme:'orta',  neden:'Ekranı görebiliyor ve seyrek çağrılıyor.'},
+  denetci:    {model:'glmf', dusunme:'yüksek',neden:'İşçiden farklı model, kendi işini denetlemez.'},
+};
+let sorma=false, secim=null;
+
+/* Address: #ekran/bayrak/... Flags combine: acik, dar, b|c, a state, a role. */
+const S={ekran:'kadro',alt:'',tema:'koyu',dar:false,gor:'a',rol:'tasarimci'};
+function oku(){
+  const p=decodeURIComponent(location.hash).replace(/^#/,'').split('/').filter(Boolean), f=new Set(p.slice(1));
+  S.ekran=['kadro','is','devir','degistir','kucuk'].includes(p[0])?p[0]:'kadro';
+  S.tema=f.has('acik')?'acik':'koyu'; S.dar=f.has('dar'); S.gor=f.has('b')?'b':f.has('c')?'c':'a';
+  S.alt=['onay','takildi','bolunmedi','devredildi','bekle','kabul'].find(x=>f.has(x))||'';
+  S.rol=SIRA.find(x=>f.has(x))||'tasarimci';
+}
+function adres(d){
+  const s=Object.assign({},S,d), a=[s.ekran];
+  if(s.ekran==='is'){if(['onay','takildi','bolunmedi','devredildi'].includes(s.alt))a.push(s.alt); if(s.gor!=='a')a.push(s.gor)}
+  else if(s.ekran==='devir'){if(s.alt==='bekle')a.push('bekle')}
+  else if(s.ekran==='degistir')a.push(s.rol);
+  else if(s.ekran==='kadro'&&s.alt==='kabul')a.push('kabul');
+  if(s.tema==='acik')a.push('acik'); if(s.dar)a.push('dar');
+  return '#'+a.join('/');
+}
+
+/* Small pieces */
+const sure=sn=>sn<60?sn+' sn':Math.floor(sn/60)+' dk '+String(sn%60).padStart(2,'0')+' sn';
+const para=c=>'$'+c.toFixed(3).replace('.',',');
+const kota=m=>m.ucretsiz?'ücretsiz':m.ayda==null?'kota okunamıyor':'ayda ~'+m.ayda+' iş';
+const dusun=d=>d==='kapalı'?'düşünme kapalı':d+' düşünme';
+let gorselTema=null;
+const src=rol=>ART+ROLES[rol][gorselTema||S.tema];
+const DURUM={bekliyor:['bos','Bekliyor'],lideri:['bos','Lideri bekliyor'],calisiyor:['canli','Çalışıyor'],yonetiyor:['canli','Yönetiyor'],
+  bitti:['ok','Bitti'],takildi:['err','Takıldı'],oneri:['warn','Seni bekliyor'],durdu:['err','Durdu · kota doldu']};
+const MOD={bekliyor:'kontur',lideri:'kontur',calisiyor:'isik',yonetiyor:'isik',oneri:'isik',bitti:'tam',durdu:'tam',takildi:'yarim'};
+const st=(l,ad)=>`<b class="st ${l}"><i class="l"></i>${ad}</b>`;
+const durumEt=p=>st(...DURUM[p.durum]);
+const olcu=p=>p.sn==null?'':`<span class="olcu">${sure(p.sn)}<i> · </i><br>${para(p.tutar)}</span>`;
+const modelOf=p=>MODELS[p.model||kadro[p.rol].model];
+
+function pic(rol,mod,alt){
+  const a=alt?`${ROLES[rol].ad}: ${ROLES[rol].hayvan}`:'', s=src(rol);
+  if(mod==='yarim') return `<div class="pic yarim"><img class="k" src="${s}" alt="${a}"><img class="m" src="${s}" alt=""><i class="kes"></i></div>`;
+  return `<div class="pic ${mod}"><img src="${s}" alt="${a}"></div>`;
+}
+/* Head crop from the same picture: zoom and offset, no separate file */
+function av(rol,px,mod){
+  const [cx,cy,w]=ROLES[rol].bas, z=1/w;
+  const lamba=mod==='isik'||mod==='hata'?'<i class="l"></i>':'';
+  return `<span class="av a${px} ${mod||''}" role="img" aria-label="${ROLES[rol].ad}"><img src="${src(rol)}" alt="" style="width:${(z*100).toFixed(1)}%;left:${((.5-cx*z)*100).toFixed(1)}%;top:${((.5-cy*z*2/3)*100).toFixed(1)}%">${lamba}</span>`;
+}
+const avMod=d=>({kontur:'kontur',isik:'isik',yarim:'hata',tam:''})[MOD[d]];
+function kunye(p){
+  return `<h3>${p.n?`<span class="no">${p.n}</span>`:''}${ROLES[p.rol].ad}<small class="mo">${modelOf(p).ad}</small></h3><p class="is">${p.is}</p>${p.not?`<p class="p not">${p.not}</p>`:''}`;
+}
+const eylem=()=>`<p class="ey"><button class="u" data-e="git:${adres({alt:''})}">Yeniden dene</button><button class="u" data-e="git:${adres({alt:''})}">Lidere ver</button></p>`;
+function onayDugme(){
+  return `<div class="onay"><button class="go" data-e="git:${adres({alt:''})}">Böyle başla</button><button class="sec" data-e="yok">Bölmeden yap</button><button class="u" data-e="yok">Lidere yaz</button>
+  <label class="kutu"><input type="checkbox" data-e="sorma" ${sorma?'checked':''}><span>Bu oturumda bir daha sorma</span></label></div>
+  <p class="p kucuk">Bölmeden yaparsan bütün işi lider yapar: daha yavaş, lider kotasından.</p>`;
+}
+const IK={
+  plus:'<path d="M8 2.75v10.5M2.75 8h10.5"/>',
+  tasks:'<path d="M2.75 4h1.5M6.25 4h7M2.75 8h1.5M6.25 8h7M2.75 12h1.5M6.25 12h7"/>',
+  out:'<path d="M2.75 2.75h10.5v10.5H2.75zM2.75 9.75h10.5M8.75 9.75v3.5"/>',
+  layers:'<path d="M2.75 6.25 8 3l5.25 3.25M2.75 9.5 8 6.25l5.25 3.25M2.75 12.75 8 9.5l5.25 3.25"/>',
+  set:'<path d="M2.75 5h10.5M2.75 11h10.5"/><path d="M9 3.5h3v3H9zM4.5 9.5h3v3h-3z" fill="currentColor" stroke="none"/>',
+  x:'<path d="M3.5 3.5l9 9M12.5 3.5l-9 9"/>',
+};
+const ik=n=>`<svg viewBox="0 0 16 16" aria-hidden="true">${IK[n]}</svg>`;
+
+/* App shell */
+function kabuk(baslik,icerik,ustune){
+  const ayar=S.ekran==='kadro'||S.ekran==='degistir'||S.ekran==='kucuk', gorev=!ayar;
+  return `<div class="bar"><span class="logo"><i class="wd"></i>openhood</span><span class="bt">${baslik}</span></div>
+  <div class="govde"><aside class="yan" aria-label="Gezinme">
+    <div class="plaka"><span class="lb">Çalışma klasörü</span><b>coding_harness</b><span class="yol">~\\Dev\\coding_harness</span></div>
+    <span class="ys">${ik('plus')}<span>Yeni görev</span></span><span class="ys">${ik('tasks')}<span>Görevler</span></span>
+    <span class="ys">${ik('out')}<span>Çıktılar</span></span><span class="ys">${ik('layers')}<span>Katmanlar</span></span>
+    <span class="lb">Şimdi</span>
+    <a class="ys" href="${adres({ekran:'is',alt:''})}" ${gorev?'aria-current="page"':''} title="Özet toplamına alt ajan tutarını ekle">${ik('tasks')}<span>Özet toplamına alt ajan tutarını ekle</span></a>
+    <a class="ys alt" href="${adres({ekran:'kadro',alt:''})}" ${ayar?'aria-current="page"':''} title="Ayarlar">${ik('set')}<span>Ayarlar</span></a>
+  </aside><main>${icerik}</main></div>${ustune||''}`;
+}
+const ayarSek=()=>`<nav class="sek" aria-label="Ayarlar"><span aria-current="page">Kadro</span><span>İzinler</span><span>Bağlantılar</span><span>Görünüm</span></nav>`;
+
+/* 1. Kadro */
+function kadroKart(rol){
+  const k=kadro[rol], m=MODELS[k.model], r=ROLES[rol];
+  return `<article class="card ${rol==='lider'?'lider':''}">${pic(rol,'tam',true)}<div class="t"><h3>${r.ad}<small>${r.gorev}</small></h3>
+  <p class="m">${m.ad}</p><p class="p">${m.sag} · ${dusun(k.dusunme)}</p>${m.ucretsiz?'<p><span class="tag">yazdıkların eğitimde kullanılır</span></p>':''}<p class="w">${k.neden}</p>
+  <footer><b>${kota(m)}</b><button class="u" data-e="git:${adres({ekran:'degistir',rol})}" aria-label="${r.ad} modelini değiştir">Değiştir</button></footer></div></article>`;
+}
+function kadroIc(){
+  const kabul=S.alt==='kabul';
+  return `<header class="bas"><h1>Kadro<small>Hangi işi hangi model yapar</small></h1>${ayarSek()}</header>
+  <div class="g">${SIRA.map(kadroKart).join('')}</div>
+  <div class="alt-satir">${kabul?`<button class="go" disabled>Kadro kabul edildi</button>`:`<button class="go" data-e="git:${adres({alt:'kabul'})}">Kadroyu kabul et</button><button class="u" data-e="yok">Yeniden öner</button>`}
+  <span class="p">${kabul?'Yeni görevler bu kadroyla başlar. Süren görevin modeli değişmez.':'Sen kabul etmeden hiçbir şey değişmez.'}</span></div>`;
+}
+
+/* 2. İş başında: one scenario per state, shared by the three views */
+const G1='Özet toplamına alt ajan tutarını ekle';
+function senaryo(alt){
+  const P=[{n:1,rol:'arastirmaci',is:'Toplamı okuyan yerleri bul'},{n:2,rol:'isci',is:'Alt ajan tutarını özete ekle'},
+           {n:3,rol:'isci',is:'Durum satırındaki toplamı düzelt'},{n:4,rol:'denetci',is:'Sonucu denetle: test, ruff, mypy'}];
+  const d=(i,durum,not,sn,tutar)=>Object.assign({},P[i],{durum,not,sn,tutar});
+  const b1=d(0,'bitti','3 yer: headless.py, inspector.py, statusline.py',41,.004), b2=d(1,'bitti','2 dosya değişti: headless.py, copy.py',220,.027);
+  const L=(o)=>Object.assign({rol:'lider'},o), yok=[['tasarimci','arayüz değişmiyor']];
+  switch(alt){
+    case 'onay': return {gorev:G1,st:DURUM.oneri,meta:'adım 2 · 18 sn',onay:true,yok,sn:18,tutar:.009,say:'4 parça seni bekliyor',
+      lider:L({durum:'oneri',is:'İşi 4 parçaya bölmeyi öneriyor',not:'1 ve 2 birlikte başlar, 3 tarama bitince, denetim en sonda.',sn:18,tutar:.009}),
+      parcalar:[d(0,'bekliyor','Onaylayınca başlar'),d(1,'bekliyor','1 ile birlikte başlar'),d(2,'bekliyor','1 bitince başlar'),d(3,'bekliyor','2 ve 3 bitince başlar')]};
+    case 'takildi': return {gorev:G1,st:DURUM.takildi,meta:'adım 14 · 4 dk 38 sn',yok,sn:278,tutar:.081,say:'2 bitti · 1 takıldı · 1 bekliyor',
+      lider:L({durum:'yonetiyor',is:'3. parça takıldı, karar senin',not:'Yeniden denenebilir ya da lider kendisi yapar. Denetim 3. parçayı bekliyor.',sn:58,tutar:.034}),
+      parcalar:[b1,b2,d(2,'takildi','test_statusline_total 3 kez kaldı',174,.016),d(3,'bekliyor','3 bitince başlar')]};
+    case 'devredildi': return {gorev:G1,st:DURUM.calisiyor,meta:'adım 18 · 5 dk 40 sn',yok,sn:340,tutar:.081,say:'2 bitti · 1 çalışıyor · 1 bekliyor',
+      kama:'14:33’te GPT-6.2 Sol’dan devraldı. Yalnız bu görev için.',
+      lider:L({model:'glm',durum:'yonetiyor',is:'Planı devraldı, sırayı veriyor',not:'Biten 2 parça yerinde. 3. parça başladı.',sn:12,tutar:.006}),
+      parcalar:[b1,b2,d(2,'calisiyor','statusline.py okunuyor',22,.003),d(3,'bekliyor','3 bitince başlar')]};
+    case 'bolunmedi': return {gorev:'İzin kartında “Reddet” yerine “Verme” yaz',st:DURUM.bitti,meta:'adım 4 · 38 sn',bolunmedi:true,yok:[],sn:38,tutar:.012,say:'Dört rol çağrılmadı',
+      lider:L({durum:'bitti',is:'Bu görev bölünmedi',not:'Tek dosyada iki satır. Bölmek, işi anlatmayı işin kendisinden pahalı yapardı. Lider cli/copy.py’yi kendisi değiştirdi.',sn:38,tutar:.012}),
+      parcalar:[]};
+    default: return {gorev:G1,st:DURUM.calisiyor,meta:'adım 11 · 3 dk 05 sn',yok,sn:185,tutar:.063,say:'1 bitti · 2 çalışıyor · 1 bekliyor',
+      lider:L({durum:'yonetiyor',is:'İşi 4 parçaya böldü, sırayı veriyor',not:'Tarama bitti, iki işçi aynı anda yazıyor. Denetim en sonda.',sn:52,tutar:.031}),
+      parcalar:[b1,d(1,'calisiyor','headless.py düzenleniyor',132,.019),d(2,'calisiyor','statusline.py okunuyor',91,.009),d(3,'bekliyor','2 ve 3 bitince başlar')]};
+  }
+}
+const gorevBas=(sc,sek)=>`<header class="bas"><h1>${sc.gorev}</h1>${st(...sc.st)}<span class="meta">${sc.meta}</span>
+  <nav class="sek" aria-label="Görev"><span>Sohbet</span><span aria-current="page">${sek||'İş başında'}</span><span>İnceleme</span></nav></header>`;
+const toplam=sc=>`<footer class="top"><span>${sc.bolunmedi?'Toplam':'Şu ana kadar'}<b class="mo">${sure(sc.sn)} · ${para(sc.tutar)}</b></span><span class="ov">örnek veri</span><span class="p" style="margin-left:auto">${sc.say}</span></footer>`;
+const yokluk=sc=>sc.bolunmedi
+  ?`<p class="yokluk">${['arastirmaci','isci','tasarimci','denetci'].map(r=>av(r,32,'kontur')).join('')}<span><b>Çağrılmadı:</b> Araştırmacı, İşçi, Tasarımcı, Denetçi.</span></p>`
+  :sc.yok.map(([r,n])=>`<p class="yokluk">${av(r,32,'kontur')}<span><b>${ROLES[r].ad} çağrılmadı:</b> ${n}.</span></p>`).join('');
+
+/* A: cards */
+function isA(sc){
+  const l=sc.lider;
+  const serit=`<article class="card lider serit ${sc.onay?'bk':''}">${pic('lider',MOD[l.durum],true)}<div class="t">${kunye(l)}
+    ${sc.kama?`<p class="kama"><i class="wd"></i><span>${sc.kama}</span></p>`:''}
+    ${sc.onay?onayDugme():`<footer>${durumEt(l)}${olcu(l)}</footer>`}</div></article>`;
+  const kartlar=sc.parcalar.map(p=>`<article class="card parca ${p.durum} ${p.durum==='takildi'?'bk hata':''}">${pic(p.rol,MOD[p.durum],true)}<div class="t">${kunye(p)}${p.durum==='takildi'?eylem():''}<footer>${durumEt(p)}${olcu(p)}</footer></div></article>`).join('');
+  return `<div class="g">${serit}</div>${sc.parcalar.length?`<div class="cetvel"><span class="lb">Parçalar</span></div><div class="g">${kartlar}</div>`:''}${yokluk(sc)}${toplam(sc)}`;
+}
+/* B: night scene. Front of the car to the back: crow, raccoon, chameleon, owl. The ants are under it. */
+function gozMaske(rol){
+  const g=ROLES[rol].goz.map(([x,y,rx,ry])=>`radial-gradient(ellipse ${(rx/15.36).toFixed(2)}% ${(ry/10.24).toFixed(2)}% at ${(x/15.36).toFixed(2)}% ${(y/10.24).toFixed(2)}%,#000 78%,transparent 100%)`).join(',');
+  return `-webkit-mask-image:${g};mask-image:${g}`;
+}
+function sahne(rol,durum,ayna){
+  const s=src(rol), a=ayna?' ayna':'';
+  if(durum==='bekliyor'||durum==='lideri') return `<div class="pano"><img class="goz${a}" src="${s}" alt="" style="${gozMaske(rol)}"></div>`;
+  if(durum==='takildi') return `<div class="pano"><img class="k${a}" src="${s}" alt=""><img class="m${a}" src="${s}" alt=""><i class="kes"></i></div>`;
+  return `<div class="pano ${durum==='bitti'||durum==='durdu'?'bitti':'isikli'}"><img class="${a}" src="${s}" alt=""></div>`;
+}
+const etiket=p=>`<div class="et ${p.durum==='bekliyor'||p.durum==='lideri'?'soluk':''}">${kunye(p)}<p class="dl">${durumEt(p)}${olcu(p)}</p>${p.durum==='takildi'?eylem():''}</div>`;
+function isB(sc){
+  gorselTema='koyu';
+  try{return isBic(sc)}finally{gorselTema=null}
+}
+function isBic(sc){
+  const ust=['lider','arastirmaci','tasarimci','denetci'].map(rol=>rol==='lider'?sc.lider:sc.parcalar.find(x=>x.rol===rol)).filter(Boolean);
+  const kar=sc.parcalar.filter(p=>p.rol==='isci'), n=Math.max(3,ust.length);
+  const alt=kar.length?`<div class="altsira">${n>kar.length?'<div class="yer bos-yer"></div>':''}${kar.map((p,i)=>`<div class="yer">${sahne('isci',p.durum,i%2===1)}${etiket(p)}</div>`).join('')}</div>`:'';
+  const karar=sc.onay?`<div class="karar bk">${st(...DURUM.oneri)}<p class="is">Lider işi 4 parçaya bölmeyi öneriyor</p><p class="p not">${sc.lider.not}</p>${onayDugme()}</div>`:'';
+  return `<section class="gece dark" style="--n:${n}" aria-label="Gece sahnesi: kadro aynı arabanın başında">${karar}<div class="ust">${ust.map(p=>`<div class="yer">${etiket(p)}${sahne(p.rol,p.durum)}</div>`).join('')}</div>${alt}${yokluk(sc)}${toplam(sc)}</section>`;
+}
+/* C: drips. Length is time, the stain at the end is cost. */
+function isC(sc){
+  const hepsi=[sc.lider].concat(sc.parcalar), enUzun=Math.max.apply(null,hepsi.map(p=>p.sn||0));
+  const dk=Math.max(1,Math.ceil(enUzun*1.2/60)), H=Math.min(300,dk*100), n=Math.max(3,hepsi.length);
+  const bas=hepsi.map(p=>`<div class="kb"><div class="kim">${av(p.rol,48,avMod(p.durum))}<span><b>${p.n?`<span class="no">${p.n}</span>`:''}${ROLES[p.rol].ad}</b><span class="md">${modelOf(p).ad}</span></span></div><p class="is">${p.is}</p></div>`).join('');
+  const yol=hepsi.map(p=>{
+    const d=p.durum==='yonetiyor'||p.durum==='oneri'?'calisiyor':p.durum==='lideri'?'bekliyor':p.durum==='durdu'?'bitti':p.durum;
+    const t=p.sn?p.sn/(dk*60):0, cap=p.tutar?Math.round(8+Math.sqrt(p.tutar)*250):12;
+    return `<div class="yol ${d}" style="--t:${t.toFixed(4)};--d:${cap}px;--lk:var(--lk-${p.rol})"><i class="ip"></i><i class="dm"></i>
+      <div class="dg">${durumEt(p)}${olcu(p)}${p.not&&p.rol!=='lider'?`<span class="p">${p.not}</span>`:''}${p.durum==='takildi'?eylem():''}</div></div>`;
+  }).join('');
+  let cizgi=''; for(let i=1;i<=dk;i++) cizgi+=`<span class="dk" style="top:calc(22px + ${i}*var(--H)/${dk})">${i} dk</span>`;
+  const karar=sc.onay?`<div class="karar bk">${st(...DURUM.oneri)}<p class="is">Lider işi 4 parçaya bölmeyi öneriyor</p><p class="p not">${sc.lider.not}</p>${onayDugme()}</div>`:'';
+  return `<section class="damla" style="--n:${n};--dk:${dk};--H:${H}px" aria-label="Damlalar: uzunluk süre, leke tutar">${karar}
+    <div class="kollar">${bas}</div><div class="araba" aria-hidden="true"><img src="${src('isci')}" alt=""></div>
+    <div class="yollar">${cizgi}<div class="kollar">${yol}</div></div>${yokluk(sc)}${toplam(sc)}</section>`;
+}
+function isIc(){const sc=senaryo(S.alt);return gorevBas(sc)+(S.gor==='b'?isB(sc):S.gor==='c'?isC(sc):isA(sc))}
+
+/* 3. Devir */
+function satir(p){
+  return `<li class="satir">${av(p.rol,48,avMod(p.durum))}<div class="k1"><b>${p.n?`<span class="no">${p.n}</span>`:''}${ROLES[p.rol].ad}</b><span>${modelOf(p).ad}</span></div>
+  <div class="k2"><b>${p.is}</b>${p.not?`<span class="p">${p.not}</span>`:''}</div><div class="k3">${durumEt(p)}</div><div class="k4">${olcu(p)}</div></li>`;
+}
+function devirIc(){
+  const bekle=S.alt==='bekle', sc=senaryo('takildi');
+  const parcalar=[{rol:'lider',durum:'durdu',is:'İşi 4 parçaya böldü',not:'14:32’de “kullanım sınırı doldu” yanıtı geldi',sn:65,tutar:.041},sc.parcalar[0],sc.parcalar[1],
+    {n:3,rol:'isci',durum:'lideri',is:'Durum satırındaki toplamı düzelt',not:'Lider sırayı verince başlar'},{n:4,rol:'denetci',durum:'lideri',is:'Sonucu denetle: test, ruff, mypy',not:'3 bitince başlar'}];
+  const ust={gorev:G1,st:DURUM.oneri,meta:'adım 17 · 5 dk 02 sn'};
+  const kart=`<article class="card lider devir bk">${pic('lider','tam',true)}<div class="t">${st(...DURUM.oneri)}
+    <h3>ChatGPT kotası doldu, lider durdu</h3>
+    <div class="tabela" aria-label="Liderin modeli değişiyor">
+      <div class="eski"><span class="lb">Durdu</span><span class="ad">GPT-6.2 Sol</span><span class="p">ChatGPT · 14:32’de kota doldu</span></div>
+      <div class="yeni"><span class="lb"><i class="wd"></i> Önerilen</span><span class="ad">GLM-5.3</span><span class="p">OpenCode Go · yüksek düşünme · ayda ~83 iş</span></div>
+    </div>
+    <p>Rol ve plan aynı kalır, yalnız model değişir. Biten 2 parça aktarılır. Bağlam baştan okunur: bu görev bir kez pahalıya gelir.</p>
+    ${bekle?`<div class="onay"><span class="p">Görev ChatGPT’yi bekliyor. Kota açılınca kaldığı yerden sürer.</span><button class="u" data-e="git:${adres({alt:''})}">Kararı değiştir</button></div>`
+    :`<div class="onay"><button class="go" data-e="git:${adres({ekran:'is',alt:'devredildi',gor:'a'})}">GLM-5.3’e devret</button><button class="sec" data-e="git:${adres({ekran:'degistir',rol:'lider'})}">Başka model seç</button>
+      <button class="u" data-e="git:${adres({alt:'bekle'})}">ChatGPT’yi bekle</button><button class="u" data-e="yok">Görevi durdur</button></div>
+      <div class="onay"><label class="kutu" style="margin-left:0"><input type="checkbox"><span>Kadroda da değişsin (Tasarımcı da ChatGPT’de)</span></label></div>`}
+  </div></article>`;
+  return gorevBas(ust)+`<div class="g">${kart}</div><div class="cetvel"><span class="lb">Parçalar</span></div><ul class="liste">${parcalar.map(satir).join('')}</ul>
+    <footer class="top"><span>Şu ana kadar<b class="mo">5 dk 02 sn · $0,072</b></span><span class="ov">örnek veri</span><span class="p" style="margin-left:auto">2 bitti · 2 lideri bekliyor</span></footer>`;
+}
+
+/* 4. Değiştir */
+function engel(rol,id){
+  const m=MODELS[id];
+  if(m.ayda!=null&&m.ayda<30) return `Plan kaldırmaz: ayda ~${m.ayda} iş.`;
+  if(rol==='tasarimci'&&!m.girdi.includes('görsel')) return 'Yalnız metin alır, ekranı göremez.';
+  if(rol==='lider'&&m.guc<3) return 'Plan kurmak için hafif.';
+  if(rol==='denetci'&&id===kadro.isci.model) return 'İşçiyle aynı model: kendi işini denetler.';
+  if(rol==='isci'&&id===kadro.denetci.model) return 'Denetçiyle aynı model: denetim boşa gider.';
+  return '';
+}
+const IHTIYAC={lider:'güçlü model gerekir',isci:'en çok çalışan rol',arastirmaci:'hafif model yeter',tasarimci:'görsel alabilen model gerekir',denetci:'işçiden farklı model gerekir'};
+function cekmece(){
+  const rol=S.rol, r=ROLES[rol], k=kadro[rol];
+  if(!secim||secim.rol!==rol) secim={rol,model:k.model,dusunme:k.dusunme};
+  const ids=Object.keys(MODELS), uygun=[],degil=[],ucretsiz=[];
+  ids.forEach(id=>{const m=MODELS[id];(m.ucretsiz?ucretsiz:engel(rol,id)?degil:uygun).push(id)});
+  uygun.sort((a,b)=>(b===k.model)-(a===k.model));
+  const sat=id=>{const m=MODELS[id], e=engel(rol,id);
+    return `<button class="sec-satir" role="radio" aria-checked="${secim.model===id}" data-e="sec:${id}" data-f="m-${id}"><i class="rd"></i>
+    <span><span class="ad">${m.ad}</span><span class="p">${m.sag}${id===k.model?' · şu anki':''}</span></span>
+    <span class="gir" aria-label="${m.girdi.length?m.girdi.join(', ')+' alır':'yalnız metin alır'}">${['görsel','video','ses'].map(g=>`<span class="${m.girdi.includes(g)?'var':''}">${g}</span>`).join('')}</span><span class="ay">${kota(m)}</span>
+    <span class="ek">${e?`<span>${e}</span>`:''}${m.ucretsiz?'<span class="tag">yazdıkların eğitimde kullanılır</span>':''}</span></button>`};
+  const grup=(ad,l)=>l.length?`<div class="grup"><span class="lb">${ad}</span></div>${l.map(sat).join('')}`:'';
+  const degisti=secim.model!==k.model||secim.dusunme!==k.dusunme, zor=engel(rol,secim.model);
+  const dus=(k.dusunme==='kapalı'||secim.dusunme==='kapalı'?['kapalı']:[]).concat(['düşük','orta','yüksek']);
+  return `<div class="perde" data-e="git:${adres({ekran:'kadro',alt:''})}"></div>
+  <aside class="cek" role="dialog" aria-modal="true" aria-labelledby="cek-b">
+    <header>${av(rol,48)}<div><h1 id="cek-b">${r.ad} için model</h1><p class="p">${r.gorev} · ${IHTIYAC[rol]}</p></div>
+      <button class="x" data-e="git:${adres({ekran:'kadro',alt:''})}" aria-label="Kapat" data-f="kapat">${ik('x')}</button></header>
+    <p class="simdi"><span>Şu an <b>${MODELS[k.model].ad}</b> · ${dusun(k.dusunme)}</span><span class="ov">örnek veri</span></p>
+    <div class="ic"><div class="kolon"><span></span><span class="lb">Model</span><span class="lb">Ne alır</span><span class="lb">Kota</span></div>
+      <div role="radiogroup" aria-label="${r.ad} için model">${grup('Uygun',uygun)}${grup('Uygun değil',degil)}${grup('Ücretsiz katkı modelleri',ucretsiz)}</div></div>
+    <div class="dip"><div class="dus" role="group" aria-label="Düşünme"><span class="lb">Düşünme</span>${dus.map(d=>`<button aria-pressed="${secim.dusunme===d}" data-e="dus:${d}" data-f="d-${d}">${d}</button>`).join('')}</div>
+      <button class="u" data-e="git:${adres({ekran:'kadro',alt:''})}">Vazgeç</button>
+      <button class="go" ${degisti?'':'disabled'} data-e="ver">${!degisti?'Değişiklik yok':zor?'Yine de ver':r.ad+' rolüne ver'}</button></div>
+  </aside>`;
+}
+
+/* 5. Küçük boy */
+function kucukIc(){
+  const roller=SIRA.map(r=>`<div class="kb-kart"><div class="cift">${av(r,48)}${av(r,32)}</div><div><b>${ROLES[r].ad}</b><span class="p">${ROLES[r].hayvan}</span></div></div>`).join('');
+  const dr=[['kontur','bekliyor','bos','Bekliyor'],['isik','çalışıyor','canli','Çalışıyor'],['','bitti','ok','Bitti'],['hata','takıldı','err','Takıldı']]
+    .map(([m,,l,ad])=>`<div><div class="cift">${av('isci',48,m)}${av('isci',32,m)}</div>${st(l,ad)}</div>`).join('');
+  return `<header class="bas"><h1>Küçük boy<small>Liste ve sohbet satırı için 48 ve 32 px, onaylı çizimlerden kırpılır</small></h1><span class="ov">örnek veri</span></header>
+  <div class="kb-izgara">${roller}</div>
+  <div class="cetvel"><span class="lb">Durum</span></div><div class="durumlar">${dr}</div>
+  <div class="iki"><section><div class="cetvel"><span class="lb">Sohbette · 32 px</span></div><ul class="sohbet">
+    <li>${av('lider',32)}<div><p class="kim">Lider<span>GPT-6.2 Sol</span></p><p>İşi 4 parçaya böldüm. Tarama ile ilk yazma birlikte başlıyor.</p></div></li>
+    <li>${av('arastirmaci',32)}<div><p class="kim">Araştırmacı<span>Hy4.1 flash · 41 sn</span></p><p>Toplamı okuyan 3 yer buldum: headless.py, inspector.py, statusline.py.</p></div></li>
+    <li>${av('isci',32,'isik')}<div><p class="kim">İşçi<span>DeepSeek V4.1 Flash</span></p><p>headless.py’de toplama alt ajan tutarını ekliyorum.</p></div></li></ul></section>
+  <section><div class="cetvel"><span class="lb">Listede · 48 ve 32 px</span></div><ul class="liste">
+    ${satir({n:2,rol:'isci',durum:'calisiyor',is:'Alt ajan tutarını özete ekle',not:'headless.py düzenleniyor',sn:132,tutar:.019})}
+    ${satir({n:4,rol:'denetci',durum:'bekliyor',is:'Sonucu denetle: test, ruff, mypy',not:'2 ve 3 bitince başlar'})}</ul>
+    <div class="gorevsat" style="margin-top:14px"><b>${G1}</b><span class="yigin">${['lider','arastirmaci','isci','isci','denetci'].map(r=>av(r,32)).join('')}</span><span class="olcu">4 parça · 3 dk 05 sn</span></div>
+    <div class="gorevsat"><b>İzin kartında “Reddet” yerine “Verme” yaz</b><span class="yigin">${av('lider',32)}</span><span class="olcu">bölünmedi · 38 sn</span></div></section></div>`;
+}
+
+/* Draft bar and render */
+function taslak(){
+  const L=(ad,d,on)=>`<a href="${adres(d)}" ${on?'aria-current="true"':''}>${ad}</a>`;
+  let h='<b>TASLAK</b><i>EKRAN</i>'+L('Kadro',{ekran:'kadro',alt:''},S.ekran==='kadro')+L('İş başında',{ekran:'is',alt:''},S.ekran==='is')+L('Devir',{ekran:'devir',alt:''},S.ekran==='devir')
+    +L('Değiştir',{ekran:'degistir'},S.ekran==='degistir')+L('Küçük boy',{ekran:'kucuk',alt:''},S.ekran==='kucuk');
+  if(S.ekran==='is') h+='<i>GÖRÜNÜM</i>'+L('A Kart',{gor:'a'},S.gor==='a')+L('B Gece',{gor:'b'},S.gor==='b')+L('C Damla',{gor:'c'},S.gor==='c')
+    +'<i>DURUM</i>'+L('Onay',{alt:'onay'},S.alt==='onay')+L('Çalışıyor',{alt:''},S.alt==='')+L('Takıldı',{alt:'takildi'},S.alt==='takildi')+L('Devredildi',{alt:'devredildi'},S.alt==='devredildi')+L('Bölünmedi',{alt:'bolunmedi'},S.alt==='bolunmedi');
+  if(S.ekran==='degistir') h+='<i>ROL</i>'+SIRA.map(r=>L(ROLES[r].ad,{rol:r},S.rol===r)).join('');
+  h+='<i>TEMA</i>'+L('Koyu',{tema:'koyu'},S.tema==='koyu')+L('Açık',{tema:'acik'},S.tema==='acik')+'<i>EN</i>'+L('1440',{dar:false},!S.dar)+L('900',{dar:true},S.dar);
+  document.getElementById('tb').innerHTML=h;
+}
+function ciz(odak){
+  oku(); taslak();
+  const w=document.getElementById('win');
+  w.className='win '+(S.tema==='acik'?'light':'dark')+(S.dar?' dar':'');
+  const ic={kadro:kadroIc,is:isIc,devir:devirIc,degistir:kadroIc,kucuk:kucukIc}[S.ekran]();
+  const baslik=S.ekran==='is'?senaryo(S.alt).gorev:S.ekran==='devir'?G1:'Ayarlar';
+  w.innerHTML=kabuk(baslik,ic,S.ekran==='degistir'?cekmece():'');
+  if(S.ekran!=='degistir') secim=null;
+  const f=odak&&w.querySelector(`[data-f="${odak}"]`)||(S.ekran==='degistir'&&w.querySelector('[data-f="kapat"]'));
+  if(f) f.focus({preventScroll:true});
+  document.documentElement.dataset.h=document.documentElement.scrollHeight; // page height, read by the screenshot script
+}
+document.addEventListener('click',e=>{
+  const el=e.target.closest('[data-e]'); if(!el) return;
+  const i=el.dataset.e.indexOf(':'), is=i<0?el.dataset.e:el.dataset.e.slice(0,i), arg=i<0?'':el.dataset.e.slice(i+1);
+  if(is==='git') location.hash=arg;
+  else if(is==='sorma') sorma=el.checked;
+  else if(is==='sec'){secim.model=arg; ciz('m-'+arg)}
+  else if(is==='dus'){secim.dusunme=arg; ciz('d-'+arg)}
+  else if(is==='ver'){const eski=kadro[S.rol]; kadro[S.rol]={model:secim.model,dusunme:secim.dusunme,neden:secim.model===eski.model?eski.neden:'Sen seçtin.'}; location.hash=adres({ekran:'kadro',alt:''})}
+});
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&S.ekran==='degistir') location.hash=adres({ekran:'kadro',alt:''})});
+window.addEventListener('hashchange',()=>ciz());
+ciz();
+</script>
+</body>
+</html>
