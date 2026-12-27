@@ -168,8 +168,15 @@ async def test_apply_adds_the_layers_to_the_saved_choice_not_the_running_one(
 def test_the_leader_falls_back_to_the_next_model_of_the_plan() -> None:
     live()
     advice = advise(inputs(plan=PlanConfig(opencode_go="go-plus")))
-    assert advice.leader is not None and advice.leader.target.model == "deepseek-v4-pro"
+    assert advice.leader is not None and advice.leader.target.model == "glm-5.3"
     assert advise(inputs()).leader.target.model == "glm-5.3"  # type: ignore[union-attr]
+
+
+def test_a_filling_plan_never_makes_the_cheap_model_the_leader() -> None:
+    live()
+    for used in range(0, 100, 5):
+        advice = advise(inputs(windows={GO: (LimitWindow("ay", used),)}))
+        assert advice.leader is None or advice.leader.target.model == "glm-5.3", used
 
 
 async def test_apply_main_without_a_leader_says_so(tmp_path: Path) -> None:

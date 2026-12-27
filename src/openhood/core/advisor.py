@@ -301,20 +301,25 @@ def _pool(provider: str, tiers: Mapping[str, str] | None, listed: Sequence[str])
 def _leader_models(
     provider: str, tiers: Mapping[str, str] | None, listed: Sequence[str]
 ) -> list[str]:
-    """Leader candidates of a provider, in the order to try them. A plan with allowances: its
-    strong tier, then the plan's other models from the highest quota share down."""
+    """Leader candidates of a provider, in the order to try them. A plan with allowances: from
+    the dearest reference task down (list price stands in for strength; quota share would favour
+    a model with a small allowance), without the model kept for cheap side jobs."""
     if not plans.has_allowances(provider):
         names = [tiers["balanced"]] if tiers and "balanced" in tiers else []
     else:
 
-        def share(model: str) -> float:
-            cost = plans.reference_cost(provider, model)
-            found = None if cost is None else plans.month_share_pct(provider, model, cost)
-            return found or 0.0
+        def rank(model: str) -> tuple[float, float]:
+            cost = plans.reference_cost(provider, model) or 0.0
+            return cost, plans.allowance(provider, model) or 0.0
 
-        rest = [m for m in plans.ALLOWANCE_USD.get(provider, {}) if plans.usable(provider, m)]
-        strong = [tiers["strong"]] if tiers and "strong" in tiers else []
-        names = list(dict.fromkeys([*strong, *sorted(rest, key=share, reverse=True)]))
+        found = tiers or {}
+        side = found.get("cheap") if found.get("cheap") != found.get("strong") else None
+        rest = [
+            m
+            for m in plans.ALLOWANCE_USD.get(provider, {})
+            if plans.usable(provider, m) and m != side
+        ]
+        names = sorted(rest, key=rank, reverse=True)
     return [
         m
         for m in _served(names, listed)

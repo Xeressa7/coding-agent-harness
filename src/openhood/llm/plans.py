@@ -296,7 +296,7 @@ def derive_tiers_from_prices(provider: str, served: Sequence[str]) -> dict[str, 
     list offers: the cheapest candidate and the lower middle one. No strong tier: nothing here
     says the dearest model fits the user's quota, so it is never chosen automatically. None
     without a list (the provider is then reported as unknown) or without a candidate."""
-    ranked = sorted((reference_cost(provider, m) or 0.0, m) for m in candidates(provider, served))
+    ranked = sorted((base_cost(provider, m) or 0.0, m) for m in candidates(provider, served))
     if not ranked:
         return None
     found = [m for _, m in ranked]
