@@ -13,15 +13,16 @@ from openhood.core.crew import CrewState
 from openhood.core.roles import CREW_ROLES, Target, parse_target
 from openhood.llm import plans, pricing
 from openhood.llm.providers import PROVIDERS
+from openhood.tools.subagent_progress import one_line
 
 JSON = dict[str, Any]
 SHOWN_ROLES = ("main", *CREW_ROLES)
 INPUT_KINDS = ("image", "video", "audio")
 
 
-def view(state: CrewState) -> JSON:
-    """One session's crew view with the words for it."""
-    data = state.view()
+def view(state: CrewState, task: int | None = None) -> JSON:
+    """One session's crew view of a task (None: the latest) with the words for it."""
+    data = state.view(task=task)
     leader = data["leader"]
     leader["role_label"] = copy.ROLE_CREW_LABELS["main"]
     leader["state_label"] = copy.LEADER_STATE_LABELS[leader["state"]]
@@ -30,9 +31,18 @@ def view(state: CrewState) -> JSON:
         leader["state"], totals["parts"], totals["running"], totals["failed"]
     )
     totals["tally"] = copy.crew_tally(totals)
+    leader["provider_label"] = copy.provider_label(leader["provider"] or "")
+    for entry in data["flow"]:
+        if entry["kind"] == "leader":
+            entry["line"] = one_line(entry["text"]) or (
+                "" if entry["final"] else copy.crew_looked(entry["steps"], entry["acted"])
+            )
+    for item in data["tasks"]:
+        item["label"] = f"{item['index'] + 1}. {item['title']}"
     for part in data["parts"]:
         part["role_label"] = copy.role_name(part["role"])
         part["state_label"] = copy.PART_STATE_LABELS[part["state"]]
+        part["provider_label"] = copy.provider_label(part["provider"] or "")
     data["notes"] = [
         {
             "code": note["code"],

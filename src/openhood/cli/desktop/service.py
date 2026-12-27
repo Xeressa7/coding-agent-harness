@@ -395,14 +395,14 @@ class DesktopService:
 
     # ------------------------------------------------------------------ crew
 
-    def crew_view(self, session_id: str) -> JSON | None:
+    def crew_view(self, session_id: str, task: int | None = None) -> JSON | None:
         entry = self._entry(session_id)
-        return self._crew_json(entry) if entry is not None else None
+        return self._crew_json(entry, task) if entry is not None else None
 
     @staticmethod
-    def _crew_json(entry: Open) -> JSON:
+    def _crew_json(entry: Open, task: int | None = None) -> JSON:
         return {
-            **crew_data.view(entry.tab.view.crew),
+            **crew_data.view(entry.tab.view.crew, task),
             "layers_on": crew_data.is_on(entry.tab.session),
         }
 

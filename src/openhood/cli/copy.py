@@ -1562,6 +1562,13 @@ def role_name(role: str) -> str:
     return label_of(_ROLE_NAMES, role)
 
 
+def crew_looked(steps: int, acted: bool) -> str:
+    """The leader's line before a hand-out when it wrote nothing."""
+    if not steps:
+        return "Parçaları dağıttı"
+    return f"{'Kendisi çalıştı' if acted else 'Projeye kendisi baktı'} · {steps} adım"
+
+
 def part_step(steps: int) -> str:
     return f"{steps}. adım"
 
@@ -1700,6 +1707,15 @@ DESKTOP_CREW_MINUTES = "dk"
 DESKTOP_CREW_BACKGROUND = "arka planda"
 DESKTOP_CREW_DENIED = "İzin verilmedi"
 DESKTOP_CREW_ANSWER = "Yanıtla"
+DESKTOP_CREW_PICK_TASK = "Görev seç"
+DESKTOP_CREW_FLOW = "İşin akışı"
+DESKTOP_CREW_ASKED = "İstenen"
+DESKTOP_CREW_REPLY = "Cevap"
+DESKTOP_CREW_NO_REPLY = "Henüz cevap yok."
+DESKTOP_CREW_CONCLUSION = "Sonuç"
+DESKTOP_CREW_MORE = "Tamamını göster"
+DESKTOP_CREW_LESS = "Kısalt"
+DESKTOP_CREW_LEADER_BUSY = "Lider çalışıyor"
 CREW_MAIN_REASON = "ana modeli sen seçtin"
 CREW_NEEDS_IMAGE = "Görsel girdi almıyor."
 CREW_IMAGE_UNKNOWN = "Görsel girdi alıp almadığı bilinmiyor."

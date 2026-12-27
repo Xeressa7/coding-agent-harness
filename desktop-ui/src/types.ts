@@ -282,6 +282,12 @@ export interface CrewPart {
   state: PartState;
   state_label: string;
   model: string | null;
+  provider_label: string;
+  effort: string | null;
+  carried: boolean;
+  /** What the leader asked for, and the whole answer when it waited for it. */
+  asked: string;
+  answer: string;
   background: boolean;
   started_at: string | null;
   elapsed_s: number | null;
@@ -292,10 +298,17 @@ export interface CrewPart {
   denials: string[];
 }
 
+/** The order things happened in: the leader's words before a hand-out, then the parts it sent. */
+export type CrewEntry =
+  | { kind: "leader"; line: string; text: string; final: boolean }
+  | { kind: "round"; parts: string[] };
+
 /** One session's leader and parts (core/crew.py, worded by cli/desktop/crew.py). */
 export interface CrewView {
   leader: {
     model: string | null;
+    provider_label: string;
+    effort: string | null;
     state: LeaderState;
     state_label: string;
     headline: string;
@@ -304,6 +317,10 @@ export interface CrewView {
     cost_usd: number | null;
   };
   parts: CrewPart[];
+  flow: CrewEntry[];
+  /** Which task of the session this is, and all of them in the order they ran. */
+  task: number;
+  tasks: { index: number; label: string }[];
   totals: { parts: number; running: number; cost_usd: number | null; elapsed_s: number | null; tally: string };
   not_split: boolean;
   /** Why the crew did not work as it was set up, one line each. */
