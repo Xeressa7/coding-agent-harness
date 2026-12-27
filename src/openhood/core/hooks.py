@@ -20,8 +20,9 @@ PostToolUse'ta `tool_response`). Araç adları Claude Code'un adlarıdır (Read,
 Proje dosyası depodan gelir, yani güvenilmeyen girdidir: projenin kancaları yalnız kullanıcı
 o proje yolu ve kanca içeriği için onay verdiyse (`trust_project_hooks`, `openhood trust-hooks`)
 yüklenir; içerik değişince onay düşer. Kancalar harness'ın kabuk ortamıyla (sağlayıcı
-anahtarları süzülmüş) çalışır. Aynı süreç çalıştırıcısını hafıza katmanının `ctx` çağrısı da
-kullanır (core/project_context.py).
+anahtarları süzülmüş) çalışır. Yalın program adı yalnız PATH'te aranır: Windows'ta projedeki
+bir betik yoluyla çağrılır (`.\\check.bat`). Aynı süreç çalıştırıcısını hafıza katmanının
+`ctx` çağrısı da kullanır (core/project_context.py).
 """
 
 import asyncio
@@ -38,7 +39,11 @@ from typing import Any, cast
 
 from openhood.core.config import OPENHOOD_HOME
 from openhood.environments.local import command_environment
-from openhood.environments.processes import spawn_options, tree_for_process
+from openhood.environments.processes import (
+    NO_CURRENT_FOLDER,
+    spawn_options,
+    tree_for_process,
+)
 from openhood.messages import ToolCall, ToolResult
 
 DEFAULT_TIMEOUT_SECONDS = 60.0
@@ -85,7 +90,8 @@ def run_process(
         encoding="utf-8",
         errors="replace",
         cwd=cwd,
-        env=command_environment() if env is None else env,
+        # A bare program name means the one on PATH, never a file of the project (Windows).
+        env={**(command_environment() if env is None else env), **NO_CURRENT_FOLDER},
         **spawn_options(),
     )
     tree = tree_for_process(process)

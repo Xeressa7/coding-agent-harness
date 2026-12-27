@@ -12,9 +12,10 @@ clipboard on Linux and Windows (PowerShell/System.Windows.Forms); macOS reads te
 import base64
 import binascii
 import os
-import shutil
 import subprocess
 import sys
+
+from openhood.environments.processes import find_program
 
 TIMEOUT_SECONDS = 2.0
 # PowerShell starts slower than the Linux clipboard tools; allow for the module load too.
@@ -59,16 +60,24 @@ def _paste_commands() -> list[list[str]]:
     return [*commands, ["xclip", "-selection", "clipboard", "-o"], ["xsel", "--clipboard"]]
 
 
+def _read(program: str, command: list[str]) -> subprocess.CompletedProcess[bytes]:
+    return subprocess.run(
+        command, executable=program, capture_output=True, check=True, timeout=TIMEOUT_SECONDS
+    )
+
+
 def copy_text(text: str) -> bool:
     """Writes the text to the system clipboard; the first tool that works wins."""
     for command in _copy_commands():
-        if shutil.which(command[0]) is None:
+        program = find_program(command[0])
+        if program is None:
             continue
         data = text.encode("utf-16-le") if command[0] == "clip" else text.encode()
         try:
             # wl-copy/xclip stay in the background to own the clipboard; no output is awaited.
             subprocess.run(
                 command,
+                executable=program,
                 input=data,
                 check=True,
                 timeout=TIMEOUT_SECONDS,
@@ -84,10 +93,11 @@ def copy_text(text: str) -> bool:
 def paste_text() -> str | None:
     """Text on the system clipboard; None without a tool or without text."""
     for command in _paste_commands():
-        if shutil.which(command[0]) is None:
+        program = find_program(command[0])
+        if program is None:
             continue
         try:
-            done = subprocess.run(command, capture_output=True, check=True, timeout=TIMEOUT_SECONDS)
+            done = _read(program, command)
         except (OSError, subprocess.SubprocessError):
             continue
         return done.stdout.decode("utf-8-sig", errors="replace").replace(
@@ -98,7 +108,8 @@ def paste_text() -> str | None:
 
 def _windows_image() -> bytes | None:
     """PNG bytes of the image on the Windows clipboard; None when there is none or no tool."""
-    if shutil.which("powershell") is None:
+    program = find_program("powershell")
+    if program is None:
         return None
     command = [
         "powershell",
@@ -111,6 +122,7 @@ def _windows_image() -> bytes | None:
     try:
         done = subprocess.run(
             command,
+            executable=program,
             capture_output=True,
             check=True,
             timeout=WINDOWS_IMAGE_TIMEOUT_SECONDS,
@@ -133,10 +145,11 @@ def image_type() -> str | None:
     listings = [["wl-paste", "--list-types"]] if _wayland() else []
     listings.append(["xclip", "-selection", "clipboard", "-t", "TARGETS", "-o"])
     for command in listings:
-        if shutil.which(command[0]) is None:
+        program = find_program(command[0])
+        if program is None:
             continue
         try:
-            done = subprocess.run(command, capture_output=True, check=True, timeout=TIMEOUT_SECONDS)
+            done = _read(program, command)
         except (OSError, subprocess.SubprocessError):
             continue
         types = done.stdout.decode(errors="replace").split()
@@ -154,10 +167,11 @@ def paste_image() -> bytes | None:
     readers = [["wl-paste", "--no-newline", "--type", kind]] if _wayland() else []
     readers.append(["xclip", "-selection", "clipboard", "-t", kind, "-o"])
     for command in readers:
-        if shutil.which(command[0]) is None:
+        program = find_program(command[0])
+        if program is None:
             continue
         try:
-            done = subprocess.run(command, capture_output=True, check=True, timeout=TIMEOUT_SECONDS)
+            done = _read(program, command)
         except (OSError, subprocess.SubprocessError):
             continue
         if done.stdout:

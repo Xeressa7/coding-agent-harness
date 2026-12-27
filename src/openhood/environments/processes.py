@@ -33,6 +33,13 @@ RUN_MARKER_ENV = "OPENHOOD_RUN"
 _MARKER_KEY = (RUN_MARKER_ENV + "=").encode()
 
 
+# Windows programs look for a bare name (`ruff`) in the current folder before PATH, and that
+# folder is the project. With this in its environment a child, and what it starts, does not.
+NO_CURRENT_FOLDER: dict[str, str] = (
+    {"NODEFAULTCURRENTDIRECTORYINEXEPATH": "1"} if sys.platform == "win32" else {}
+)
+
+
 def find_program(name: str, path: str | None = None) -> str | None:
     """A helper program's full path; `path`: folders to search instead of PATH.
 

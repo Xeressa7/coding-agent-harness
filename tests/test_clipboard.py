@@ -35,7 +35,7 @@ def missing(name: str) -> str | None:
 @pytest.fixture
 def linux(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(clipboard.sys, "platform", "linux")
-    monkeypatch.setattr(clipboard.shutil, "which", found)
+    monkeypatch.setattr(clipboard, "find_program", found)
 
 
 def test_wayland_prefers_wl_copy_and_falls_back_to_xclip(
@@ -58,7 +58,7 @@ def test_x11_skips_wayland_tools(linux: None, monkeypatch: pytest.MonkeyPatch) -
 
 def test_no_tool_means_none(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(clipboard.sys, "platform", "linux")
-    monkeypatch.setattr(clipboard.shutil, "which", missing)
+    monkeypatch.setattr(clipboard, "find_program", missing)
     assert not clipboard.copy_text("x")
     assert clipboard.paste_text() is None and clipboard.image_type() is None
 
@@ -73,7 +73,7 @@ def test_image_type_reads_the_offered_targets(linux: None, monkeypatch: pytest.M
 
 def test_windows_image_paste_returns_png_bytes(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(clipboard.sys, "platform", "win32")
-    monkeypatch.setattr(clipboard.shutil, "which", found)
+    monkeypatch.setattr(clipboard, "find_program", found)
     payload = b"\x89PNG\r\n\x1a\nfake"
     run = FakeRun(stdout=base64.b64encode(payload))
     monkeypatch.setattr(clipboard.subprocess, "run", run)
@@ -90,7 +90,7 @@ def test_windows_image_paste_returns_png_bytes(monkeypatch: pytest.MonkeyPatch) 
 
 def test_windows_without_image_is_none(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(clipboard.sys, "platform", "win32")
-    monkeypatch.setattr(clipboard.shutil, "which", found)
+    monkeypatch.setattr(clipboard, "find_program", found)
     monkeypatch.setattr(clipboard.subprocess, "run", FakeRun(stdout=b""))
     assert clipboard.image_type() is None
     assert clipboard.paste_image() is None
@@ -98,7 +98,7 @@ def test_windows_without_image_is_none(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_windows_without_powershell_is_none(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(clipboard.sys, "platform", "win32")
-    monkeypatch.setattr(clipboard.shutil, "which", missing)
+    monkeypatch.setattr(clipboard, "find_program", missing)
 
     def boom(*args: Any, **kwargs: Any) -> None:
         raise AssertionError("subprocess should not run without powershell")
@@ -112,7 +112,7 @@ def test_windows_paste_asks_powershell_for_utf8_and_drops_a_bom(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(clipboard.sys, "platform", "win32")
-    monkeypatch.setattr(clipboard.shutil, "which", found)
+    monkeypatch.setattr(clipboard, "find_program", found)
     run = FakeRun(stdout="\ufeffşğı\r\nçö".encode())
     monkeypatch.setattr(clipboard.subprocess, "run", run)
 
