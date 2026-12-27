@@ -1332,7 +1332,7 @@ class ChatSession:
                 if main.effort != self.effort:
                     self.effort = main.effort
                     self._rebuild()
-                    switched_note = copy.model_set(self.label)
+                switched_note = copy.model_set(self.label)  # the rule gate has no say here
                 self.effort_chosen = True
                 if main.effort:
                     label = f"{label}#{main.effort}"

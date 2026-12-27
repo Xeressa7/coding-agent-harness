@@ -15,6 +15,7 @@ from test_crew import TOKEN, Desk, router, takes, until
 from openhood.cli import app as cli
 from openhood.cli import copy
 from openhood.cli.commands import ADVISE_LAYERS, ChatSession
+from openhood.cli.desktop import crew as drawer
 from openhood.cli.desktop.api import create_desktop_app
 from openhood.cli.desktop.service import DesktopService
 from openhood.core import capacity as gate
@@ -214,7 +215,7 @@ def plain_listing() -> list[crew_proposal.Listed]:
     return [
         crew_proposal.Listed("openai", "a", "a", ("low",), {"designer": "needs_image"}),
         crew_proposal.Listed("openai", "b", "b", (), {}),
-        crew_proposal.Listed("openai", "c", "c", (), {"main": "over_plan"}),
+        crew_proposal.Listed("openai", "c", "c", (), {"main": "exhausted"}),
     ]
 
 
@@ -502,3 +503,31 @@ async def test_zen_is_left_out_when_go_is_connected(
         text = model.asked[0][0].text  # type: ignore[union-attr]
         assert "- opencode-go/" in text
         assert ("- opencode/" in text) is (main == "opencode")
+
+
+def test_chatgpt_models_show_how_fast_each_uses_the_plan(monkeypatch: pytest.MonkeyPatch) -> None:
+    takes(monkeypatch, {})
+    names = ("gpt-6.3-astra", "gpt-6.2-sol", "gpt-6-luna")
+    listed = crew_proposal.listing(
+        {"chatgpt": candidate_rows("chatgpt", names)},
+        {},
+        capacity_of,
+        {},
+        Target("chatgpt", "gpt-6.2-sol"),
+    )
+    lines = {m.model: m.line for m in listed}
+    shown = {n: int(line.split("uses ")[1].split("x")[0]) for n, line in lines.items()}
+    assert shown["gpt-6-luna"] == 1 < shown["gpt-6.2-sol"] < shown["gpt-6.3-astra"]
+
+
+async def test_the_drawer_does_not_refuse_by_the_capacity_gate(window: Window) -> None:
+    live_go = json.loads((Path(__file__).parent / "data" / "go_models.json").read_text("utf-8"))
+    live_plans.use(GO, live_go)
+    activate_plan_table(plan_table.active())
+    session = window.service._spare  # pyright: ignore
+    session.roles.windows = lambda provider=None: [LimitWindow("ay", 64.0)]
+    row = next(r for r in candidate_rows(GO, ("glm-5.3",)))
+    assert not session.roles.verdict(Target(GO, "glm-5.3"), leader=True).ok  # the old gate
+    assert drawer._why_not(session, "main", row, "") == ""  # pyright: ignore
+    session.roles.windows = lambda provider=None: [LimitWindow("ay", 96.0)]
+    assert drawer._why_not(session, "main", row, "") == copy.CREW_EXHAUSTED  # pyright: ignore

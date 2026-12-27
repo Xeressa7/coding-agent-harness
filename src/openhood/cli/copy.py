@@ -1584,9 +1584,10 @@ CREW_LAYER_OFF = "model rolleri katmanı kapalı, parça kayıtlı ana modelle �
 CREW_MAIN_REASON = "ana modeli sen seçtin"
 CREW_NEEDS_IMAGE = "Görsel girdi almıyor."
 CREW_IMAGE_UNKNOWN = "Görsel girdi alıp almadığı bilinmiyor."
-CREW_SAME_AS_WORKER = "İşçiyle aynı model, denetçi ayrı olmalı."
+CREW_SAME_AS_WORKER = "İşçiyle aynı model ailesinden, denetçi farklı olmalı."
 CREW_TRAINING = "Yazdıkların model eğitiminde kullanılır."
-CREW_QUOTA_UNKNOWN = "Kota payı bilinmiyor."
+CREW_NOT_IN_PLAN = "Plan kademene dahil değil."
+CREW_EXHAUSTED = "Kotası yenilenmeden 5 görevlik hakkı kalmadı."
 CREW_UNKNOWN_ROLE = "Böyle bir rol yok."
 CREW_BUSY = "Bu oturumda görev sürüyor. Bitince ya da durdurunca değiştirebilirsin."
 CREW_PARTS_RUNNING = (
@@ -1694,10 +1695,6 @@ CREW_FLAGS_BROKEN = (
 
 def crew_not_a_part(session_id: str) -> str:
     return f"{session_id} bu rolde çalışmış bir ekip parçası değil, devam ettirilmedi"
-
-
-def crew_over_plan(why: str) -> str:
-    return f"Plan kaldırmaz: {why}"
 
 
 def crew_bad_model(value: str) -> str:

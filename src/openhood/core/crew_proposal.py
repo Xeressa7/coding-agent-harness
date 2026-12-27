@@ -33,42 +33,35 @@ _UNFIT_WORDS = {
     "not_included": "not part of the user's plan",
     "exhausted": f"under {MIN_TASKS_LEFT} tasks left before the quota resets",
     "training": "trains on prompts",
-    "quota_unknown": "share of the plan unknown",
-    "over_plan": "does not fit the plan's quota",
     "needs_image": "no image input",
     "image_unknown": "image input unknown",
 }
 
 
-def unfit(
-    role: str,
-    row: Candidate,
-    verdict: gate.Verdict,
-    *,
-    held: bool = False,
-    worker: str = "",
-) -> str:
-    """Why this model cannot take the role, as a code; empty when it fits. `held`: its provider
-    refused for a used-up limit; `worker`: the base id of the worker's model."""
+def tasks_left(capacity: gate.Capacity | None, windows: Sequence[LimitWindow]) -> dict[str, int]:
+    """Whole tasks still left in each plan window that was read, if the model did them alone."""
+    if capacity is None:
+        return {}
+    return {
+        w.label: math.floor(max(0.0, 100 - w.percent) / share)
+        for w in windows
+        if w.percent is not None and (share := capacity.window_pct.get(w.label))
+    }
+
+
+def fact_against(role: str, row: Candidate, left: Mapping[str, int]) -> str:
+    """Why the model cannot take the role, as a code; empty when it can. Facts only: how well
+    it fits is for the model that proposes, or the user, to judge."""
     if row.training:
         return "training"
-    if held:
-        return "held"
-    if (
-        plans.has_allowances(row.provider)
-        and plans.allowance(row.provider, row.model) is None
-        and not row.unlimited
-    ):
-        return "quota_unknown"
-    if not verdict.ok:
-        return "over_plan"
-    if role == "designer":
-        if row.inputs is None:
-            return "image_unknown"
-        if "image" not in row.inputs:
-            return "needs_image"
-    if role == "reviewer" and pricing.base_id(row.model) == worker:
-        return "same_as_worker"
+    if plans.not_included(row.provider, row.model):
+        return "not_included"
+    if left and min(left.values()) < MIN_TASKS_LEFT:
+        return "exhausted"
+    if role == "designer" and row.inputs is None:
+        return "image_unknown"
+    if role == "designer" and "image" not in (row.inputs or ()):
+        return "needs_image"
     return ""
 
 
@@ -80,7 +73,7 @@ class Listed:
     model: str
     line: str
     efforts: tuple[str, ...]
-    refused: Mapping[str, str]  # role -> code of `unfit`
+    refused: Mapping[str, str]  # role -> code of `fact_against`
     quota_unreadable: bool = False  # a subscription whose window could not be read
 
     @property
@@ -113,11 +106,24 @@ def _price_words(provider: str, model: str) -> str:
     return f"in ${price.input:g} cached ${price.cached:g} out ${price.output:g} per 1M"
 
 
-def _quota_words(row: Candidate) -> str:
+def _relative_costs(rows: Sequence[Candidate]) -> dict[str, float]:
+    """What a task costs on each ChatGPT model, as a multiple of the cheapest one (list price):
+    the plan gives no quota, so this is what tells how fast a model reaches its limit."""
+    costs = {
+        r.model: cost
+        for r in rows
+        if r.provider == "chatgpt" and (cost := plans.reference_cost(r.provider, r.model))
+    }
+    cheapest = min(costs.values(), default=0.0)
+    return {model: cost / cheapest for model, cost in costs.items()}
+
+
+def _quota_words(row: Candidate, relative: float | None = None) -> str:
     if row.unlimited:
         return "no quota limit"
     if row.provider == "chatgpt":
-        return "subscription, quota not readable"
+        cost = f", uses {relative:.0f}x of the plan" if relative else ""
+        return f"subscription, quota not readable{cost}"
     allowance = plans.allowance(row.provider, row.model)
     if allowance is not None:
         share = row.month_pct
@@ -132,35 +138,6 @@ def _inputs(row: Candidate, info: ModelInfo | None) -> tuple[str, ...] | None:
     if row.inputs is not None or info is None or info.images is None:
         return row.inputs
     return ("text", "image") if info.images else ("text",)
-
-
-def _left(capacity: gate.Capacity | None, windows: Sequence[LimitWindow]) -> dict[str, int]:
-    """Whole tasks still left in each plan window that was read, if the model did them alone."""
-    if capacity is None:
-        return {}
-    return {
-        w.label: math.floor(max(0.0, 100 - w.percent) / share)
-        for w in windows
-        if w.percent is not None and (share := capacity.window_pct.get(w.label))
-    }
-
-
-def _facts_against(row: Candidate, left: Mapping[str, int]) -> dict[str, str]:
-    """Role -> why the model cannot take it. Facts only: how well it fits is for the model
-    that proposes to judge."""
-    out: dict[str, str] = {}
-    for role in PROPOSAL_ROLES:
-        if row.training:
-            out[role] = "training"
-        elif plans.not_included(row.provider, row.model):
-            out[role] = "not_included"
-        elif left and min(left.values()) < MIN_TASKS_LEFT:
-            out[role] = "exhausted"
-        elif role == "designer" and row.inputs is None:
-            out[role] = "image_unknown"
-        elif role == "designer" and "image" not in (row.inputs or ()):
-            out[role] = "needs_image"
-    return out
 
 
 def _retirement(reasons: Sequence[gate.Reason]) -> str:
@@ -186,6 +163,7 @@ def listing(
     for provider, found in rows.items():
         served = {m.slug: m for m in models.get(provider, ())}
         kept = keep.model if keep.provider == provider else ""
+        relative = _relative_costs(found)
         for row in _newest(found, kept):
             info = served.get(row.model)
             inputs = _inputs(row, info)
@@ -193,8 +171,8 @@ def listing(
             target = Target(row.provider, row.model)
             read = windows.get(provider, ())
             judged = verdict(target, False)
-            left = _left(judged.capacity, read)
-            refused = _facts_against(row, left)
+            left = tasks_left(judged.capacity, read)
+            refused = {r: code for r in PROPOSAL_ROLES if (code := fact_against(r, row, left))}
             efforts = row.efforts or tuple(e.name for e in (info.efforts if info else []))
             levels = PROVIDERS[provider].efforts
             if levels:  # a level the settings would drop is not offered
@@ -204,7 +182,8 @@ def listing(
                 f"- {target.label}",
                 _one_line(row.name, 60),
                 _price_words(provider, row.model),
-                _quota_words(row),
+                _quota_words(row, relative.get(row.model)),
+                f"context {row.context // 1000}k" if row.context else "",
                 "inputs: " + (", ".join(inputs) if inputs else "unknown"),
                 "efforts: " + (", ".join(efforts) or "-"),
                 f"released {row.release_date or 'unknown'}",

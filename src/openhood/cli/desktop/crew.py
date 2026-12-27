@@ -7,10 +7,9 @@ from typing import Any
 from openhood.cli import copy
 from openhood.cli.commands import ChatSession, CommandReply
 from openhood.cli.desktop.settings import plain
-from openhood.core import capacity as gate
 from openhood.core.advisor import Candidate, candidate_rows
 from openhood.core.crew import CrewState
-from openhood.core.crew_proposal import Proposal, unfit
+from openhood.core.crew_proposal import Proposal, fact_against, family, tasks_left
 from openhood.core.roles import CREW_ROLES, SHARED_ROLE, Target, parse_target
 from openhood.llm import plans, pricing
 from openhood.llm.providers import PROVIDERS
@@ -163,29 +162,27 @@ async def current(session: ChatSession) -> JSON:
     return data
 
 
-def _why_not(session: ChatSession, role: str, row: Candidate, worker: str) -> str:
-    """The one sentence against a candidate; empty when it fits."""
+def _why_not(session: ChatSession, role: str, row: Candidate, worker_family: str) -> str:
+    """The one sentence against a candidate; empty when it can take the role. The same facts
+    the proposal is checked against; `worker_family` is empty when no other family fits."""
     held = session.limited_providers().get(row.provider)
-    target = Target(row.provider, row.model)
-    verdict: gate.Verdict = session.roles.verdict(target, leader=role == "main")
-    match unfit(role, row, verdict, held=held is not None, worker=worker):
-        case "":
-            return ""
+    if held is not None and not row.training:
+        return copy.limit_held_line(held)
+    capacity = session.roles.verdict(Target(row.provider, row.model)).capacity
+    match fact_against(role, row, tasks_left(capacity, session.roles.windows(row.provider))):
         case "training":
             return copy.CREW_TRAINING
-        case "held":
-            assert held is not None
-            return copy.limit_held_line(held)
-        case "quota_unknown":
-            return copy.CREW_QUOTA_UNKNOWN
-        case "over_plan":
-            return copy.crew_over_plan(copy.reasons_text(verdict))
+        case "not_included":
+            return copy.CREW_NOT_IN_PLAN
+        case "exhausted":
+            return copy.CREW_EXHAUSTED
         case "image_unknown":
             return copy.CREW_IMAGE_UNKNOWN
         case "needs_image":
             return copy.CREW_NEEDS_IMAGE
         case _:
-            return copy.CREW_SAME_AS_WORKER
+            same = role == "reviewer" and family(row.model) == worker_family
+            return copy.CREW_SAME_AS_WORKER if same else ""
 
 
 def _target_of(session: ChatSession, role: str) -> Target:
@@ -207,27 +204,34 @@ async def candidates(session: ChatSession, role: str) -> JSON | None:
     now = _target_of(session, role)
     worker = _target_of(session, "worker")
     out: list[JSON] = []
-    for provider in advice.inputs["connected"]:
-        for row in candidate_rows(provider, session.served(provider)):
-            reason = _why_not(session, role, row, pricing.base_id(worker.model))
-            out.append(
-                {
-                    "value": f"{row.provider}/{row.model}",
-                    "provider": row.provider,
-                    "model": row.model,
-                    "name": row.name,
-                    "description": row.description,
-                    "efforts": list(row.efforts),
-                    "context": row.context,
-                    "inputs": inputs_of(row.provider, row.model),
-                    "tasks_per_month": _per_month(row.month_pct),
-                    "unlimited": row.unlimited,
-                    "training": row.training,
-                    "current": (row.provider, row.model) == (now.provider, now.model),
-                    "suitable": not reason,
-                    "reason": reason,
-                }
-            )
+    rows = [
+        row
+        for provider in advice.inputs["connected"]
+        for row in candidate_rows(provider, session.served(provider))
+    ]
+    kind = family(worker.model)
+    if not any(family(r.model) != kind and not _why_not(session, role, r, "") for r in rows):
+        kind = ""  # one family only: the reviewer shares it
+    for row in rows:
+        reason = _why_not(session, role, row, kind)
+        out.append(
+            {
+                "value": f"{row.provider}/{row.model}",
+                "provider": row.provider,
+                "model": row.model,
+                "name": row.name,
+                "description": row.description,
+                "efforts": list(row.efforts),
+                "context": row.context,
+                "inputs": inputs_of(row.provider, row.model),
+                "tasks_per_month": _per_month(row.month_pct),
+                "unlimited": row.unlimited,
+                "training": row.training,
+                "current": (row.provider, row.model) == (now.provider, now.model),
+                "suitable": not reason,
+                "reason": reason,
+            }
+        )
     out.sort(key=lambda r: not r["suitable"])  # stable: smallest quota share stays first
     return {"role": role, "label": copy.ROLE_CREW_LABELS[role], "candidates": out}
 
