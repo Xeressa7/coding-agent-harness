@@ -643,7 +643,8 @@ class RoleRouter:
     def child_done(self, result: SubagentResult, token: Any = None) -> None:
         """A sub-agent child ended; `token` is its own launch's route (None: resumed or pinned,
         no decision was made for it). Only openhood children spend this plan. Their reported
-        cost joins the ledger and, when they ran on a role model, the role's tally. A model is
+        cost joins the ledger and, when they ran on a role model, the role's tally, with their
+        tokens. A model is
         not tried again when the provider refused it, or after a second failure of any kind."""
         if result.harness != "openhood":
             return
@@ -654,6 +655,7 @@ class RoleRouter:
                 self.spent.setdefault(token.role, Spend()).cost_usd += result.total_cost_usd
         if target is None:
             return
+        self.spent.setdefault(token.role, Spend()).tokens += result.tokens_used
         if not (result.is_error and result.subtype == "error"):
             if result.subtype == "success":
                 self._child_failures.pop(target, None)

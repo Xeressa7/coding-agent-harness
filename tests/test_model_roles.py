@@ -644,6 +644,8 @@ class FakeChild:
         self.background = self.stopped = self.reported = self.collected = False
         self.owner: object = None
         self.cost_seen: float | None = None
+        self.tokens_seen: int | None = None
+        self.may_write = False
         self.finished, self.exit_code, self.elapsed, self.stderr = True, 0, 0.1, ""
         error = str(subtype == "error").lower()
         self.stdout = (
@@ -692,8 +694,8 @@ async def test_a_resumed_subagent_keeps_its_model_and_its_cost_counts_for_the_ro
     await tool.run(AgentParams(harness="openhood", prompt="p"))
     await tool.run(AgentParams(harness="openhood", prompt="p", session_id="s1"))
     kept = ["-m", "openai/gpt-6.2-sol", "--effort", "default"]
-    assert table.argv[0][6:8] == kept[:2]
-    assert table.argv[1][6:12] == ["--session", "s1", *kept]
+    assert table.argv[0][7:9] == kept[:2]
+    assert table.argv[1][7:13] == ["--session", "s1", *kept]
     assert rig.router.spent["worker"].cost_usd == 0.5
     assert rig.router.quota().used == pytest.approx(50)  # the ledger saw both children
     assert len(rig.router.take_events()) == 1  # the resumed launch made no decision

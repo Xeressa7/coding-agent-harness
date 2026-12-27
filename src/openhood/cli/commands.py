@@ -88,7 +88,7 @@ from openhood.core.session_log import (
     part_identity,
     read_session,
 )
-from openhood.environments.git import git_environment, safe_git_args
+from openhood.environments.git import git_environment, git_program, safe_git_args
 from openhood.environments.local import shutdown_all
 from openhood.llm import live_plans, plan_table
 from openhood.llm.base import LLMClient, LLMError, ModelInfo
@@ -816,12 +816,15 @@ class ChatSession:
             case "/new":
                 self.log.release()
                 self.log = new_session_log(self.sessions_dir)
-                self._forget_parts()
+                stopped = self._forget_parts()
                 self.permissions = self._new_permissions()
                 # Undo covers only the new session's tasks.
                 self.checkpoints = self._new_checkpoints()
                 self.agent = self._build_agent([])
-                return CommandReply(copy.new_session(self.label), reset=True)
+                text = copy.new_session(self.label)
+                if stopped:
+                    text = f"{text}\n\n{copy.parts_left(stopped)}"
+                return CommandReply(text, reset=True)
             case "/resume":
                 return self._resume(argument)
             case "/undo":
@@ -1980,7 +1983,7 @@ class ChatSession:
         return await asyncio.to_thread(
             subprocess.run,
             [
-                "git",
+                git_program(),
                 *safe_git_args(self.root),
                 "-c",
                 "core.quotepath=off",
@@ -2029,15 +2032,19 @@ class ChatSession:
         )
         return CommandReply(self._with_opened(copy.crew_assigned(role, model), opened))
 
-    def _forget_parts(self) -> None:
-        """The conversation is left: its parts have nobody to work for and are stopped."""
+    def _forget_parts(self) -> int:
+        """The conversation is left: its parts have nobody to work for and are stopped. Returns
+        how many were still running."""
         if self.tools.parts is not None:
             self.tools.parts.forget()
         table = self.tools.subagents
-        if table is not None:
-            table.forget()
-            if table.running:  # may take seconds: not on the caller's loop
-                threading.Thread(target=table.stop_running, daemon=True).start()
+        if table is None:
+            return 0
+        table.forget()
+        running = len(table.running)
+        if running:  # may take seconds: not on the caller's loop
+            threading.Thread(target=table.stop_running, daemon=True).start()
+        return running
 
     def flush_parts(self) -> list[SubagentPart]:
         """Sub-agent progress that arrived while no turn was running: logged and returned."""

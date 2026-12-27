@@ -2029,6 +2029,14 @@ def new_session(label: str) -> str:
     return f"Yeni oturum · {label}"
 
 
+def parts_left(count: int) -> str:
+    """The conversation was left while its sub-agents still ran."""
+    return (
+        f"Çalışan {count} ekip parçası durduruldu. Yarım kalan dosya değişikliklerini `/undo` "
+        "geri almaz, dosyalara kendin bak."
+    )
+
+
 def resumed(first_task: str, label: str) -> str:
     return f"Devam: {first_task} · {label}" if first_task else f"Devam · {label}"
 
@@ -2956,6 +2964,10 @@ CREW_NOTES = {
     "worker_read_only": "Bu oturum dosya yazamıyor, işçi de yazamaz. Yalnız okuyup rapor verir.",
     "worker_hooked": "Kancaların dosya yazmayı denetliyor ve ekip parçalarında çalışmıyor. "
     "Bu yüzden işçi dosya yazamaz.",
+    "worker_refused": "Bu görevde bir dosya değişikliğini reddettin. Görev bitene kadar işçiler "
+    "dosya yazamaz, yalnız okur.",
+    "worktree_skipped": "İşçiler ayrı çalışma ağacında değil, projenin kendisinde yazar. Böylece "
+    "değişiklikleri görür ve geri alabilirsin.",
     "parts_open": "Lider bitirmek üzereydi ama açık parçalar vardı, bir kez hatırlatıldı.",
     "late_results": "Önceki görevin geç biten parçalarının sonucu lidere iletildi.",
 }

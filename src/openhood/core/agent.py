@@ -136,7 +136,7 @@ from openhood.tools.base import (
     short,
 )
 from openhood.tools.skill import SkillSet, SkillTool, skill_index
-from openhood.tools.subagent import AgentParams, AgentTool
+from openhood.tools.subagent import AgentParams, AgentTool, WorkerWrites
 from openhood.tools.subagent_progress import PartUpdate
 
 # Hafızanın "dosyaya dokununca hatırlat" kancası hangi araçlarda çalışır (ctx'in araç adlarıyla).
@@ -228,6 +228,8 @@ class Agent:
         self._delegate = delegate if isinstance(delegate, AgentTool) else None
         if self._delegate is not None:
             self._delegate.leader_writes = self._worker_writes
+            self._delegate.notice = self._crew_event
+        self._write_refused = False  # in this task: a worker must not do it instead
         self._max_steps = max_steps
         # Anatomisiz kurulan ajan (testler, eski çağıranlar) katmanlarda varsayılanları kullanır.
         self._layers = anatomy if anatomy is not None else Anatomy(name="varsayılan")
@@ -868,16 +870,24 @@ class Agent:
         )  # fmt: skip
         return "\n\n".join(lines)
 
-    def _worker_writes(self) -> frozenset[str]:
+    def _worker_writes(self) -> WorkerWrites:
         """Write tools a worker started now may have: the ones this session may use itself. A
-        tool the user's PreToolUse hooks check is left out: those hooks do not run in a part."""
+        tool the user's PreToolUse hooks check is left out: those hooks do not run in a part.
+        None for the rest of a task in which the user refused a write."""
+        if self._write_refused:
+            self._crew_event("worker_refused", "the user refused a write in this task")
+            why = (
+                "The user refused a file change in this task, so its workers can only read. Do "
+                "not try to make that change another way."
+            )
+            return WorkerWrites(why=why)
         own = self.permissions.writable(attended=not self.unattended)
         hooks = self._hooks.hooks if self._hooks is not None else None
         allowed = frozenset(t for t in own if hooks is None or not hooks.checks(t))
         if not allowed:
             code = "worker_hooked" if own else "worker_read_only"
             self._crew_event(code, "a worker started by this session cannot write files")
-        return allowed
+        return WorkerWrites(allowed)
 
     def _crew_event(self, code: str, summary: str, action: str = "skip", **data: object) -> None:
         """A crew matter for the record; front ends word it from `code` (cli/copy.py)."""
@@ -1069,6 +1079,7 @@ class Agent:
                         refined = (action, f"{which} gönderildi{cost}")
             chosen = task  # harness notları eklenmeden önce: kullanıcının (seçtiği) metni
             self._step = 0
+            self._write_refused = False
             ended, late = self._late_results()
             if late:
                 self.notes.append(
@@ -1535,6 +1546,8 @@ class Agent:
                                 call=call, summary=summary, timestamp=datetime.now(UTC)
                             )
                             decision = Decision.ALLOW if answer else Decision.DENY
+                            if not answer and category == "write" and not self.unattended:
+                                self._write_refused = True
                         if decision is Decision.DENY:
                             ticket.result = ToolResult(
                                 tool_call_id=call.id,

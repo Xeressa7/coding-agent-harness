@@ -234,7 +234,8 @@ def call(n):
 prompt = next(a[8:] for a in argv if a.startswith("--print="))
 say(kind="task_started", task=prompt, provider="openai", model="gpt-6-luna", effort="low")
 say(kind="model_started", step=1)
-say(kind="model_replied", step=1, text="", cost_usd=0.25)
+say(kind="model_replied", step=1, text="", cost_usd=0.25,
+    usage={"input_tokens": 100, "output_tokens": 10})
 say(kind="tool_started", call=call(1), summary="README.md")
 print("this line is not json", flush=True)
 print('{"kind": "tool_started", "call": 7}', flush=True)
@@ -257,7 +258,8 @@ if "crash" in prompt:
 say(kind="model_started", step=2)
 say(kind="model_replied", step=2, text="x", cost_usd=0.5)
 say(type="result", subtype="success", is_error=False, result="## Sonuç\\ndone: " + prompt,
-    session_id="s1", num_turns=2, duration_ms=10, total_cost_usd=0.75, usage={},
+    session_id="s1", num_turns=2, duration_ms=10, total_cost_usd=0.75,
+    usage={"input_tokens": 300, "output_tokens": 30},
     permission_denials=[])
 """
 

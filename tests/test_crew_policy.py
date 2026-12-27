@@ -209,7 +209,7 @@ def leader(
 
 
 def writes_of(agent: Agent) -> frozenset[str]:
-    return agent._worker_writes()  # pyright: ignore[reportPrivateUsage]
+    return agent._worker_writes().tools  # pyright: ignore[reportPrivateUsage]
 
 
 def test_a_worker_never_gets_more_than_its_leader(tmp_path: Path) -> None:
@@ -258,7 +258,6 @@ def test_only_a_crew_launch_needs_no_question(tmp_path: Path) -> None:
     assert asks(harness="claude")
     assert asks(live_id="proje-1234")
     assert asks(session_id="unknown")
-    assert agent.permissions.decide(call("agent_stop", agent_id="a1")) is Decision.ASK
     off = get_preset("files+subagents").tool_registry(tmp_path)
     assert PermissionManager(tmp_path, off).decide(call("agent", prompt="x")) is Decision.ASK
 
@@ -404,6 +403,7 @@ def test_a_program_file_in_the_project_is_never_taken_for_a_helper(
     empty = tmp_path / "empty"
     empty.mkdir()
     monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("NoDefaultCurrentDirectoryInExePath", raising=False)
     monkeypatch.setenv("PATH", f"{os.pathsep}.{os.pathsep}{empty}")
     monkeypatch.setattr("sysconfig.get_path", lambda key: str(empty))
     for name in ("rg", "ctx", "claude"):

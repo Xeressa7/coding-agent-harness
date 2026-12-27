@@ -12,16 +12,17 @@ import secrets
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from pydantic import Field
 
 from openhood.environments.live_client import LiveError, find_live
+from openhood.environments.processes import NO_CURRENT_FOLDER
 from openhood.environments.subagents import Subagent, SubagentProcess, SubagentTable
 from openhood.environments.worktrees import create_worktree, remove_worktree
 from openhood.tools.base import CALL_ID, StrictParams, Tool, ToolError, ToolOutput, short
-from openhood.tools.subagent_harnesses import HARNESSES, SubagentResult, build_result
-from openhood.tools.subagent_progress import PartFeed, PartUpdate, PartWatcher, whole_cost
+from openhood.tools.subagent_harnesses import HARNESSES, SubagentResult, build_result, tokens_of
+from openhood.tools.subagent_progress import PartFeed, PartUpdate, PartWatcher, whole
 
 AGENT_DEPTH_ENV = "OPENHOOD_AGENT_DEPTH"
 AGENT_ROLE_ENV = "OPENHOOD_AGENT_ROLE"  # the child adds this role's brief to its instructions
@@ -83,6 +84,13 @@ class PartIdentity:
         return ["-m", f"{self.provider}/{self.model}", "--effort", self.effort or "default"]
 
 
+class WorkerWrites(NamedTuple):
+    """Write tools a worker started now gets, and what the leader is told when there are none."""
+
+    tools: frozenset[str] = frozenset()
+    why: str = "This session may not write files itself, so this worker can only read."
+
+
 Recall = Callable[[str], PartIdentity | None]  # a session id this process did not start
 
 
@@ -95,8 +103,26 @@ class _Plan:
     known: PartIdentity | None = None  # set for a follow-up
 
 
-def _no_writes() -> frozenset[str]:
-    return frozenset()
+def _no_writes() -> WorkerWrites:
+    return WorkerWrites()
+
+
+def _no_notice(code: str, summary: str) -> None:
+    pass
+
+
+def child_python_path(given: str, root: Path) -> str:
+    """PYTHONPATH for a child working in `root`: without relative entries and folders inside the
+    project, whose files a worker can write. openhood's own source folder stays."""
+    source = Path(__file__).resolve().parents[2]
+    kept: list[str] = []
+    for entry in given.split(os.pathsep):
+        if not os.path.isabs(entry):
+            continue
+        folder = Path(entry).resolve()
+        if folder == source or not folder.is_relative_to(root.resolve()):
+            kept.append(entry)
+    return os.pathsep.join(kept)
 
 
 def _no_recall(session_id: str) -> PartIdentity | None:
@@ -133,7 +159,11 @@ def _settled(process: Subagent) -> SubagentResult:
         process.exit_code,
         stopped=process.stopped,
     )
-    result = replace(result, total_cost_usd=whole_cost(process.cost_seen, result.total_cost_usd))
+    result = replace(
+        result,
+        total_cost_usd=whole(process.cost_seen, result.total_cost_usd),
+        tokens=whole(process.tokens_seen, tokens_of(result.usage)),
+    )
     if not process.reported and process.owner is not None:
         process.reported = True
         process.owner(result)
@@ -276,7 +306,9 @@ class AgentTool(Tool[AgentParams]):
         self._sessions: dict[str, PartIdentity] = {}  # session id -> what it started as
         self._queue = asyncio.Lock()  # foreground launches, one at a time
         # Write tools a worker may get: what the leader may use itself (set by its Agent).
-        self.leader_writes: Callable[[], frozenset[str]] = _no_writes
+        self.leader_writes: Callable[[], WorkerWrites] = _no_writes
+        self.notice: Callable[[str, str], None] = _no_notice  # (code, summary) for the record
+        self._told_worktree = False
 
     def describe(self, params: AgentParams) -> str:
         follow = (
@@ -387,20 +419,20 @@ class AgentTool(Tool[AgentParams]):
         flags = [*launch.flags, *self._extra_args(harness.name)]
         env = {
             **os.environ,
+            **NO_CURRENT_FOLDER,  # `claude` may be a script that calls `node` by bare name
             AGENT_DEPTH_ENV: str(agent_depth() + 1),
             "PYTHONUTF8": "1",
             "PYTHONIOENCODING": "utf-8",
         }
         env.pop(AGENT_ROLE_ENV, None)
         notes: list[str] = []
-        writes = _no_writes()
+        writes = frozenset[str]()
         if harness.name == "openhood":
+            env["PYTHONPATH"] = child_python_path(env.get("PYTHONPATH", ""), self._root)
             if plan.role == WRITER:
-                writes = self.leader_writes()
+                writes, why = self.leader_writes()
                 if not writes:
-                    notes.append(
-                        "This session may not write files itself, so this worker can only read."
-                    )
+                    notes.append(why)
             if known is not None:
                 flags += known.flags()
                 if not known.flags():
@@ -413,7 +445,14 @@ class AgentTool(Tool[AgentParams]):
         worktree: Path | None = None
         cleanup = None
         # A crew worker's changes belong to the task: in a worktree they would be thrown away.
-        if self._worktrees and not (self._crew and writes):
+        if self._worktrees and self._crew and writes:
+            if not self._told_worktree:
+                self._told_worktree = True
+                notes.append(
+                    "Workers of the crew write in the project itself, not in a git worktree."
+                )
+                self.notice("worktree_skipped", "crew workers do not use the worktree layer")
+        elif self._worktrees:
             worktree = await asyncio.to_thread(create_worktree, self._root)
             if worktree is not None:
                 cwd = worktree
@@ -452,6 +491,7 @@ class AgentTool(Tool[AgentParams]):
                 cleanup()
             raise ToolError(str(e)) from e
         process.owner = functools.partial(self._ended, plan, launch, watcher)
+        process.may_write = bool(writes) or harness.name != "openhood"
         if self._on_started is not None and known is None and launch.token is not None:
             self._on_started(launch.token)
         return process, note, worktree is not None
@@ -608,6 +648,15 @@ class AgentStop(Tool[AgentStopParams]):
     def describe(self, params: AgentStopParams) -> str:
         return params.agent_id
 
+    def precheck(self, params: AgentStopParams) -> str | None:
+        known = self._table.get(params.agent_id) is not None
+        return None if known else f"{params.agent_id}: no such sub-agent."
+
+    def needs_no_question(self, params: AgentStopParams) -> bool:
+        """A part this session started is its own to stop; a message in a chat the user has open
+        is not."""
+        return isinstance(self._table.get(params.agent_id), SubagentProcess)
+
     async def run(self, params: AgentStopParams) -> ToolOutput:
         process = self._table.get(params.agent_id)
         if process is None:
@@ -618,6 +667,8 @@ class AgentStop(Tool[AgentStopParams]):
             await asyncio.to_thread(process.stop)
             process.collected = True
             head = f"{process.agent_id} stopped."
+            if process.may_write:
+                head += " It may have left changes half done: check the files it worked on."
         return ToolOutput(
             head,
             summary=f"{process.agent_id} · durdu",

@@ -9,6 +9,7 @@ araç yine de çalışma dizini dışına çıkarsa DENY sürer.
 """
 
 import re
+import sys
 from dataclasses import dataclass
 from enum import Enum, StrEnum
 from pathlib import Path
@@ -49,6 +50,12 @@ _LINK_NOT_FOLLOWED = frozenset({"delete_file"})
 WRITER_ROLES = frozenset({"worker"})
 # Files that change what the next session is told: the leader writes them, and asks first.
 _INSTRUCTION_FILES = frozenset({"agents.md", "claude.md"})
+# Besides PROTECTED_FOLDERS: git hooks, editor tasks and the project's memory; files a shell, git or
+# another agent reads and trusts.
+_WORKER_FOLDERS = PROTECTED_FOLDERS | {".husky", ".vscode", ".memory"}
+_TRUSTED_FILES = _INSTRUCTION_FILES | {".envrc", ".git-credentials", ".mcp.json"}
+# What an interpreter's folder holds when the project folder itself is the virtual environment.
+_INTERPRETER_PARTS = frozenset({"lib", "lib64", "dlls", "scripts", "bin", "include", "pyvenv.cfg"})
 # Never the outcome of a text tool, and Windows runs `git.exe` from the current folder.
 _PROGRAM_SUFFIXES = (".exe", ".com", ".dll", ".scr")
 _SHORT_NAME = re.compile(r"~\d+(\.|$)")  # a Windows 8.3 name may stand for `.git`
@@ -57,7 +64,10 @@ _SHORT_NAME = re.compile(r"~\d+(\.|$)")  # a Windows 8.3 name may stand for `.gi
 @dataclass(frozen=True)
 class RolePolicy:
     """What a delegated crew part may do. It is decided before bypass mode and grants, so
-    neither the saved settings nor extra command-line flags can widen it."""
+    neither the saved settings nor extra command-line flags can widen it.
+
+    Accepted limit: when the project is openhood's own source, a worker may edit the program that
+    enforces this, and the next child runs the edited code."""
 
     role: str
     writes: frozenset[str] = frozenset()  # write tools the leader may use itself
@@ -148,13 +158,26 @@ class PermissionManager:
                 not name or ":" in name or _SHORT_NAME.search(name) for name in names
             ):
                 return False
-            if any(name in PROTECTED_FOLDERS for name in names):
+            if any(name in _WORKER_FOLDERS for name in names):
                 return False
-            if names[-1] in _INSTRUCTION_FILES or names[-1].endswith(_PROGRAM_SUFFIXES):
+            if self._in_interpreter(candidate, names[0]):
+                return False
+            if names[-1] in _TRUSTED_FILES or names[-1].endswith(_PROGRAM_SUFFIXES):
                 return False
             if is_secret(self._root.joinpath(*names)):
                 return False
         return True
+
+    def _in_interpreter(self, path: Path, top: str) -> bool:
+        """Part of the Python this openhood runs on, when that lives in the project: a `.pth` or
+        a module there runs as the next child starts."""
+        for prefix in {Path(sys.prefix).resolve(), Path(sys.base_prefix).resolve()}:
+            if prefix == self._root:
+                if top in _INTERPRETER_PARTS:
+                    return True
+            elif prefix.is_relative_to(self._root) and path.is_relative_to(prefix):
+                return True
+        return False
 
     def decide(self, call: ToolCall) -> Decision:
         if self._role is not None:

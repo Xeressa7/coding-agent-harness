@@ -35,6 +35,7 @@ class Watcher(Protocol):
 
     streams: bool  # read the output line by line
     cost_usd: float | None  # what the child spent as far as its output says
+    tokens: int | None
 
     def begin(self) -> None: ...
 
@@ -71,6 +72,7 @@ class SubagentProcess:
         self.stopped = False
         self.reported = False  # the owner was handed the result (tools/subagent.py)
         self.collected = False  # the model was told how it ended
+        self.may_write = False  # set by the owner: stopping it can leave a change half done
         self.owner: Callable[[Any], None] | None = None  # takes the result, once
         self._cleanup = cleanup
         self._started = time.monotonic()
@@ -153,6 +155,10 @@ class SubagentProcess:
         return self._watcher.cost_usd if self._watcher is not None else None
 
     @property
+    def tokens_seen(self) -> int | None:
+        return self._watcher.tokens if self._watcher is not None else None
+
+    @property
     def elapsed(self) -> float:
         return (self._ended or time.monotonic()) - self._started
 
@@ -206,6 +212,8 @@ class LiveCall:
         self.collected = False  # the model was told how it ended
         self.owner: Callable[[Any], None] | None = None  # its cost and session are not ours
         self.cost_seen: float | None = None
+        self.tokens_seen: int | None = None
+        self.may_write = False
         self._entry = entry
         self._sender = sender
         self._started = time.monotonic()
