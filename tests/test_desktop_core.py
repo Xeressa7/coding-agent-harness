@@ -651,29 +651,39 @@ def test_memory_folder_has_to_be_inside_the_project(tmp_path: Path) -> None:
     assert load_memory(tmp_path / "yok", layer_on=False).memory_dir is None
 
 
-def test_desktop_theme_is_its_own_setting_and_falls_back_to_violet(tmp_path: Path) -> None:
+def test_desktop_theme_is_its_own_setting_in_two_versions(tmp_path: Path) -> None:
     from openhood.cli.desktop import settings as settings_data
     from openhood.core.config import Settings, load_settings, save_settings
 
     path = tmp_path / "settings.json"
-    assert settings_data.saved_theme(path) == settings_data.DEFAULT_THEME
+    assert settings_data.saved_theme(path) == "dark"
     # the terminal chat's theme is a different setting: the desktop never inherits it
     save_settings(Settings(theme="paper"), path)
-    assert settings_data.saved_theme(path) == settings_data.DEFAULT_THEME
+    assert settings_data.saved_theme(path) == "dark"
 
-    assert settings_data.save_theme("paper", path)
-    assert settings_data.saved_theme(path) == "paper"
+    assert settings_data.save_theme("light", path)
     saved = load_settings(path)
-    assert saved.desktop_theme == "paper" and saved.theme == "paper"  # the other fields stay
+    assert saved.desktop_theme == "light" and saved.theme == "paper"  # the other fields stay
+    assert not settings_data.save_theme("violet", path)
+    assert settings_data.saved_theme(path) == "light"
 
-    assert not settings_data.save_theme("yok-boyle-tema", path)
-    assert settings_data.saved_theme(path) == "paper"
-    save_settings(saved.model_copy(update={"desktop_theme": "silinmis"}), path)
-    assert settings_data.saved_theme(path) == settings_data.DEFAULT_THEME
+    options = settings_data.theme_options("light")
+    assert [(o.value, o.current) for o in options] == [("dark", False), ("light", True)]
 
-    options = settings_data.theme_options("paper")
-    assert [o.value for o in options if o.current] == ["paper"]
-    assert {"violet", "light", "dark"} <= {o.value for o in options}
+
+@pytest.mark.parametrize(
+    ("old", "now"),
+    [("violet", "dark"), ("night", "dark"), ("paper", "light"), ("silinmis", "dark")],
+)
+def test_a_theme_of_an_older_release_becomes_dark_or_light(
+    tmp_path: Path, old: str, now: str
+) -> None:
+    from openhood.cli.desktop import settings as settings_data
+    from openhood.core.config import Settings, save_settings
+
+    path = tmp_path / "settings.json"
+    save_settings(Settings(desktop_theme=old), path)
+    assert settings_data.saved_theme(path) == now
 
 
 def test_git_status_is_read_into_branch_and_changed_files() -> None:

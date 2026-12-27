@@ -38,7 +38,7 @@ başlığı ve büyük sayı.
 ### Renk rolleri
 
 Yeni marka paleti **"hood"**: sıcak grafit zemin, kırık beyaz metin. `cli/themes.py: PALETTES`'e yeni varsayılan
-olarak eklenir (tek kaynak ve `test_themes.py` kontrast eşiği aynen geçerli). Diğer sekiz tema durur.
+olarak eklenir (tek kaynak ve `test_themes.py` kontrast eşiği aynen geçerli). Masaüstünde tek görünüm var: bu palet, koyu ve açık hâliyle (`themes.py: DESKTOP_PALETTES`, ürün sahibi kararı 2026-12-27). Öteki temalar yalnız terminalde.
 
 | Rol | Değer | Kullanım |
 |---|---|---|

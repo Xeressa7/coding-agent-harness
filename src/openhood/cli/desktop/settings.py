@@ -11,11 +11,11 @@ from pathlib import Path
 from openhood.cli import copy
 from openhood.cli.commands import ChatSession, Choice
 from openhood.cli.layer_menu import LayerMenu, build_menu
-from openhood.cli.themes import available
+from openhood.cli.themes import DESKTOP_PALETTES, desktop_theme
 from openhood.core.config import DEFAULT_SETTINGS_PATH, load_settings, save_settings
 from openhood.llm.providers import PROVIDERS, readiness
 
-DEFAULT_THEME = "violet"  # the desktop's own look until the user picks another
+DEFAULT_THEME = "dark"  # until the user picks the light version
 MAX_MODELS = 400  # a provider can list hundreds; the list stays usable
 
 
@@ -93,22 +93,21 @@ def set_layers(session: ChatSession, on: frozenset[str]) -> str:
 
 
 def theme_options(current: str) -> list[Option]:
-    """Every theme the desktop can wear (the built-in ones and the user's `theme.toml`)."""
+    """The brand look in its dark and light version."""
     return [
         Option(name, copy.label_of(copy.THEME_LABELS, name), name == current)
-        for name in available()
+        for name in DESKTOP_PALETTES
     ]
 
 
 def saved_theme(path: Path | None = None) -> str:
-    """The desktop's saved theme; the default when none is saved or it no longer exists."""
-    name = load_settings(path or DEFAULT_SETTINGS_PATH).desktop_theme
-    return name if name in available() else DEFAULT_THEME
+    """The desktop's saved version; themes of older releases become dark or light."""
+    return desktop_theme(load_settings(path or DEFAULT_SETTINGS_PATH).desktop_theme)
 
 
 def save_theme(name: str, path: Path | None = None) -> bool:
     """Remembers the desktop's theme (the terminal chat's own theme is left alone)."""
-    if name not in available():
+    if name not in DESKTOP_PALETTES:
         return False
     target = path or DEFAULT_SETTINGS_PATH
     save_settings(load_settings(target).model_copy(update={"desktop_theme": name}), target)
