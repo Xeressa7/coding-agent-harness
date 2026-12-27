@@ -58,7 +58,18 @@ def allowance(provider: str | None, model: str | None) -> float | None:
     facts = pricing.live_facts(provider, model)
     if facts is None:
         return table
-    return None if facts.unlimited else facts.allowance.get(live_plans.tier(), table)
+    if facts.unlimited:
+        return None
+    given = facts.allowance.get(live_plans.tier())
+    return table if given is None else (given or None)
+
+
+def not_included(provider: str, model: str) -> bool:
+    """The user's plan tier gives the model no allowance at all."""
+    facts = pricing.live_facts(provider, model)
+    if facts is None or facts.allowance.get(live_plans.tier()) != 0:
+        return False
+    return allowance(provider, model) is None
 
 
 def unlimited(provider: str, model: str) -> bool:
@@ -77,6 +88,10 @@ def has_allowances(provider: str | None) -> bool:
 
 
 def reference_cost(provider: str | None, model: str | None) -> float | None:
+    """The reference task at list price. A model the provider's own list describes is priced at
+    its base price (`base_cost`): its long-context price is per call, the task is many calls."""
+    if pricing.live_facts(provider, model) is not None:
+        return base_cost(provider, model)
     return pricing.cost_usd(pricing.price_provider(provider), model, REFERENCE_TASK)
 
 
@@ -207,9 +222,14 @@ def is_specialized(model: str | None) -> bool:
 
 
 def usable(provider: str, model: str) -> bool:
-    """A model a coding agent could be given: priced, a general text model, in production, able
-    to call tools (when the catalog says), with room, and not replaced by a newer cheaper one."""
-    if not base_cost(provider, model) or is_specialized(model):
+    """A model a coding agent could be given and that the price list knows."""
+    return bool(reference_cost(provider, model)) and fits(provider, model)
+
+
+def fits(provider: str, model: str) -> bool:
+    """A general text model, in production, able to call tools (when the catalog says), with
+    room, and not replaced by a newer cheaper one."""
+    if is_specialized(model):
         return False
     if pricing.is_deprecated(provider, model) or pricing.status(provider, model) is not None:
         return False
@@ -276,7 +296,7 @@ def derive_tiers_from_prices(provider: str, served: Sequence[str]) -> dict[str, 
     list offers: the cheapest candidate and the lower middle one. No strong tier: nothing here
     says the dearest model fits the user's quota, so it is never chosen automatically. None
     without a list (the provider is then reported as unknown) or without a candidate."""
-    ranked = sorted((base_cost(provider, m) or 0.0, m) for m in candidates(provider, served))
+    ranked = sorted((reference_cost(provider, m) or 0.0, m) for m in candidates(provider, served))
     if not ranked:
         return None
     found = [m for _, m in ranked]
@@ -289,7 +309,7 @@ def unverified(provider: str, served: Sequence[str]) -> list[str]:
     return [
         m
         for m in candidates(provider, served)
-        if allowance(provider, m) is None and not unlimited(provider, m)
+        if allowance(provider, m) is None and not unlimited(provider, m) and not trains(provider, m)
     ]
 
 

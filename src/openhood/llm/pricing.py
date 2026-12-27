@@ -153,9 +153,15 @@ PEAK_HOURS_UTC = ((1, 4), (6, 10))  # weekdays, [start, end)
 
 
 def live_facts(provider: str | None, model: str | None) -> live_plans.PlanFacts | None:
-    """What the provider's own list says about a model (a dated alias included)."""
-    key = price_provider(provider) or ""
-    return live_plans.of(key, (model or "").lower()) or live_plans.of(key, base_id(model))
+    """What the provider's own list says about a model: under its id, its id without the date,
+    or else the latest dated alias listed for it."""
+    key, name = price_provider(provider) or "", (model or "").lower()
+    base = base_id(name)
+    found = live_plans.of(key, name) or live_plans.of(key, base)
+    if found is not None:
+        return found
+    aliases = sorted(m for m in live_plans.models(key) if _DATED.sub(r"\1", m) == base)
+    return live_plans.of(key, aliases[-1]) if aliases else None
 
 
 def known_models(provider: str) -> list[str]:
@@ -300,11 +306,18 @@ def base_id(model: str | None) -> str:
 
 
 def _entry(provider: str | None, model: str | None) -> Entry | None:
-    facts = live_facts(provider, model)
-    if facts is not None and facts.price is not None:
-        return Price(*facts.price)
     key = (provider or "", (model or "").lower())
-    return PRICES.get(key) or PRICES.get((key[0], base_id(model)))
+    listed = PRICES.get(key) or PRICES.get((key[0], base_id(model)))
+    facts = live_facts(provider, model)
+    if facts is None or facts.price is None:
+        return listed
+    if not live_plans.prices_current(price_provider(provider) or ""):
+        return listed
+    if facts.long is not None:
+        return Tiered(Price(*facts.price), facts.long[0], Price(*facts.long[1]))
+    if facts.long_unreadable and isinstance(listed, Tiered):
+        return listed
+    return Price(*facts.price)
 
 
 def price_provider(provider: str | None) -> str | None:

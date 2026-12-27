@@ -111,7 +111,17 @@ def _apply(loaded: plan_table.Loaded) -> None:
         raise
     PROFILES.clear()
     PROFILES.update(profiles)
+    global _derived_from
+    _derived_from = live_plans.generation()
 
+
+def refresh_profiles() -> None:
+    """Derives the tiers again when a provider's model list arrived since."""
+    if _derived_from != live_plans.generation():
+        activate_plan_table(plan_table.active())
+
+
+_derived_from = -1
 
 activate_plan_table(plan_table.active())
 
@@ -624,6 +634,7 @@ class RoleRouter:
         context_tokens: size of the context the call would carry, if known."""
         if role not in ROLES:
             raise ValueError(f"unknown role: {role}")
+        refresh_profiles()
         main = self._main()
         plan = self.config.plan
         setting = self.config.roles.get(role)
@@ -654,6 +665,8 @@ class RoleRouter:
             reason = f"kademe {effective}, {reason}"
         if candidate.provider == main.provider and candidate.model == main.model:
             return stay("inherit", "ana modelle aynı")
+        if explicit is None and plans.trains(candidate.provider, candidate.model):
+            return stay("inherit", f"{candidate.label} istemleri eğitimde kullanır")
         if candidate in self._broken:
             why = f"{candidate.label} çağrısı daha önce başarısız: {self._broken[candidate]}"
             return stay("fallback", why, why)

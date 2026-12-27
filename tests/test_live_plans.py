@@ -257,7 +257,7 @@ def session_for(tmp_path: Path, saved: list[Any], anatomy: str = "bash", **kw: A
         load_prompt=lambda anatomy: "talimat",
         sessions_dir=tmp_path / "logs",
         role_ready=lambda name: (name == GO, ""),
-        save_roles=lambda roles, main, anatomy: saved.append((roles, main, anatomy)),
+        save_roles=lambda roles, main, layers: saved.append((roles, main, layers)),
         **kw,
     )
 
@@ -270,9 +270,9 @@ async def test_apply_opens_the_layers_keeps_the_others_and_says_so(tmp_path: Pat
     assert set(session.anatomy_layers()) == before | {"model_roles", "subagents"}
     assert "agent" in [spec.name for spec in session.tools.specs()]
     assert session.agent._anatomy == session.anatomy  # type: ignore[reportPrivateUsage]
-    assert session.anatomy_chosen
-    ((_, main, anatomy),) = saved
-    assert main is None and anatomy == session.anatomy
+    assert not session.anatomy_chosen  # a later save keeps the saved pack, not this run's
+    ((_, main, layers),) = saved
+    assert main is None and layers == ("model_roles", "subagents")
     assert copy.advise_layers_opened(
         [copy.LAYER_TITLES["model_roles"], copy.LAYER_TITLES["subagents"]]
     ) in (reply.text)
@@ -283,7 +283,7 @@ async def test_apply_says_nothing_about_layers_that_were_open(tmp_path: Path) ->
     session = session_for(tmp_path, saved, "bash+model_roles+subagents")
     tools = session.tools
     reply = await session.run("/model advise apply")
-    assert session.tools is tools and saved[0][2] is None
+    assert session.tools is tools
     assert "Katman" not in reply.text
 
 
@@ -322,11 +322,12 @@ async def test_apply_writes_nothing_when_the_layers_cannot_be_opened(
 
 def test_saved_settings_get_roles_and_layers_in_one_write(monkeypatch: pytest.MonkeyPatch) -> None:
     kept: list[Settings] = []
-    monkeypatch.setattr(app, "load_settings", lambda: Settings(roles={"refine": "cheap"}))
+    before = Settings(roles={"refine": "cheap"}, anatomy="files")
+    monkeypatch.setattr(app, "load_settings", lambda: before)
     monkeypatch.setattr(app, "save_settings", kept.append)
-    app.remember_roles({"compact": f"{GO}/hy4-flash"}, None, get_preset("bash+model_roles"))
+    app.remember_roles({"compact": f"{GO}/hy4-flash"}, None, ("model_roles",))
     (saved,) = kept
-    assert saved.anatomy == "bash+model_roles"
+    assert saved.anatomy == "files+model_roles"
     assert saved.roles == {"refine": "cheap", "compact": f"{GO}/hy4-flash"}
 
 

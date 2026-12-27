@@ -724,7 +724,7 @@ def test_remember_roles_merges_into_the_saved_settings(monkeypatch: pytest.Monke
     kept: list[Settings] = []
     monkeypatch.setattr(app, "load_settings", lambda: Settings(roles={"refine": "cheap"}))
     monkeypatch.setattr(app, "save_settings", lambda s: kept.append(s))
-    app.remember_roles({"compact": f"{GO}/deepseek-v4.1-flash"}, "chatgpt/gpt-6.2-sol", None)
+    app.remember_roles({"compact": f"{GO}/deepseek-v4.1-flash"}, "chatgpt/gpt-6.2-sol", ())
     (saved,) = kept
     assert saved.roles == {"refine": "cheap", "compact": f"{GO}/deepseek-v4.1-flash"}
     assert (saved.provider, saved.model) == ("chatgpt", "gpt-6.2-sol")

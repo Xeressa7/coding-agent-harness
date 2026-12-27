@@ -436,7 +436,7 @@ class ChatSession:
         subagent_args: Mapping[str, Sequence[str]] | None = None,
         role_config: RoleConfig | None = None,
         role_ready: Callable[[str], tuple[bool, str]] | None = None,
-        save_roles: Callable[[dict[str, str], str | None, Anatomy | None], None] | None = None,
+        save_roles: Callable[[dict[str, str], str | None, Sequence[str]], None] | None = None,
         chatgpt_plan: Callable[[], str | None] | None = None,
         advisor_config: AdvisorConfig | None = None,
         plans_file: Path | None = None,
@@ -1205,15 +1205,16 @@ class ChatSession:
             text = copy.advise_panel(advice, when, layers_on)
             return CommandReply(text, view="panel", title=copy.ADVISE_TITLE)
         roles = advice.role_map()
+        wants_main = args[1:] == ["main"]
+        no_leader = copy.ADVISE_MAIN_NO_LEADER if wants_main and advice.leader is None else ""
         if not roles:
-            return CommandReply(copy.ADVISE_APPLY_NOTHING)
-        want_main = args[1:] == ["main"] and advice.leader is not None
-        main = advice.leader.label if want_main and advice.leader else None
+            return CommandReply(f"{copy.ADVISE_APPLY_NOTHING}\n{no_leader}".rstrip())
+        main = advice.leader.label if wants_main and advice.leader else None
         switched_note = ""
         before = (self.provider, self.model, self.effort, self.model_chosen)
         if main:
-            # Switch first: when it fails nothing is saved and the role map stays as it was.
-            switched = await self._select_model(main, ask_effort=False)
+            # Switch first, unsaved: `save_roles` below is the one write.
+            switched = await self._select_model(main, ask_effort=False, save=False)
             provider, _, model = main.partition("/")
             if (self.provider.name, self.model) != (provider, model):
                 return CommandReply(f"{copy.ADVISE_SWITCH_FAILED}: {switched.text}".rstrip(": "))
@@ -1230,9 +1231,6 @@ class ChatSession:
                 self.provider, self.model, self.effort, self.model_chosen = before
             if rebuild:
                 self._rebuild()
-            if main:
-                with contextlib.suppress(OSError):
-                    self._save()
 
         try:
             opened = self._open_layers(ADVISE_LAYERS)
@@ -1241,10 +1239,12 @@ class ChatSession:
             return CommandReply(f"{copy.ADVISE_LAYERS_FAILED}: {copy.error_text(exc)}")
         try:
             if self._save_roles is not None:
-                self._save_roles(roles, main, self.anatomy if opened else None)
+                self._save_roles(roles, main, ADVISE_LAYERS)
         except OSError as exc:
             undo()
             return CommandReply(f"{copy.ADVISE_SAVE_FAILED}: {copy.error_text(exc)}")
+        # The layers are in the saved choice now; a later save must not add this run's others.
+        self.anatomy_chosen = layers[1]
         parsed = parse_config(roles)
         self.roles.config = replace(self.roles.config, roles=parsed.roles)
         self._log_advice(advice, "apply main" if main else "apply")
@@ -1252,7 +1252,7 @@ class ChatSession:
         if opened:
             titles = [copy.label_of(copy.LAYER_TITLES, layer) for layer in opened]
             note += f"\n{copy.advise_layers_opened(titles)}"
-        return CommandReply(f"{note}\n{switched_note}" if switched_note else note)
+        return CommandReply("\n".join(x for x in (note, switched_note, no_leader) if x))
 
     def _log_advice(self, advice: Advice, choice: str) -> None:
         leader = advice.leader.label if advice.leader else "-"
@@ -1267,7 +1267,9 @@ class ChatSession:
             )
         )
 
-    async def _select_model(self, value: str, *, ask_effort: bool) -> CommandReply:
+    async def _select_model(
+        self, value: str, *, ask_effort: bool, save: bool = True
+    ) -> CommandReply:
         """`provider/model` or a model name of this provider.
 
         On providers like OpenRouter the model name itself contains `/` (`openai/gpt-oss-120b`);
@@ -1289,7 +1291,7 @@ class ChatSession:
             picked = _named(models, name, lambda m: (m.slug, m.display_name))
             if picked is not None:
                 warning = await self._choice_warning(provider, picked.slug)
-                reply = self._switch(provider, picked, ask_effort=ask_effort)
+                reply = self._switch(provider, picked, ask_effort=ask_effort, save=save)
                 if warning:
                     reply = replace(reply, text=f"{reply.text}\n{warning}")
                 return reply
@@ -1309,7 +1311,9 @@ class ChatSession:
                 return copy.select_gate_warning(label, verdict)
         return ""
 
-    def _switch(self, provider: Provider, picked: ModelInfo, *, ask_effort: bool) -> CommandReply:
+    def _switch(
+        self, provider: Provider, picked: ModelInfo, *, ask_effort: bool, save: bool = True
+    ) -> CommandReply:
         if provider.name != self.provider.name:
             try:
                 # Build first: without a key the current provider must stay intact.
@@ -1322,7 +1326,8 @@ class ChatSession:
             self.provider, self.model, self.effort = provider, picked.slug, effort
             self._rebuild()
         self.model_chosen = True
-        self._save()
+        if save:
+            self._save()
         text = copy.model_set(self.label)
         if ask_effort and picked.efforts:
             return CommandReply(text, picker=self._effort_picker(picked))

@@ -15,13 +15,14 @@ import contextlib
 import json
 import os
 import queue
+import re
 import secrets
 import shutil
 import socket
 import sys
 import threading
 import time
-from collections.abc import Callable, Coroutine
+from collections.abc import Callable, Coroutine, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, replace
 from datetime import datetime
@@ -86,8 +87,10 @@ from openhood.core.advisor import parse_advisor_config
 from openhood.core.agent import Agent
 from openhood.core.anatomy import (
     DEFAULT_PRESET,
+    LAYERS,
     PRESETS,
     Anatomy,
+    compose,
     get_preset,
     is_product_default,
 )
@@ -484,23 +487,35 @@ def open_in_browser(url: str) -> None:
     typer.launch(url)
 
 
-def remember_roles(roles: dict[str, str], main: str | None, anatomy: Anatomy | None) -> None:
-    """`/model advise apply`: the accepted role map, the main model and the layers it opened
-    become saved settings, in one write."""
+def remember_roles(roles: dict[str, str], main: str | None, layers: Sequence[str]) -> None:
+    """`/model advise apply`: the accepted role map, the main model and the layers the roles
+    need become saved settings, in one write."""
     saved = load_settings()
     merged = {**(saved.roles if isinstance(saved.roles, dict) else {}), **roles}
     update: dict[str, Any] = {"roles": merged}
     if main is not None:
         provider, _, model = main.partition("/")
         update |= {"provider": provider, "model": model, "effort": None}
-    if anatomy is not None:
-        update["anatomy"] = saved_anatomy(anatomy)
+    if layers:
+        update["anatomy"] = with_layers(saved.anatomy, layers)
     save_settings(saved.model_copy(update=update))
 
 
 def saved_anatomy(anatomy: Anatomy) -> str | None:
     """The settings value of a chosen anatomy: the product default is not stored."""
     return None if is_product_default(anatomy) else anatomy.name
+
+
+def with_layers(name: str | None, layers: Sequence[str]) -> str | None:
+    """The saved anatomy with `layers` open too. The running one is not read: it may come from a
+    one-run `--anatomy` flag."""
+    try:
+        anatomy = get_preset(name or DEFAULT_PRESET)
+    except ValueError:  # an unknown name in the file
+        anatomy = get_preset(DEFAULT_PRESET)
+    base = re.split(r"[+-]", anatomy.name)[0]
+    on = {layer for layer in LAYERS if getattr(anatomy, layer)}
+    return saved_anatomy(get_preset(compose(base, on | set(layers))))
 
 
 def remember(session: ChatSession) -> None:

@@ -3539,6 +3539,8 @@ ADVISE_HEAD_TRAINING = "İstemleri eğitimde kullanır, önerilmedi"
 ADVISE_TRAINING_NOTE = "gönderdiklerin model eğitiminde kullanılır, istersen elle seç"
 ADVISE_LIMITED_REGIONS = "her bölgede sunulmuyor"
 ADVISE_UNLIMITED = "kota sınırı yok"
+ADVISE_NOT_INCLUDED_NOTE = "plan kademene dahil değil"
+ADVISE_MAIN_NO_LEADER = "Ana model değişmedi: lider için uygun model yok."
 ADVISE_ROLE_LABELS = {"main": _ROLE_NAMES["main"], **ROLE_LABELS}
 ADVISE_HEAD_UNPLANNED = "Planı bilinmeyen sağlayıcılar"
 ADVISE_ORDER_SOURCES = {
@@ -3643,8 +3645,6 @@ def advise_reason(reason: gate.Reason, verdict: gate.Verdict, *, lead: bool = Tr
             return (
                 f"ay sonuna ~{reason.value:.0f} görev kalır (lider için en az {reason.limit:.0f})"
             )
-        case "full":
-            return f"plan penceresi %{reason.value:.0f} dolu (eşik %{reason.limit:.0f})"
         case "deprecated":
             return "kullanımdan kalkmış"
         case "superseded":
@@ -3763,9 +3763,8 @@ def advise_panel(advice: "Advice", when: datetime, layer_on: bool) -> str:
         lines += [advise_unplanned(u) for u in advice.unplanned]
     if advice.unverified:
         lines += ["", f"**{ADVISE_HEAD_UNVERIFIED}**"]
-        lines += [
-            f"- `{u.provider}/{u.model}` · {ADVISE_UNVERIFIED_NOTE}" for u in advice.unverified
-        ]
+        notes = {"unknown": ADVISE_UNVERIFIED_NOTE, "not_included": ADVISE_NOT_INCLUDED_NOTE}
+        lines += [f"- `{u.provider}/{u.model}` · {notes[u.reason]}" for u in advice.unverified]
     if advice.training:
         lines += ["", f"**{ADVISE_HEAD_TRAINING}**"]
         lines += [f"- `{label}` · {ADVISE_TRAINING_NOTE}" for label in advice.training]
@@ -3775,6 +3774,8 @@ def advise_panel(advice: "Advice", when: datetime, layer_on: bool) -> str:
     lines += ["", advise_sources(str(advice.inputs["tables_dated"]))]
     if advice.stale is not None:
         lines.append(f"{g.WARN} {advise_stale(advice.stale)}")
+    if advice.live_age is not None:
+        lines.append(f"{g.WARN} {advise_live_stale(advice.live_age, advice.live_expired)}")
     lines.append(ADVISE_HOW)
     return "\n".join(lines)
 
@@ -3790,6 +3791,11 @@ def split_warning(text: str) -> tuple[str, str]:
 def advise_applied(roles: Mapping[str, str], main: str | None) -> str:
     done = ", ".join(f"{ROLE_LABELS[r]} {g.CURRENT} `{m}`" for r, m in roles.items())
     return f"Roller yazıldı: {done}" + (f". Ana model {g.CURRENT} `{main}`" if main else "")
+
+
+def advise_live_stale(days: int, expired: bool) -> str:
+    text = f"sağlayıcının plan verisi {days} gün önce alındı: liste yenilenemedi"
+    return f"{text}, eski fiyatlar kullanılmadı" if expired else text
 
 
 def advise_layers_opened(titles: Sequence[str]) -> str:
