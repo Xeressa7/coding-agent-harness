@@ -7,7 +7,7 @@ import sys
 from dataclasses import dataclass, field
 from typing import Any, cast
 
-from openhood.environments.programs import find_program
+from openhood.environments.processes import find_program
 from openhood.tools.base import ToolError
 
 STDERR_TAIL = 1500  # stderr characters kept in error results

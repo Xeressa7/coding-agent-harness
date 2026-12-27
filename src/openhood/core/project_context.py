@@ -26,7 +26,7 @@ from pathlib import Path
 
 from openhood.core import secure_fs
 from openhood.core.hooks import additional_context, run_process
-from openhood.environments.programs import find_program
+from openhood.environments.processes import find_program
 
 INSTRUCTION_FILES = ("AGENTS.md", "CLAUDE.md")
 MAX_INSTRUCTION_CHARS = 20_000

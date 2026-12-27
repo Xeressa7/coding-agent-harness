@@ -57,7 +57,7 @@ from openhood.core.design_jobs import Job, JobResult
 from openhood.environments import links
 from openhood.environments.git import git_environment, safe_git_args
 from openhood.environments.local import command_environment
-from openhood.environments.programs import find_program
+from openhood.environments.processes import find_program
 from openhood.messages import ToolCall, ToolResult
 from openhood.tools import skill as skills_module
 from openhood.tools.base import ToolOutput

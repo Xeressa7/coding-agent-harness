@@ -18,7 +18,7 @@ from pathlib import Path
 
 from openhood.environments import links
 from openhood.environments.local import command_environment
-from openhood.environments.programs import find_program
+from openhood.environments.processes import find_program
 from openhood.tools.base import credential_dirs, credential_files
 
 # Folder names skipped at any depth: environments, dependencies, build output, caches.

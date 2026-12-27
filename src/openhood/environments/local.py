@@ -38,10 +38,10 @@ from openhood.environments.jobs import BackgroundJob, JobTable
 from openhood.environments.processes import (
     RUN_MARKER_ENV,
     ProcessTree,
+    find_program,
     kill_marked,
     spawn_options,
 )
-from openhood.environments.programs import find_program
 from openhood.environments.subagents import SubagentTable
 
 ORPHAN_GRACE_SECONDS = 1.0  # komut bittikten sonra çıktı borularının kapanması için süre
