@@ -222,6 +222,25 @@ def test_restore_to_brings_back_a_folder_replaced_by_a_link(
     assert read(root / "data" / "old.txt") == "old" and not (outside / "old.txt").exists()
 
 
+@windows_only
+def test_a_link_that_replaced_a_nested_repository_stays(
+    points: Checkpoints, root: Path, outside: Path, dir_link: Link
+) -> None:
+    nested = root / "vendor" / "lib"
+    write(nested / "x.c", "x")
+    git = ["git", "-C", str(nested), "-c", "user.name=t", "-c", "user.email=t@t"]
+    subprocess.run([*git, "init", "-q"], check=True)
+    subprocess.run([*git, "add", "."], check=True)
+    subprocess.run([*git, "commit", "-q", "-m", "x"], check=True)
+    points.save("task")
+    nested.rename(outside / "lib")  # the snapshot does not hold what a nested repository has
+    dir_link(outside / "lib", nested)
+    write(root / "a.txt", "changed")
+    assert reasons(points.undo()) == {"vendor/lib": "occupied"}
+    assert read(nested / "x.c") == "x" and read(root / "a.txt") == "a"
+    assert len(points) == 1
+
+
 def test_a_single_file_is_not_reverted_through_a_link(
     points: Checkpoints, root: Path, outside: Path, dir_link: Link
 ) -> None:

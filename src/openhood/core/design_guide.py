@@ -59,7 +59,6 @@ from openhood.environments.git import git_environment, safe_git_args
 from openhood.environments.local import command_environment
 from openhood.messages import ToolCall, ToolResult
 from openhood.tools import skill as skills_module
-from openhood.tools.ask_user import question_of
 from openhood.tools.base import ToolOutput
 from openhood.tools.skill import Skill, parse_skill, render_skill
 
@@ -1240,6 +1239,8 @@ class DesignGuide:
             return False
 
     def _gate_question(self, call: ToolCall) -> str | None:
+        from openhood.tools.ask_user import question_of  # not at import: copy.py loads this module
+
         params = question_of(call)
         if params is None:
             return None  # the tool reports its own parameter error

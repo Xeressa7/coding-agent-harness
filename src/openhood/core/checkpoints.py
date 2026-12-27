@@ -250,16 +250,21 @@ class Checkpoints:
 
         Every path is checked right before it is touched; one that is not safe is skipped."""
         done = _Outcome()
-        rules = [c for c in changes if c[1].rpartition("/")[2] == ".gitignore"]
-        rest = self._without_occupied(point, now, [c for c in changes if c not in rules], done)
-        rules = self._without_occupied(point, now, rules, done)
+        repositories = self._linked_repositories(point, now, fresh)
+        for path in repositories:
+            done.skip(path, "occupied")
+        rules: list[tuple[str, str]] = []
+        rest: list[tuple[str, str]] = []
+        for change in self._without_occupied(point, now, changes, repositories, done):
+            is_rule = change[1].rpartition("/")[2] == ".gitignore"
+            (rules if is_rule else rest).append(change)
         # The old ignore rules come first, outer folders before inner ones: they tell which of the
         # "new" files the task did not create but only stopped ignoring.
         for depth in sorted({path.count("/") for _, path in rules}):
             self._apply(point, [c for c in rules if c[1].count("/") == depth], done)
         kept = self._ignored(fresh)
         for path, target in fresh.items():
-            if path not in kept:
+            if path not in kept and path not in repositories:
                 self._remove_junction(path, target, done)
         self._apply(point, rest, done)
         for path, target in gone.items():
@@ -276,13 +281,33 @@ class Checkpoints:
             self.uncovered,
         )
 
+    def _linked_repositories(
+        self, point: _Point, now: _State, fresh: Mapping[str, str]
+    ) -> set[str]:
+        """New links that replaced a nested repository: its content is not in the snapshot, so
+        without the link nothing would be left of it."""
+        if not fresh:
+            return set()
+        nested = [
+            set(_keys_up(path))
+            for old_mode, new_mode, _, _, _, path in self._raw(point.tree, now.tree)
+            if old_mode == _GITLINK_MODE and new_mode != _GITLINK_MODE
+        ]
+        return {link for link in fresh if any(_key(link) in above for above in nested)}
+
     def _without_occupied(
-        self, point: _Point, now: _State, changes: list[tuple[str, str]], done: _Outcome
+        self,
+        point: _Point,
+        now: _State,
+        changes: list[tuple[str, str]],
+        repositories: set[str],
+        done: _Outcome,
     ) -> list[tuple[str, str]]:
         """Leaves out what stands where a link was (it may be the only copy of the linked files)
         and what lies in a folder that could not be read then or cannot be read now."""
         held = {_key(p): (p, "occupied" if t else "blocked") for p, t in point.links or ()}
         held |= {_key(p): (p, "blocked") for p, t in now.links.items() if not t}
+        held |= {_key(p): (p, "occupied") for p in repositories}
         symlinks = self._deleted_symlinks(point, now) if changes else set[str]()
         kept: list[tuple[str, str]] = []
         for status, path in changes:
