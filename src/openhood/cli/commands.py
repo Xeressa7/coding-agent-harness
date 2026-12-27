@@ -1946,15 +1946,26 @@ class ChatSession:
             restored = await asyncio.to_thread(self.checkpoints.undo)
         except CheckpointUnavailable as exc:
             return copy.undo_failed(copy.error_text(exc))
+        linked = self.checkpoints.uncovered
+        extra = [copy.undo_uncovered(linked)] if linked else []
         if restored is None:
-            return copy.UNDO_NONE
+            return "\n\n".join([copy.UNDO_NONE, *extra])
+        skipped = [(s.path, s.reason) for s in restored.skipped]
+        if restored.dropped:
+            extra.insert(0, copy.undo_dropped(skipped))
+        elif skipped:
+            extra.insert(0, copy.undo_skipped(skipped))
         files = [*restored.rewritten, *restored.removed]
+        if not files:
+            return "\n\n".join(extra)
         shown = ", ".join(f"`{p}`" for p in files[:20]) + (
             f" … (+{len(files) - 20})" if len(files) > 20 else ""
         )
-        self.agent.notes.append(copy.undo_note(restored.label, shown))
+        left = copy.not_restored_note([path for path, _ in skipped]) if skipped else ""
+        self.agent.notes.append(copy.undo_note(restored.label, shown) + left)
         # At most this many more; tasks that touched no file are skipped.
-        return copy.undo_done(files, len(self.checkpoints))
+        remaining = 0 if skipped else len(self.checkpoints)
+        return "\n\n".join([copy.undo_done(files, remaining), *extra])
 
     async def _deps(self, argument: str, on_progress: Callable[[str], None] | None = None) -> str:
         words = argument.split()
@@ -1963,8 +1974,9 @@ class ChatSession:
         if on_progress is not None:
             on_progress(copy.DEPS_SCANNING)
         found = await asyncio.to_thread(scan_dependencies, self.root)
+        linked = f"\n\n{copy.deps_linked(found.linked)}" if found.linked else ""
         if not found.dependencies:
-            return copy.deps_none(found.unparsed)
+            return copy.deps_none(found.unparsed) + linked
         reports, error = await check_dependencies(
             found,
             refresh="refresh" in flags,
@@ -1972,9 +1984,9 @@ class ChatSession:
             on_progress=on_progress,
         )
         if names:
-            return deps_detail(reports, names[0])
+            return deps_detail(reports, names[0]) + linked
         view = deps_table if "all" in flags else deps_summary
-        return view(reports, found.unparsed, found.errors, error)
+        return view(reports, found.unparsed, found.errors, error) + linked
 
     async def deps_notice(self) -> str | None:
         """Startup status line: from the cache only (no network); None when nothing needs care."""

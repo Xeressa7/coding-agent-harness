@@ -2,6 +2,7 @@
 
 import os
 import stat
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -214,7 +215,9 @@ def test_turn_start_lists_the_instruction_sections_in_order() -> None:
     assert "1.200" in html
 
 
-def test_report_overwrite_keeps_an_existing_tmp_file_and_symlink(tmp_path: Path) -> None:
+def test_report_overwrite_keeps_an_existing_tmp_file_and_symlink(
+    tmp_path: Path, symlink: Callable[[str | Path, Path], None]
+) -> None:
     log = SessionLogger(tmp_path / "oturum.jsonl")
     log.write(TaskStarted(task="ilk"))
     target = write_report(log.path)
@@ -229,7 +232,7 @@ def test_report_overwrite_keeps_an_existing_tmp_file_and_symlink(tmp_path: Path)
     temporary.unlink()
     victim = tmp_path / "kurban.txt"
     victim.write_text("dokunma", encoding="utf-8")
-    temporary.symlink_to(victim)
+    symlink(victim, temporary)
     log.write(TaskStarted(task="üçüncü"))
     assert write_report(log.path) == target
     assert "üçüncü" in target.read_text(encoding="utf-8")

@@ -1144,7 +1144,7 @@ def test_each_model_call_leaves_its_cost_and_tokens_for_the_step_line() -> None:
 
 
 def test_memory_drops_a_symlink_that_points_outside_the_memory_folder(
-    tmp_path: Path,
+    tmp_path: Path, symlink: Callable[[str | Path, Path], None]
 ) -> None:
     from openhood.cli.desktop.memory import Note, load_memory, read_note
 
@@ -1152,7 +1152,7 @@ def test_memory_drops_a_symlink_that_points_outside_the_memory_folder(
     outside = tmp_path / "dis-not.md"
     outside.write_text("# dışarıdaki not\n\nGİZLİ\n", encoding="utf-8")
     link = base / "harici.md"
-    link.symlink_to(outside)
+    symlink(outside, link)
 
     state = load_memory(tmp_path, layer_on=True)
     rels = {note.rel for note in state.notes}
@@ -1162,7 +1162,9 @@ def test_memory_drops_a_symlink_that_points_outside_the_memory_folder(
     assert read_note(forged) == ""
 
 
-def test_compare_copy_skips_symlinks_that_leave_the_project(tmp_path: Path) -> None:
+def test_compare_copy_skips_symlinks_that_leave_the_project(
+    tmp_path: Path, symlink: Callable[[str | Path, Path], None]
+) -> None:
     from openhood.cli.desktop.compare import copy_project, project_files
 
     project = tmp_path / "proje"
@@ -1170,7 +1172,7 @@ def test_compare_copy_skips_symlinks_that_leave_the_project(tmp_path: Path) -> N
     (project / "normal.txt").write_text("normal içerik", encoding="utf-8")
     outside = tmp_path / "gizli.txt"
     outside.write_text("proje dışı gizli", encoding="utf-8")
-    (project / "link.txt").symlink_to(outside)
+    symlink(outside, project / "link.txt")
 
     listed = project_files(project)
     assert [path.name for path, _ in listed] == ["normal.txt"]
@@ -1182,7 +1184,7 @@ def test_compare_copy_skips_symlinks_that_leave_the_project(tmp_path: Path) -> N
 
 
 def test_compare_copy_rejects_a_file_swapped_for_a_symlink_after_listing(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, symlink: Callable[[str | Path, Path], None]
 ) -> None:
     from openhood.cli.desktop import compare as compare_module
     from openhood.cli.desktop.compare import copy_project
@@ -1192,7 +1194,7 @@ def test_compare_copy_rejects_a_file_swapped_for_a_symlink_after_listing(
     outside = tmp_path / "gizli.txt"
     outside.write_text("proje dışı gizli", encoding="utf-8")
     swapped = project / "degisen.txt"
-    swapped.symlink_to(outside)
+    symlink(outside, swapped)
     # The listing saw a regular file; by copy time the entry is a symlink to outside.
     monkeypatch.setattr(compare_module, "project_files", lambda root: [(swapped, 10)])
     target = tmp_path / "kopya"
@@ -1203,7 +1205,7 @@ def test_compare_copy_rejects_a_file_swapped_for_a_symlink_after_listing(
 
 def test_memory_read_does_not_follow_a_folder_swapped_for_a_symlink(
     tmp_path: Path,
-    symlink: Callable[[str | Path, Path], None],
+    dir_link: Callable[[Path, Path], None],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from openhood.cli.desktop.memory import load_memory, read_note
@@ -1222,7 +1224,7 @@ def test_memory_read_does_not_follow_a_folder_swapped_for_a_symlink(
         if not swapped["done"]:
             swapped["done"] = True
             facts.rename(moved)
-            symlink(outside, facts)
+            dir_link(outside, facts)
 
     def swap_then_open(handle: Path, *args: object, **kwargs: object):
         if handle.name == "araclar.md":
@@ -1240,7 +1242,7 @@ def test_memory_read_does_not_follow_a_folder_swapped_for_a_symlink(
 
 def test_compare_copy_refuses_a_folder_swapped_for_a_symlink_after_listing(
     tmp_path: Path,
-    symlink: Callable[[str | Path, Path], None],
+    dir_link: Callable[[Path, Path], None],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import shutil
@@ -1257,7 +1259,7 @@ def test_compare_copy_refuses_a_folder_swapped_for_a_symlink_after_listing(
     (outside / "degisen.txt").write_text("proje dışı gizli", encoding="utf-8")
     monkeypatch.setattr(compare_module, "project_files", lambda root: [(source, 8)])
     shutil.rmtree(project / "alt")
-    symlink(outside, project / "alt")
+    dir_link(outside, project / "alt")
     target = tmp_path / "kopya"
     target.mkdir()
     copy_project(project, target)
@@ -1482,3 +1484,18 @@ async def test_stopping_a_comparison_during_preparation_starts_no_arm(
     assert built == []
     assert all(arm.session is None and arm.tab is None for arm in comparison.arms)
     await comparison.close()
+
+
+def test_compare_copy_does_not_walk_into_a_folder_link(
+    tmp_path: Path, dir_link: Callable[[Path, Path], None]
+) -> None:
+    from openhood.cli.desktop.compare import project_files
+
+    project, outside = tmp_path / "proje", tmp_path / "disarida"
+    project.mkdir()
+    outside.mkdir()
+    (project / "normal.txt").write_text("x", encoding="utf-8")
+    (outside / "gizli.txt").write_text("gizli", encoding="utf-8")
+    dir_link(outside, project / "bag")
+
+    assert [path.name for path, _ in project_files(project)] == ["normal.txt"]

@@ -6,6 +6,7 @@ izin akışı, inceleme, terminal, dosya sınırı, ayarlarda anahtar çıkmamas
 
 import asyncio
 import json
+import sys
 from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path
 
@@ -19,6 +20,7 @@ from openhood.cli.desktop.api import create_desktop_app
 from openhood.cli.desktop.service import JSON, DesktopService
 from openhood.cli.desktop.tab import Tab
 from openhood.core.anatomy import get_preset
+from openhood.environments.links import remove_link
 from openhood.llm.base import LLMError, ModelInfo
 from openhood.llm.providers import Provider, get_provider
 from openhood.llm.scripted import ScriptedLLM
@@ -699,6 +701,53 @@ async def test_going_back_to_a_task_removes_its_files_and_tells_the_model(writin
     notes = writing.service._entry(session_id).tab.session.agent.notes  # type: ignore[union-attr]  # pyright: ignore[reportPrivateUsage]
     assert any("rolled the project folder back" in note for note in notes)
     assert (await writing.get(f"/api/sessions/{session_id}/review"))["items"] == []
+
+
+@pytest.mark.anyio
+async def test_going_back_says_what_stayed_and_keeps_the_task(
+    writing: Api, tmp_path: Path, dir_link: Callable[[Path, Path], None]
+) -> None:
+    folder, outside = writing.service.active, tmp_path / "disarida"
+    outside.mkdir()
+    (folder / ".gitignore").write_text("*.db\n", encoding="utf-8")
+    dir_link(outside, folder / "veri")
+    dir_link(outside, folder / "ortak")
+    session_id = await written(writing)
+    remove_link(folder / "veri")
+    (folder / "veri").mkdir()
+    (folder / "veri" / "tek-kopya.db").write_text("x", encoding="utf-8")
+
+    reply = await writing.post(f"/api/sessions/{session_id}/timeline/restore", index=0)
+
+    assert reply["ok"] is False
+    assert copy.undo_skipped([("veri", "occupied")]) in reply["text"]
+    assert copy.undo_uncovered(["ortak"]) in reply["text"]
+    assert not (folder / "notlar.txt").exists()  # the rest went back
+    assert (folder / "veri" / "tek-kopya.db").exists()
+    assert len((await writing.get(f"/api/sessions/{session_id}/timeline"))["steps"]) == 1
+    notes = writing.service._entry(session_id).tab.session.agent.notes  # type: ignore[union-attr]  # pyright: ignore[reportPrivateUsage]
+    assert any("could NOT be put back" in note and "`veri`" in note for note in notes)
+
+    again = await writing.post(f"/api/sessions/{session_id}/timeline/restore", index=0)
+    assert again["ok"] is False
+    assert again["text"].startswith(copy.undo_dropped([("veri", "occupied")]))
+    assert (await writing.get(f"/api/sessions/{session_id}/timeline"))["steps"] == []
+
+
+@pytest.mark.anyio
+@pytest.mark.skipif(sys.platform != "win32", reason="open files can be deleted elsewhere")
+async def test_going_back_waits_for_a_file_that_a_program_has_open(writing: Api) -> None:
+    session_id = await written(writing)
+    note = writing.service.active / "notlar.txt"
+    url = f"/api/sessions/{session_id}/timeline"
+    with note.open(encoding="utf-8"):
+        for _ in range(2):
+            reply = await writing.post(f"{url}/restore", index=0)
+            assert reply["ok"] is False
+            assert copy.undo_skipped([("notlar.txt", "in_use")]) in reply["text"]
+            assert "kapatınca" in reply["text"] and len((await writing.get(url))["steps"]) == 1
+    assert (await writing.post(f"{url}/restore", index=0))["ok"] is True
+    assert not note.exists() and (await writing.get(url))["steps"] == []
 
 
 @pytest.mark.anyio

@@ -4,6 +4,7 @@ by default, the open-question list at the end (scripted model, synthetic monorep
 import asyncio
 import json
 import subprocess
+import sys
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -235,7 +236,7 @@ def _structure(root: Path) -> str:
         Path(skill_module.__file__).resolve().parent.parent / "skills/architecture-docs/scripts"
     )
     done = subprocess.run(
-        ["python3", str(script / "archdoc.py"), "structure", str(root)],
+        [sys.executable, str(script / "archdoc.py"), "structure", str(root)],
         capture_output=True,
         text=True,
         encoding="utf-8",

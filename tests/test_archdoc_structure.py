@@ -1,8 +1,10 @@
 """`archdoc.py structure`: modelless packages, import graph, entries, endpoints, models, jobs."""
 
+import contextlib
 import json
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -141,15 +143,21 @@ def test_client_calls_bases_roots_and_asyncio_tasks(tmp_path: Path) -> None:
     assert {"asyncio-task"} <= {j["kind"] for j in data["background_jobs"]}
 
 
-def test_fifos_dot_files_and_outside_links_are_not_read(tmp_path: Path) -> None:
+def test_fifos_dot_files_and_outside_links_are_not_read(
+    tmp_path: Path, dir_link: Callable[[Path, Path], None]
+) -> None:
     import os
 
     make_monorepo(tmp_path)
-    os.mkfifo(tmp_path / "server/app/pipe.py")
+    if hasattr(os, "mkfifo"):
+        os.mkfifo(tmp_path / "server/app/pipe.py")
     (tmp_path / "server/app/.hidden.py").write_text("x = 1\n", encoding="utf-8")
-    outside = tmp_path.parent / f"{tmp_path.name}-secret.py"
-    outside.write_text("secret = 1\n", encoding="utf-8")
-    (tmp_path / "server/app/leak.py").symlink_to(outside)
+    outside = tmp_path.parent / f"{tmp_path.name}-secrets"
+    outside.mkdir()
+    (outside / "leak.py").write_text("secret = 1\n", encoding="utf-8")
+    dir_link(outside, tmp_path / "server/app/linked")
+    with contextlib.suppress(OSError):  # a file link needs a privilege on Windows
+        (tmp_path / "server/app/leak.py").symlink_to(outside / "leak.py")
 
     data = structure(tmp_path)
 
@@ -236,11 +244,11 @@ def test_prisma_links_outside_and_fifos_do_not_enter_the_structure(tmp_path: Pat
 
 
 def test_report_project_name_never_reads_a_pyproject_symlink_outside_the_root(
-    tmp_path: Path,
+    tmp_path: Path, symlink: Callable[[str | Path, Path], None]
 ) -> None:
     outside = tmp_path.parent / f"{tmp_path.name}-secret.toml"
     outside.write_text('[project]\nname = "SECRET-PROJECT"\n', encoding="utf-8")
-    (tmp_path / "pyproject.toml").symlink_to(outside)
+    symlink(outside, tmp_path / "pyproject.toml")
     doc = tmp_path / "doc.md"
     doc.write_text("# Rapor\n", encoding="utf-8")
     out = tmp_path / "report.html"

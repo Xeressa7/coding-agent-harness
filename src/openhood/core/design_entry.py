@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from openhood.core import secure_fs
+from openhood.environments import links
 from openhood.environments.git import git_environment, safe_git_args
 
 SKIP_DIRS = frozenset(
@@ -37,7 +38,7 @@ def _walk(root: Path, depth: int) -> list[Path]:
         nxt: list[Path] = []
         for folder in level:
             try:
-                children = sorted(p for p in folder.iterdir() if p.is_dir())
+                children = sorted(p for p in folder.iterdir() if links.kind(p) == "folder")
             except OSError:
                 continue
             for child in children:

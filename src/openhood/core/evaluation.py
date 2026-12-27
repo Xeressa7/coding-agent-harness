@@ -20,12 +20,13 @@ import json
 import math
 import re
 import secrets
+import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
 import xml.etree.ElementTree as ET
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, cast
@@ -45,6 +46,7 @@ from openhood.core.metrics import read_stats, work_stats
 from openhood.core.permissions import PermissionManager
 from openhood.core.roles import RoleRouter
 from openhood.core.session_log import SessionLogger
+from openhood.environments import links
 from openhood.environments.local import command_environment
 from openhood.llm.base import LLMClient
 
@@ -526,29 +528,74 @@ _CONFIG_NAMES = frozenset(
 _SKIPPED_DIRS = frozenset({".git", ".venv", "node_modules", "__pycache__"})
 
 
+def _drop_outward_links(work: Path) -> None:
+    """Removes the links leading out of `work` (folder links also in skipped folders), never
+    their targets: restoring configs and copying tests would otherwise write files outside."""
+    for folder, dirs, _ in links.walk(work):
+        for name in dirs:
+            path = folder / name
+            if links.is_link(path) and links.outside(path, work):
+                links.remove_link(path)
+
+
+def _clear(path: Path) -> None:
+    """Makes `path` free: a link goes without its target, a folder with its content."""
+    found = links.kind(path)
+    if found in ("symlink", "junction"):
+        links.remove_link(path)
+    elif found == "folder":
+        shutil.rmtree(path)
+    elif found != "missing":
+        path.unlink()
+
+
+def _place(source: Path, target: Path) -> None:
+    """Copies one file; the old entry is removed first, since writing into a hard or symbolic
+    link would change a file somewhere else."""
+    _clear(target)
+    shutil.copy2(source, target)
+
+
+def _real_folder(work: Path, relative: Path) -> Path:
+    """`work / relative` as plain folders all the way: links and files in the way are removed."""
+    folder = work
+    for part in relative.parts:
+        folder = folder / part
+        if links.kind(folder) != "folder":
+            _clear(folder)
+            folder.mkdir()
+    return folder
+
+
+def _config_files(root: Path) -> Iterator[Path]:
+    """Relative paths of the config files under `root`, outside skipped and linked folders."""
+    for folder, dirs, files in links.walk(root):
+        dirs[:] = [d for d in dirs if d not in _SKIPPED_DIRS]
+        for name in files:
+            if name in _CONFIG_NAMES:
+                yield (folder / name).relative_to(root)
+
+
 def _restore_config(work: Path, original: Path | None) -> None:
-    for path in list(work.rglob("*")):
-        relative = path.relative_to(work)
-        if path.name not in _CONFIG_NAMES or _SKIPPED_DIRS.intersection(relative.parts):
-            continue
-        if not (path.is_file() or path.is_symlink()):
-            continue
-        source = original / relative if original is not None else None
-        if path.is_symlink():  # copying onto a link would write through it
-            path.unlink()
-        if source is not None and source.is_file():
-            shutil.copy2(source, path)
-        else:
-            path.unlink()
+    for relative in list(_config_files(work)):
+        _clear(work / relative)
     if original is None:
         return
-    for source in original.rglob("*"):  # a config file the agent deleted comes back
-        relative = source.relative_to(original)
-        if source.name not in _CONFIG_NAMES or not source.is_file():
+    for relative in _config_files(original):  # also brings back one the agent deleted
+        if (original / relative).is_file():
+            _real_folder(work, relative.parent)
+            _place(original / relative, work / relative)
+
+
+def _copy_tests(tests_dir: Path, work: Path, inside: Path = Path()) -> None:
+    folder = _real_folder(work, inside)
+    for entry in sorted((tests_dir / inside).iterdir()):
+        if entry.name == "__pycache__":
             continue
-        if not _SKIPPED_DIRS.intersection(relative.parts) and not (work / relative).exists():
-            (work / relative).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source, work / relative)
+        if entry.is_dir():
+            _copy_tests(tests_dir, work, inside / entry.name)
+        else:
+            _place(entry, folder / entry.name)
 
 
 def _hidden_test_paths(tests_dir: Path) -> list[str]:
@@ -573,7 +620,9 @@ def _grading_ini(out: Path, work: Path, original: Path | None) -> Path:
         parser.add_section("pytest")
     kept = parser.get("pytest", "pythonpath", fallback="").split()
     parser.set("pytest", "xfail_strict", "true")  # an unexpected pass is a failure
-    parser.set("pytest", "pythonpath", " ".join([str(work), *(str(work / k) for k in kept)]))
+    # pytest splits this with shlex: backslashes and spaces must survive it.
+    paths = [work, *(work / k for k in kept)]
+    parser.set("pytest", "pythonpath", " ".join(shlex.quote(p.as_posix()) for p in paths))
     ini = out / "pytest.ini"
     with ini.open("w", encoding="utf-8") as f:
         parser.write(f)
@@ -602,8 +651,12 @@ def _grade(work: Path, tests_dir: Path, original: Path | None = None) -> tuple[b
     inside the test process."""
     if not tests_dir.is_dir():
         return False, f"{tests_dir}: tests/ klasörü yok."
-    _restore_config(work, original)
-    shutil.copytree(tests_dir, work, dirs_exist_ok=True)
+    try:
+        _drop_outward_links(work)
+        _restore_config(work, original)
+        _copy_tests(tests_dir, work)
+    except OSError as error:  # a file that cannot be replaced safely: not a pass
+        return False, str(error)
     drop = ("PYTEST_ADDOPTS", "PYTEST_PLUGINS", "PYTHONPATH", "PYTHONSTARTUP")
     env = {k: v for k, v in command_environment().items() if k not in drop}
     env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
@@ -633,7 +686,8 @@ def _grade(work: Path, tests_dir: Path, original: Path | None = None) -> tuple[b
                 [*command, *_hidden_test_paths(tests_dir)],
                 cwd=work,
                 capture_output=True,
-                text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=120,
                 env=env,
             )

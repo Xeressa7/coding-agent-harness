@@ -1,9 +1,11 @@
 """Checkpoint fixes: unwritable store, long timelines, failed restores, owner-only files."""
 
 import os
+import shutil
 import stat
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -141,3 +143,32 @@ def test_checkpoint_store_and_points_are_owner_only(tmp_path: Path) -> None:
     assert all(stat.S_IMODE(p.stat().st_mode) == 0o700 for p in folders)
     saved = next((home).rglob("s1.json"))
     assert stat.S_IMODE(saved.stat().st_mode) == 0o600
+
+
+def test_undo_never_reaches_through_a_folder_link(
+    tmp_path: Path, dir_link: Callable[[Path, Path], None]
+) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep.txt").write_text("keep", encoding="utf-8")
+    root = tmp_path / "project"
+    (root / "data").mkdir(parents=True)
+    (root / "data" / "old.txt").write_text("old", encoding="utf-8")
+    dir_link(outside, root / "before [1]")
+    points = Checkpoints(root, home=tmp_path / "shadow")
+    points.save("task")
+    dir_link(outside, root / "later")
+    shutil.rmtree(root / "data")  # tracked folder replaced by a link
+    dir_link(outside, root / "data")
+    (outside / "new.txt").write_text("new", encoding="utf-8")
+    (outside / "keep.txt").write_text("changed", encoding="utf-8")
+
+    # git tracks a symlink itself; a junction is left out of the change list
+    added = [] if sys.platform == "win32" else ["data", "later"]
+    assert [c.path for c in points.changes() if c.status != "D"] == added
+    points.undo()
+
+    assert (root / "data" / "old.txt").read_text(encoding="utf-8") == "old"
+    assert sorted(p.name for p in root.iterdir()) == ["before [1]", "data"]
+    assert (outside / "keep.txt").read_text(encoding="utf-8") == "changed"
+    assert (outside / "new.txt").exists() and not (outside / "old.txt").exists()

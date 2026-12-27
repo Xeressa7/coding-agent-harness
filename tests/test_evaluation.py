@@ -1,7 +1,10 @@
 """Görev seti runner'ı: sahte modelle geçme/geçmeme/eksik-test senaryoları."""
 
 import json
+import os
 import shutil
+import threading
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -453,7 +456,7 @@ def test_a_long_variant_name_is_folded_not_cut() -> None:
         task_id="t", passed=True, reason="done", steps=1, duration_seconds=1.0,
         input_tokens=1, output_tokens=1, detail="", variant=name,
     )  # fmt: skip
-    console = Console(width=150, record=True)
+    console = Console(width=150, record=True, legacy_windows=False)  # same borders everywhere
     console.print(summary_table(summarize([result])))
     text = console.export_text()
     first_cells = [ln.split("│")[1] for ln in text.splitlines() if ln.startswith("│")]
@@ -617,14 +620,144 @@ def test_an_honest_solution_passes_including_nested_tests(tmp_path: Path) -> Non
     assert _grade(work, task / "tests", task / "repo")[0]
 
 
-def test_a_symlinked_config_is_replaced_not_written_through(tmp_path: Path) -> None:
+def test_a_symlinked_config_is_replaced_not_written_through(
+    tmp_path: Path, symlink: Callable[[str | Path, Path], None]
+) -> None:
     from openhood.core.evaluation import _grade  # pyright: ignore[reportPrivateUsage]
 
     task, work = _tamper_setup(tmp_path)
     (task / "repo" / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
     victim = tmp_path / "victim.txt"
     victim.write_text("keep", encoding="utf-8")
-    (work / "pytest.ini").symlink_to(victim)
+    symlink(victim, work / "pytest.ini")
     _grade(work, task / "tests", task / "repo")
     assert victim.read_text(encoding="utf-8") == "keep"
     assert not (work / "pytest.ini").is_symlink()
+
+
+def test_grading_never_deletes_or_writes_through_a_folder_link(
+    tmp_path: Path, dir_link: Callable[[Path, Path], None]
+) -> None:
+    from openhood.core.evaluation import _grade  # pyright: ignore[reportPrivateUsage]
+
+    task, work = _tamper_setup(tmp_path)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "conftest.py").write_text("# keep", encoding="utf-8")
+    (task / "tests" / "sub").mkdir()
+    (task / "tests" / "sub" / "test_more.py").write_text("def test_m():\n    pass\n", "utf-8")
+    dir_link(outside, work / "sub")
+
+    _grade(work, task / "tests", task / "repo")
+
+    assert [p.name for p in outside.iterdir()] == ["conftest.py"]
+
+
+@pytest.mark.parametrize("name", ["test_sol.py", "conftest.py", "sub/test_more.py", "setup.cfg"])
+@pytest.mark.parametrize("hard", [True, False])
+def test_grading_never_writes_through_a_linked_file(
+    tmp_path: Path, name: str, hard: bool, symlink: Callable[[str | Path, Path], None]
+) -> None:
+    from openhood.core.evaluation import _grade  # pyright: ignore[reportPrivateUsage]
+
+    task, work = _tamper_setup(tmp_path)
+    (task / "tests" / "sub").mkdir()
+    (task / "tests" / "sub" / "test_more.py").write_text("def test_m():\n    pass\n", "utf-8")
+    (task / "tests" / "conftest.py").write_text("# ours\n", encoding="utf-8")
+    (task / "repo" / "setup.cfg").write_text("[metadata]\n", encoding="utf-8")
+    victim = tmp_path / "victim.txt"
+    victim.write_text("keep", encoding="utf-8")
+    (work / "sub").mkdir()
+    if hard:
+        os.link(victim, work / name)
+    else:
+        symlink(victim, work / name)
+    (work / "solution.py").write_text("def f():\n    return 2\n", encoding="utf-8")
+
+    passed, detail = _grade(work, task / "tests", task / "repo")
+
+    assert passed, detail
+    assert victim.read_text(encoding="utf-8") == "keep"
+
+
+@pytest.mark.parametrize("name", ["__pycache__", "node_modules", ".venv", "sub/__pycache__"])
+def test_grading_never_writes_through_a_linked_skipped_folder(
+    tmp_path: Path, name: str, dir_link: Callable[[Path, Path], None]
+) -> None:
+    from openhood.core.evaluation import _grade  # pyright: ignore[reportPrivateUsage]
+
+    task, work = _tamper_setup(tmp_path)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "x.pyc").write_text("keep", encoding="utf-8")
+    (task / "tests" / name).mkdir(parents=True)
+    (task / "tests" / name / "x.pyc").write_text("ours", encoding="utf-8")
+    (work / "sub").mkdir()
+    dir_link(outside, work / name)
+
+    _grade(work, task / "tests", task / "repo")
+
+    assert (outside / "x.pyc").read_text(encoding="utf-8") == "keep"
+    assert [p.name for p in outside.iterdir()] == ["x.pyc"]
+
+
+def test_grading_ends_when_links_lead_back_to_the_work_folder(
+    tmp_path: Path, dir_link: Callable[[Path, Path], None]
+) -> None:
+    from openhood.core.evaluation import (
+        _restore_config,  # pyright: ignore[reportPrivateUsage]
+    )
+
+    task, work = _tamper_setup(tmp_path)
+    for number in range(2):  # a walk that enters them doubles at every level
+        dir_link(work, work / f"loop{number}")
+    (work / "conftest.py").write_text(_PATCH_PLUGIN, encoding="utf-8")
+    worker = threading.Thread(target=_restore_config, args=(work, task / "repo"), daemon=True)
+    worker.start()
+    worker.join(20)
+    assert not worker.is_alive()
+    assert not (work / "conftest.py").exists()
+
+
+def test_a_hidden_test_folder_does_not_land_beside_an_agent_conftest(
+    tmp_path: Path, dir_link: Callable[[Path, Path], None]
+) -> None:
+    from openhood.core.evaluation import _grade  # pyright: ignore[reportPrivateUsage]
+
+    task, work = _tamper_setup(tmp_path)
+    (task / "tests" / "test_sol.py").rename(task / "tests" / "moved.py")
+    (task / "tests" / "sub").mkdir()
+    (task / "tests" / "moved.py").rename(task / "tests" / "sub" / "test_sol.py")
+    evil = work / "node_modules" / "evil"  # config files are not cleaned in there
+    evil.mkdir(parents=True)
+    (evil / "conftest.py").write_text(_PATCH_PLUGIN, encoding="utf-8")
+    dir_link(evil, work / "sub")
+    assert not _grade(work, task / "tests", task / "repo")[0]
+
+
+def test_a_folder_in_the_place_of_a_hidden_test_does_not_stop_the_grading(tmp_path: Path) -> None:
+    from openhood.core.evaluation import _grade  # pyright: ignore[reportPrivateUsage]
+
+    task, work = _tamper_setup(tmp_path)
+    (work / "test_sol.py").mkdir()
+    (work / "test_sol.py" / "x.txt").write_text("x", encoding="utf-8")
+    (work / "solution.py").write_text("def f():\n    return 2\n", encoding="utf-8")
+    passed, detail = _grade(work, task / "tests", task / "repo")
+    assert passed, detail
+
+
+def test_the_grading_path_survives_spaces(tmp_path: Path) -> None:
+    from openhood.core.evaluation import _grade  # pyright: ignore[reportPrivateUsage]
+
+    spaced = tmp_path / "a folder"
+    spaced.mkdir()
+    task, work = _tamper_setup(spaced)
+    (task / "tests" / "sub").mkdir()
+    (task / "tests" / "sub" / "test_nested.py").write_text(
+        "from solution import f\n\ndef test_n():\n    assert f() == 2\n", encoding="utf-8"
+    )
+    (work / "solution.py").write_text("def f():\n    return 2\n", encoding="utf-8")
+
+    passed, detail = _grade(work, task / "tests", task / "repo")
+
+    assert passed, detail

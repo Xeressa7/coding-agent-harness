@@ -849,19 +849,31 @@ class DesktopService:
             restored = await entry.tab.restore_to(index)
         except (ValueError, CheckpointUnavailable) as exc:
             return {"ok": False, "text": copy.undo_failed(copy.error_text(exc))}
+        skipped = [(s.path, s.reason) for s in restored.skipped] if restored else []
         if restored is None:
             text = copy.DESKTOP_TIMELINE_NOTHING
+        elif restored.dropped:
+            text = copy.undo_dropped(skipped)
         else:
             files = [*restored.rewritten, *restored.removed]
             shown = ", ".join(f"`{p}`" for p in files[:20]) + (
                 f" … (+{len(files) - 20})" if len(files) > 20 else ""
             )
-            entry.tab.session.agent.notes.append(copy.restore_note(restored.label, shown))
-            text = copy.desktop_restore_done(restored.label, len(files))
+            left = copy.not_restored_note([path for path, _ in skipped]) if skipped else ""
+            if files:
+                entry.tab.session.agent.notes.append(
+                    copy.restore_note(restored.label, shown) + left
+                )
+            done = copy.desktop_restore_partial if skipped else copy.desktop_restore_done
+            text = done(restored.label, len(files))
+            if skipped:
+                text = f"{text} {copy.undo_skipped(skipped)}"
+        if points.uncovered:
+            text = f"{text} {copy.undo_uncovered(points.uncovered)}"
         await entry.tab.refresh_review()
         self._touch(entry)
         self.publish({"type": "sidebar"})
-        return {"ok": True, "text": text}
+        return {"ok": not skipped, "text": text}
 
     # ------------------------------------------------------------------ terminal
 

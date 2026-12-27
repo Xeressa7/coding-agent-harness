@@ -3,6 +3,7 @@
 import json
 import shutil
 import subprocess
+from collections.abc import Callable
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -909,14 +910,13 @@ async def test_an_empty_document_file_counts_as_absent(project: Path) -> None:
     assert "Bu doküman" in doc_of(project)  # the template, not the blank file
 
 
-async def test_a_doc_folder_that_leaves_the_project_stops_the_guide(project: Path) -> None:
+async def test_a_doc_folder_that_leaves_the_project_stops_the_guide(
+    project: Path, dir_link: Callable[[Path, Path], None]
+) -> None:
     outside = project.parent / f"{project.name}-outside"  # the project root is tmp_path itself
     outside.mkdir()
     (project / "docs" / "architecture").parent.mkdir(exist_ok=True)
-    try:
-        (project / "docs" / "architecture").symlink_to(outside, target_is_directory=True)
-    except OSError:
-        pytest.skip("symlinks need a privilege on this account")
+    dir_link(outside, project / "docs" / "architecture")
     guide = make_guide(project, "facts")
 
     move = await guide.start(offer=False)

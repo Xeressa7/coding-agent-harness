@@ -9,6 +9,7 @@ import os
 import time
 from pathlib import Path
 
+from openhood.environments import links
 from openhood.tools.base import split_lines
 from openhood.tools.paths import skipped_dir
 
@@ -109,12 +110,12 @@ def _entries(folder: Path) -> list[os.DirEntry[str]]:
 def _same_name(root: Path, name: str, want_dir: bool) -> list[str]:
     found: list[str] = []
     seen = 0
-    for folder, dirs, files in os.walk(root):
-        here = Path(folder).relative_to(root).as_posix()
+    for folder, dirs, files in links.walk(root):
+        here = folder.relative_to(root).as_posix()
         dirs[:] = [d for d in dirs if not skipped_dir(d if here == "." else f"{here}/{d}")]
         seen += len(dirs) + len(files)
         if name in (dirs if want_dir else files):
-            found.append(_relative(root, Path(folder) / name))
+            found.append(_relative(root, folder / name))
             if len(found) >= _SHOWN:
                 break
         if seen > _SCAN_LIMIT:
