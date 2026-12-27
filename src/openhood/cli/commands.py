@@ -17,6 +17,7 @@ import secrets
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 from collections import Counter
 from collections.abc import Awaitable, Callable, Mapping, Sequence
@@ -65,7 +66,7 @@ from openhood.core.events import (
 )
 from openhood.core.instructions import Instructions, style_section
 from openhood.core.metrics import read_stats, work_stats
-from openhood.core.permissions import Decision, PermissionManager, PermissionMode
+from openhood.core.permissions import Decision, PermissionManager, PermissionMode, RolePolicy
 from openhood.core.project_context import ctx_command
 from openhood.core.provider_limits import LimitStore, ProviderLimit
 from openhood.core.pruning import PRUNE_KEEP_STEPS, estimate_tokens, prune
@@ -84,9 +85,10 @@ from openhood.core.session_log import (
     fork_session,
     history_from_events,
     list_sessions,
+    part_identity,
     read_session,
 )
-from openhood.environments.git import git_environment, safe_git_args
+from openhood.environments.git import git_environment, git_program, safe_git_args
 from openhood.environments.local import shutdown_all
 from openhood.llm import live_plans, plan_table
 from openhood.llm.base import LLMClient, LLMError, ModelInfo
@@ -104,7 +106,7 @@ from openhood.messages import Message, UserMessage
 from openhood.tools.base import ToolRegistry, short
 from openhood.tools.file_state import FileTracker
 from openhood.tools.skill import SkillSet, SkillTool, invocation_text
-from openhood.tools.subagent import Launch
+from openhood.tools.subagent import Launch, PartIdentity
 
 LLMFactory = Callable[[Provider, str, str | None], LLMClient]
 ModelLoader = Callable[[Provider], Awaitable[list[ModelInfo]]]
@@ -436,6 +438,7 @@ class ChatSession:
         thinking: str | None = None,
         style: str | None = None,
         permission_mode: PermissionMode = PermissionMode.DEFAULT,
+        role_policy: RolePolicy | None = None,
         max_steps: int = CHAT_STEP_LIMIT,
         checkpoints: bool = True,
         subagent_args: Mapping[str, Sequence[str]] | None = None,
@@ -450,7 +453,11 @@ class ChatSession:
         limit_store: LimitStore | None = None,
     ) -> None:
         """checkpoints: a snapshot before every task (`/undo`). Off for single-task runs (-p):
-        nothing to undo, and the snapshot cost stays out of experiment timings."""
+        nothing to undo, and the snapshot cost stays out of experiment timings.
+        role_policy: this process is a crew part; it limits every tool call."""
+        self._role_policy = role_policy
+        # Held while the crew or the model is being changed; a task waits for it to start.
+        self.setup = asyncio.Lock()
         self.root = root
         self._use_checkpoints = checkpoints
         self.max_steps = max_steps  # step budget per task (against a looping model)
@@ -532,15 +539,34 @@ class ChatSession:
             subagent_launch=self._role_launch if anatomy.model_roles else None,
             subagent_started=self.roles.subagent_started if anatomy.model_roles else None,
             subagent_done=self.roles.child_done if anatomy.model_roles else None,
+            subagent_recall=self._recall_part,
+        )
+
+    def _recall_part(self, session_id: str) -> PartIdentity | None:
+        """What a crew part of an earlier run started as, from its own log."""
+        ran = part_identity(self.log_of(session_id))
+        if ran is None or ran.agent_role is None:
+            return None
+        return PartIdentity(
+            "openhood", ran.agent_role, ran.provider, ran.model, ran.effort, own=False
         )
 
     def _role_launch(self, harness: str, role: str = "worker") -> Launch:
         """The role decision for a freshly launched sub-agent. A model the user pinned in
         `subagent_args` (`-m x`, `--model x`, `--model=x`) is left alone: no decision at all."""
-        given = (self._subagent_args or {}).get(harness, ())
-        if any(a in ("-m", "--model") or a.startswith(("--model=", "-m")) for a in given):
-            return Launch()
+        if harness == "openhood" and self.pinned_model():
+            return self.roles.unrouted(harness, role, "model_pinned")
         return self.roles.subagent_launch(harness, role)
+
+    def pinned_model(self) -> str:
+        """The model `subagent_args` forces on every openhood child; empty when there is none."""
+        given = list((self._subagent_args or {}).get("openhood", ()))
+        for index, flag in enumerate(given):
+            if flag in ("-m", "--model"):
+                return given[index + 1] if index + 1 < len(given) else flag
+            if flag.startswith(("--model=", "-m")):
+                return flag.removeprefix("--model=").removeprefix("-m").removeprefix("=")
+        return ""
 
     def _role_window(self, target: Target) -> int | None:
         """Context window of a model from the model lists already loaded (no network)."""
@@ -635,6 +661,7 @@ class ChatSession:
             window_loader=self._context_window,
             environment=environment,
             design_texts=copy.DESIGN_TEXTS,
+            agent_role=self._role_policy.role if self._role_policy else None,
         )
 
     async def _context_window(self) -> ContextBudget | None:
@@ -689,7 +716,9 @@ class ChatSession:
         return dropped
 
     def _new_permissions(self) -> PermissionManager:
-        permissions = PermissionManager(self.root, self.tools, self.permission_mode)
+        permissions = PermissionManager(
+            self.root, self.tools, self.permission_mode, self._role_policy
+        )
         self._apply_allowed(permissions)
         kept = {n for n in self._tool_names() if permissions.policy(n) is Decision.ALLOW}
         lost = sorted(self.session_grants - kept)
@@ -787,12 +816,15 @@ class ChatSession:
             case "/new":
                 self.log.release()
                 self.log = new_session_log(self.sessions_dir)
-                self._forget_parts()
+                stopped = self._forget_parts()
                 self.permissions = self._new_permissions()
                 # Undo covers only the new session's tasks.
                 self.checkpoints = self._new_checkpoints()
                 self.agent = self._build_agent([])
-                return CommandReply(copy.new_session(self.label), reset=True)
+                text = copy.new_session(self.label)
+                if stopped:
+                    text = f"{text}\n\n{copy.parts_left(stopped)}"
+                return CommandReply(text, reset=True)
             case "/resume":
                 return self._resume(argument)
             case "/undo":
@@ -1214,6 +1246,8 @@ class ChatSession:
             layers_on = self.anatomy.model_roles and self.anatomy.subagents
             text = copy.advise_panel(advice, when, layers_on)
             return CommandReply(text, view="panel", title=copy.ADVISE_TITLE)
+        if self.children_running:
+            return CommandReply(copy.CREW_PARTS_RUNNING, failed=True)
         roles = advice.role_map()
         wants_main = args[1:] == ["main"]
         no_leader = copy.ADVISE_MAIN_NO_LEADER if wants_main and advice.leader is None else ""
@@ -1643,6 +1677,8 @@ class ChatSession:
         except ValueError:
             return CommandReply(copy.not_found(copy.KIND_ANATOMY, argument, "/anatomy"))
         if picked.name != self.anatomy.name:
+            if self.children_running:
+                return CommandReply(copy.CREW_PARTS_RUNNING, failed=True)
             self._use_anatomy(picked)
         self._save()
         return CommandReply(copy.anatomy_set(self._anatomy_label(), len(self._tool_names())))
@@ -1654,6 +1690,32 @@ class ChatSession:
         # The tool list changed: session grants do not carry over; `--allow` is re-applied.
         self.permissions = self._new_permissions()
         self._rebuild()
+
+    @property
+    def children_running(self) -> bool:
+        """A sub-agent works right now: it may write files, and new tools would lose it."""
+        return self.tools.subagents is not None and bool(self.tools.subagents.running)
+
+    async def stop_children(self) -> int:
+        """Stops every running sub-agent of this chat; returns how many there were."""
+        table = self.tools.subagents
+        return await asyncio.to_thread(table.stop_running) if table is not None else 0
+
+    def adopt_crew(self, source: "ChatSession", *, main: bool) -> None:
+        """Takes over the crew another chat of this window just saved: the role map, the layers
+        it needs and, with `main`, the leader. Nothing is written to the settings here."""
+        if source is self:
+            return
+        self.roles.config = source.roles.config
+        chosen = self.anatomy_chosen
+        if source.anatomy.model_roles and source.anatomy.subagents and not self.children_running:
+            self._open_layers(ADVISE_LAYERS)
+        self.anatomy_chosen = chosen
+        leader = (source.provider, source.model, source.effort)
+        if main and leader != (self.provider, self.model, self.effort):
+            self.provider, self.model, self.effort = leader
+            self.model_chosen = source.model_chosen
+            self._rebuild()
 
     def _open_layers(self, wanted: tuple[str, ...]) -> list[str]:
         """Opens the layers that are closed, keeping the others; returns the ones it opened."""
@@ -1669,7 +1731,10 @@ class ChatSession:
         added, removed, resets = layer_changes(menu.on, on)
         if not added and not removed:
             return CommandReply()
-        self._anatomy(compose(menu.base, set(on) | (set(self.anatomy_layers()) - layer_names())))
+        wanted = set(on) | (set(self.anatomy_layers()) - layer_names())
+        reply = self._anatomy(compose(menu.base, wanted))
+        if reply.failed:
+            return reply
         return CommandReply(copy.layers_applied(added, removed, resets))
 
     def anatomy_layers(self) -> list[str]:
@@ -1900,6 +1965,8 @@ class ChatSession:
         layers_on = {layer for layer in LAYERS if getattr(self.anatomy, layer)}
         turning_on = "memory" not in layers_on
         reply = self._anatomy(compose(base, layers_on ^ {"memory"}))
+        if reply.failed:
+            return reply
         if not turning_on:
             return replace(reply, text=copy.MEMORY_OFF)
         problems: list[str] = []
@@ -1916,7 +1983,7 @@ class ChatSession:
         return await asyncio.to_thread(
             subprocess.run,
             [
-                "git",
+                git_program(),
                 *safe_git_args(self.root),
                 "-c",
                 "core.quotepath=off",
@@ -1948,6 +2015,8 @@ class ChatSession:
 
     def assign_role(self, role: str, model: str) -> CommandReply:
         """Sets one role's model (`provider/model`), opening the layers it needs to run."""
+        if self.children_running:
+            return CommandReply(copy.CREW_PARTS_RUNNING, failed=True)
         opened, problem = self._write_roles({role: model}, None)
         if problem:
             return CommandReply(problem, failed=True)
@@ -1963,9 +2032,19 @@ class ChatSession:
         )
         return CommandReply(self._with_opened(copy.crew_assigned(role, model), opened))
 
-    def _forget_parts(self) -> None:
+    def _forget_parts(self) -> int:
+        """The conversation is left: its parts have nobody to work for and are stopped. Returns
+        how many were still running."""
         if self.tools.parts is not None:
             self.tools.parts.forget()
+        table = self.tools.subagents
+        if table is None:
+            return 0
+        table.forget()
+        running = len(table.running)
+        if running:  # may take seconds: not on the caller's loop
+            threading.Thread(target=table.stop_running, daemon=True).start()
+        return running
 
     def flush_parts(self) -> list[SubagentPart]:
         """Sub-agent progress that arrived while no turn was running: logged and returned."""
@@ -2024,6 +2103,8 @@ class ChatSession:
             return copy.UNDO_CHAT_ONLY
         if self.checkpoints.broken is not None:
             return copy.undo_disabled(self.checkpoints.broken)
+        if self.children_running:
+            return copy.UNDO_PARTS_RUNNING
         try:
             restored = await asyncio.to_thread(self.checkpoints.undo)
         except CheckpointUnavailable as exc:
@@ -2116,6 +2197,7 @@ class ChatSession:
     async def aclose(self, *, own_only: bool = False) -> None:
         """`close` plus the model client: the active one and any replaced one still closing."""
         self.close(own_only=own_only)
+        self.flush_parts()  # how the parts stopped here ended
         self.log.release()
         if self._closing:
             await asyncio.gather(*self._closing, return_exceptions=True)
@@ -2202,10 +2284,13 @@ class ChatSession:
 
     def resume_session(self, session_id: str) -> CommandReply | None:
         """`-p --session`: the session id is the log file name (no suffix); None when missing."""
-        path = self.sessions_dir / f"{session_id}.jsonl"
-        if Path(session_id).name != session_id or not path.is_file():
-            return None
-        return self._resume_path(path)
+        path = self.log_of(session_id)
+        return self._resume_path(path) if path.is_file() else None
+
+    def log_of(self, session_id: str) -> Path:
+        """The log file of a session id; the folder itself for an id that is not a plain name."""
+        plain = bool(session_id) and Path(session_id).name == session_id and ":" not in session_id
+        return self.sessions_dir / (f"{session_id}.jsonl" if plain else "")
 
     def _resume(self, argument: str) -> CommandReply:
         sessions = self._recent_sessions()
@@ -2353,7 +2438,8 @@ def transcript_markdown(events: list[Event]) -> str:
             lines.append(f"- {mark} `{what}`" + (f" → {event.outcome}" if event.outcome else ""))
         elif isinstance(event, HarnessIntervened):
             layer = copy.label_of(copy.LAYER_TITLES, event.layer)
-            lines.append(f"- {g.INTERVENTION} {layer}: {event.summary}")
+            text = copy.intervention_text(event.layer, event.summary, event.data)
+            lines.append(f"- {g.INTERVENTION} {layer}: {text}")
     return "\n".join(lines).strip() + "\n"
 
 

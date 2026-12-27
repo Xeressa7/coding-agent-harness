@@ -179,11 +179,6 @@ def build_instructions(
     return Instructions(tuple(sections))
 
 
-def role_brief(role: str) -> str:
-    """The short text a delegated part starts with (prompts/roles/)."""
-    return prompt_text(f"roles/{role}.md")
-
-
 def _delegation_sections(anatomy: Anatomy) -> list[Section]:
     """A user's session with the `subagents` layer is told when to split; a sub-agent is told
     its role."""

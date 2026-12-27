@@ -10,6 +10,7 @@ from typing import Any, Literal, cast
 from openhood.core.events import (
     ContextCompacted,
     Event,
+    HarnessIntervened,
     ModelReplied,
     ModelStarted,
     PermissionRequested,
@@ -74,7 +75,9 @@ def _waiting(call: ToolCall) -> Part | None:
     if args.get("live_id"):  # a message into an open chat, not a part
         return None
     title = str(args.get("title") or args.get("prompt") or "")
-    return Part("", call.id, str(args.get("role") or "worker"), short(title, 40))
+    harness = str(args.get("harness") or "openhood")
+    role = str(args.get("role") or "worker") if harness == "openhood" else harness
+    return Part("", call.id, role, short(title, 40))
 
 
 class CrewState:
@@ -94,6 +97,8 @@ class CrewState:
         self._ended: datetime | None = None
         self._cost: float | None = None
         self._split = False  # this task started a part
+        self._seen: set[str] = set()  # part ids of the whole session
+        self._notes: list[dict[str, Any]] = []  # why the crew did not work as set up
         self.version += 1
 
     def apply(self, event: Event) -> None:
@@ -105,6 +110,7 @@ class CrewState:
                 self._provider, self._model = event.provider, event.model
                 self._effort = event.effort
                 self._state, self._split, self._cost = "working", False, None
+                self._notes = []
                 self._started, self._ended = event.timestamp, None
             case ModelReplied():
                 self._spend(event.cost_usd)
@@ -125,6 +131,9 @@ class CrewState:
                 ]
             case SubagentPart():
                 self._part(event)
+            case HarnessIntervened():
+                if not self._note(event):
+                    return
             case TaskFinished(reason=reason):
                 self._state, self._ended = _LEADER_END[reason], event.timestamp
                 self._parts = [p for p in self._parts if p.state != "waiting"]
@@ -153,12 +162,30 @@ class CrewState:
             self._ended = self._ended or self._started
         self.version += 1
 
+    def _note(self, event: HarnessIntervened) -> bool:
+        data = event.data or {}
+        role = data.get("role")
+        told = event.layer == "subagents" and data.get("code") != "late_results"
+        routed_away = (
+            event.layer == "model_roles"
+            and event.action in ("unrouted", "fallback")
+            and role not in ("compact", "refine")
+        )
+        note = {"code": data.get("code"), "role": role, "summary": event.summary}
+        new = (told or routed_away) and note not in self._notes
+        if new:
+            self._notes.append(note)
+        return new
+
     def _spend(self, cost: float | None) -> None:
         if cost is not None:
             self._cost = (self._cost or 0.0) + cost
 
     def _part(self, event: SubagentPart) -> None:
         index = next((i for i, p in enumerate(self._parts) if p.id == event.part_id), None)
+        if index is None and event.part_id in self._seen:
+            return  # the late end of an earlier task's part
+        self._seen.add(event.part_id)
         if index is None:
             index = next(
                 (
@@ -250,6 +277,7 @@ class CrewState:
                 "elapsed_s": elapsed,
             },
             "not_split": finished and not self._split,
+            "notes": [dict(n) for n in self._notes],
         }
 
 

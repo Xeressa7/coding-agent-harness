@@ -12,7 +12,7 @@ import designerLight from "./crew/tasarimci-acik.webp";
 import reviewerDark from "./crew/denetci-koyu.webp";
 import reviewerLight from "./crew/denetci-acik.webp";
 import { L } from "./texts";
-import type { CrewRole } from "./types";
+import type { CrewRole, PartRole } from "./types";
 
 interface Art {
   dark: string;
@@ -33,8 +33,8 @@ export const ART: Record<CrewRole, Art> = {
 
 export const ROLES = Object.keys(ART) as CrewRole[];
 
-/** A role the window has no picture for (a newer sidecar) is drawn as the worker. */
-const artOf = (role: CrewRole): Art => ART[role] ?? ART.worker;
+/** A part handed to another harness has no crew picture. */
+const artOf = (role: PartRole): Art | undefined => (ART as Record<string, Art | undefined>)[role];
 
 /** The theme's ground, as the app marks it on the root element. */
 function useLight(): boolean {
@@ -60,9 +60,10 @@ function eyeMask(art: Art): CSSProperties {
 /** plain: printed. lit: working. half: stuck. eyes: waiting in the dark. */
 export type PictureMod = "" | "lit" | "half" | "eyes";
 
-export function Picture({ role, mod = "" }: { role: CrewRole; mod?: PictureMod }) {
+export function Picture({ role, mod = "" }: { role: PartRole; mod?: PictureMod }) {
   const light = useLight();
   const art = artOf(role);
+  if (!art) return null;
   const src = mod === "eyes" || !light ? art.dark : art.light;
   const alt = `${L("ROLE_CREW_LABELS", role)}: ${L("DESKTOP_CREW_ANIMALS", role)}`;
   const image = { loading: "lazy", decoding: "async", draggable: false, src } as const;
@@ -83,9 +84,10 @@ export function Picture({ role, mod = "" }: { role: CrewRole; mod?: PictureMod }
 
 export type HeadMod = "" | "lit" | "error" | "eyes" | "faded";
 
-export function Head({ role, size = 32, mod = "" }: { role: CrewRole; size?: 32 | 48; mod?: HeadMod }) {
+export function Head({ role, size = 32, mod = "" }: { role: PartRole; size?: 32 | 48; mod?: HeadMod }) {
   const light = useLight();
   const art = artOf(role);
+  if (!art) return <span className={`cr-head s${size} none`} aria-hidden="true" />;
   const [x, y, width] = art.head;
   const zoom = 1 / width;
   const style: CSSProperties = {

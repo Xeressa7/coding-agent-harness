@@ -1,6 +1,10 @@
 // Small wordings both crew screens share. The words come from the catalog, the numbers from here.
 import { L, T } from "./texts";
 
+/** A change that got no answer: the session was closed (404), or the sidecar is gone. */
+export const lost = (error: unknown) =>
+  T(String(error).endsWith(": 404") ? "DESKTOP_SESSION_GONE" : "DESKTOP_LINK_LOST");
+
 export const money = (value: number) => `$${value.toFixed(3).replace(".", ",")}`;
 
 export function duration(seconds: number): string {

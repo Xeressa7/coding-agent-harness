@@ -529,8 +529,10 @@ def test_subagent_launch_passes_the_role_model_to_an_openhood_child(tmp_path: Pa
 def test_a_model_pinned_in_subagent_args_is_left_alone(tmp_path: Path, pin: list[str]) -> None:
     session = make_session(tmp_path, "bash+subagents+model_roles", subagent_args={"openhood": pin})
     launch = session._role_launch("openhood")  # type: ignore[reportPrivateUsage]
-    assert launch.flags == [] and launch.token is None
-    assert session.roles.take_events() == []
+    assert launch.flags == [] and launch.provider is None
+    session.roles.subagent_started(launch.token)  # the child runs on another model: recorded
+    (event,) = session.roles.take_events()
+    assert event.action == "unrouted" and (event.data or {})["code"] == "model_pinned"
 
 
 def test_subagent_tool_gets_the_flags_at_each_launch(tmp_path: Path) -> None:
@@ -639,17 +641,23 @@ class FakeChild:
 
     def __init__(self, agent_id: str, cost: float, subtype: str = "success") -> None:
         self.agent_id, self.harness, self.prompt = agent_id, "openhood", "p"
-        self.background = self.stopped = self.reported = False
-        self.launch_token: object = None
+        self.background = self.stopped = self.reported = self.collected = False
+        self.owner: object = None
+        self.cost_seen: float | None = None
+        self.tokens_seen: int | None = None
+        self.may_write = False
         self.finished, self.exit_code, self.elapsed, self.stderr = True, 0, 0.1, ""
         error = str(subtype == "error").lower()
         self.stdout = (
             f'{{"type": "result", "subtype": "{subtype}", "is_error": {error}, '
-            f'"result": "ok", "total_cost_usd": {cost}}}'
+            f'"result": "ok", "session_id": "s1", "error_kind": "provider", '
+            f'"total_cost_usd": {cost}}}'
         )
 
 
 class FakeTable:
+    has_room = True
+
     def __init__(self, *children: FakeChild, fail_first: bool = False) -> None:
         self.children = list(children)
         self.argv: list[list[str]] = []
@@ -675,7 +683,7 @@ def child_tool(rig: Rig, table: FakeTable, tmp_path: Path):  # noqa: ANN201
     )
 
 
-async def test_resumed_subagent_gets_no_new_model_flag_and_the_child_cost_is_booked(
+async def test_a_resumed_subagent_keeps_its_model_and_its_cost_counts_for_the_role(
     tmp_path: Path,
 ) -> None:
     from openhood.tools.subagent import AgentParams
@@ -685,8 +693,10 @@ async def test_resumed_subagent_gets_no_new_model_flag_and_the_child_cost_is_boo
     tool = child_tool(rig, table, tmp_path)
     await tool.run(AgentParams(harness="openhood", prompt="p"))
     await tool.run(AgentParams(harness="openhood", prompt="p", session_id="s1"))
-    assert "-m" in table.argv[0] and "-m" not in table.argv[1]
-    assert rig.router.spent["worker"].cost_usd == 0.25  # only the routed child is a role call
+    kept = ["-m", "openai/gpt-6.2-sol", "--effort", "default"]
+    assert table.argv[0][7:9] == kept[:2]
+    assert table.argv[1][7:13] == ["--session", "s1", *kept]
+    assert rig.router.spent["worker"].cost_usd == 0.5
     assert rig.router.quota().used == pytest.approx(50)  # the ledger saw both children
     assert len(rig.router.take_events()) == 1  # the resumed launch made no decision
 
@@ -727,7 +737,7 @@ def test_a_claude_child_neither_marks_a_model_broken_nor_books_the_plan_ledger()
     child = SubagentResult("claude", "error", True, "", total_cost_usd=0.5)
     rig.router.child_done(child, launch.token)
     assert rig.router.quota().used == 0 and rig.router.resolve("worker").target is not None
-    mine = SubagentResult("openhood", "error", True, "", total_cost_usd=0.5)
+    mine = SubagentResult("openhood", "error", True, "", total_cost_usd=0.5, error_kind="provider")
     rig.router.child_done(mine, launch.token)
     assert rig.router.resolve("worker").target is None
     assert rig.router.quota().used == pytest.approx(50)
@@ -921,7 +931,9 @@ def test_two_launches_in_flight_are_credited_to_their_own_routes() -> None:
     second = rig.router.subagent_launch("openhood")
     assert first.flags[1] == "openai/gpt-6.3-astra"
     assert second.flags[1] == "openai/gpt-6.2-sol"
-    failed = SubagentResult("openhood", "error", True, "", total_cost_usd=0.2)
+    failed = SubagentResult(
+        "openhood", "error", True, "", total_cost_usd=0.2, error_kind="provider"
+    )
     rig.router.child_done(failed, first.token)  # the older launch ends last-started-first
     assert rig.router.resolve("worker").target == Target("openai", "gpt-6.2-sol")
     rig.percent = 10
@@ -1108,4 +1120,4 @@ def test_the_attached_model_forms_count_as_pinned(tmp_path: Path, pin: str) -> N
     session = make_session(
         tmp_path, "bash+subagents+model_roles", subagent_args={"openhood": [pin]}
     )
-    assert session._role_launch("openhood").token is None  # type: ignore[reportPrivateUsage]
+    assert session._role_launch("openhood").flags == []  # type: ignore[reportPrivateUsage]

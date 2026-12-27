@@ -635,6 +635,7 @@ ACTIONS = {
     "stage": "aşama geçildi",
     "reprompt": "modelden düzeltme istendi",
     "degrade": "Açık soruya düşürüldü",
+    "unrouted": "rolün modeli uygulanmadı",
     "done": "rehber bitti",
 }
 # Instruction section kinds (core/instructions.py); the order is the order in the instructions.
@@ -1335,8 +1336,9 @@ LAYER_LONG = {
     "gövdeyi gerektiğinde skill aracıyla yükler.",
     "minimal_prompt": "Taban talimatın yerine eski dört cümlelik metin kullanılır. Yeni "
     "tabanın etkisini ölçmek için deney kolu.",
-    "subagents": "Başka ajanlara (openhood, claude) iş verme araçları açılır. Alt ajan "
-    "izinleri ayarlardan gelir.",
+    "subagents": "Başka ajanlara (openhood, claude) iş verme araçları açılır. openhood alt "
+    "ajanının iznini rolü belirler: işçi proje dosyalarını yazar, ötekiler yalnız okur. "
+    "Claude'un izinleri ayarlardan gelir.",
     "subagent_worktrees": "Alt ajanlar açıkken her alt ajan paylaşılan kökte değil, projenin "
     "aynı commit'inden açılan ayrı bir git çalışma ağacında çalışır. Süreç bitince "
     "değişiklikler ağaçla birlikte silinir. Git deposu ya da commit yoksa paylaşılan köke "
@@ -1506,6 +1508,7 @@ _ROLE_NAMES = {
     "researcher": "Araştırmacı",
     "designer": "Tasarımcı",
     "reviewer": "Denetçi",
+    "claude": "Claude Code",  # another harness: no crew role
 }
 # Same ids and order as core/roles.py ROLES and CREW_ROLES.
 SIDE_ROLES = ("compact", "refine", "worker", "researcher", "designer", "reviewer")
@@ -1555,6 +1558,10 @@ def crew_tally(counts: Mapping[str, int]) -> str:
     )
 
 
+def role_name(role: str) -> str:
+    return label_of(_ROLE_NAMES, role)
+
+
 def part_step(steps: int) -> str:
     return f"{steps}. adım"
 
@@ -1576,7 +1583,7 @@ def part_activity(role: str, action: str) -> str:
 
 def part_line(role: str, title: str, phase: str, result: str, denials: Sequence[str]) -> str:
     """Flow/plain line of a part that started or ended."""
-    state = PART_STATE_LABELS["running" if phase == "started" else phase].lower()
+    state = PART_STATE_LABELS.get(phase, PART_STATE_LABELS["running"]).lower()
     parts = [f"{label_of(_ROLE_NAMES, role)} {state}", title]
     if denials:
         parts.append(f"izin verilmedi: {', '.join(dict.fromkeys(denials))}")
@@ -1590,6 +1597,9 @@ def role_note(code: str, label: str) -> str:
     notes = {
         "reviewer_differs": "denetçi işçiden farklı bir model olsun",
         "needs_image": f"{label} görsel girdi almıyor",
+        "outside_harness": f"{label} kendi modeliyle çalışır, ekip için seçilen model uygulanmadı",
+        "model_pinned": "`subagent_args` ayarındaki model kullanıldı, rolün modeli uygulanmadı",
+        "no_provider": "lider modeli alt ajana verilemiyor, kayıtlı ana model kullanıldı",
     }
     return notes.get(code, code)
 
@@ -1621,6 +1631,7 @@ DESKTOP_CREW_NEEDS = {
 }
 DESKTOP_CREW_WHY_OFF = "Kadro kapalı, bu işi de lider modeli yapıyor."
 DESKTOP_CREW_WHY_PICKED = "Bu modeli sen seçtin."
+DESKTOP_CREW_WHY_PINNED = "Ayarlarındaki sabit model bütün parçalarda kullanılıyor."
 DESKTOP_CREW_WHY_STAYS = "Ayrı bir model atanamadı, lider modeliyle çalışır."
 DESKTOP_CREW_WHY_SHARED = "İşçiyle aynı modelde kalıyor, ayrı bir model bulunamadı."
 DESKTOP_CREW_EFFORTS = {
@@ -1702,7 +1713,21 @@ CREW_TRAINING = "Yazdıkların model eğitiminde kullanılır."
 CREW_QUOTA_UNKNOWN = "Kota payı bilinmiyor."
 CREW_UNKNOWN_ROLE = "Böyle bir rol yok."
 CREW_BUSY = "Bu oturumda görev sürüyor. Bitince ya da durdurunca değiştirebilirsin."
+CREW_PARTS_RUNNING = (
+    "Arka planda ekip parçası çalışıyor. Bitince ya da durdurunca değiştirebilirsin."
+)
+CREW_CHANGING = "Ekip ayarı yazılıyor, görev hemen ardından başlayacak"
+CREW_PINNED = "`subagent_args` ayarındaki model kullanılıyor"
+CREW_PARTS_STOPPED = "Ekip parçaları durduruldu"
 CREW_NO_DESIGNER = "Görsel girdi alan uygun model yok."
+CREW_FLAGS_BROKEN = (
+    "Ekip parçasının rolü eksik ya da tutarsız, parça başlatılmadı. "
+    "Ayarlardaki `subagent_args` değerini denetle."
+)
+
+
+def crew_not_a_part(session_id: str) -> str:
+    return f"{session_id} bu rolde çalışmış bir ekip parçası değil, devam ettirilmedi"
 
 
 def crew_over_plan(tasks: int | None) -> str:
@@ -1884,7 +1909,12 @@ GUIDE_ACTIONS = {
 }
 
 
+CREW_ACTIONS = {"warn": "modele hatırlatıldı", "inject": "modele iletildi"}
+
+
 def action_label(layer: str, action: str) -> str:
+    if layer == "subagents":
+        return CREW_ACTIONS.get(action, "")
     if layer == "design_guide" and action in GUIDE_ACTIONS:
         return GUIDE_ACTIONS[action]
     return ACTIONS.get(action, action)
@@ -2125,6 +2155,14 @@ def new_session(label: str) -> str:
     return f"Yeni oturum · {label}"
 
 
+def parts_left(count: int) -> str:
+    """The conversation was left while its sub-agents still ran."""
+    return (
+        f"Çalışan {count} ekip parçası durduruldu. Yarım kalan dosya değişikliklerini `/undo` "
+        "geri almaz, dosyalara kendin bak."
+    )
+
+
 def resumed(first_task: str, label: str) -> str:
     return f"Devam: {first_task} · {label}" if first_task else f"Devam · {label}"
 
@@ -2149,6 +2187,9 @@ MEMORY_NO_CTX = "`ctx` yok"
 MEMORY_NO_CONFIG = "`context.yaml` yok · `ctx bootstrap --project <ad>`"
 UNDO_CHAT_ONLY = "Geri alma yalnız oturumda var"
 UNDO_NONE = "Geri alınacak değişiklik yok"
+UNDO_PARTS_RUNNING = (
+    "Ekip parçası hâlâ dosyalara yazıyor olabilir. Bitince ya da durdurunca geri alabilirsin."
+)
 UNDO_SKIP_REASONS = {
     "occupied": "yerinde başka içerik var, silinmedi",
     "target_missing": "bağlantının hedefi artık yok",
@@ -3042,6 +3083,32 @@ def native_status_idle(label: str) -> str:
 
 def native_task_heading(number: int) -> str:
     return f"{TASK} {number}"
+
+
+# Crew matters in a task's record; core gives the code, the words are here.
+CREW_NOTES = {
+    "worker_read_only": "Bu oturum dosya yazamıyor, işçi de yazamaz. Yalnız okuyup rapor verir.",
+    "worker_hooked": "Kancaların dosya yazmayı denetliyor ve ekip parçalarında çalışmıyor. "
+    "Bu yüzden işçi dosya yazamaz.",
+    "worker_refused": "Bu görevde bir dosya değişikliğini reddettin. Görev bitene kadar işçiler "
+    "dosya yazamaz, yalnız okur.",
+    "worktree_skipped": "İşçiler ayrı çalışma ağacında değil, projenin kendisinde yazar. Böylece "
+    "değişiklikleri görür ve geri alabilirsin.",
+    "parts_open": "Lider bitirmek üzereydi ama açık parçalar vardı, bir kez hatırlatıldı.",
+    "late_results": "Önceki görevin geç biten parçalarının sonucu lidere iletildi.",
+}
+
+
+def crew_note(code: str | None, role: str | None, summary: str) -> str:
+    """One line on the crew view saying why the crew did not work as it was set up."""
+    text = CREW_NOTES.get(code or "", summary)
+    return f"{label_of(_ROLE_NAMES, role)}: {text}" if role else text
+
+
+def intervention_text(layer: str, summary: str, data: Mapping[str, Any] | None) -> str:
+    """What a harness layer did: the catalog's words for a crew matter, else its own summary."""
+    code = str((data or {}).get("code", ""))
+    return CREW_NOTES.get(code, summary) if layer == "subagents" else summary
 
 
 def native_intervention(layer: str, summary: str) -> str:

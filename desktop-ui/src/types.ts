@@ -30,7 +30,7 @@ export interface Message {
   /** A note a harness layer left in the conversation: which layer. */
   layer?: string;
   /** A part that started or ended: whose, and which of the two. */
-  role?: CrewRole;
+  role?: PartRole;
   phase?: "started" | "done" | "failed" | "stopped";
 }
 
@@ -67,6 +67,10 @@ export interface Session {
   warning: string;
   git: Git | null;
   logPath: string;
+  /** Both crew layers are open: a task here is split into parts. */
+  crewOn: boolean;
+  /** The task runs, or a background part of it still does. */
+  working: boolean;
 }
 
 export interface SidebarRow {
@@ -264,13 +268,15 @@ export interface Timeline {
 }
 
 export type CrewRole = "main" | "worker" | "researcher" | "designer" | "reviewer";
+/** A crew role, or another harness a part was handed to (no crew picture). */
+export type PartRole = CrewRole | "claude";
 export type PartState = "waiting" | "running" | "done" | "failed" | "stopped";
 export type LeaderState = "idle" | "working" | "waiting" | "done" | "failed" | "stopped";
 
 export interface CrewPart {
   id: string | null;
   call_id: string;
-  role: CrewRole;
+  role: PartRole;
   role_label: string;
   title: string;
   state: PartState;
@@ -300,6 +306,8 @@ export interface CrewView {
   parts: CrewPart[];
   totals: { parts: number; running: number; cost_usd: number | null; elapsed_s: number | null; tally: string };
   not_split: boolean;
+  /** Why the crew did not work as it was set up, one line each. */
+  notes: { code: string | null; role: string | null; text: string }[];
 }
 
 export type CrewInputs = Record<"image" | "video" | "audio", boolean | null>;

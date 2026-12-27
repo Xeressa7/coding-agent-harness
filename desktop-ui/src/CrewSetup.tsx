@@ -4,7 +4,7 @@ import { useState } from "react";
 import { post } from "./api";
 import { Head, Picture, ROLES } from "./CrewArt";
 import { CrewDrawer } from "./CrewDrawer";
-import { quota, thinking } from "./crewText";
+import { lost, quota, thinking } from "./crewText";
 import { useApp } from "./ctx";
 import { L, T } from "./texts";
 import type { CrewChoice, CrewRole, CrewSetup, Outcome } from "./types";
@@ -19,7 +19,7 @@ export function CrewSetupView({ session }: { session: string | undefined }) {
   const [editing, setEditing] = useState<CrewRole | null>(null);
   const [status, setStatus] = useState<Outcome | null>(null);
   const [applying, setApplying] = useState(false);
-  const busy = Boolean(session && app.sessions[session]?.running);
+  const busy = Boolean(session && app.sessions[session]?.working);
 
   if (!data) {
     return failed ? (
@@ -54,8 +54,8 @@ export function CrewSetupView({ session }: { session: string | undefined }) {
       const main = cards.some((c) => c.role === "main" && c.changed);
       setStatus(await post<Outcome>("/api/crew/apply", { main }, { session }));
       app.bump();
-    } catch {
-      setStatus({ ok: false, text: T("DESKTOP_LINK_LOST") });
+    } catch (e) {
+      setStatus({ ok: false, text: lost(e) });
     } finally {
       setApplying(false);
       void reload();

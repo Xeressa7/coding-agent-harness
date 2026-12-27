@@ -8,9 +8,11 @@ passes `safe_git_args(repo)` first (`git <args> status ...`) and runs with `git_
 
 import os
 import subprocess
+from functools import lru_cache
 from pathlib import Path
 
 from openhood.environments.local import command_environment
+from openhood.environments.processes import NO_CURRENT_FOLDER, find_program
 
 # os.devnull is NUL on Windows, /dev/null elsewhere.
 GIT_SAFE_ARGS = (
@@ -27,10 +29,25 @@ _FILTER_KEYS = ("clean", "smudge", "process")
 _TRUSTED_SCOPES = ("system", "global")
 
 
+def git_program() -> str:
+    """git's full path. A bare "git" would start a `git.exe` lying in the current folder on
+    Windows. FileNotFoundError when it is not on PATH, as starting it would raise."""
+    return _git_on(os.environ.get("PATH", os.defpath))
+
+
+@lru_cache(maxsize=8)
+def _git_on(path: str) -> str:
+    found = find_program("git.exe" if os.name == "nt" else "git", path)
+    if found is None:
+        raise FileNotFoundError("git")
+    return found
+
+
 def git_environment() -> dict[str, str]:
     """Environment of a harness git call: secrets filtered (a model command can read the
     environment of any process of the same user), the rest (HOME, PATH, GIT_*, LANG) kept."""
-    return {**command_environment(), "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0"}
+    own = {"GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0"}
+    return {**command_environment(), **own, **NO_CURRENT_FOLDER}
 
 
 def filter_drivers(repo: Path) -> list[str]:
@@ -41,7 +58,7 @@ def filter_drivers(repo: Path) -> list[str]:
     try:
         done = subprocess.run(
             [
-                "git",
+                git_program(),
                 *GIT_SAFE_ARGS,
                 "-C",
                 str(repo),

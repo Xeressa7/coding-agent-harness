@@ -28,6 +28,7 @@ from openhood.cli.desktop.tab import Tab
 from openhood.cli.layer_menu import build_menu
 from openhood.core.checkpoints import CheckpointUnavailable, FileChange
 from openhood.environments import links
+from openhood.environments.processes import NO_CURRENT_FOLDER
 from openhood.tools.base import short
 
 # Folders that are rebuilt or downloaded: not copied, so a node_modules does not decide the size.
@@ -400,6 +401,7 @@ class Comparison:
                 self.check,
                 shell=True,
                 cwd=root,
+                env={**os.environ, **NO_CURRENT_FOLDER},
                 capture_output=True,
                 encoding="utf-8",
                 errors="replace",

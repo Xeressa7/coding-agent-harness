@@ -31,7 +31,7 @@ from typing import cast
 
 from openhood.core.private_files import open_private, private_dir
 from openhood.environments import links
-from openhood.environments.git import GIT_SAFE_ARGS, git_environment
+from openhood.environments.git import GIT_SAFE_ARGS, git_environment, git_program
 
 CHECKPOINTS_HOME = Path.home() / ".openhood" / "checkpoints"
 GIT_TIMEOUT_SECONDS = 60  # büyük ve .gitignore'suz klasörde ilk görüntü uzun sürebilir
@@ -1035,7 +1035,7 @@ class Checkpoints:
         pathspecs = ("--literal-pathspecs",) if literal else ()
         try:
             done = subprocess.run(
-                ["git", *GIT_SAFE_ARGS, *_GIT_CONFIG, *pathspecs, *args],
+                [git_program(), *GIT_SAFE_ARGS, *_GIT_CONFIG, *pathspecs, *args],
                 cwd=folder,
                 env=env,
                 input=stdin,

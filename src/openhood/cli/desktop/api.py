@@ -256,14 +256,14 @@ def create_desktop_app(service: DesktopService, token: str, port: int | None = N
         return found(await service.crew_candidates(session, role))
 
     @app.post("/api/crew/role")
-    async def set_role(role: Text, value: Text, session: str | None = None) -> JSON:
-        return await service.set_role(session, role, value)
+    async def set_role(role: Text, value: Text, session: str | None = None) -> Any:
+        return found(await service.set_role(session, role, value))
 
     @app.post("/api/crew/apply")
     async def apply_crew(
         main: Annotated[bool, Body(embed=True)] = False, session: str | None = None
-    ) -> JSON:
-        return await service.apply_crew(session, main)
+    ) -> Any:
+        return found(await service.apply_crew(session, main))
 
     # ---------------------------------------------------------------- layer experiment
 

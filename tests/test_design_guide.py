@@ -1060,12 +1060,12 @@ def test_a_frozen_build_falls_back_to_a_python_on_the_path(
     def runs_not(python: str) -> bool:
         return False
 
-    monkeypatch.setattr(dg.shutil, "which", which)
+    monkeypatch.setattr(dg, "find_program", which)
     monkeypatch.setattr(dg, "_runs", runs_ok)
     assert dg.find_python() == "/usr/bin/python3"
     monkeypatch.setattr(dg, "_runs", runs_not)  # a Windows Store stub does not run
     assert dg.find_python() is None
-    monkeypatch.setattr(dg.shutil, "which", nothing)
+    monkeypatch.setattr(dg, "find_program", nothing)
     assert dg.find_python() is None
 
 

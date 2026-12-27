@@ -2,7 +2,7 @@
 // Esc closes it, the focus stays inside and goes back to the button that opened it.
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { post } from "./api";
-import { quota, thinking } from "./crewText";
+import { lost, quota, thinking } from "./crewText";
 import { L, T } from "./texts";
 import type { CrewCandidate, CrewChoice, CrewRole, Outcome } from "./types";
 import { Icon, useResource } from "./ui";
@@ -80,8 +80,8 @@ export function CrewDrawer(props: {
       const outcome = await post<Outcome>("/api/crew/role", { role, value }, { session });
       if (outcome.ok) props.onSaved(outcome);
       else setRefused(outcome.text);
-    } catch {
-      setRefused(T("DESKTOP_LINK_LOST"));
+    } catch (e) {
+      setRefused(lost(e));
     } finally {
       setSaving(false);
     }

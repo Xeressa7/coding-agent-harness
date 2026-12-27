@@ -44,6 +44,7 @@ class Tab:
         self._options: tuple[str, ...] = ()
         self._shell: UserShell | None = None  # made with the first command the user types
         self._parts: asyncio.Task[None] | None = None  # follows sub-agents between turns
+        self._stopping: set[asyncio.Future[int]] = set()
 
     # ------------------------------------------------------------------ state
 
@@ -70,6 +71,11 @@ class Tab:
     def blank(self) -> bool:
         """Nothing was said here yet: a new task can use this tab instead of opening another."""
         return not self.view.messages and not self.running
+
+    @property
+    def working(self) -> bool:
+        """The task runs, or a background part of it still does and may write files."""
+        return self.running or self.session.children_running
 
     # ------------------------------------------------------------------ actions
 
@@ -102,8 +108,13 @@ class Tab:
         return True
 
     def stop(self) -> None:
+        """Stops the task and every part it handed out, also one that outlived the task."""
         if self._task is not None:
             self._task.cancel()
+        if self.session.children_running:
+            stopping = asyncio.ensure_future(self.session.stop_children())
+            self._stopping.add(stopping)
+            stopping.add_done_callback(self._stopping.discard)
 
     def choose_permission(self, choice: PermissionChoice) -> None:
         if self._permission is not None and not self._permission.done():
@@ -174,12 +185,12 @@ class Tab:
 
     async def refresh_review(self) -> None:
         """Reads what this session changed; not while a task runs (the files are still moving)."""
-        if not self.running:
+        if not self.working:
             await self.review.refresh(self.session)
 
     async def reject(self, path: str) -> str | None:
         """Puts one file back as it was before the session; the error text, or None."""
-        if self.running:
+        if self.working:
             return copy.DESKTOP_REVIEW_RUNNING
         folder = self.session.root
         Tab._reverting.append(folder)  # no task may start in this folder until the file is back
@@ -216,6 +227,15 @@ class Tab:
 
     async def _run(self, text: str) -> None:
         try:
+            if self.session.setup.locked():
+                self.view.status = copy.CREW_CHANGING
+                self.view.changed()
+            try:
+                async with self.session.setup:  # a change of the crew or the model ends first
+                    pass
+            except asyncio.CancelledError:
+                self.view.add_user(text)  # stopped before it began: the message stays
+                raise
             await run_task(self.session, self.view, text, self)
         finally:
             self._task = None
@@ -229,6 +249,7 @@ class Tab:
             for event in self.session.flush_parts():
                 self.view.apply(event)
             if not self.session.parts_busy:
+                self._finished()  # the files are still now: the review can be read
                 break
             await asyncio.sleep(PARTS_POLL_SECONDS)
 

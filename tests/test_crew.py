@@ -198,6 +198,9 @@ def test_the_delegation_guidance_is_only_there_with_the_layer() -> None:
     off = build_instructions(get_preset("bash")).text()
     on = build_instructions(get_preset("bash+subagents")).text()
     assert "`agent`" not in off and "`agent`" in on
+    for told in ("never ask the user", "independent changes", "broad search", "reviewer reads"):
+        assert told in on
+    assert "separate files" in on and "run the tests and checks yourself" in on
 
 
 def test_a_child_gets_its_role_brief_and_no_delegation_guidance(
@@ -231,7 +234,8 @@ def call(n):
 prompt = next(a[8:] for a in argv if a.startswith("--print="))
 say(kind="task_started", task=prompt, provider="openai", model="gpt-6-luna", effort="low")
 say(kind="model_started", step=1)
-say(kind="model_replied", step=1, text="", cost_usd=0.25)
+say(kind="model_replied", step=1, text="", cost_usd=0.25,
+    usage={"input_tokens": 100, "output_tokens": 10})
 say(kind="tool_started", call=call(1), summary="README.md")
 print("this line is not json", flush=True)
 print('{"kind": "tool_started", "call": 7}', flush=True)
@@ -242,13 +246,20 @@ while "wait" in prompt and not Path(gate).exists():
 if "many" in prompt:
     for n in range(500):
         say(kind="tool_started", call=call(n), summary=f"file {n}")
+if "compact" in prompt:
+    say(kind="context_compacted", step=1, cost_usd=1.0)
+if "refused" in prompt:
+    say(type="result", subtype="error", is_error=True, error="429", error_kind="provider",
+        session_id="s1", num_turns=1, total_cost_usd=0.25)
+    sys.exit(1)
 if "crash" in prompt:
     print("boom", file=sys.stderr)
     sys.exit(3)
 say(kind="model_started", step=2)
 say(kind="model_replied", step=2, text="x", cost_usd=0.5)
 say(type="result", subtype="success", is_error=False, result="## Sonuç\\ndone: " + prompt,
-    session_id="s1", num_turns=2, duration_ms=10, total_cost_usd=0.75, usage={},
+    session_id="s1", num_turns=2, duration_ms=10, total_cost_usd=0.75,
+    usage={"input_tokens": 300, "output_tokens": 30},
     permission_denials=[])
 """
 
@@ -316,7 +327,13 @@ async def test_a_running_child_reports_while_it_runs(child: Path) -> None:
     assert seen.index(done) < seen.index(finished)
     assert finished.result.content.endswith("--- result ---\n## Sonuç\ndone: wait")
     record = json.loads((child / "calls.jsonl").read_text(encoding="utf-8").splitlines()[0])
-    assert record["argv"] == ["--print=wait", "--output-format", "stream-json"]
+    assert record["argv"] == [
+        "--print=wait",
+        "--output-format",
+        "stream-json",
+        "--agent-role=researcher",
+        "--agent-writes=",
+    ]
     assert record["role"] == "researcher"
 
 
@@ -438,7 +455,11 @@ TOKEN = "belirtec"
 
 
 def crew_session(
-    root: Path, script: list[AssistantMessage], saved: list[Any], anatomy: str
+    root: Path,
+    script: list[AssistantMessage],
+    saved: list[Any],
+    anatomy: str,
+    **more: Any,
 ) -> ChatSession:
     async def served(provider: object) -> list[ModelInfo]:
         names = ("gpt-6.3-astra", "gpt-6.2-sol", "gpt-6-luna")
@@ -457,6 +478,7 @@ def crew_session(
         role_ready=lambda name: (name == "openai", "anahtar yok"),
         save_roles=lambda roles, main, layers: saved.append((roles, main, tuple(layers))),
         permission_mode=PermissionMode.BYPASS,
+        **more,
     )
 
 

@@ -27,7 +27,7 @@ from openhood.cli.desktop.compare import Comparison
 from openhood.cli.desktop.connections import kind_of as connection_kind
 from openhood.cli.desktop.connections import links
 from openhood.cli.desktop.customizations import load_customizations
-from openhood.cli.desktop.files import MAX_ENTRIES, is_secret, list_dir, read_log
+from openhood.cli.desktop.files import MAX_ENTRIES, list_dir, read_log
 from openhood.cli.desktop.memory import load_memory, read_note, search
 from openhood.cli.desktop.overview import GitInfo, project_overview, read_git
 from openhood.cli.desktop.projects import (
@@ -63,7 +63,7 @@ from openhood.core.session_log import SessionSummary, list_sessions
 from openhood.environments.local import shutdown_all
 from openhood.llm.credentials import key_source
 from openhood.llm.providers import PROVIDERS
-from openhood.tools.base import short
+from openhood.tools.base import is_secret, short
 
 JSON = dict[str, Any]
 PUSH_DELAY = 0.05  # seconds: a burst of changes becomes one message
@@ -195,7 +195,7 @@ class DesktopService:
         version = entry.tab.view.crew.version
         if self._crew_version.get(session_id) != version:
             self._crew_version[session_id] = version
-            data = crew_data.view(entry.tab.view.crew)
+            data = self._crew_json(entry)
             self.publish({"type": "crew", "id": session_id, "data": data})
         signature = (entry.tab.state, entry.tab.title, len(entry.tab.review.items))
         if self._signature.get(session_id) != signature:  # the sidebar shows exactly these
@@ -242,10 +242,11 @@ class DesktopService:
         return entry.tab.session if entry is not None else self._ensure_spare()
 
     def _folder_busy(self, tab: Tab) -> bool:
-        """A task runs in this tab or in any tab on the same folder: they share one checkpoint
-        repository, so the list is a moving target and a reject could undo the other task."""
+        """A task or a background part runs in this tab or in any tab on the same folder: they
+        share one checkpoint repository, so the list is a moving target and a reject could undo
+        the other task."""
         return any(
-            e.tab.running and same_folder(e.tab.session.root, tab.session.root) for e in self.opened
+            e.tab.working and same_folder(e.tab.session.root, tab.session.root) for e in self.opened
         )
 
     # ------------------------------------------------------------------ texts and theme
@@ -373,6 +374,8 @@ class DesktopService:
             "warning": warning,
             "git": self._git_json(self._git),
             "logPath": str(tab.log_path),
+            "crewOn": crew_data.is_on(tab.session),
+            "working": tab.working,
         }
 
     @staticmethod
@@ -394,41 +397,78 @@ class DesktopService:
 
     def crew_view(self, session_id: str) -> JSON | None:
         entry = self._entry(session_id)
-        return crew_data.view(entry.tab.view.crew) if entry is not None else None
+        return self._crew_json(entry) if entry is not None else None
+
+    @staticmethod
+    def _crew_json(entry: Open) -> JSON:
+        return {
+            **crew_data.view(entry.tab.view.crew),
+            "layers_on": crew_data.is_on(entry.tab.session),
+        }
+
+    def _crew_session(self, session_id: str | None) -> ChatSession:
+        """The session itself; without one, the session the next task would really run in."""
+        if session_id is None and (blank := self._blank_tab()) is not None:
+            return blank.tab.session
+        return self._settings_session(session_id)
 
     async def crew(self, session_id: str | None) -> JSON:
-        return await crew_data.current(self._settings_session(session_id))
+        return await crew_data.current(self._crew_session(session_id))
 
     async def crew_candidates(self, session_id: str | None, role: str) -> JSON | None:
-        return await crew_data.candidates(self._settings_session(session_id), role)
+        return await crew_data.candidates(self._crew_session(session_id), role)
 
-    def _busy(self, session_id: str | None) -> bool:
-        """A change rebuilds the agent: not under a running task."""
-        entry = self._entry(session_id) if session_id else None
-        return entry is not None and entry.tab.running
+    async def set_role(self, session_id: str | None, role: str, value: str) -> JSON | None:
+        return await self._change_crew(
+            session_id,
+            lambda session: crew_data.set_role(session, role, value),
+            main=role == "main",
+        )
 
-    async def set_role(self, session_id: str | None, role: str, value: str) -> JSON:
-        if self._busy(session_id):
+    async def apply_crew(self, session_id: str | None, main: bool) -> JSON | None:
+        return await self._change_crew(
+            session_id, lambda session: crew_data.apply(session, main), main=main
+        )
+
+    async def _change_crew(
+        self,
+        session_id: str | None,
+        change: Callable[[ChatSession], Awaitable[JSON]],
+        *,
+        main: bool,
+    ) -> JSON | None:
+        """Runs one change of the crew; None for a session that is closed. A change waits on the
+        network and rebuilds the agent: a task sent meanwhile starts after it (`setup`)."""
+        if session_id and self._entry(session_id) is None:
+            return None
+        session = self._crew_session(session_id)
+        if self._in_use(session):
             return {"ok": False, "text": copy.CREW_BUSY}
-        reply = await crew_data.set_role(self._settings_session(session_id), role, value)
-        self._crew_changed(session_id)
-        return reply
-
-    async def apply_crew(self, session_id: str | None, main: bool) -> JSON:
-        if self._busy(session_id):
-            return {"ok": False, "text": copy.CREW_BUSY}
-        reply = await crew_data.apply(self._settings_session(session_id), main)
-        self._crew_changed(session_id)
-        return reply
-
-    def _crew_changed(self, session_id: str | None) -> None:
+        async with session.setup:
+            if self._in_use(session):  # it waited behind another change
+                return {"ok": False, "text": copy.CREW_BUSY}
+            reply = await change(session)
+            if reply["ok"]:
+                self._share_crew(session, main)
         self.publish({"type": "crew_setup"})
-        entry = self._entry(session_id) if session_id else None
-        if entry is not None:  # its label and layers may have changed
-            self._touch(entry)
-            spare, self._spare = self._spare, None  # the next tab reads the saved roles
-            if spare is not None and spare is not entry.tab.session:
-                self._later(spare.aclose(own_only=True))
+        return reply
+
+    def _in_use(self, session: ChatSession) -> bool:
+        """A change rebuilds the agent and its tools: not under a task or a running part."""
+        entry = next((e for e in self.opened if e.tab.session is session), None)
+        return session.children_running or (entry is not None and entry.tab.running)
+
+    def _share_crew(self, source: ChatSession, main: bool) -> None:
+        """Every session that has not started yet works with the crew just saved, so the page
+        never says "on" for a task that would run without it."""
+        for entry in self.opened:
+            session = entry.tab.session
+            if entry.tab.blank and session is not source and not session.setup.locked():
+                session.adopt_crew(source, main=main)
+            if entry.tab.blank or session is source:
+                self._touch(entry)  # its label and layers may have changed
+        if self._spare is not None and not self._spare.setup.locked():
+            self._spare.adopt_crew(source, main=main)
 
     # ------------------------------------------------------------------ sessions (open, run)
 
@@ -1160,10 +1200,9 @@ class DesktopService:
     async def settings(self, session_id: str | None = None) -> JSON:
         session = self._settings_session(session_id)
         data = await settings_data.load(session)
-        entry = self._entry(session_id) if session_id else None
         layers = data.layers
         return {
-            "busy": entry is not None and entry.tab.running,
+            "busy": self._locked(session_id),
             "model": data.model,
             "models": [
                 {"value": o.value, "label": o.label, "current": o.current} for o in data.models
@@ -1197,19 +1236,23 @@ class DesktopService:
 
     def _locked(self, session_id: str | None) -> bool:
         entry = self._entry(session_id) if session_id else None
-        return entry is not None and entry.tab.running
+        return entry is not None and entry.tab.working
 
     async def set_model(self, session_id: str | None, value: str) -> str:
         if self._locked(session_id):
             return copy.DESKTOP_SETTINGS_BUSY
-        text = await settings_data.set_model(self._settings_session(session_id), value)
+        session = self._settings_session(session_id)
+        async with session.setup:  # a task sent meanwhile starts with the new model
+            text = await settings_data.set_model(session, value)
         self.publish({"type": "home"})
         return text
 
     async def set_effort(self, session_id: str | None, value: str) -> str:
         if self._locked(session_id):
             return copy.DESKTOP_SETTINGS_BUSY
-        return await settings_data.set_effort(self._settings_session(session_id), value)
+        session = self._settings_session(session_id)
+        async with session.setup:
+            return await settings_data.set_effort(session, value)
 
     def set_layers(self, session_id: str | None, on: list[str]) -> str:
         if self._locked(session_id):

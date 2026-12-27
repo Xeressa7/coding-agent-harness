@@ -27,6 +27,7 @@ class _Event(BaseModel):
 
 
 class TaskStarted(_Event):
+    _omit_none: ClassVar[tuple[str, ...]] = ("agent_role",)
     kind: Literal["task_started"] = "task_started"
     task: str
     images: tuple[ImageAttachment, ...] = ()  # kullanıcının eklediği görseller (dosya yolları)
@@ -43,6 +44,8 @@ class TaskStarted(_Event):
     request: str | None = None
     # Talimatın bölümleri (taban, katmanlar, proje, dil…): ad, kaynak, boyut. Eski kayıtta boş.
     instructions: tuple[SectionInfo, ...] = ()
+    # Crew role this process ran the task as; a follow-up must keep it.
+    agent_role: str | None = None
 
 
 class ContextAssembled(_Event):

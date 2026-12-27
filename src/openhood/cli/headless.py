@@ -19,9 +19,14 @@ incomplete; `--allow <tool>` lets it through). A run that did not complete clean
 from collections.abc import Sequence
 from typing import Any
 
+from httpx import HTTPError
+
 from openhood.cli import copy
 from openhood.core.events import Event, ModelReplied, TaskFinished, ToolFinished
+from openhood.llm.base import ContextOverflowError, LLMError
+from openhood.llm.chatgpt_auth import AuthError
 from openhood.llm.pricing import total_cost
+from openhood.tools.subagent_harnesses import PROVIDER_ERROR
 
 DENIED_CONTENT = "Permission denied; the tool was not run."
 DENIED_OUTCOME = "izin verilmedi"
@@ -49,6 +54,14 @@ def exit_code(stop_reason: str, permission_denied: bool) -> int:
     return EXIT_CODES["permission_denied"] if permission_denied else 0
 
 
+def error_kind_of(error: Exception) -> str | None:
+    """`provider` when the model, its provider or the connection refused; None otherwise. A
+    conversation too long for the window says nothing about the model."""
+    if isinstance(error, ContextOverflowError):
+        return None
+    return PROVIDER_ERROR if isinstance(error, LLMError | AuthError | HTTPError) else None
+
+
 def _total(values: list[int | None]) -> int | None:
     known = [v for v in values if v is not None]
     return sum(known) if known else None
@@ -73,9 +86,10 @@ def result_object(
     duration_ms: int,
     failure: str | None = None,
     interrupted: bool = False,
+    error_kind: str | None = None,
 ) -> dict[str, Any]:
     """The single result object. `failure`: error that stopped the run before any finish event;
-    `interrupted`: Ctrl+C ended the run before one."""
+    `interrupted`: Ctrl+C ended the run before one; `error_kind`: see `error_kind_of`."""
     finish = next((e for e in reversed(events) if isinstance(e, TaskFinished)), None)
     reason = finish.reason if finish is not None else ("cancelled" if interrupted else "error")
     answer = ""
@@ -95,7 +109,7 @@ def result_object(
         error = copy.HEADLESS_CUT
     stop_reason = STOP_REASONS[reason]
     refused = bool(denied)
-    return {
+    result: dict[str, Any] = {
         "type": "result",
         "subtype": SUBTYPES[reason],
         "is_error": stop_reason != "completed" or refused,
@@ -112,3 +126,6 @@ def result_object(
         "log_path": log_path,
         "permission_denials": denied,
     }
+    if error_kind is not None and stop_reason == "error":  # only there when it says something
+        result["error_kind"] = error_kind
+    return result

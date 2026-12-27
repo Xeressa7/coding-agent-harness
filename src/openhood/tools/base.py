@@ -31,6 +31,7 @@ from openhood.environments.jobs import JobTable
 from openhood.messages import ToolCall, ToolResult, ToolSpec
 
 if TYPE_CHECKING:
+    from openhood.environments.subagents import SubagentTable
     from openhood.tools.subagent_progress import PartFeed
 
 # Aracın ne tür iş yaptığı; izin kuralı ve zaman çizelgesindeki şeridi bundan çıkar.
@@ -136,6 +137,25 @@ def is_credential_path(path: Path) -> bool:
     )
 
 
+_SECRET_DIRS = frozenset({".ssh", ".gnupg", ".aws", ".kube", ".docker"})
+_SECRET_NAMES = frozenset({".env", ".netrc", ".npmrc", ".pypirc", "auth.json", "chatgpt.json"})
+_SECRET_SUFFIXES = (".pem", ".key", ".p12", ".pfx")
+_SECRET_PREFIXES = ("id_rsa", "id_ed25519", "id_ecdsa", "id_dsa", ".env.")
+
+
+def is_secret(path: Path) -> bool:
+    """Keys, tokens and environment files: the window's preview never shows them and a crew
+    worker never writes them (core/permissions.py)."""
+    name = path.name.casefold()
+    return (
+        path.resolve() in credential_files()
+        or any(part.casefold() in _SECRET_DIRS for part in path.parts)
+        or name in _SECRET_NAMES
+        or name.endswith(_SECRET_SUFFIXES)
+        or name.startswith(_SECRET_PREFIXES)
+    ) and not name.endswith((".pub", ".example", ".sample", ".template"))
+
+
 def resolve_inside(root: Path, raw: str, *, follow_link: bool = True) -> Path:
     """Modelin verdiği yolu çalışma dizinine göre çözer; dışarı çıkıyorsa reddeder.
 
@@ -202,6 +222,14 @@ class Tool[P: BaseModel](ABC):
         to the model as the tool error and the user is never asked. None: nothing to report."""
         return None
 
+    def needs_no_question(self, params: P) -> bool:
+        """True when this very call is covered by a choice the user already made (the crew)."""
+        return False
+
+    def is_waiting(self, params: P) -> bool:
+        """True while repeating this very call is the way to wait, not a loop."""
+        return False
+
     def spec(self) -> ToolSpec:
         """Aracın modele tanıtımı: ad, açıklama, girdilerin JSON Schema'sı."""
         return ToolSpec(
@@ -224,11 +252,13 @@ class ToolRegistry:
         shutdown: Callable[[], None] | None = None,
         jobs: JobTable | None = None,
         parts: "PartFeed | None" = None,
+        subagents: "SubagentTable | None" = None,
     ) -> None:
         self._tools = {tool.name: tool for tool in tools}
         self._shutdown = shutdown
         self.jobs = jobs  # the environment's background jobs, for a front end that lists them
         self.parts = parts  # sub-agent progress; None without the delegation tools
+        self.subagents = subagents  # the children themselves; None without the tools
 
     def shutdown(self) -> None:
         """Stops what these tools started (running commands, background jobs) and nothing else:
@@ -241,6 +271,29 @@ class ToolRegistry:
 
     def get(self, name: str) -> Tool[Any] | None:
         return self._tools.get(name)
+
+    def writers(self) -> list[str]:
+        """Names of the tools that change files."""
+        return [name for name, tool in self._tools.items() if tool.category == "write"]
+
+    def needs_no_question(self, call: ToolCall) -> bool:
+        """See `Tool.needs_no_question`; False when the call cannot be read."""
+        read = self._read(call)
+        return read is not None and read[0].needs_no_question(read[1])
+
+    def is_waiting(self, call: ToolCall) -> bool:
+        """See `Tool.is_waiting`; False when the call cannot be read."""
+        read = self._read(call)
+        return read is not None and read[0].is_waiting(read[1])
+
+    def _read(self, call: ToolCall) -> tuple[Tool[Any], BaseModel] | None:
+        tool = self._tools.get(call.name)
+        if tool is None:
+            return None
+        try:
+            return tool, tool.params_model.model_validate_json(call.arguments)
+        except ValidationError:
+            return None
 
     def describe(self, call: ToolCall) -> tuple[ToolCategory | None, str]:
         """Çağrının kategorisi ve kısa anlatımı; argüman bozuksa anlatım boş kalır."""

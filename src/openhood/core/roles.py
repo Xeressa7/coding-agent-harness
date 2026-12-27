@@ -34,7 +34,7 @@ from openhood.llm.limits import LimitWindow
 from openhood.llm.providers import PROVIDERS
 from openhood.messages import AssistantMessage, TokenUsage
 from openhood.tools.subagent import Launch
-from openhood.tools.subagent_harnesses import SubagentResult
+from openhood.tools.subagent_harnesses import PROVIDER_ERROR, SubagentResult
 
 LAYER = "model_roles"
 
@@ -349,6 +349,7 @@ MIN_OBSERVATIONS = 3  # observations of a window before its rate counts
 MIN_RISE = 3.0  # percentage points the window must have risen over them
 REFRESH_TIMEOUT = 2.0  # seconds a turn may wait for a quota refresh
 REFRESH_EVERY = 60.0  # seconds between refresh attempts, also after a failure
+CHILD_FAILURES = 2  # sub-agent failures on a model before it is dropped for the session
 OVERSIZE = 0.9  # a context above this share of the role model's window is not sent to it
 
 
@@ -372,6 +373,15 @@ class Route:
     @property
     def model(self) -> Target:
         return self.target or self.main
+
+
+@dataclass(frozen=True)
+class Unrouted:
+    """A child that does not run on its role's model, and why. Recorded: never silent."""
+
+    role: str
+    harness: str
+    code: str  # outside_harness | model_pinned | no_provider
 
 
 @dataclass(frozen=True)
@@ -436,6 +446,7 @@ class RoleRouter:
         self._clock = clock
         self._clients: dict[Target, LLMClient] = {}
         self._broken: dict[Target, str] = {}  # a model whose call failed: not tried again
+        self._child_failures: dict[Target, int] = {}  # failures that did not name the model
         self._ledger: list[tuple[float, float]] = []  # (time, USD) of every call, main included
         # Cost per model of the open task and of finished ones, kept apart by who spent it: the
         # main conversation (full tasks) or side calls and sub-agent runs (small pieces).
@@ -632,8 +643,9 @@ class RoleRouter:
     def child_done(self, result: SubagentResult, token: Any = None) -> None:
         """A sub-agent child ended; `token` is its own launch's route (None: resumed or pinned,
         no decision was made for it). Only openhood children spend this plan. Their reported
-        cost joins the ledger and, when they ran on a role model, the role's tally; a child that
-        failed on that model keeps the role off it."""
+        cost joins the ledger and, when they ran on a role model, the role's tally, with their
+        tokens. A model is
+        not tried again when the provider refused it, or after a second failure of any kind."""
         if result.harness != "openhood":
             return
         target = token.target if isinstance(token, Route) else None
@@ -641,7 +653,15 @@ class RoleRouter:
             self._book(result.total_cost_usd, target)
             if isinstance(token, Route) and target is not None:
                 self.spent.setdefault(token.role, Spend()).cost_usd += result.total_cost_usd
-        if target is not None and result.is_error and result.subtype == "error":
+        if target is None:
+            return
+        self.spent.setdefault(token.role, Spend()).tokens += result.tokens_used
+        if not (result.is_error and result.subtype == "error"):
+            if result.subtype == "success":
+                self._child_failures.pop(target, None)
+            return
+        failures = self._child_failures[target] = self._child_failures.get(target, 0) + 1
+        if result.error_kind == PROVIDER_ERROR or failures >= CHILD_FAILURES:
             self._broken[target] = "sub-agent failed on it"
 
     # -- decisions
@@ -722,7 +742,8 @@ class RoleRouter:
         def stay(action: Action, reason: str, fallback: str | None = None) -> Route:
             return Route(role, main, None, action, rule, tier, None, reason, quota, fallback)
 
-        if candidate.provider == main.provider and candidate.model == main.model:
+        other_effort = explicit is not None and explicit.effort not in (None, main.effort)
+        if candidate[:2] == main[:2] and not other_effort:
             return stay("inherit", "ana modelle aynı")
         if explicit is None and plans.trains(candidate.provider, candidate.model):
             return stay("inherit", f"{candidate.label} istemleri eğitimde kullanır")
@@ -869,23 +890,39 @@ class RoleRouter:
     def subagent_launch(self, harness: str, role: str = "worker") -> Launch:
         """The decision for a fresh openhood child: CLI flags for the role's model (the main
         model when the role stays on it) and the route as its token. No client is built here,
-        and the event is queued by `subagent_started` only once the child really started. Other
-        harnesses are left alone."""
+        and the event is queued by `subagent_started` only once the child really started. Another
+        harness runs on its own model, which is recorded."""
         if harness != "openhood":
-            return Launch()
+            return self.unrouted(harness, role, "outside_harness")
         self.kick_refresh()
         route = self.resolve(role)
         chosen = route.model
         if chosen.provider not in PROVIDERS:  # nothing the child could be told
-            return Launch([], route)
+            return self.unrouted(harness, role, "no_provider")
         flags = ["-m", chosen.label]
         if chosen.effort:
             flags += ["--effort", chosen.effort]
         return Launch(flags, route, chosen.provider, chosen.model, chosen.effort)
 
+    @staticmethod
+    def unrouted(harness: str, role: str, code: str) -> Launch:
+        """A launch the role map does not decide; `subagent_started` records it."""
+        return Launch([], Unrouted(role, harness, code))
+
     def subagent_started(self, token: Any) -> None:
         if isinstance(token, Route):
             self.pending.append(self.event(token))
+        elif isinstance(token, Unrouted):
+            self.pending.append(
+                HarnessIntervened(
+                    step=self.step,
+                    layer=LAYER,
+                    action="unrouted",
+                    summary=self._render.note(token.code, token.harness),
+                    data={"role": token.role, "harness": token.harness, "code": token.code},
+                    timestamp=datetime.now(UTC),
+                )
+            )
 
     def event(self, route: Route) -> HarnessIntervened:
         target = route.model

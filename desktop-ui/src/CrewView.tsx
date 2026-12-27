@@ -6,8 +6,7 @@ import { Head, Picture, ROLES, State, type HeadMod, type PictureMod, type Tone }
 import { duration, money } from "./crewText";
 import { useApp } from "./ctx";
 import { L, T } from "./texts";
-import type { CrewPart, CrewSetup, CrewView as Crew, LeaderState, PartState, Session } from "./types";
-import { useResource } from "./ui";
+import type { CrewPart, CrewView as Crew, LeaderState, PartState, Session } from "./types";
 
 /** Above this many parts the cards become rows. */
 const MAX_CARDS = 8;
@@ -68,15 +67,11 @@ export function CrewView({ session }: { session: Session }) {
 
   const ticking = Boolean(view && (leading(view.leader.state) || view.totals.running > 0));
   const now = useNow(ticking);
-  // Whether the layers are open: asked only when there is nothing to show, to say why.
-  const { data: setup } = useResource<CrewSetup>(view && view.parts.length === 0 ? "/api/crew" : null, { session: session.id }, app.ticks.crew_setup);
-
   if (!view) return <div className="cr-page" />;
   const { leader, parts, totals } = view;
   const idle = leader.state === "idle";
   const elapsed = since(leading(leader.state), leader.started_at, leader.elapsed_s, now);
   const uncalled = leader.state === "done" ? ROLES.filter((r) => r !== "main" && !parts.some((p) => p.role === r)) : [];
-  const layersOff = setup !== null && !setup.layers_on;
   const toSetup = () => app.go({ page: "settings" });
 
   const card = (part: CrewPart, index: number) => {
@@ -144,7 +139,7 @@ export function CrewView({ session }: { session: Session }) {
           </span>
         )}
         <span className="grow" />
-        {session.running && (
+        {session.working && (
           <button type="button" className="stop" onClick={() => void post(`/api/sessions/${session.id}/stop`)}>
             <i aria-hidden="true" />
             {T("NATIVE_STOP")}
@@ -153,7 +148,7 @@ export function CrewView({ session }: { session: Session }) {
       </header>
 
       <div className="cr">
-        {layersOff && (
+        {!session.crewOn && (
           <section className="cr-notice bk" role="status">
             <div>
               <strong>{T("DESKTOP_CREW_SESSION_OFF")}</strong>
@@ -168,6 +163,16 @@ export function CrewView({ session }: { session: Session }) {
           </div>
         ) : (
           <>
+            {view.notes.length > 0 && (
+              <ul className="plain cr-notes" role="status">
+                {view.notes.map((note) => (
+                  <li key={note.text}>
+                    <span className="wd" aria-hidden="true" />
+                    {note.text}
+                  </li>
+                ))}
+              </ul>
+            )}
             <div className="cr-grid">
               <article className={`cr-card leader strip ${leader.state === "waiting" ? "bk asks" : ""} ${leader.state === "failed" ? "bk failed" : ""}`}>
                 <Picture role="main" mod={LEADER[leader.state].picture} />

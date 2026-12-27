@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 from typing import Any, Literal, cast
 
 from openhood.tools.base import short
-from openhood.tools.subagent_harnesses import SubagentResult, build_result
+from openhood.tools.subagent_harnesses import SubagentResult, build_result, tokens_of
 
 Phase = Literal["started", "progress", "done", "failed", "stopped"]
 ACTION_WIDTH = 80
@@ -97,6 +97,14 @@ def _number(value: Any) -> float | None:
     return float(value) if isinstance(value, int | float) and not isinstance(value, bool) else None
 
 
+def whole[N: (int, float)](seen: N | None, reported: N | None) -> N | None:
+    """What a child spent, in money or tokens. Its result leaves out the summaries of a long
+    conversation, a crashed or stopped child has no result at all, and one that prints no events
+    has only the result."""
+    known = [spent for spent in (seen, reported) if spent is not None]
+    return max(known) if known else None
+
+
 class PartWatcher:
     """Follows one child (environments/subagents.py calls it from the child's reader thread).
 
@@ -106,7 +114,17 @@ class PartWatcher:
     def __init__(self, feed: PartFeed, first: PartUpdate) -> None:
         self._feed = feed
         self._now = first
+        self.tokens: int | None = None  # used so far, as far as the output says
         self.streams = first.harness == "openhood"
+
+    @property
+    def cost_usd(self) -> float | None:
+        return self._now.cost_usd
+
+    @property
+    def now(self) -> PartUpdate:
+        """The part as last seen: also the model the child said it runs on."""
+        return self._now
 
     def begin(self) -> None:
         self._feed.push(self._now)
@@ -134,13 +152,17 @@ class PartWatcher:
         if kind == "task_started":
             named = {
                 key: value
-                for key in ("provider", "model", "effort")
+                for key in ("provider", "model")
                 if isinstance(value := event.get(key), str)
             }
-            return replace(now, **named)
+            effort = event.get("effort", now.effort)  # null says: the model's default
+            return replace(now, **named, effort=effort if isinstance(effort, str) else None)
         if kind == "model_started" and isinstance(step := event.get("step"), int):
             return replace(now, steps=step)
         if kind in ("model_replied", "context_compacted"):
+            used = tokens_of(event.get("usage"))
+            if used is not None:
+                self.tokens = (self.tokens or 0) + used
             cost = _number(event.get("cost_usd"))
             return now if cost is None else replace(now, cost_usd=(now.cost_usd or 0.0) + cost)
         if kind == "tool_started" and isinstance(call := event.get("call"), dict):
@@ -164,7 +186,7 @@ class PartWatcher:
             phase = "done"
         # A failure says why; a refused permission still carries the child's answer.
         why = result.error if phase == "failed" and not result.permission_denials else None
-        cost = result.total_cost_usd
+        self._now = now = replace(now, cost_usd=whole(now.cost_usd, result.total_cost_usd))
         self._feed.push(
             replace(
                 now,
@@ -172,7 +194,6 @@ class PartWatcher:
                 subtype=result.subtype,
                 result=one_line(why or result.result),
                 steps=now.steps if result.num_turns is None else result.num_turns,
-                cost_usd=now.cost_usd if cost is None else cost,
                 denials=result.permission_denials,
             )
         )
