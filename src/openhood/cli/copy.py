@@ -1529,6 +1529,32 @@ LEADER_STATE_LABELS = {
 }
 
 
+def crew_headline(state: str, parts: int, running: int, failed: int) -> str:
+    """What the leader is doing, above its note."""
+    if state == "waiting":
+        return "Senden yanıt bekliyor"
+    if state == "working":
+        return f"İşi {parts} parçaya böldü, sırayı veriyor" if parts else "İşi kendisi yapıyor"
+    if running:
+        return f"Kendi turunu bitirdi, {running} parça arka planda sürüyor"
+    if state == "failed":
+        return "Görev takıldı"
+    if state == "stopped":
+        return "Görev durduruldu"
+    if failed:
+        return f"{parts} parçadan {failed} tanesi takıldı"
+    return f"İş {parts} parçada bitti" if parts else DESKTOP_CREW_NOT_SPLIT
+
+
+def crew_tally(counts: Mapping[str, int]) -> str:
+    """The count of parts per state, as one line."""
+    return " · ".join(
+        f"{counts[state]} {PART_STATE_LABELS[state].lower()}"
+        for state in ("done", "running", "failed", "waiting", "stopped")
+        if counts.get(state)
+    )
+
+
 def part_step(steps: int) -> str:
     return f"{steps}. adım"
 
@@ -1569,6 +1595,105 @@ def role_note(code: str, label: str) -> str:
 
 
 CREW_LAYER_OFF = "model rolleri katmanı kapalı, parça kayıtlı ana modelle çalışır"
+
+# Desktop crew screens (docs/tasarim/roller).
+DESKTOP_CREW_SUBTITLE = "Hangi işi hangi model yapar"
+DESKTOP_CREW_DUTIES = {
+    "main": "işi böler, sırayı verir",
+    "worker": "kodu yazar",
+    "researcher": "okur ve arar",
+    "designer": "arayüze bakar",
+    "reviewer": "sonucu denetler",
+}
+DESKTOP_CREW_ANIMALS = {
+    "main": "karga",
+    "worker": "karınca",
+    "researcher": "rakun",
+    "designer": "bukalemun",
+    "reviewer": "baykuş",
+}
+DESKTOP_CREW_NEEDS = {
+    "main": "Planı kurup sırayı veren role güçlü bir model gerekir.",
+    "worker": "En çok çalışan rol, bu yüzden kotayı az yoran bir model seçilir.",
+    "researcher": "Yalnız okuyup aradığı için hafif bir model yeter.",
+    "designer": "Ekrana bakacağı için görsel alabilen bir model gerekir.",
+    "reviewer": "İşçiden ayrı bir model olur, böylece kimse kendi işini denetlemez.",
+}
+DESKTOP_CREW_WHY_OFF = "Kadro kapalı, bu işi de lider modeli yapıyor."
+DESKTOP_CREW_WHY_PICKED = "Bu modeli sen seçtin."
+DESKTOP_CREW_WHY_STAYS = "Ayrı bir model atanamadı, lider modeliyle çalışır."
+DESKTOP_CREW_WHY_SHARED = "İşçiyle aynı modelde kalıyor, ayrı bir model bulunamadı."
+DESKTOP_CREW_EFFORTS = {
+    "": "varsayılan",
+    "none": "kapalı",
+    "minimal": "en az",
+    "low": "düşük",
+    "medium": "orta",
+    "high": "yüksek",
+    "xhigh": "çok yüksek",
+    "max": "en yüksek",
+}
+DESKTOP_CREW_THINKING = "düşünme"
+DESKTOP_CREW_THINKING_LABEL = "Düşünme"
+DESKTOP_CREW_PER_MONTH = "ayda ~{n} iş"
+DESKTOP_CREW_UNLIMITED = "sınırsız"
+DESKTOP_CREW_NO_QUOTA = "kota okunamıyor"
+DESKTOP_CREW_TRAINING_TAG = "yazdıkların eğitimde kullanılır"
+DESKTOP_CREW_ACCEPT = "Kadroyu kabul et"
+DESKTOP_CREW_ACCEPTED = "Kadro önerilenle aynı"
+DESKTOP_CREW_ACCEPT_HINT = "Sen kabul etmeden hiçbir şey değişmez."
+DESKTOP_CREW_ACCEPTED_HINT = "Yeni görevler bu kadroyla başlar."
+DESKTOP_CREW_SUGGESTED = "Öneri"
+DESKTOP_CREW_OFF_TITLE = "Kadro şu an çalışmıyor: bütün işi ana model yapıyor."
+DESKTOP_CREW_OFF_TEXT = (
+    "Aşağıda önerilen kadro var. Kabul edince katmanlar açılır ve roller işe başlar."
+)
+DESKTOP_CREW_NO_PROPOSAL = "Kadro önerebilmek için bir sağlayıcı bağla."
+DESKTOP_CREW_CHANGE = "Değiştir"
+DESKTOP_CREW_CHANGE_ROLE = "modelini değiştir"
+DESKTOP_CREW_LOADING = "Kadro okunuyor…"
+DESKTOP_CREW_FAILED = "Kadro okunamadı."
+DESKTOP_CREW_RETRY = "Yeniden oku"
+
+DESKTOP_CREW_DRAWER_TITLES = {
+    "main": "Lider için model",
+    "worker": "İşçi için model",
+    "researcher": "Araştırmacı için model",
+    "designer": "Tasarımcı için model",
+    "reviewer": "Denetçi için model",
+}
+DESKTOP_CREW_NOW = "Şu an"
+DESKTOP_CREW_CURRENT = "şu anki"
+DESKTOP_CREW_COL_MODEL = "Model"
+DESKTOP_CREW_COL_INPUTS = "Ne alır"
+DESKTOP_CREW_COL_QUOTA = "Kota"
+DESKTOP_CREW_INPUT_KINDS = {"image": "görsel", "video": "video", "audio": "ses"}
+DESKTOP_CREW_INPUT_YES = "alıyor"
+DESKTOP_CREW_INPUT_NO = "almıyor"
+DESKTOP_CREW_INPUT_UNKNOWN = "bilinmiyor"
+DESKTOP_CREW_FITS = "Uygun"
+DESKTOP_CREW_UNFIT = "Uygun değil"
+DESKTOP_CREW_CONTRIBUTORS = "Katkı modelleri"
+DESKTOP_CREW_NONE = "Bağlı bir sağlayıcıda model yok."
+DESKTOP_CREW_CANCEL = "Vazgeç"
+DESKTOP_CREW_PICK = "Bu modeli seç"
+DESKTOP_CREW_UNCHANGED = "Değişiklik yok"
+DESKTOP_CREW_CLOSE = "Kapat"
+
+DESKTOP_CREW_PARTS = "Parçalar"
+DESKTOP_CREW_NOT_SPLIT = "Bu görev bölünmedi"
+DESKTOP_CREW_NOT_SPLIT_TEXT = "Lider işi parçalara ayırmadan kendisi yaptı."
+DESKTOP_CREW_EMPTY_TITLE = "Henüz iş başında kimse yok."
+DESKTOP_CREW_EMPTY_TEXT = "Bir görev yazınca lider ve parçalar burada görünür."
+DESKTOP_CREW_SESSION_OFF = "Kadro kapalı, bu yüzden görev parçalara bölünmüyor."
+DESKTOP_CREW_TURN_ON = "Kadroyu aç"
+DESKTOP_CREW_UNCALLED = "Çağrılmadı"
+DESKTOP_CREW_SO_FAR = "Şu ana kadar"
+DESKTOP_CREW_TOTAL = "Toplam"
+DESKTOP_CREW_MINUTES = "dk"
+DESKTOP_CREW_BACKGROUND = "arka planda"
+DESKTOP_CREW_DENIED = "İzin verilmedi"
+DESKTOP_CREW_ANSWER = "Yanıtla"
 CREW_MAIN_REASON = "ana modeli sen seçtin"
 CREW_NEEDS_IMAGE = "Görsel girdi almıyor."
 CREW_IMAGE_UNKNOWN = "Görsel girdi alıp almadığı bilinmiyor."
@@ -1580,8 +1705,8 @@ CREW_BUSY = "Bu oturumda görev sürüyor. Bitince ya da durdurunca değiştireb
 CREW_NO_DESIGNER = "Görsel girdi alan uygun model yok."
 
 
-def crew_over_plan(why: str) -> str:
-    return f"Plan kaldırmaz: {why}"
+def crew_over_plan(tasks: int | None) -> str:
+    return f"Plan kaldırmaz: ayda ~{tasks} iş." if tasks is not None else "Plan kaldırmaz."
 
 
 def crew_bad_model(value: str) -> str:
@@ -3003,7 +3128,6 @@ DESKTOP_PROJECT_ACTIVE = "Etkin"
 DESKTOP_PROJECT_MISSING = "Klasör bulunamadı"
 DESKTOP_PROJECT_FAILED_TITLE = "Klasör açılamadı"
 DESKTOP_PROJECT_FAILED = "Bu klasör açılamadı. Var olan bir klasör seçtiğinden emin ol."
-DESKTOP_STAT_PROJECTS = "Klasör"
 DESKTOP_ALL_PROJECTS = "Tüm klasörler"
 DESKTOP_SECTION_WORK = "Çalışma"
 DESKTOP_SECTION_DEV = "Geliştirme"
@@ -3024,10 +3148,6 @@ DESKTOP_GIT_DETACHED = "dal yok"
 DESKTOP_READY = "Hazır"
 DESKTOP_HOME_ASK = "Bugün ne geliştirmek istiyorsun?"
 DESKTOP_MODEL_TIP = "Modeli Ayarlar'dan değiştirebilirsin"
-DESKTOP_STAT_OPEN = "Açık oturum"
-DESKTOP_STAT_RUNNING = "Çalışan görev"
-DESKTOP_STAT_DONE = "Biten görev"
-DESKTOP_STAT_PROBLEMS = "Sorunlu görev"
 DESKTOP_PROJECT_TITLE = "Çalışma klasörü"
 DESKTOP_CHANGED_FILES = "Değişen dosyalar"
 DESKTOP_ACTIVITY_TITLE = "Son aktivite"
@@ -3102,7 +3222,7 @@ DESKTOP_TERMINAL_DELETE_ALL_TIP = "Biten komutların hepsi çıktılarıyla sili
 DESKTOP_TERMINAL_STATE = {"running": "çalışıyor", "ok": "bitti"}
 DESKTOP_SETTINGS_TITLE = "Ayarlar"
 DESKTOP_SETTINGS_CATEGORIES = {
-    "model": "Model",
+    "crew": "Kadro",
     "look": "Görünüm",
     "permission": "İzinler",
     "layers": "Katmanlar",
@@ -3111,10 +3231,8 @@ DESKTOP_SETTINGS_CATEGORIES = {
 DESKTOP_SETTINGS_SCOPE = "Seçimler öndeki oturum için geçerli. Yeni oturumlar da bunları kullanır."
 DESKTOP_SETTINGS_BUSY = "Görev sürerken ayar değişmez. Görev bitince burada."
 DESKTOP_SETTINGS_LOADING = "Yükleniyor…"
-DESKTOP_SETTINGS_MODEL = "Model"
 DESKTOP_SETTINGS_THEME = "Görünüm"
 DESKTOP_SETTINGS_THEME_NOTE = "Masaüstünün renk teması. Terminaldeki temayı etkilemez."
-DESKTOP_SETTINGS_EFFORT = "Düşünme düzeyi"
 DESKTOP_SETTINGS_APPLY = "Uygula"
 DESKTOP_SETTINGS_NO_CHANGE = "Değişen bir şey yok."
 DESKTOP_SETTINGS_PERMISSION = "İzinler"
@@ -3336,6 +3454,7 @@ DESKTOP_CLOSE_YES = "Kapat ve durdur"
 DESKTOP_CLOSE_NO = "Vazgeç"
 DESKTOP_TAB_NEW = "Yeni oturum aç"
 DESKTOP_VIEW_WORK = "Çalışma"
+DESKTOP_VIEW_CREW = "İş başında"
 DESKTOP_VIEW_INSIDE = "Kaput"
 DESKTOP_COMPARE_TITLE = "Katman denemesi"
 DESKTOP_COMPARE_NOTE = (

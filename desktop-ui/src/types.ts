@@ -24,11 +24,14 @@ export interface ToolRow {
 }
 
 export interface Message {
-  kind: "user" | "agent" | "note" | "error" | "question" | "tool";
+  kind: "user" | "agent" | "note" | "error" | "question" | "tool" | "part";
   text: string;
   tool?: ToolRow;
   /** A note a harness layer left in the conversation: which layer. */
   layer?: string;
+  /** A part that started or ended: whose, and which of the two. */
+  role?: CrewRole;
+  phase?: "started" | "done" | "failed" | "stopped";
 }
 
 export interface Intervention {
@@ -96,7 +99,6 @@ export interface Home {
   badge: { text: string; tone: "ok" | "warn" | "active" };
   model: string;
   project: { name: string; path: string; git: Git | null; sessions: string };
-  stats: { projects: number; open: number; running: number; done: number; problems: number };
   suggestions: { label: string; prompt: string }[];
   activity: TaskRow[];
 }
@@ -259,4 +261,79 @@ export interface Timeline {
   busy: boolean;
   note?: string;
   steps: TimelineStep[];
+}
+
+export type CrewRole = "main" | "worker" | "researcher" | "designer" | "reviewer";
+export type PartState = "waiting" | "running" | "done" | "failed" | "stopped";
+export type LeaderState = "idle" | "working" | "waiting" | "done" | "failed" | "stopped";
+
+export interface CrewPart {
+  id: string | null;
+  call_id: string;
+  role: CrewRole;
+  role_label: string;
+  title: string;
+  state: PartState;
+  state_label: string;
+  model: string | null;
+  background: boolean;
+  started_at: string | null;
+  elapsed_s: number | null;
+  cost_usd: number | null;
+  action: string;
+  result: string;
+  subtype: string;
+  denials: string[];
+}
+
+/** One session's leader and parts (core/crew.py, worded by cli/desktop/crew.py). */
+export interface CrewView {
+  leader: {
+    model: string | null;
+    state: LeaderState;
+    state_label: string;
+    headline: string;
+    started_at: string | null;
+    elapsed_s: number | null;
+    cost_usd: number | null;
+  };
+  parts: CrewPart[];
+  totals: { parts: number; running: number; cost_usd: number | null; elapsed_s: number | null; tally: string };
+  not_split: boolean;
+}
+
+export type CrewInputs = Record<"image" | "video" | "audio", boolean | null>;
+
+export interface CrewChoice {
+  provider: string;
+  provider_label: string;
+  model: string;
+  effort?: string | null;
+  why: string;
+  tasks_per_month: number | null;
+  unlimited: boolean;
+  training: boolean;
+  inputs: CrewInputs;
+}
+
+export interface CrewSetup {
+  roles: (CrewChoice & { role: CrewRole; label: string })[];
+  proposal: Partial<Record<CrewRole, CrewChoice>>;
+  layers_on: boolean;
+}
+
+export interface CrewCandidate {
+  value: string;
+  provider: string;
+  provider_label: string;
+  model: string;
+  name: string;
+  efforts: string[];
+  inputs: CrewInputs;
+  tasks_per_month: number | null;
+  unlimited: boolean;
+  training: boolean;
+  current: boolean;
+  suitable: boolean;
+  reason: string;
 }

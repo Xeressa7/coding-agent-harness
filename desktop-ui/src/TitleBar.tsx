@@ -8,6 +8,7 @@ import { VIEWS } from "./views";
 
 const TABS = [
   { view: "work", text: "DESKTOP_VIEW_WORK" },
+  { view: "crew", text: "DESKTOP_VIEW_CREW" },
   { view: "changes", text: "DESKTOP_TAB_REVIEW" },
 ] as const;
 

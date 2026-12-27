@@ -632,3 +632,55 @@ async def test_the_running_tool_row_says_what_the_child_is_doing(child: Path) ->
         (child / "gate").write_text("go", encoding="utf-8")
         await wait_for(lambda: not app.busy)
         assert not any("README.md" in row for row in rows())  # the finished row replaces it
+
+
+# ---------------------------------------------------------------- the desktop's words
+
+
+def test_the_leader_says_what_it_is_doing() -> None:
+    assert copy.crew_headline("working", 4, 2, 0) == "İşi 4 parçaya böldü, sırayı veriyor"
+    assert copy.crew_headline("working", 0, 0, 0) == "İşi kendisi yapıyor"
+    assert copy.crew_headline("done", 0, 0, 0) == copy.DESKTOP_CREW_NOT_SPLIT
+    assert "arka planda" in copy.crew_headline("done", 2, 1, 0)
+    assert copy.crew_headline("done", 3, 0, 1) == "3 parçadan 1 tanesi takıldı"
+
+
+def test_the_tally_names_only_the_states_in_use() -> None:
+    counts = {"waiting": 1, "running": 2, "done": 1, "failed": 0, "stopped": 0}
+    assert copy.crew_tally(counts) == "1 bitti · 2 çalışıyor · 1 bekliyor"
+
+
+async def test_a_part_leaves_a_line_in_the_conversation(desk: Desk, child: Path) -> None:
+    session_id = (await desk.post("/api/sessions", text="iş"))["id"]
+    await until(lambda: not desk.service.session(session_id)["running"])  # type: ignore[index]
+
+    def lines() -> list[Any]:
+        snapshot = desk.service.session(session_id)
+        assert snapshot is not None
+        return [m for m in snapshot["messages"] if m["kind"] == "part"]
+
+    assert [(m["role"], m["phase"]) for m in lines()] == [("worker", "started")]
+    (child / "gate").write_text("go", encoding="utf-8")
+    await until(lambda: len(lines()) == 2)
+    assert lines()[-1]["phase"] == "done" and "Arka" in lines()[-1]["text"]
+    view = await desk.get(f"/api/sessions/{session_id}/crew")
+    assert view["totals"]["tally"] == "1 bitti" and view["leader"]["headline"]
+
+
+async def test_the_role_cards_carry_one_sentence_and_a_short_provider_name(desk: Desk) -> None:
+    data = await desk.get("/api/crew")
+    worker = next(r for r in data["roles"] if r["role"] == "worker")
+    assert worker["why"] == copy.DESKTOP_CREW_WHY_OFF and worker["training"] is False
+    assert worker["provider_label"] == copy.provider_label("openai")
+    offered = data["proposal"]["designer"]
+    assert offered["why"] == copy.DESKTOP_CREW_NEEDS["designer"]
+    assert not any(char.isdigit() for char in offered["why"])
+    await desk.post("/api/crew/role", role="worker", value="openai/gpt-6-luna")
+    data = await desk.get("/api/crew")
+    worker = next(r for r in data["roles"] if r["role"] == "worker")
+    assert worker["why"] == copy.DESKTOP_CREW_WHY_PICKED
+
+
+def test_a_model_the_plan_cannot_carry_is_refused_in_a_few_words() -> None:
+    assert copy.crew_over_plan(2) == "Plan kaldırmaz: ayda ~2 iş."
+    assert copy.crew_over_plan(None) == "Plan kaldırmaz."

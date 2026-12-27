@@ -25,6 +25,11 @@ def view(state: CrewState) -> JSON:
     leader = data["leader"]
     leader["role_label"] = copy.ROLE_CREW_LABELS["main"]
     leader["state_label"] = copy.LEADER_STATE_LABELS[leader["state"]]
+    totals = data["totals"]
+    leader["headline"] = copy.crew_headline(
+        leader["state"], totals["parts"], totals["running"], totals["failed"]
+    )
+    totals["tally"] = copy.crew_tally(totals)
     for part in data["parts"]:
         part["role_label"] = copy.label_of(copy.ROLE_CREW_LABELS, part["role"])
         part["state_label"] = copy.PART_STATE_LABELS[part["state"]]
@@ -46,16 +51,36 @@ def _main_target(session: ChatSession) -> Target:
     return Target(session.provider.name, session.model, session.effort)
 
 
-def _role_row(session: ChatSession, role: str, target: Target, reason: str) -> JSON:
+def _training(target: Target) -> bool:
+    """Whether what is written to this model is used to train it."""
+    facts = pricing.live_facts(target.provider, target.model)
+    return facts is not None and facts.training
+
+
+def _why(role: str, target: Target, worker: Target, picked: bool) -> str:
+    """The one sentence on a role card; it never carries a number."""
+    if picked:
+        return copy.DESKTOP_CREW_WHY_PICKED
+    if role == "designer" and inputs_of(target.provider, target.model)["image"] is not True:
+        return copy.CREW_IMAGE_UNKNOWN
+    if role == "reviewer" and pricing.base_id(target.model) == pricing.base_id(worker.model):
+        return copy.DESKTOP_CREW_WHY_SHARED
+    return copy.DESKTOP_CREW_NEEDS[role]
+
+
+def _role_row(session: ChatSession, role: str, target: Target, reason: str, why: str) -> JSON:
     verdict = session.roles.verdict(target, leader=role == "main")
     capacity = verdict.capacity
     return {
         "role": role,
         "label": copy.ROLE_CREW_LABELS[role],
         "provider": target.provider,
+        "provider_label": copy.provider_label(target.provider),
         "model": target.model,
         "effort": target.effort,
         "reason": reason,
+        "why": why,
+        "training": _training(target),
         "tasks_per_month": _per_month(capacity.month_pct if capacity else None),
         "unlimited": plans.unlimited(target.provider, target.model),
         "inputs": inputs_of(target.provider, target.model),
@@ -70,9 +95,15 @@ def _proposal(advice: Advice) -> JSON:
     for role in SHOWN_ROLES:
         item = items.get(role)
         if item is not None:
+            worker = items.get("worker", item)
             out[role] = {
                 "provider": item.target.provider,
+                "provider_label": copy.provider_label(item.target.provider),
                 "model": item.target.model,
+                "effort": item.target.effort,
+                "why": _why(role, item.target, worker.target, False),
+                "unlimited": item.unlimited,
+                "training": _training(item.target),
                 "reason": copy.advise_why(item, advice.chatgpt_plan),
                 "inputs": inputs_of(item.target.provider, item.target.model),
                 "tasks_per_month": _per_month(
@@ -88,15 +119,22 @@ async def current(session: ChatSession) -> JSON:
     await session.roles.refresh_quota()
     layers_on = session.anatomy.model_roles
     rows: list[JSON] = []
+    worker = session.roles.resolve("worker").model if layers_on else _main_target(session)
     for role in SHOWN_ROLES:
         if role == "main":
             target, reason = _main_target(session), copy.CREW_MAIN_REASON
+            why = copy.DESKTOP_CREW_NEEDS[role]
         elif not layers_on:
             target, reason = _main_target(session), copy.CREW_LAYER_OFF
+            why = copy.DESKTOP_CREW_WHY_OFF
         else:
             route = session.roles.resolve(role)
             target, reason = route.model, route.reason
-        rows.append(_role_row(session, role, target, reason))
+            if route.target is None:
+                why = copy.DESKTOP_CREW_WHY_STAYS
+            else:
+                why = _why(role, target, worker, route.rule == "override")
+        rows.append(_role_row(session, role, target, reason, why))
     return {
         "roles": rows,
         "proposal": _proposal(advice),
@@ -120,7 +158,7 @@ def _why_not(session: ChatSession, role: str, row: Candidate, worker: str) -> st
         return copy.CREW_QUOTA_UNKNOWN
     verdict: gate.Verdict = session.roles.verdict(Target(provider, model), leader=role == "main")
     if not verdict.ok:
-        return copy.crew_over_plan(copy.reasons_text(verdict))
+        return copy.crew_over_plan(_per_month(row.month_pct))
     if role == "designer":
         if row.inputs is None:
             return copy.CREW_IMAGE_UNKNOWN
@@ -143,6 +181,8 @@ async def candidates(session: ChatSession, role: str) -> JSON | None:
     else:
         now = session.roles.resolve(role).model if session.anatomy.model_roles else main
     worker = session.roles.resolve("worker").model if session.anatomy.model_roles else main
+    # A provider with no fixed levels (ChatGPT) names them per model: known for the leader's.
+    levels = await _main_levels(session) if role == "main" else []
     out: list[JSON] = []
     for provider in advice.inputs["connected"]:
         for row in candidate_rows(provider, session.served(provider)):
@@ -151,10 +191,12 @@ async def candidates(session: ChatSession, role: str) -> JSON | None:
                 {
                     "value": f"{row.provider}/{row.model}",
                     "provider": row.provider,
+                    "provider_label": copy.provider_label(row.provider),
                     "model": row.model,
                     "name": row.name,
                     "description": row.description,
-                    "efforts": list(row.efforts),
+                    "efforts": _efforts(row)
+                    or (levels if (row.provider, row.model) == (main.provider, main.model) else []),
                     "context": row.context,
                     "inputs": inputs_of(row.provider, row.model),
                     "tasks_per_month": _per_month(row.month_pct),
@@ -169,6 +211,18 @@ async def candidates(session: ChatSession, role: str) -> JSON | None:
     return {"role": role, "label": copy.ROLE_CREW_LABELS[role], "candidates": out}
 
 
+def _efforts(row: Candidate) -> list[str]:
+    """Levels `set_role` accepts for this model; the provider's when the model names none."""
+    offered = PROVIDERS[row.provider].efforts
+    return [e for e in row.efforts if e in offered] or list(offered)
+
+
+async def _main_levels(session: ChatSession) -> list[str]:
+    picker = (await session.run("/effort")).picker
+    known = copy.DESKTOP_CREW_EFFORTS
+    return [c.value for c in picker.choices if c.value in known] if picker else []
+
+
 def _refused(text: str) -> JSON:
     return {"ok": False, "text": text}
 
@@ -181,7 +235,9 @@ async def set_role(session: ChatSession, role: str, value: str) -> JSON:
         target = parse_target(value)
     except ValueError:
         return _refused(copy.crew_bad_model(value))
-    if target.effort and target.effort not in PROVIDERS[target.provider].efforts:
+    offered = PROVIDERS[target.provider].efforts
+    # For the leader of a provider with no fixed levels, `/effort` checks the level itself.
+    if target.effort and target.effort not in offered and (offered or role != "main"):
         return _refused(copy.crew_bad_model(value))
     ready, how = session.roles.ready(target.provider)
     if not ready:
@@ -189,8 +245,8 @@ async def set_role(session: ChatSession, role: str, value: str) -> JSON:
     if role == "main":
         reply = await session.run(f"/model {target.label}")
         ok = (session.provider.name, session.model) == (target.provider, target.model)
-        if ok and target.effort:
-            await session.run(f"/effort {target.effort}")
+        if ok and (target.effort or session.effort):  # no level in the value: the default
+            await session.run(f"/effort {target.effort or copy.EFFORT_DEFAULT}")
         return {"ok": ok, "text": plain(reply.text)}
     kinds = pricing.input_types(target.provider, target.model)
     if role == "designer" and kinds is not None and "image" not in kinds:

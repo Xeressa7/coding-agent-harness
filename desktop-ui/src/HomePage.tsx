@@ -1,4 +1,4 @@
-// The start page: how the project stands and one box to start the next task. Every number comes
+// The start page: how the project stands and one box to start the next task. Everything shown comes
 // from the open sessions, the session logs or git; with no data it says what to do, never a
 // made-up value.
 import { useState } from "react";
@@ -7,7 +7,7 @@ import { Composer } from "./Composer";
 import { useApp } from "./ctx";
 import { T } from "./texts";
 import type { Home } from "./types";
-import { Badge, Button, Card, Empty, Icon, Stat, useResource } from "./ui";
+import { Badge, Button, Card, Empty, Icon, useResource } from "./ui";
 
 export function HomePage() {
   const app = useApp();
@@ -70,14 +70,6 @@ export function HomePage() {
             {s.label}
           </button>
         ))}
-      </div>
-
-      <div className="stats">
-        <Stat value={home.stats.projects} label={T("DESKTOP_STAT_PROJECTS")} />
-        <Stat value={home.stats.open} label={T("DESKTOP_STAT_OPEN")} />
-        <Stat value={home.stats.running} label={T("DESKTOP_STAT_RUNNING")} />
-        <Stat value={home.stats.done} label={T("DESKTOP_STAT_DONE")} />
-        <Stat value={home.stats.problems} label={T("DESKTOP_STAT_PROBLEMS")} />
       </div>
 
       <div className="two">

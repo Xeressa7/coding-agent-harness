@@ -84,6 +84,8 @@ def _message_json(m: Message) -> JSON:
     row: JSON = {"kind": m.kind, "text": m.text}
     if m.layer:
         row["layer"] = m.layer
+    if m.role:
+        row["role"], row["phase"] = m.role, m.phase
     if m.tool is not None:
         t = m.tool
         row["tool"] = {

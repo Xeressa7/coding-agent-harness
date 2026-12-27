@@ -122,15 +122,6 @@ export function Chips<V extends string>(props: { value: V; options: { value: V; 
   );
 }
 
-export function Stat({ value, label }: { value: number | string; label: string }) {
-  return (
-    <div className="stat">
-      <strong>{value}</strong>
-      <span className="muted">{label}</span>
-    </div>
-  );
-}
-
 /** One resource from the sidecar. It is read again when `tick` changes (a push said so). */
 export function useResource<T>(path: string | null, params: Record<string, string | undefined> = {}, tick = 0) {
   // The answer is kept with the key it belongs to: after a key change the old data is never
