@@ -124,6 +124,9 @@ def calls(log: Path) -> list[dict[str, Any]]:
     return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
 
 
+ROLE = ["--agent-role=worker", "--agent-writes="]  # always the last flags of an openhood child
+
+
 def call(name: str, **arguments: object) -> ToolCall:
     return ToolCall(id=f"c-{name}", name=name, arguments=json.dumps(arguments))
 
@@ -177,8 +180,18 @@ def test_agent_schema_lists_the_harnesses(project: Path) -> None:
     spec = next(s for s in registry(project).specs() if s.name == "agent")
     props = spec.parameters["properties"]
     assert props["harness"]["enum"] == ["openhood", "claude"]
-    assert set(props) == {"harness", "prompt", "session_id", "background", "live_id"}
-    assert spec.parameters["required"] == ["harness", "prompt"]
+    assert set(props) == {
+        "harness",
+        "prompt",
+        "role",
+        "title",
+        "session_id",
+        "background",
+        "live_id",
+    }
+    assert props["role"]["enum"] == ["worker", "researcher", "designer", "reviewer"]
+    assert spec.parameters["required"] == ["prompt"]
+    assert props["harness"]["default"] == "openhood"
 
 
 def test_permission_asks_for_agent_but_not_for_reading_output(project: Path) -> None:
@@ -213,14 +226,15 @@ async def test_foreground_openhood_returns_result_and_session(fakes: Path, proje
 
     assert not outcome.result.is_error
     lines = outcome.result.content.splitlines()
-    assert lines[0].startswith("openhood · success · 4 turns")
-    assert "$0.0123" in lines[0]
+    assert "can only read" in lines[0]  # nobody said what this session may write
+    assert lines[1].startswith("openhood · success · 4 turns")
+    assert "$0.0123" in lines[1]
     assert "session_id: sess-1" in outcome.result.content
     assert "log_path: /logs/sess-1.jsonl" in outcome.result.content
     assert "permission_denials: edit_file" in outcome.result.content
     assert outcome.result.content.endswith("--- result ---\nanswer to: özetle")
     (record,) = calls(fakes)
-    assert record["argv"] == ["--print=özetle", "--output-format", "json"]
+    assert record["argv"] == ["--print=özetle", "--output-format", "stream-json", *ROLE]
     assert Path(record["cwd"]).resolve() == project.resolve()
 
 
@@ -237,12 +251,22 @@ async def test_foreground_claude_parses_object_denials(fakes: Path, project: Pat
 async def test_follow_up_resumes_the_session(fakes: Path, project: Path) -> None:
     tools = registry(project)
 
-    await tools.call(call("agent", harness="openhood", prompt="b", session_id="sess-9"))
+    await tools.call(call("agent", harness="openhood", prompt="a"))
+    await tools.call(call("agent", harness="openhood", prompt="b", session_id="sess-1"))
     await tools.call(call("agent", harness="claude", prompt="c", session_id="sess-8"))
 
-    first, second = calls(fakes)
-    assert first["argv"] == ["--print=b", "--output-format", "json", "--session", "sess-9"]
-    assert second["argv"] == ["-p", "--output-format", "json", "--resume", "sess-8", "--", "c"]
+    _, first, second = calls(fakes)
+    follow = ["--print=b", "--output-format", "stream-json", "--session", "sess-1"]
+    assert first["argv"] == [*follow, *ROLE]
+    assert second["argv"] == [
+        "-p",
+        "--output-format",
+        "json",
+        "--resume",
+        "sess-8",
+        "--",
+        "c",
+    ]
 
 
 async def test_extra_args_come_from_settings(fakes: Path, project: Path) -> None:
@@ -258,7 +282,7 @@ async def test_extra_args_come_from_settings(fakes: Path, project: Path) -> None
     await tools.call(call("agent", harness="claude", prompt="b"))
 
     first, second = calls(fakes)
-    assert first["argv"][-2:] == ["--allow", "edit_file"]
+    assert first["argv"][-4:] == ["--allow", "edit_file", *ROLE]
     assert second["argv"] == [
         "-p", "--output-format", "json", "--permission-mode", "acceptEdits", "--", "b"
     ]  # fmt: skip
@@ -323,7 +347,7 @@ async def test_background_start_poll_and_finish(fakes: Path, project: Path) -> N
     assert started.result.content.startswith("Sub-agent a1 (claude) started in the background")
     assert started.details["agent_id"] == "a1"
 
-    running = await tools.call(call("agent_output", agent_id="a1"))
+    running = await tools.call(call("agent_output", agent_id="a1", wait_seconds=0))
     assert "a1 · claude · running" in running.content
     listing = await tools.call(call("agent_output"))
     assert listing.content.startswith("a1 · claude · running")

@@ -167,7 +167,10 @@ def test_a_training_flag_that_cannot_be_read_counts_as_training() -> None:
 def test_side_roles_go_to_the_cheapest_live_model_and_tiers_stay_on_the_table() -> None:
     live()
     advice = advise(inputs())
-    assert advice.role_map() == {r: f"{GO}/hy4-flash" for r in ("compact", "refine", "subagent")}
+    roles = advice.role_map()  # no catalog here: no model is known to take images
+    assert set(roles) == {"compact", "refine", "worker", "researcher", "reviewer"}
+    assert {roles[r] for r in roles if r != "reviewer"} == {f"{GO}/hy4-flash"}
+    assert roles["reviewer"] != roles["worker"]
     assert advice.leader is not None and advice.leader.target.model == "glm-5.3"
     assert set(advice.training) == {f"{GO}/{m}" for m in TRAINING}
     panel = copy.advise_panel(advice, NOON, layer_on=True)
@@ -335,5 +338,5 @@ async def test_an_applied_explicit_role_is_routed(tmp_path: Path) -> None:
     live()
     session = session_for(tmp_path, [])
     await session.run("/model advise apply")
-    route = session.roles.resolve("subagent")
+    route = session.roles.resolve("worker")
     assert route.action == "route" and route.target == Target(GO, "hy4-flash")

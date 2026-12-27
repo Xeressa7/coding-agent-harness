@@ -18,6 +18,7 @@ from typing import Literal, cast
 from openhood.cli import copy
 from openhood.cli.summary import WorkSummary
 from openhood.cli.tool_rows import call_target
+from openhood.core.crew import CrewState
 from openhood.core.events import (
     Event,
     HarnessIntervened,
@@ -196,6 +197,7 @@ class SessionView:
     flow: list[FlowItem] = field(default_factory=lambda: [])
     interventions: list[Intervention] = field(default_factory=lambda: [])
     calls: list[CallUse] = field(default_factory=lambda: [])
+    crew: CrewState = field(default_factory=CrewState)  # leader and delegated parts
     status: str = ""
     running: bool = False
     permission: PermissionAsk | None = None
@@ -229,6 +231,7 @@ class SessionView:
         self.flow.clear()
         self.interventions.clear()
         self.calls.clear()
+        self.crew.reset()
         self.permission = None
         self.question = None
         self.running = False
@@ -238,6 +241,7 @@ class SessionView:
     # ------------------------------------------------------------------ events
 
     def apply(self, event: Event) -> None:
+        self.crew.apply(event)
         match event:
             case TaskStarted():
                 self.stages.clear()
@@ -337,7 +341,8 @@ class SessionView:
                         outcome,
                         seconds,
                     )
-            case HarnessIntervened(step=at, layer=layer, summary=text, action=action):
+            case HarnessIntervened(step=at, layer=layer, summary=summary, action=action):
+                text = copy.intervention_text(layer, summary, event.data)
                 self.interventions.append(Intervention(at, layer, text))
                 del self.interventions[:-MAX_INTERVENTIONS]
                 if layer in CHAT_LAYERS:

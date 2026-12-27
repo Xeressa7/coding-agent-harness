@@ -24,6 +24,7 @@ from openhood.cli.tui.base import NARROW_WIDTH
 from openhood.cli.tui.keys import load_keymap
 from openhood.cli.tui.live_channel import LiveMixin
 from openhood.cli.tui.statusbar import SPINNER_INTERVAL
+from openhood.cli.tui.turn import PARTS_INTERVAL
 from openhood.cli.tui.widgets import SuggestList
 from openhood.environments.live_client import run_dir
 from openhood.llm.providers import readiness
@@ -78,6 +79,7 @@ class HarnessApp(LiveMixin):
     async def on_mount(self) -> None:
         self.push_window_title()
         self._spinner = self.set_interval(SPINNER_INTERVAL, self.tick, pause=True)
+        self.set_interval(PARTS_INTERVAL, self.show_idle_parts)
         if self._keymap:
             self.set_keymap(self._keymap)
         editor = self.query_one(ComposeInput)

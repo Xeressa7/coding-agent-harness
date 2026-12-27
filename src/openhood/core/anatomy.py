@@ -18,6 +18,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, SerializerFunctionWrapHandler, model_serializer
 
+from openhood.core.permissions import WRITER_ROLES, RolePolicy
 from openhood.environments.local import LocalEnvironment
 from openhood.tools.ask_user import AskUser
 from openhood.tools.base import Tool, ToolRegistry
@@ -32,8 +33,9 @@ from openhood.tools.list_dir import ListDir
 from openhood.tools.read_file import ReadFile
 from openhood.tools.search import Search
 from openhood.tools.skill import SkillTool, discover_skills
-from openhood.tools.subagent import Launch, agent_depth, agent_tools
+from openhood.tools.subagent import Launch, PartIdentity, agent_depth, agent_tools
 from openhood.tools.subagent_harnesses import SubagentResult
+from openhood.tools.subagent_progress import PartFeed
 from openhood.tools.update_plan import UpdatePlan
 from openhood.tools.write_file import WriteFile
 
@@ -79,6 +81,7 @@ _TOOL_FACTORIES: dict[
     "fetch_url": lambda root, a, env, tracker: FetchUrl(),
 }
 _BASH_TOOLS: tuple[ToolName, ...] = ("bash", "job_output", "job_stop")
+_WRITE_TOOLS: tuple[ToolName, ...] = ("write_file", "edit_file", "delete_file")
 _FILE_TOOLS: tuple[ToolName, ...] = (
     "read_file",
     "list_dir",
@@ -168,9 +171,10 @@ class Anatomy(BaseModel):
         *,
         tracker: FileTracker | None = None,
         subagent_args: Mapping[str, Sequence[str]] | None = None,
-        subagent_launch: Callable[[str], Launch] | None = None,
+        subagent_launch: Callable[[str, str], Launch] | None = None,
         subagent_started: Callable[[Any], None] | None = None,
         subagent_done: Callable[[SubagentResult, Any], None] | None = None,
+        subagent_recall: Callable[[str], PartIdentity | None] | None = None,
     ) -> ToolRegistry:
         """Açık araçları, çalışma dizinine bağlı olarak kurar.
 
@@ -178,7 +182,7 @@ class Anatomy(BaseModel):
         another session or with directly built tools. subagent_args: extra CLI flags per harness
         name; subagent_launch: decided at each fresh launch (model roles; never for a resumed
         session); subagent_started / subagent_done: told when that child really started and, once,
-        its result."""
+        its result; subagent_recall: what an earlier run's sub-agent session started as."""
         environment = LocalEnvironment(root)
         tracker = tracker or FileTracker.for_session(root)
         tools = [_TOOL_FACTORIES[name](root, self, environment, tracker) for name in self.tools]
@@ -186,8 +190,10 @@ class Anatomy(BaseModel):
             tools.append(AskUser())
         if self.skills:
             tools.append(SkillTool(discover_skills(root), root))
+        feed: PartFeed | None = None
         if self.subagents and agent_depth() < 1:
             extra = subagent_args or {}
+            feed = PartFeed()
             tools += agent_tools(
                 environment.subagents,
                 root,
@@ -196,8 +202,18 @@ class Anatomy(BaseModel):
                 launch_args=subagent_launch,
                 on_started=subagent_started,
                 on_finished=subagent_done,
+                feed=feed,
+                # The crew is on when its roles really get their models.
+                crew=self.model_roles and subagent_launch is not None,
+                recall=subagent_recall,
             )
-        return ToolRegistry(tools, shutdown=environment.shutdown, jobs=environment.jobs)
+        return ToolRegistry(
+            tools,
+            shutdown=environment.shutdown,
+            jobs=environment.jobs,
+            parts=feed,
+            subagents=environment.subagents if feed is not None else None,
+        )
 
 
 PRESETS: dict[str, Anatomy] = {
@@ -270,7 +286,8 @@ LAYERS: dict[str, str] = {
     "minimal_prompt": "taban talimat yerine eski dört cümlelik metin (deney kolu: yeni tabanın "
     "etkisini ölçer)",
     "subagents": "başka harness'lara (openhood, claude) alt ajan olarak iş verme: agent, "
-    "agent_output, agent_stop; alt ajan izinleri `subagent_args` ayarındadır; `live_id` ile "
+    "agent_output, agent_stop; openhood alt ajanının iznini rolü belirler, claude'unki "
+    "`subagent_args` ayarındadır; `live_id` ile "
     "kullanıcının açık sohbetine (onayıyla) mesaj gider",
     "subagent_worktrees": "alt ajan paylaşılan kökte değil projenin aynı commit'inden açılmış "
     "kendi git worktree'sinde çalışır; eşzamanlı alt ajanlar aynı dosyaya çakışmaz, ama alt "
@@ -322,6 +339,23 @@ def get_preset(name: str) -> Anatomy:
     if not update:
         return anatomy
     return anatomy.model_copy(update={**update, "name": name.strip()})
+
+
+# Layers a crew part never has: hooks run shell commands and the design guide writes files, both
+# past the permission check; nobody is there to answer a question.
+_NOT_FOR_PARTS = frozenset({"hooks", "design_guide", "subagents", "subagent_worktrees", "ask_user"})
+
+
+def crew_anatomy(anatomy: Anatomy, policy: RolePolicy) -> Anatomy:
+    """The layers of a crew part: the saved ones, narrowed to what its role may do. The tools
+    come from the role, not from the saved pack: a `raw` or `full` user has the same crew."""
+    if anatomy.prompt == "raw":
+        anatomy = get_preset(DEFAULT_PRESET)
+    writers = policy.writes if policy.role in WRITER_ROLES else frozenset[str]()
+    layers = {layer for layer in LAYERS if getattr(anatomy, layer)} - _NOT_FOR_PARTS
+    part = get_preset(compose("files", layers))
+    tools = tuple(t for t in part.tools if t not in _WRITE_TOOLS or t in writers)
+    return part.model_copy(update={"tools": tools, "save_code_blocks": False})
 
 
 def normalize_anatomy(name: str | None, revision: int = 0) -> str | None:

@@ -28,6 +28,7 @@ from openhood.core.events import (
     PromptRefined,
     QuestionAsked,
     Steered,
+    SubagentPart,
     TaskFinished,
     TaskStarted,
     ToolFinished,
@@ -80,6 +81,11 @@ def render(console: Console, event: Event) -> None:
             console.print(
                 Text(f"{g.INTERVENTION} {intervention_summary(event)}", style="h.harness")
             )
+        case SubagentPart(phase=phase) if phase != "progress":
+            line = copy.part_line(event.role, event.title, phase, event.result, event.denials)
+            console.print(Text(f"  {g.INTERVENTION} {safe_display(line)}", style="h.harness"))
+        case SubagentPart():
+            pass
         case ContextCompacted():
             console.print(Text(f"{g.INTERVENTION} {compaction_summary(event)}", style="h.harness"))
         case TaskFinished(reason="done", steps=steps):

@@ -60,6 +60,7 @@ class PlanFacts:
     zdr: bool | None = None
     limited_regions: bool = False
     featured: bool = False
+    inputs: tuple[str, ...] | None = None  # input types (text, image...)
 
 
 def _obj(value: Any) -> dict[str, Any]:
@@ -208,6 +209,7 @@ def parse_entry(raw: Any) -> PlanFacts | None:
     context = _number(_obj(entry.get("limit")).get("context"))
     allowance, unlimited = _allowance(go)
     zdr = go.get("zdr")
+    modes = _list(_obj(entry.get("modalities")).get("input") or capabilities.get("input"))
     price, long, long_unreadable = _price(cost), None, False
     if price is not None:
         try:
@@ -235,6 +237,7 @@ def parse_entry(raw: Any) -> PlanFacts | None:
         zdr=zdr if isinstance(zdr, bool) else None,
         limited_regions=go.get("limited_regions") is True,
         featured=go.get("featured") is True,
+        inputs=tuple(m for m in modes if isinstance(m, str)) or None,
     )
 
 

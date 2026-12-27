@@ -17,13 +17,15 @@ import json
 import threading
 from collections.abc import AsyncGenerator, Awaitable, Callable, Iterator, Sequence
 from contextlib import aclosing, suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 from time import perf_counter
-from typing import Any
+from typing import Any, Literal
 from uuid import uuid4
+
+from pydantic import ValidationError
 
 from openhood.core.anatomy import Anatomy
 from openhood.core.checkpoints import Checkpoints, CheckpointUnavailable
@@ -72,6 +74,7 @@ from openhood.core.events import (
     PromptRefined,
     QuestionAsked,
     Steered,
+    SubagentPart,
     TaskFinished,
     TaskStarted,
     ToolFinished,
@@ -133,13 +136,17 @@ from openhood.tools.base import (
     short,
 )
 from openhood.tools.skill import SkillSet, SkillTool, skill_index
+from openhood.tools.subagent import AgentParams, AgentTool, WorkerWrites
+from openhood.tools.subagent_progress import PartUpdate
 
 # Hafızanın "dosyaya dokununca hatırlat" kancası hangi araçlarda çalışır (ctx'in araç adlarıyla).
 _RECALL_TOOLS = {"read_file": "Read", "edit_file": "Edit", "write_file": "Write"}
 CHECKPOINT_CANCEL_WAIT_SECONDS = 2.0  # bounded wait for an in-flight snapshot on turn cancel
+PART_POLL_SECONDS = 0.25  # how often sub-agent progress is read while the agent waits
 
 # What a model-side call hands to `Agent._pump` for each event it wants the consumer to see.
 Emit = Callable[[Event], Awaitable[None]]
+BatchKind = Literal["read", "agent", "none"]
 
 
 class Agent:
@@ -173,6 +180,7 @@ class Agent:
         environment: str | None = None,
         roles: RoleRouter | None = None,
         design_texts: GuideTexts | None = None,
+        agent_role: str | None = None,
     ) -> None:
         """root: harness'ın kendisinin dosya yazdığı çalışma dizini (seviye 0 kod blokları).
 
@@ -196,7 +204,10 @@ class Agent:
         environment: önceki ajanın ortam bölümü (`Agent.environment`). Model/effort/katman
         değişiminde ajan yeniden kurulur; ortam bölümü oturum başındaki hâliyle taşınır (yalnız
         model satırı güncellenir), böylece sistem talimatı ve önbellek değişmez.
+
+        agent_role: the crew role this process works as; recorded with every task.
         """
+        self._agent_role = agent_role
         if anatomy is not None and anatomy.save_code_blocks and root is None:
             raise ValueError("Kod bloklarını kaydeden anatomi bir çalışma dizini (root) ister.")
         self._model_label = model_label
@@ -210,7 +221,15 @@ class Agent:
         self._llm: LLMClient = llm
         self._last_context_tokens = 0
         self._tools = tools
+        self._parts = tools.parts  # sub-agent progress to publish, when delegating
         self.permissions = permissions
+        self._crew_events: list[HarnessIntervened] = []  # to publish at the next safe moment
+        delegate = tools.get(AgentTool.name)
+        self._delegate = delegate if isinstance(delegate, AgentTool) else None
+        if self._delegate is not None:
+            self._delegate.leader_writes = self._worker_writes
+            self._delegate.notice = self._crew_event
+        self._write_refused = False  # in this task: a worker must not do it instead
         self._max_steps = max_steps
         # Anatomisiz kurulan ajan (testler, eski çağıranlar) katmanlarda varsayılanları kullanır.
         self._layers = anatomy if anatomy is not None else Anatomy(name="varsayılan")
@@ -268,6 +287,7 @@ class Agent:
         self._design_notice_given = False
         self._design_declined = False  # the user said no to the offer: not asked again
         self._guide: DesignGuide | None = None
+        self._step = 0  # of the running turn
 
     @property
     def prepared(self) -> bool:
@@ -438,12 +458,12 @@ class Agent:
         self, guide: DesignGuide, jobs: list[Job], step: int
     ) -> AsyncGenerator[Event]:
         """The guide's jobs, a few at a time, each in a conversation of its own (nothing of it
-        enters the main history). The side role `subagent` answers when the model-roles layer is
+        enters the main history). The role `worker` answers when the model-roles layer is
         on, else the main model; when the side model fails (a used-up plan too) this and every
         later job goes to the main model. Each call is booked and reported as a side
         `ModelReplied`, so /usage, the panels and the session record see the whole spend."""
         roles = self._roles
-        acquired = roles.acquire("subagent") if roles is not None else None
+        acquired = roles.acquire("worker") if roles is not None else None
         state: dict[str, Any] = {
             "side": acquired.llm if acquired is not None else None,
             "main": acquired,  # what main-model calls are booked as (`failed` replaces it)
@@ -667,7 +687,9 @@ class Agent:
         `emit` is lock-step: the work waits until the consumer asked for the next event, so a
         slow consumer slows the stream down (as with a plain loop) and its time is kept in
         `out.blocked`, outside the call's own time."""
-        queue: asyncio.Queue[tuple[Event, asyncio.Future[None] | None] | None] = asyncio.Queue()
+        queue: asyncio.Queue[tuple[Event, asyncio.Future[None] | None] | tuple[()] | None] = (
+            asyncio.Queue()
+        )
         waits = self._waits
 
         def on_wait(wait: Waited) -> None:
@@ -693,13 +715,28 @@ class Agent:
         task = asyncio.ensure_future(timed())
         task.add_done_callback(lambda _: queue.put_nowait(None))
         try:
-            while (item := await queue.get()) is not None:
+            while True:
+                if self._parts is None:
+                    item = await queue.get()
+                else:  # a child's progress goes out while this waits
+                    try:
+                        item = await asyncio.wait_for(queue.get(), PART_POLL_SECONDS)
+                    except TimeoutError:
+                        item = ()
+                    for part in self._drain_parts(step):
+                        yield part
+                if item is None:
+                    break
+                if not item:
+                    continue
                 event, ack = item
                 try:
                     yield event
                 finally:
                     if ack is not None and not ack.done():
                         ack.set_result(None)
+            for part in self._drain_parts(step):  # before what follows the work
+                yield part
             out.value = task.result()
         finally:
             if waits is not None:
@@ -792,9 +829,78 @@ class Agent:
         if self._roles is not None and self._provider and self._model_label:
             self._roles.record_main(Target(self._provider, self._model_label), usage)
 
+    def _drain_parts(self, step: int) -> list[SubagentPart]:
+        if self._parts is None:
+            return []
+        return [part_event(step, update) for update in self._parts.drain()]
+
     def _drain_roles(self) -> list[HarnessIntervened]:
         """Role decisions made since the last call (compaction, refinement, sub-agent launch)."""
-        return self._roles.take_events() if self._roles is not None else []
+        crew, self._crew_events = self._crew_events, []
+        return [*(self._roles.take_events() if self._roles is not None else []), *crew]
+
+    def _late_results(self) -> tuple[list[str], list[str]]:
+        """(agent ids, texts) of background parts that ended without the model reading them."""
+        found = self._delegate.late_results() if self._delegate is not None else []
+        return [part for part, _ in found], [limit_output(text) or text for _, text in found]
+
+    def _open_parts_note(self) -> str | None:
+        """What the model is told once when it would finish while parts are open."""
+        if self._delegate is None or not self._delegate.open_parts():
+            return None
+        ended, results = self._late_results()
+        running = [f"{p.agent_id} ({short(p.prompt, 60)})" for p in self._delegate.open_parts()]
+        lines = ["[harness] You are about to finish, but not every part you handed out is done."]
+        if running:
+            later = (
+                "They are stopped when you finish."
+                if self.unattended
+                else "Otherwise their results only reach you with the user's next message."
+            )
+            lines.append(
+                f"Still running: {', '.join(running)}. Wait for what the task needs with "
+                f"agent_output, stop the rest with agent_stop. {later}"
+            )
+        if results:
+            lines += ["Ended, and you have not read the result:", *results]
+        lines.append("Take this into account, then give your final answer.")
+        self._crew_event(
+            "parts_open", "the model was about to finish with open parts", "warn",
+            running=[p.agent_id for p in self._delegate.open_parts()], ended=ended,
+        )  # fmt: skip
+        return "\n\n".join(lines)
+
+    def _worker_writes(self) -> WorkerWrites:
+        """Write tools a worker started now may have: the ones this session may use itself. A
+        tool the user's PreToolUse hooks check is left out: those hooks do not run in a part.
+        None for the rest of a task in which the user refused a write."""
+        if self._write_refused:
+            self._crew_event("worker_refused", "the user refused a write in this task")
+            why = (
+                "The user refused a file change in this task, so its workers can only read. Do "
+                "not try to make that change another way."
+            )
+            return WorkerWrites(why=why)
+        own = self.permissions.writable(attended=not self.unattended)
+        hooks = self._hooks.hooks if self._hooks is not None else None
+        allowed = frozenset(t for t in own if hooks is None or not hooks.checks(t))
+        if not allowed:
+            code = "worker_hooked" if own else "worker_read_only"
+            self._crew_event(code, "a worker started by this session cannot write files")
+        return WorkerWrites(allowed)
+
+    def _crew_event(self, code: str, summary: str, action: str = "skip", **data: object) -> None:
+        """A crew matter for the record; front ends word it from `code` (cli/copy.py)."""
+        self._crew_events.append(
+            HarnessIntervened(
+                step=self._step,
+                layer="subagents",
+                action=action,
+                summary=summary,
+                data={"code": code, **data},
+                timestamp=datetime.now(UTC),
+            )
+        )
 
     async def _window(self) -> int | None:
         """Context window of the model; asked once per turn, and only for a context big enough
@@ -972,6 +1078,17 @@ class Agent:
                         action = "keep" if task == request else "rewrite"
                         refined = (action, f"{which} gönderildi{cost}")
             chosen = task  # harness notları eklenmeden önce: kullanıcının (seçtiği) metni
+            self._step = 0
+            self._write_refused = False
+            ended, late = self._late_results()
+            if late:
+                self.notes.append(
+                    "[harness] Parts you handed out earlier ended after your last answer. This is "
+                    "their output, not the user's words:\n\n" + "\n\n".join(late)
+                )
+                self._crew_event(
+                    "late_results", "results of earlier parts were delivered", "inject", ended=ended
+                )
             if self.notes:
                 task = "\n\n".join([*self.notes, task])
                 self.notes.clear()
@@ -1015,8 +1132,9 @@ class Agent:
                 anatomy=self._anatomy,
                 root=str(self._root) if self._root else None,
                 fingerprint=self.fingerprint,
-                request=request if chosen != request else None,
+                request=request if chosen != request or late else None,
                 instructions=self.instructions.summary(),
+                agent_role=self._agent_role,
                 timestamp=datetime.now(UTC),
             )
         except BaseException:
@@ -1026,6 +1144,7 @@ class Agent:
         compaction_floor = 0  # context size after the last compaction of this turn
         compaction_failed = False  # one failed attempt per turn is enough
         empty_nudged = False  # the "empty reply" note is given once per turn
+        parts_told = False  # so is the note about parts that are still open
         try:
             if self._checkpoints is not None and self._checkpoints.broken is None:
                 checkpoint_cancel = threading.Event()
@@ -1078,6 +1197,7 @@ class Agent:
                 offer = not (self._design_forced_now or self.unattended)
                 guide_move = await guide.start(offer=offer)
             for step in self._steps():
+                self._step = step
                 # Araya giren mesajlar model çağrılmadan önce geçmişe girer: adım sınırı,
                 # araç sonuçlarının tamamlandığı ve geçmişin tutarlı olduğu tek andır.
                 for steered in self._take_steering(step):
@@ -1121,8 +1241,9 @@ class Agent:
                     guide_move = None
                 if self._roles is not None:
                     self._roles.step = step
-                    for decision in self._drain_roles():  # e.g. a sub-agent launched last step
-                        yield decision
+                # A sub-agent launched last step; progress that arrived between turns or steps.
+                for decision in [*self._drain_roles(), *self._drain_parts(step)]:
+                    yield decision
                 if self._layers.compaction and not compaction_failed:
                     window = await self._window()
                     if window:
@@ -1308,6 +1429,12 @@ class Agent:
                         continue
                     for item in move.notes:
                         yield self._guide_event(step, item)
+                if not calls and not parts_told and (note := self._open_parts_note()):
+                    parts_told = True
+                    self.history.append(UserMessage(text=note))
+                    for decision in self._drain_roles():
+                        yield decision
+                    continue
                 if not calls:
                     missing = (
                         finish.check(reply.text) if finish is not None and guide is None else None
@@ -1333,13 +1460,15 @@ class Agent:
                     )
                     return
 
-                # Consecutive read-only calls run together; anything else (write, command,
-                # question, permission ask) first settles the batch, so results stay in call order.
+                # Consecutive read-only calls run together, and so do consecutive foreground
+                # sub-agents; anything else (write, command, question) runs alone. A change of
+                # kind first settles the batch, so results stay in call order.
                 batch: list[_Ticket] = []
+                kind: BatchKind = "none"
                 for call in calls:
                     category, summary = self._tools.describe(call)
-                    parallel = self._runs_in_parallel(call)
-                    if not parallel:
+                    before, kind = kind, self._batch_kind(call)
+                    if kind == "none" or kind != before or self._same_part(call, batch):
                         async for event in self._settle(batch, step, tests, finish, guard):
                             yield event
                         for decision in self._drain_roles():  # a sub-agent launched by these calls
@@ -1347,7 +1476,8 @@ class Agent:
                         batch = []
                     ticket = _Ticket(call, category, summary)
                     batch.append(ticket)
-                    verdict = guard.check(call) if guard else None
+                    waiting = self._tools.is_waiting(call)  # asking again is how one waits
+                    verdict = guard.check(call) if guard and not waiting else None
                     ticket.verdict = verdict
                     if verdict is not None:
                         yield HarnessIntervened(
@@ -1416,6 +1546,8 @@ class Agent:
                                 call=call, summary=summary, timestamp=datetime.now(UTC)
                             )
                             decision = Decision.ALLOW if answer else Decision.DENY
+                            if not answer and category == "write" and not self.unattended:
+                                self._write_refused = True
                         if decision is Decision.DENY:
                             ticket.result = ToolResult(
                                 tool_call_id=call.id,
@@ -1453,7 +1585,7 @@ class Agent:
                                 details=given.details,
                             )
                             ticket.duration = perf_counter() - asked_at
-                    if not parallel:
+                    if kind == "none":
                         async for event in self._settle(batch, step, tests, finish, guard):
                             yield event
                         for decision in self._drain_roles():  # a sub-agent launched by these calls
@@ -1561,6 +1693,9 @@ class Agent:
                     outcome="kesildi" if call.id in self._started_calls else "iptal edildi",
                     timestamp=datetime.now(UTC),
                 )
+            # How the stopped parts ended belongs to this task, not to the next one.
+            for left in [*self._drain_roles(), *self._drain_parts(step)]:
+                yield left
             self._task_ok = False
             yield TaskFinished(
                 reason="cancelled",
@@ -1570,6 +1705,8 @@ class Agent:
             )
             raise
         except Exception as exc:
+            for left in [*self._drain_roles(), *self._drain_parts(step)]:
+                yield left
             self._task_ok = False
             yield TaskFinished(
                 reason="error",
@@ -1607,6 +1744,29 @@ class Agent:
             and question_of(call) is None
         )
 
+    def _batch_kind(self, call: ToolCall) -> BatchKind:
+        """What the call may run together with: other reads, other sub-agents, or nothing."""
+        if self._runs_in_parallel(call):
+            return "read"
+        part = self._part_params(call)
+        return "agent" if part and not part.background and not part.live_id else "none"
+
+    def _part_params(self, call: ToolCall) -> AgentParams | None:
+        if self._delegate is None or call.name != self._delegate.name:
+            return None
+        try:
+            return AgentParams.model_validate_json(call.arguments)
+        except ValidationError:
+            return None
+
+    def _same_part(self, call: ToolCall, batch: list["_Ticket"]) -> bool:
+        """A second message to a session that is already in the batch waits for the first."""
+        part = self._part_params(call)
+        if part is None or not part.session_id:
+            return False
+        others = [self._part_params(ticket.call) for ticket in batch]
+        return any(other and other.session_id == part.session_id for other in others)
+
     async def _settle(
         self,
         batch: list["_Ticket"],
@@ -1617,8 +1777,14 @@ class Agent:
     ) -> AsyncGenerator[Event]:
         """Runs the batch's runnable calls together, then finishes every call in call order."""
         runnable = [t for t in batch if t.result is None and t.outcome is None]
-        if runnable:
+        if runnable and self._parts is None:
             await self._execute_all(runnable)
+        elif runnable:
+            async with aclosing(
+                self._pump(step, lambda _: self._execute_all(runnable), _Pumped[None]())
+            ) as stream:
+                async for event in stream:
+                    yield event
         for ticket in batch:
             if ticket.result is not None:  # settled without running: blocked or denied
                 self.history.append(ticket.result)
@@ -1803,6 +1969,10 @@ class Agent:
             full_content=full_content,
             timestamp=datetime.now(UTC),
         )
+
+
+def part_event(step: int, update: PartUpdate) -> SubagentPart:
+    return SubagentPart(step=step, **{f.name: getattr(update, f.name) for f in fields(update)})
 
 
 class _WaitLog(list[Waited]):

@@ -9,6 +9,7 @@ POSIX'te süreç kendi oturumunda başlar; süreç grubu öldürülür.
 
 import contextlib
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -30,6 +31,30 @@ _CREATE_SUSPENDED = 0x00000004
 # (a browser opened with xdg-open, a tmux server, gpg-agent).
 RUN_MARKER_ENV = "OPENHOOD_RUN"
 _MARKER_KEY = (RUN_MARKER_ENV + "=").encode()
+
+
+# Windows programs look for a bare name (`ruff`) in the current folder before PATH, and that
+# folder is the project. With this in its environment a child, and what it starts, does not.
+NO_CURRENT_FOLDER: dict[str, str] = (
+    {"NODEFAULTCURRENTDIRECTORYINEXEPATH": "1"} if sys.platform == "win32" else {}
+)
+
+
+def find_program(name: str, path: str | None = None) -> str | None:
+    """A helper program's full path; `path`: folders to search instead of PATH.
+
+    On Windows `shutil.which` looks in the current folder first. That folder is the project, so a
+    file the agent wrote there (`rg.cmd`) would run without anybody being asked. Only absolute
+    PATH entries count here."""
+    folders = (os.environ.get("PATH", os.defpath) if path is None else path).split(os.pathsep)
+    for folder in folders:
+        folder = folder.strip('"')
+        if not os.path.isabs(folder):
+            continue
+        # A name with a folder is looked up there and nowhere else.
+        if found := shutil.which(os.path.join(folder, name)):
+            return found
+    return None
 
 
 def marked_pids(marker: str) -> list[int]:

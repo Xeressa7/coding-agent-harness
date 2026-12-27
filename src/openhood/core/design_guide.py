@@ -55,8 +55,9 @@ from openhood.core.design_entry import (
 )
 from openhood.core.design_jobs import Job, JobResult
 from openhood.environments import links
-from openhood.environments.git import git_environment, safe_git_args
+from openhood.environments.git import git_environment, git_program, safe_git_args
 from openhood.environments.local import command_environment
+from openhood.environments.processes import NO_CURRENT_FOLDER, find_program
 from openhood.messages import ToolCall, ToolResult
 from openhood.tools import skill as skills_module
 from openhood.tools.base import ToolOutput
@@ -525,7 +526,7 @@ def find_python() -> str | None:
     if exe and not getattr(sys, "frozen", False) and "python" in Path(exe).name.lower():
         return exe
     for name in ("python3", "python"):
-        found = shutil.which(name)
+        found = find_program(name)
         if found and _runs(found):
             return found
     return None
@@ -535,7 +536,7 @@ def _runs(python: str) -> bool:
     """The candidate really starts (a Windows Store stub on the PATH does not)."""
     try:
         done = subprocess.run(
-            [python, "-c", "import sys"],
+            [python, "-I", "-c", "import sys"],
             stdin=subprocess.DEVNULL,
             capture_output=True,
             timeout=10,
@@ -805,7 +806,7 @@ class DesignGuide:
         if self._head is None:
             try:
                 done = subprocess.run(
-                    ["git", *safe_git_args(self.root), "rev-parse", "HEAD"],
+                    [git_program(), *safe_git_args(self.root), "rev-parse", "HEAD"],
                     cwd=self.root,
                     env=git_environment(),
                     stdin=subprocess.DEVNULL,
@@ -891,7 +892,7 @@ class DesignGuide:
             done = subprocess.run(
                 cmd,
                 cwd=self.root,
-                env=command_environment(),
+                env={**command_environment(), **NO_CURRENT_FOLDER},
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
                 timeout=SCRIPT_TIMEOUT,
@@ -906,9 +907,16 @@ class DesignGuide:
         the browser it started for a PDF). Its temp files go to a folder removed afterwards."""
         if self.python is None:
             raise ScriptFailed("no python interpreter found for the skill script")
-        cmd = [self.python, "-X", "utf8", str(self.script), *args]
+        # -E: a PYTHONPATH entry of the project must not stand in for a standard module.
+        cmd = [self.python, "-E", "-X", "utf8", str(self.script), *args]
         scratch = tempfile.mkdtemp(prefix="openhood-guide-")
-        env = {**command_environment(), "TEMP": scratch, "TMP": scratch, "TMPDIR": scratch}
+        env = {
+            **command_environment(),
+            **NO_CURRENT_FOLDER,
+            "TEMP": scratch,
+            "TMP": scratch,
+            "TMPDIR": scratch,
+        }
         try:
             try:
                 proc = await asyncio.create_subprocess_exec(
@@ -944,7 +952,7 @@ class DesignGuide:
         def git(*args: str) -> bytes | None:
             try:
                 done = subprocess.run(
-                    ["git", *safe_git_args(self.root), *args],
+                    [git_program(), *safe_git_args(self.root), *args],
                     cwd=self.root,
                     env=git_environment(),
                     stdin=subprocess.DEVNULL,
@@ -2533,7 +2541,7 @@ async def _kill_tree(proc: asyncio.subprocess.Process) -> None:
     if os.name == "nt" and proc.pid:
         await asyncio.to_thread(
             subprocess.run,
-            ["taskkill", "/T", "/F", "/PID", str(proc.pid)],
+            [find_program("taskkill.exe") or "taskkill", "/T", "/F", "/PID", str(proc.pid)],
             stdin=subprocess.DEVNULL,
             capture_output=True,
             check=False,

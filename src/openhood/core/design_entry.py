@@ -11,7 +11,7 @@ from typing import Any
 
 from openhood.core import secure_fs
 from openhood.environments import links
-from openhood.environments.git import git_environment, safe_git_args
+from openhood.environments.git import git_environment, git_program, safe_git_args
 
 SKIP_DIRS = frozenset(
     {"node_modules", "venv", "env", "dist", "build", "target", "site-packages", "wt", "worktrees"}
@@ -363,7 +363,7 @@ def package_facts(pkg: PackagePlan) -> str:
 def _git_time(root: Path, *spec: str) -> int | None:
     try:
         done = subprocess.run(
-            ["git", *safe_git_args(root), "log", "-1", "--format=%ct", "--", *spec],
+            [git_program(), *safe_git_args(root), "log", "-1", "--format=%ct", "--", *spec],
             cwd=root,
             env=git_environment(),
             stdin=subprocess.DEVNULL,

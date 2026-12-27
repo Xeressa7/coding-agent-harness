@@ -10,7 +10,6 @@ honoured by ripgrep.
 import asyncio
 import os
 import re
-import shutil
 import sys
 import sysconfig
 from collections.abc import AsyncGenerator, Iterator
@@ -19,6 +18,7 @@ from pathlib import Path
 
 from openhood.environments import links
 from openhood.environments.local import command_environment
+from openhood.environments.processes import find_program
 from openhood.tools.base import credential_dirs, credential_files
 
 # Folder names skipped at any depth: environments, dependencies, build output, caches.
@@ -70,10 +70,7 @@ def inside_skipped(rel: str) -> bool:
 
 def find_rg() -> str | None:
     """ripgrep: PATH first, then the `ripgrep-bin` wheel's script next to this interpreter."""
-    found = shutil.which("rg")
-    if found:
-        return found
-    return shutil.which("rg", path=sysconfig.get_path("scripts"))
+    return find_program("rg") or find_program("rg", sysconfig.get_path("scripts"))
 
 
 # ---------------------------------------------------------------------------- glob dialect

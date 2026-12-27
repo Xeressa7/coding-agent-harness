@@ -5,7 +5,7 @@ import subprocess
 from pathlib import Path
 
 from openhood.environments import links
-from openhood.environments.git import git_environment, safe_git_args
+from openhood.environments.git import git_environment, git_program, safe_git_args
 
 SKIP_DIRS = {
     ".git",
@@ -30,7 +30,7 @@ def project_files(root: Path, limit: int = FILE_LIMIT) -> list[str]:
     try:
         done = subprocess.run(
             [
-                "git",
+                git_program(),
                 *safe_git_args(root),
                 "ls-files",
                 "-z",

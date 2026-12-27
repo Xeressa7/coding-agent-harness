@@ -27,6 +27,7 @@ class _Event(BaseModel):
 
 
 class TaskStarted(_Event):
+    _omit_none: ClassVar[tuple[str, ...]] = ("agent_role",)
     kind: Literal["task_started"] = "task_started"
     task: str
     images: tuple[ImageAttachment, ...] = ()  # kullanıcının eklediği görseller (dosya yolları)
@@ -43,6 +44,8 @@ class TaskStarted(_Event):
     request: str | None = None
     # Talimatın bölümleri (taban, katmanlar, proje, dil…): ad, kaynak, boyut. Eski kayıtta boş.
     instructions: tuple[SectionInfo, ...] = ()
+    # Crew role this process ran the task as; a follow-up must keep it.
+    agent_role: str | None = None
 
 
 class ContextAssembled(_Event):
@@ -261,6 +264,31 @@ class HarnessIntervened(_Event):
         return self.layer != "checkpoint"
 
 
+class SubagentPart(_Event):
+    """A delegated part started, moved on or ended. Each event carries the whole picture so far;
+    a part is one launch (`part_id`) of the `agent` call `call_id`."""
+
+    kind: Literal["subagent_part"] = "subagent_part"
+    step: int  # parent step during which this was published
+    part_id: str
+    call_id: str
+    phase: Literal["started", "progress", "done", "failed", "stopped"]
+    role: str
+    title: str
+    harness: str
+    background: bool = False
+    provider: str | None = None  # None: not known (yet), or another harness
+    model: str | None = None
+    effort: str | None = None
+    tool: str = ""  # the child's current tool
+    action: str = ""  # what it is doing, from the child's tool describe
+    steps: int = 0
+    cost_usd: float | None = None  # so far
+    result: str = ""  # one line, once it ended
+    subtype: str = ""  # success | error | step_limit | stopped..., once it ended
+    denials: tuple[str, ...] = ()  # tools the child was refused
+
+
 class TaskFinished(_Event):
     """done yalnız modelin araç istemeyi bıraktığıdır; test başarısı değildir."""
 
@@ -287,6 +315,7 @@ Event = Annotated[
     | ToolFinished
     | CodeBlocksSaved
     | HarnessIntervened
+    | SubagentPart
     | TaskFinished,
     Field(discriminator="kind"),
 ]

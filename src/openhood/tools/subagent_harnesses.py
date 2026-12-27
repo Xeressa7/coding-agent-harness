@@ -3,17 +3,28 @@
 A new harness is a `Harness` subclass added to `HARNESSES`; result parsing is shared."""
 
 import json
-import shutil
 import sys
 from dataclasses import dataclass, field
 from typing import Any, cast
 
+from openhood.environments.processes import find_program
 from openhood.tools.base import ToolError
 
 STDERR_TAIL = 1500  # stderr characters kept in error results
+PROVIDER_ERROR = "provider"
 
-# Same interpreter as the parent; `openhood` may not be on PATH in a venv.
-OPENHOOD_COMMAND = [sys.executable, "-c", "from openhood.cli.app import main; main()"]
+PACKAGED_CHILD = "--agent-child"  # packaging/sidecar_entry.py
+
+
+def openhood_command() -> list[str]:
+    """This very openhood as a command; `openhood` may not be on PATH in a venv. `-P` keeps the
+    current folder, the project, off the import path: a `json.py` there must never run."""
+    if getattr(sys, "frozen", False):  # the desktop package is no Python interpreter
+        return [sys.executable, PACKAGED_CHILD]
+    return [sys.executable, "-P", "-c", "from openhood.cli.app import main; main()"]
+
+
+OPENHOOD_COMMAND = openhood_command()
 
 
 @dataclass(frozen=True)
@@ -31,6 +42,14 @@ class SubagentResult:
     log_path: str | None = None
     permission_denials: tuple[str, ...] = ()
     exit_code: int | None = None
+    error_kind: str | None = None  # PROVIDER_ERROR when the model or its provider refused
+    tokens: int | None = None  # input and output of the whole run, when more is known than usage
+
+    @property
+    def tokens_used(self) -> int:
+        if self.tokens is not None:
+            return self.tokens
+        return tokens_of(self.usage) or 0
 
     def details(self) -> dict[str, Any]:
         """Measurements for the session log."""
@@ -46,6 +65,15 @@ class SubagentResult:
             "permission_denials": list(self.permission_denials),
             "exit_code": self.exit_code,
         }
+
+
+def tokens_of(usage: Any) -> int | None:
+    """Input plus output tokens of a usage object; None when it counts neither."""
+    if not isinstance(usage, dict):
+        return None
+    fields = cast(dict[str, Any], usage)
+    known = [n for k in ("input_tokens", "output_tokens") if (n := _int(fields.get(k))) is not None]
+    return sum(known) if known else None
 
 
 class Harness:
@@ -68,14 +96,15 @@ class OpenhoodHarness(Harness):
     def argv(self, prompt: str, session_id: str | None, extra: list[str]) -> list[str]:
         resume = ["--session", session_id] if session_id else []
         # `--print=` so a prompt starting with "-" is not read as an option.
-        return [*self.command(), f"--print={prompt}", "--output-format", "json", *resume, *extra]
+        output = ["--output-format", "stream-json"]  # progress while it runs; same result line
+        return [*self.command(), f"--print={prompt}", *output, *resume, *extra]
 
 
 class ClaudeHarness(Harness):
     name = "claude"
 
     def command(self) -> list[str]:
-        found = shutil.which("claude")
+        found = find_program("claude")
         if found is None:
             raise ToolError(
                 "`claude` command not found; Claude Code must be installed and on PATH."
@@ -168,4 +197,5 @@ def build_result(
         log_path=str(log_path) if log_path else None,
         permission_denials=_denials(data.get("permission_denials")),
         exit_code=exit_code,
+        error_kind=str(data["error_kind"]) if data.get("error_kind") else None,
     )

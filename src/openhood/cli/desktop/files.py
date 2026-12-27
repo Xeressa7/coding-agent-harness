@@ -13,8 +13,7 @@ from pathlib import Path
 
 from openhood.cli.desktop.overview import GIT_TIMEOUT_SECONDS
 from openhood.cli.desktop.tasks import when_text
-from openhood.environments.git import git_environment, safe_git_args
-from openhood.tools.base import credential_files
+from openhood.environments.git import git_environment, git_program, safe_git_args
 
 SKIP_DIRS = frozenset(
     {".git", "node_modules", "__pycache__", ".venv", "venv", ".mypy_cache", ".pytest_cache"}
@@ -24,25 +23,6 @@ MAX_ENTRIES = 300  # entries listed for one folder; the rest is counted, not dra
 LOG_LIMIT = 40
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 _SEP = "\x1f"
-
-
-_SECRET_DIRS = frozenset({".ssh", ".gnupg", ".aws", ".kube", ".docker"})
-_SECRET_NAMES = frozenset({".env", ".netrc", ".npmrc", ".pypirc", "auth.json", "chatgpt.json"})
-_SECRET_SUFFIXES = (".pem", ".key", ".p12", ".pfx")
-_SECRET_PREFIXES = ("id_rsa", "id_ed25519", "id_ecdsa", "id_dsa", ".env.")
-
-
-def is_secret(path: Path) -> bool:
-    """Files the preview never shows: keys, tokens and environment files (the file tools refuse
-    the same kind of file)."""
-    name = path.name.casefold()
-    return (
-        path.resolve() in credential_files()
-        or any(part.casefold() in _SECRET_DIRS for part in path.parts)
-        or name in _SECRET_NAMES
-        or name.endswith(_SECRET_SUFFIXES)
-        or name.startswith(_SECRET_PREFIXES)
-    ) and not name.endswith((".pub", ".example", ".sample", ".template"))
 
 
 @dataclass(frozen=True)
@@ -86,7 +66,7 @@ def read_log(root: Path, limit: int = LOG_LIMIT) -> list[Commit] | None:
     try:
         done = subprocess.run(
             [
-                "git",
+                git_program(),
                 *safe_git_args(root),
                 "-C",
                 str(root),

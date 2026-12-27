@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from openhood.environments.git import git_environment, safe_git_args
+from openhood.environments.git import git_environment, git_program, safe_git_args
 
 GIT_TIMEOUT_SECONDS = 5
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)  # no console flash from the windowed app
@@ -42,7 +42,7 @@ def read_git(root: Path) -> GitInfo | None:
     try:
         done = subprocess.run(
             [
-                "git",
+                git_program(),
                 *safe_git_args(root),
                 "-C",
                 str(root),

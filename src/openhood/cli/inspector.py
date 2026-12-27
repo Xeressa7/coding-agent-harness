@@ -27,6 +27,7 @@ from openhood.core.events import (
     PromptRefined,
     QuestionAsked,
     Steered,
+    SubagentPart,
     TaskFinished,
     TaskStarted,
     ToolFinished,
@@ -49,7 +50,9 @@ SECTION_KINDS = copy.SECTION_KINDS
 def intervention_summary(event: HarnessIntervened) -> str:
     """A harness layer stepped in; every front end prints this."""
     layer = LAYER_NAMES.get(event.layer, event.layer)
-    return f"{layer}: {event.summary} · {copy.action_label(event.layer, event.action)}"
+    text = copy.intervention_text(event.layer, event.summary, event.data)
+    label = copy.action_label(event.layer, event.action)
+    return f"{layer}: {text}" + (f" · {label}" if label else "")
 
 
 def compaction_summary(event: ContextCompacted) -> str:
@@ -277,6 +280,10 @@ def _event_html(event: Event, previous: ContextAssembled | None = None) -> str:
             detail = f"<p>{escape(code_blocks_summary(event))}</p>"
         case HarnessIntervened(step=step):
             title = f"Openhood araya girdi · adım {step} · {intervention_summary(event)}"
+        case SubagentPart(phase=phase):
+            title = copy.part_line(event.role, event.title, phase, event.result, event.denials)
+            used = " · ".join(x for x in (event.provider, event.model, event.effort) if x)
+            detail = _pre("\n".join(x for x in (used, event.action) if x)) if used else ""
         case TaskFinished():
             title = f"{copy.label_of(copy.FINISH_LABELS, event.reason)} · {event.steps} adım"
             detail = _pre(event.error) if event.error else ""

@@ -241,6 +241,30 @@ def create_desktop_app(service: DesktopService, token: str, port: int | None = N
     async def set_theme(value: Text) -> JSON:
         return {"ok": service.set_theme(value)}
 
+    # ---------------------------------------------------------------- crew
+
+    @app.get("/api/sessions/{session_id}/crew")
+    async def crew_view(session_id: str) -> Any:
+        return found(service.crew_view(session_id))
+
+    @app.get("/api/crew")
+    async def crew(session: str | None = None) -> JSON:
+        return await service.crew(session)
+
+    @app.get("/api/crew/candidates")
+    async def crew_candidates(role: str, session: str | None = None) -> Any:
+        return found(await service.crew_candidates(session, role))
+
+    @app.post("/api/crew/role")
+    async def set_role(role: Text, value: Text, session: str | None = None) -> Any:
+        return found(await service.set_role(session, role, value))
+
+    @app.post("/api/crew/apply")
+    async def apply_crew(
+        main: Annotated[bool, Body(embed=True)] = False, session: str | None = None
+    ) -> Any:
+        return found(await service.apply_crew(session, main))
+
     # ---------------------------------------------------------------- layer experiment
 
     @app.post("/api/sessions/{session_id}/compare")

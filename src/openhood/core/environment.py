@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
-from openhood.environments.git import git_environment, safe_git_args
+from openhood.environments.git import git_environment, git_program, safe_git_args
 
 GIT_TIMEOUT_SECONDS = 3
 
@@ -47,7 +47,7 @@ async def git_snapshot(root: Path) -> GitSnapshot | None:
     try:
         safe = await asyncio.to_thread(safe_git_args, root)
         process = await asyncio.create_subprocess_exec(
-            "git",
+            git_program(),
             *safe,
             "-C",
             str(root),

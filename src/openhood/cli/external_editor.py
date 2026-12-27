@@ -2,11 +2,12 @@
 
 import os
 import shlex
-import shutil
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
+
+from openhood.environments.processes import find_program
 
 
 def split_command(value: str, *, windows: bool | None = None) -> list[str]:
@@ -26,8 +27,8 @@ def editor_command() -> list[str] | None:
             if parts:
                 return parts
     for fallback in ("nano", "vi"):
-        if shutil.which(fallback):
-            return [fallback]
+        if found := find_program(fallback):
+            return [found]
     return None
 
 
@@ -36,6 +37,11 @@ def edit_text(text: str) -> str | None:
     command = editor_command()
     if command is None:
         return None
+    if not os.path.dirname(command[0]):  # a bare name: PATH only, not the project folder
+        found = find_program(command[0])
+        if found is None:
+            return None
+        command = [found, *command[1:]]
     with tempfile.TemporaryDirectory(prefix="openhood-") as folder:
         path = Path(folder) / "mesaj.md"
         path.write_text(text, encoding="utf-8")

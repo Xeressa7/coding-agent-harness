@@ -111,7 +111,7 @@ def test_profiles_only_name_models_with_a_known_price() -> None:
 
 def test_default_policy_without_config_is_cheap_cheap_balanced() -> None:
     rig = Rig()
-    compact, refine, subagent = (route_of(rig, r) for r in ("compact", "refine", "subagent"))
+    compact, refine, subagent = (route_of(rig, r) for r in ("compact", "refine", "worker"))
     assert compact.target == Target("openai", "gpt-6-luna")
     assert refine.target == Target("openai", "gpt-6-luna")
     assert subagent.target == Target("openai", "gpt-6.2-sol")
@@ -121,16 +121,16 @@ def test_default_policy_without_config_is_cheap_cheap_balanced() -> None:
 
 def test_an_automatic_upgrade_needs_a_known_quota_below_the_step_down_line() -> None:
     rig = Rig(main=FLASH_MAIN)
-    unknown = route_of(rig, "subagent")  # balanced = gpt-6.2-sol, dearer than the flash main
+    unknown = route_of(rig, "worker")  # balanced = gpt-6.2-sol, dearer than the flash main
     assert unknown.target is None and unknown.action == "inherit"
     assert "kota bilinmiyor" in unknown.reason and "ana model" in unknown.reason
     rig.percent = 30
-    route = route_of(rig, "subagent")
+    route = route_of(rig, "worker")
     assert route.target == Target("openai", "gpt-6.2-sol") and route.upgrade
     rig.percent = 70  # known, but above step_down: no upgrade either
-    assert route_of(rig, "subagent").target is None
+    assert route_of(rig, "worker").target is None
     rig2 = Rig(main=FLASH_MAIN, plan={"window_hours": 5, "budget_usd": 1.0})
-    assert route_of(rig2, "subagent").upgrade  # a declared plan ledger counts as known
+    assert route_of(rig2, "worker").upgrade  # a declared plan ledger counts as known
 
 
 def test_role_whose_tier_model_is_the_main_model_inherits() -> None:
@@ -141,13 +141,13 @@ def test_role_whose_tier_model_is_the_main_model_inherits() -> None:
 
 def test_provider_without_a_profile_keeps_every_role_on_main() -> None:
     rig = Rig(main=Target("ollama", "qwen3-coder"))
-    assert all(route_of(rig, r).target is None for r in ("compact", "refine", "subagent"))
+    assert all(route_of(rig, r).target is None for r in ("compact", "refine", "worker"))
 
 
 def test_configured_tier_replaces_the_default() -> None:
     rig = Rig({"subagent": "strong"})
     rig.percent = 10
-    route = route_of(rig, "subagent")
+    route = route_of(rig, "worker")
     assert route.target == Target("openai", "gpt-6.3-astra")
     assert (route.rule, route.tier) == ("configured", "strong")
 
@@ -155,7 +155,7 @@ def test_configured_tier_replaces_the_default() -> None:
 def test_chatgpt_profile_uses_the_plan_models() -> None:
     rig = Rig({"subagent": "strong"}, main=Target("chatgpt", "gpt-6.2-sol"))
     rig.percent = 10
-    assert route_of(rig, "subagent").target == Target("chatgpt", "gpt-6.3-astra")
+    assert route_of(rig, "worker").target == Target("chatgpt", "gpt-6.3-astra")
     assert route_of(rig, "compact").target == Target("chatgpt", "gpt-6-luna")
 
 
@@ -190,16 +190,16 @@ def test_unknown_quota_does_not_pace_and_says_so() -> None:
 def test_provider_percent_drives_the_ladder_on_the_routes() -> None:
     rig = Rig({"subagent": "strong"})
     rig.percent = 40
-    assert route_of(rig, "subagent").target == Target("openai", "gpt-6.3-astra")
+    assert route_of(rig, "worker").target == Target("openai", "gpt-6.3-astra")
     rig.percent = 71
-    stepped = route_of(rig, "subagent")
+    stepped = route_of(rig, "worker")
     assert stepped.target == Target("openai", "gpt-6.2-sol")
     assert (stepped.tier, stepped.effective_tier) == ("strong", "balanced")
     assert "kademe düştü" in stepped.reason
     rig.percent = 90
-    assert route_of(rig, "subagent").target == Target("openai", "gpt-6-luna")
+    assert route_of(rig, "worker").target == Target("openai", "gpt-6-luna")
     rig.percent = 100
-    exhausted = route_of(rig, "subagent")
+    exhausted = route_of(rig, "worker")
     assert exhausted.target is None and exhausted.action == "fallback"
     assert "kota doldu" in (exhausted.fallback or "")
 
@@ -207,9 +207,9 @@ def test_provider_percent_drives_the_ladder_on_the_routes() -> None:
 def test_thresholds_are_settings() -> None:
     rig = Rig({"subagent": "strong"}, plan={"step_down": 30, "cheap_only": 50})
     rig.percent = 35
-    assert route_of(rig, "subagent").effective_tier == "balanced"
+    assert route_of(rig, "worker").effective_tier == "balanced"
     rig.percent = 55
-    assert route_of(rig, "subagent").effective_tier == "cheap"
+    assert route_of(rig, "worker").effective_tier == "cheap"
 
 
 def test_ledger_paces_against_a_declared_plan_budget_and_forgets_old_spend() -> None:
@@ -218,10 +218,10 @@ def test_ledger_paces_against_a_declared_plan_budget_and_forgets_old_spend() -> 
     book(rig, 0.7)
     quota = rig.router.quota()
     assert quota.source == "ledger" and quota.used == pytest.approx(70, abs=0.01)
-    assert route_of(rig, "subagent").effective_tier == "balanced"
+    assert route_of(rig, "worker").effective_tier == "balanced"
     rig.now += 6 * 3600  # the spend left the 5-hour window
     assert rig.router.quota().used == 0
-    assert route_of(rig, "subagent").effective_tier == "strong"
+    assert route_of(rig, "worker").effective_tier == "strong"
 
 
 def test_without_a_plan_and_without_provider_limits_the_quota_is_unknown() -> None:
@@ -267,16 +267,16 @@ def test_explicit_model_on_a_provider_that_is_not_ready_falls_back_with_the_reas
 def test_cost_budget_hit_falls_back_to_main_and_records_it() -> None:
     rig = Rig({"subagent": "strong"}, budgets={"subagent": {"max_cost_usd": 0.01}})
     rig.percent = 10
-    first = rig.router.acquire("subagent")
+    first = rig.router.acquire("worker")
     assert first.route.target is not None
     usage = TokenUsage(input_tokens=100_000, output_tokens=1_000)  # gpt-6.3-astra: $0.21
     rig.router.record(first, usage)
-    second = rig.router.acquire("subagent")
+    second = rig.router.acquire("worker")
     assert second.llm is None and second.route.action == "fallback"
     assert "rol bütçesi doldu" in (second.route.fallback or "")
     event = rig.router.take_events()[-1]
     assert (event.layer, event.action) == ("model_roles", "fallback")
-    assert event.data and event.data["fallback"] and event.data["role"] == "subagent"
+    assert event.data and event.data["fallback"] and event.data["role"] == "worker"
 
 
 def test_token_budget_hit_falls_back() -> None:
@@ -343,11 +343,11 @@ def test_settings_are_validated_and_bad_entries_are_dropped() -> None:
 def test_decision_event_carries_role_tier_model_quota_and_reason() -> None:
     rig = Rig({"subagent": "strong"})
     rig.percent = 71
-    rig.router.acquire("subagent")
+    rig.router.acquire("worker")
     (event,) = rig.router.take_events()
     assert (event.layer, event.action) == ("model_roles", "route")
     data = event.data or {}
-    assert data["role"] == "subagent" and data["requested_tier"] == "strong"
+    assert data["role"] == "worker" and data["requested_tier"] == "strong"
     assert data["tier"] == "balanced" and data["model"] == "gpt-6.2-sol"
     assert data["quota_used"] == 71 and data["quota_source"] == "provider"
     assert "kademe düştü" in data["reason"]
@@ -522,25 +522,27 @@ def test_subagent_launch_passes_the_role_model_to_an_openhood_child(tmp_path: Pa
     assert session.roles.take_events() == []  # the decision is queued once the child started
     session.roles.subagent_started(launch.token)
     (event,) = session.roles.take_events()
-    assert (event.data or {})["role"] == "subagent"
+    assert (event.data or {})["role"] == "worker"
 
 
 @pytest.mark.parametrize("pin", [["-m", "x/y"], ["--model", "x/y"], ["--model=x/y"]])
 def test_a_model_pinned_in_subagent_args_is_left_alone(tmp_path: Path, pin: list[str]) -> None:
     session = make_session(tmp_path, "bash+subagents+model_roles", subagent_args={"openhood": pin})
     launch = session._role_launch("openhood")  # type: ignore[reportPrivateUsage]
-    assert launch.flags == [] and launch.token is None
-    assert session.roles.take_events() == []
+    assert launch.flags == [] and launch.provider is None
+    session.roles.subagent_started(launch.token)  # the child runs on another model: recorded
+    (event,) = session.roles.take_events()
+    assert event.action == "unrouted" and (event.data or {})["code"] == "model_pinned"
 
 
 def test_subagent_tool_gets_the_flags_at_each_launch(tmp_path: Path) -> None:
     session = make_session(tmp_path, "bash+subagents+model_roles")
     tool = session.tools.get("agent")
     assert tool is not None
-    assert tool._launch_args("openhood").flags[:2] == ["-m", "openai/gpt-6.2-sol"]  # type: ignore[attr-defined]
+    assert tool._launch_args("openhood", "worker").flags[:2] == ["-m", "openai/gpt-6.2-sol"]  # type: ignore[attr-defined]
     off = make_session(tmp_path, "bash+subagents")
     off_tool = off.tools.get("agent")
-    assert off_tool is not None and off_tool._launch_args("openhood").flags == []  # type: ignore[attr-defined]
+    assert off_tool is not None and off_tool._launch_args("openhood", "worker").flags == []  # type: ignore[attr-defined]
 
 
 async def test_status_has_a_roles_group_with_tier_model_and_upgrade_marker(tmp_path: Path) -> None:
@@ -639,17 +641,23 @@ class FakeChild:
 
     def __init__(self, agent_id: str, cost: float, subtype: str = "success") -> None:
         self.agent_id, self.harness, self.prompt = agent_id, "openhood", "p"
-        self.background = self.stopped = self.reported = False
-        self.launch_token: object = None
+        self.background = self.stopped = self.reported = self.collected = False
+        self.owner: object = None
+        self.cost_seen: float | None = None
+        self.tokens_seen: int | None = None
+        self.may_write = False
         self.finished, self.exit_code, self.elapsed, self.stderr = True, 0, 0.1, ""
         error = str(subtype == "error").lower()
         self.stdout = (
             f'{{"type": "result", "subtype": "{subtype}", "is_error": {error}, '
-            f'"result": "ok", "total_cost_usd": {cost}}}'
+            f'"result": "ok", "session_id": "s1", "error_kind": "provider", '
+            f'"total_cost_usd": {cost}}}'
         )
 
 
 class FakeTable:
+    has_room = True
+
     def __init__(self, *children: FakeChild, fail_first: bool = False) -> None:
         self.children = list(children)
         self.argv: list[list[str]] = []
@@ -675,7 +683,7 @@ def child_tool(rig: Rig, table: FakeTable, tmp_path: Path):  # noqa: ANN201
     )
 
 
-async def test_resumed_subagent_gets_no_new_model_flag_and_the_child_cost_is_booked(
+async def test_a_resumed_subagent_keeps_its_model_and_its_cost_counts_for_the_role(
     tmp_path: Path,
 ) -> None:
     from openhood.tools.subagent import AgentParams
@@ -685,8 +693,10 @@ async def test_resumed_subagent_gets_no_new_model_flag_and_the_child_cost_is_boo
     tool = child_tool(rig, table, tmp_path)
     await tool.run(AgentParams(harness="openhood", prompt="p"))
     await tool.run(AgentParams(harness="openhood", prompt="p", session_id="s1"))
-    assert "-m" in table.argv[0] and "-m" not in table.argv[1]
-    assert rig.router.spent["subagent"].cost_usd == 0.25  # only the routed child is a role call
+    kept = ["-m", "openai/gpt-6.2-sol", "--effort", "default"]
+    assert table.argv[0][7:9] == kept[:2]
+    assert table.argv[1][7:13] == ["--session", "s1", *kept]
+    assert rig.router.spent["worker"].cost_usd == 0.5
     assert rig.router.quota().used == pytest.approx(50)  # the ledger saw both children
     assert len(rig.router.take_events()) == 1  # the resumed launch made no decision
 
@@ -713,9 +723,9 @@ async def test_two_children_are_credited_to_their_own_launch(tmp_path: Path) -> 
     rig.percent = 10
     # the first launch is routed to gpt-6.2-sol; make the second one a different target
     await tool.run(AgentParams(harness="openhood", prompt="p"))  # fails on its model
-    assert rig.router.resolve("subagent").target is None  # that model is out
+    assert rig.router.resolve("worker").target is None  # that model is out
     await tool.run(AgentParams(harness="openhood", prompt="p"))  # inherited: main ran it
-    assert rig.router.spent["subagent"].cost_usd == 0.1  # the second child ran on main
+    assert rig.router.spent["worker"].cost_usd == 0.1  # the second child ran on main
     assert rig.router.session_cost == pytest.approx(0.4)
 
 
@@ -726,10 +736,10 @@ def test_a_claude_child_neither_marks_a_model_broken_nor_books_the_plan_ledger()
     launch = rig.router.subagent_launch("openhood")
     child = SubagentResult("claude", "error", True, "", total_cost_usd=0.5)
     rig.router.child_done(child, launch.token)
-    assert rig.router.quota().used == 0 and rig.router.resolve("subagent").target is not None
-    mine = SubagentResult("openhood", "error", True, "", total_cost_usd=0.5)
+    assert rig.router.quota().used == 0 and rig.router.resolve("worker").target is not None
+    mine = SubagentResult("openhood", "error", True, "", total_cost_usd=0.5, error_kind="provider")
     rig.router.child_done(mine, launch.token)
-    assert rig.router.resolve("subagent").target is None
+    assert rig.router.resolve("worker").target is None
     assert rig.router.quota().used == pytest.approx(50)
 
 
@@ -740,7 +750,7 @@ async def test_pinned_or_resumed_children_do_not_blame_a_stale_target() -> None:
     rig.router.subagent_launch("openhood")  # an earlier decision
     failed = SubagentResult("openhood", "error", True, "", total_cost_usd=0.1)
     rig.router.child_done(failed, None)  # a resumed child: no token
-    assert rig.router.resolve("subagent").target is not None
+    assert rig.router.resolve("worker").target is not None
 
 
 async def test_a_fallback_books_the_main_call_at_the_main_price(tmp_path: Path) -> None:
@@ -921,18 +931,20 @@ def test_two_launches_in_flight_are_credited_to_their_own_routes() -> None:
     second = rig.router.subagent_launch("openhood")
     assert first.flags[1] == "openai/gpt-6.3-astra"
     assert second.flags[1] == "openai/gpt-6.2-sol"
-    failed = SubagentResult("openhood", "error", True, "", total_cost_usd=0.2)
+    failed = SubagentResult(
+        "openhood", "error", True, "", total_cost_usd=0.2, error_kind="provider"
+    )
     rig.router.child_done(failed, first.token)  # the older launch ends last-started-first
-    assert rig.router.resolve("subagent").target == Target("openai", "gpt-6.2-sol")
+    assert rig.router.resolve("worker").target == Target("openai", "gpt-6.2-sol")
     rig.percent = 10
-    assert rig.router.resolve("subagent").target is None  # only kimi is out
+    assert rig.router.resolve("worker").target is None  # only kimi is out
 
 
 def test_a_strong_tier_on_a_main_model_of_unknown_price_is_gated_like_an_upgrade() -> None:
     rig = Rig({"subagent": "strong"}, main=Target("openai", "some-unlisted-main"))
-    assert rig.router.resolve("subagent").target is None  # quota unknown
+    assert rig.router.resolve("worker").target is None  # quota unknown
     rig.percent = 20
-    assert rig.router.resolve("subagent").target == Target("openai", "gpt-6.3-astra")
+    assert rig.router.resolve("worker").target == Target("openai", "gpt-6.3-astra")
 
 
 def test_settings_numbers_survive_huge_ints() -> None:
@@ -1108,4 +1120,4 @@ def test_the_attached_model_forms_count_as_pinned(tmp_path: Path, pin: str) -> N
     session = make_session(
         tmp_path, "bash+subagents+model_roles", subagent_args={"openhood": [pin]}
     )
-    assert session._role_launch("openhood").token is None  # type: ignore[reportPrivateUsage]
+    assert session._role_launch("openhood").flags == []  # type: ignore[reportPrivateUsage]

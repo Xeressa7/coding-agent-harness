@@ -6,10 +6,11 @@ changes or delegates it. Pure function, no LLM and no I/O: every number comes fr
 
 The leader is the first connected provider in the leader order (the user's `advisor.leader_order`
 setting, else the plan table's) whose leader model passes the capacity gate (`core/capacity.py`)
-and whose plan is not nearly full. Side roles (compact,
-refine, subagent) go to the cheapest model that passes the gate across ALL connected
-providers: quota share on plans with per-model allowances first (that quota is otherwise
-unused), then list price (DeepSeek's own API doubled at peak hours). Local providers join only
+and whose plan is not nearly full. Side roles go to the cheapest model that passes the
+gate across ALL connected providers (the designer: one that takes images; the reviewer: another
+model than the worker's): quota share on plans with per-model allowances first (that quota is
+otherwise unused), then list price (DeepSeek's own API doubled at peak hours). Local providers
+join only
 when the user turns `advisor.local_side` on: they cost nothing and have no quota, but a small
 local model may be too weak for a side job, so the default is off.
 
@@ -169,6 +170,7 @@ class Candidate:
     zdr: bool | None
     limited_regions: bool
     featured: bool
+    inputs: tuple[str, ...] | None = None  # text, image, video, audio; None: unknown
 
 
 def _chat_models(provider: str) -> list[str]:
@@ -186,8 +188,13 @@ def _served(models: Sequence[str], listed: Sequence[str]) -> list[str]:
 
 def candidate_rows(provider: str, served: Sequence[str] = ()) -> tuple[Candidate, ...]:
     """The models of a plan, smallest quota share first, unknown shares last. Without the
-    provider's own list these are the models of the plan table."""
+    provider's own list these are the models of the plan table, else the served ones."""
     names = _chat_models(provider) or list(plans.ALLOWANCE_USD.get(provider, {}))
+    names = names or [
+        m
+        for m in served
+        if not plans.is_specialized(m) and pricing.tool_call(provider, m) is not False
+    ]
     rows: list[Candidate] = []
     for model in _served(names, served):
         model = plans.served_id(model, served)
@@ -212,6 +219,7 @@ def candidate_rows(provider: str, served: Sequence[str] = ()) -> tuple[Candidate
                 facts.zdr,
                 facts.limited_regions,
                 facts.featured,
+                pricing.input_types(provider, model),
             )
         )
     rows.sort(key=lambda r: (r.month_pct is None, r.month_pct or 0.0, r.model))
@@ -344,6 +352,34 @@ def _stale(table_date: str, now: datetime) -> StaleNote | None:
         return StaleNote("cache", state.age_days(now.timestamp()), state.problem)
     age = (now.astimezone(UTC).date() - date.fromisoformat(table_date)).days
     return StaleNote("fallback", age, state.problem)
+
+
+def _staff(
+    ordered: Sequence[RoleAdvice], tiers_of: Mapping[str, Mapping[str, str]]
+) -> dict[str, RoleAdvice]:
+    """Who takes which job among the passing models (cheapest first): the cheapest by default,
+    one that takes images for the designer, another model for the reviewer (a balanced or strong
+    tier one if there is such). A role nothing fits is left out."""
+    cheapest = ordered[0]
+    staff = dict.fromkeys(SIDE_ROLES, cheapest)
+
+    def sees(item: RoleAdvice) -> bool:
+        return "image" in (pricing.input_types(item.target.provider, item.target.model) or ())
+
+    def capable(item: RoleAdvice) -> bool:
+        tiers = tiers_of.get(item.target.provider, {})
+        return item.target.model in (tiers.get("balanced"), tiers.get("strong"))
+
+    designer = next((item for item in ordered if sees(item)), None)
+    if designer is None:
+        del staff["designer"]
+    else:
+        staff["designer"] = designer
+    worker = pricing.base_id(staff["worker"].target.model)
+    others = [i for i in ordered if pricing.base_id(i.target.model) != worker]
+    if others:
+        staff["reviewer"] = next((i for i in others if capable(i)), others[0])
+    return staff
 
 
 def advise(inputs: AdvisorInputs) -> Advice:
@@ -512,9 +548,8 @@ def advise(inputs: AdvisorInputs) -> Advice:
     options.sort(key=lambda pair: pair[0])
     roles: dict[str, RoleAdvice] = {}
     if options:
-        best = options[0][1]
-        for role in SIDE_ROLES:
-            roles[role] = replace(best, role=role)
+        for role, item in _staff([item for _, item in options], tiers_of).items():
+            roles[role] = replace(item, role=role)
 
     # -- hand picks for a hard task: strongest passing model of each connected provider
     hard: list[RoleAdvice] = []

@@ -2673,4 +2673,6 @@ def main_with_type(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
+    # Windows looks for `git` or a browser in the current folder first: the documented project.
+    os.environ["NODEFAULTCURRENTDIRECTORYINEXEPATH"] = "1"
     sys.exit(main_with_type(sys.argv[1:]))
