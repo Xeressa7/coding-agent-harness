@@ -342,7 +342,7 @@ class Checkpoints:
         lost = "link_lost" if self._missing_targets(point, changes) else ""
         for depth in sorted({path.count("/") for _, path in rules}):
             self._apply(point, [c for c in rules if c[1].count("/") == depth], done, lost)
-            if not lost and any(path in done.skipped for _, path in rules):
+            if any(done.skipped.get(path, "link_lost") != "link_lost" for _, path in rules):
                 lost = "rules_lost"
         kept = self._ignored(fresh)
         for path, target in fresh.items():
@@ -419,7 +419,9 @@ class Checkpoints:
             self._forget(ignored)
         for path in created:
             if path not in ignored:
-                if lost:
+                # a symlink has no content that could be lost with the linked folder
+                link = lost == "link_lost" and links.kind(self.root / path) == "symlink"
+                if lost and not link:
                     done.skip(path, lost)
                 else:
                     self._delete_file(path, done)
