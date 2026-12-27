@@ -24,6 +24,7 @@ from typing import Any, Literal, cast
 import httpx
 
 from openhood.llm import pricing
+from openhood.llm.live_plans import input_kinds
 from openhood.llm.pricing import Entry, Price, Tiered
 
 MODELS_DEV_URL = "https://models.dev/api.json"
@@ -116,7 +117,7 @@ def parse_models_dev(payload: dict[str, Any]) -> Snapshot:
             out_modes = _obj(entry.get("modalities")).get("output")
             if isinstance(out_modes, list):
                 snap.text_out[key] = cast(list[Any], out_modes) == ["text"]
-            in_modes = _modes(_obj(entry.get("modalities")).get("input"))
+            in_modes = input_kinds(_obj(entry.get("modalities")).get("input"))
             if in_modes:
                 snap.inputs[key] = in_modes
             status = entry.get("status")
@@ -125,11 +126,6 @@ def parse_models_dev(payload: dict[str, Any]) -> Snapshot:
                 str(status) if status else None,
             )
     return snap
-
-
-def _modes(value: Any) -> tuple[str, ...]:
-    items = cast(list[Any], value) if isinstance(value, list) else []
-    return tuple(m for m in items if isinstance(m, str))
 
 
 def _without_openrouter[T](table: dict[Key, T]) -> dict[Key, T]:
@@ -171,7 +167,7 @@ def parse_openrouter(payload: dict[str, Any], into: Snapshot) -> Snapshot:
         out_modes = _obj(row.get("architecture")).get("output_modalities")
         if isinstance(out_modes, list):
             out.text_out[key] = cast(list[Any], out_modes) == ["text"]
-        in_modes = _modes(_obj(row.get("architecture")).get("input_modalities"))
+        in_modes = input_kinds(_obj(row.get("architecture")).get("input_modalities"))
         if in_modes:
             out.inputs[key] = in_modes
         created = _num(row.get("created"))
@@ -222,7 +218,7 @@ def _load(data: dict[str, Any]) -> Snapshot:
             if "o" in row:
                 snap.text_out[key] = bool(row["o"])
             if "i" in row:
-                snap.inputs[key] = _modes(row["i"])
+                snap.inputs[key] = input_kinds(row["i"])
             released, status = row["m"]
             snap.meta[key] = (str(released), status)
     return snap

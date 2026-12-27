@@ -340,3 +340,26 @@ async def test_an_applied_explicit_role_is_routed(tmp_path: Path) -> None:
     await session.run("/model advise apply")
     route = session.roles.resolve("worker")
     assert route.action == "route" and route.target == Target(GO, "hy4-flash")
+
+
+def test_input_types_given_as_mime_types_are_named_by_kind() -> None:
+    entry = {
+        **ENTRIES[0],
+        "id": "mime-model",
+        "modalities": {
+            "input": [
+                "text/plain",
+                "image/jpeg",
+                "image/png",
+                "video/mp4",
+                "audio/wav",
+                "application/pdf",
+                "application/x-unknown",
+            ]
+        },
+    }
+    live([*ENTRIES, entry])
+    assert pricing.input_types(GO, "mime-model") == ("text", "image", "video", "audio", "pdf")
+    plain = {**entry, "id": "plain-model", "modalities": {"input": ["text", "image", "file"]}}
+    live([plain])
+    assert pricing.input_types(GO, "plain-model") == ("text", "image", "pdf")
