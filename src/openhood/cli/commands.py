@@ -1946,15 +1946,24 @@ class ChatSession:
             restored = await asyncio.to_thread(self.checkpoints.undo)
         except CheckpointUnavailable as exc:
             return copy.undo_failed(copy.error_text(exc))
+        linked = self.checkpoints.uncovered
+        extra = [copy.undo_uncovered(linked)] if linked else []
         if restored is None:
-            return copy.UNDO_NONE
+            return "\n\n".join([copy.UNDO_NONE, *extra])
+        skipped = [(s.path, s.reason) for s in restored.skipped]
+        if skipped:
+            extra.insert(0, copy.undo_skipped(skipped))
         files = [*restored.rewritten, *restored.removed]
+        if not files:
+            return "\n\n".join(extra)
         shown = ", ".join(f"`{p}`" for p in files[:20]) + (
             f" … (+{len(files) - 20})" if len(files) > 20 else ""
         )
-        self.agent.notes.append(copy.undo_note(restored.label, shown))
+        left = copy.not_restored_note([path for path, _ in skipped]) if skipped else ""
+        self.agent.notes.append(copy.undo_note(restored.label, shown) + left)
         # At most this many more; tasks that touched no file are skipped.
-        return copy.undo_done(files, len(self.checkpoints))
+        remaining = 0 if skipped else len(self.checkpoints)
+        return "\n\n".join([copy.undo_done(files, remaining), *extra])
 
     async def _deps(self, argument: str, on_progress: Callable[[str], None] | None = None) -> str:
         words = argument.split()

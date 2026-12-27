@@ -163,8 +163,12 @@ def test_undo_never_reaches_through_a_folder_link(
     (outside / "new.txt").write_text("new", encoding="utf-8")
     (outside / "keep.txt").write_text("changed", encoding="utf-8")
 
-    assert not [c.path for c in points.changes() if c.status != "D" and c.path != "later"]
+    # git tracks a symlink itself; a junction is left out of the change list
+    added = [] if sys.platform == "win32" else ["data", "later"]
+    assert [c.path for c in points.changes() if c.status != "D"] == added
     points.undo()
 
+    assert (root / "data" / "old.txt").read_text(encoding="utf-8") == "old"
+    assert sorted(p.name for p in root.iterdir()) == ["before [1]", "data"]
     assert (outside / "keep.txt").read_text(encoding="utf-8") == "changed"
     assert (outside / "new.txt").exists() and not (outside / "old.txt").exists()

@@ -19,6 +19,7 @@ from openhood.cli.desktop.api import create_desktop_app
 from openhood.cli.desktop.service import JSON, DesktopService
 from openhood.cli.desktop.tab import Tab
 from openhood.core.anatomy import get_preset
+from openhood.environments.links import remove_link
 from openhood.llm.base import LLMError, ModelInfo
 from openhood.llm.providers import Provider, get_provider
 from openhood.llm.scripted import ScriptedLLM
@@ -699,6 +700,31 @@ async def test_going_back_to_a_task_removes_its_files_and_tells_the_model(writin
     notes = writing.service._entry(session_id).tab.session.agent.notes  # type: ignore[union-attr]  # pyright: ignore[reportPrivateUsage]
     assert any("rolled the project folder back" in note for note in notes)
     assert (await writing.get(f"/api/sessions/{session_id}/review"))["items"] == []
+
+
+@pytest.mark.anyio
+async def test_going_back_says_what_stayed_and_keeps_the_task(
+    writing: Api, tmp_path: Path, dir_link: Callable[[Path, Path], None]
+) -> None:
+    folder, outside = writing.service.active, tmp_path / "disarida"
+    outside.mkdir()
+    dir_link(outside, folder / "veri")
+    dir_link(outside, folder / "ortak")
+    session_id = await written(writing)
+    remove_link(folder / "veri")
+    (folder / "veri").mkdir()
+    (folder / "veri" / "tek-kopya.txt").write_text("x", encoding="utf-8")
+
+    reply = await writing.post(f"/api/sessions/{session_id}/timeline/restore", index=0)
+
+    assert reply["ok"] is False
+    assert copy.undo_skipped([("veri", "occupied")]) in reply["text"]
+    assert copy.undo_uncovered(["ortak"]) in reply["text"]
+    assert not (folder / "notlar.txt").exists()  # the rest went back
+    assert (folder / "veri" / "tek-kopya.txt").exists()
+    assert len((await writing.get(f"/api/sessions/{session_id}/timeline"))["steps"]) == 1
+    notes = writing.service._entry(session_id).tab.session.agent.notes  # type: ignore[union-attr]  # pyright: ignore[reportPrivateUsage]
+    assert any("could NOT be put back" in note and "`veri`" in note for note in notes)
 
 
 @pytest.mark.anyio
