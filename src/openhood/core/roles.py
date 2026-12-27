@@ -21,7 +21,7 @@ import contextlib
 import math
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any, Literal, NamedTuple, cast
 
@@ -42,21 +42,32 @@ LAYER = "model_roles"
 @dataclass(frozen=True)
 class RoleSpec:
     """One role, defined once: the internal id, whether it runs in the background (a side job
-    the router may remap) and the tier it uses without user config. The name shown to the user is
-    in cli/copy.py. `main` is the conversation model: never remapped."""
+    the router may remap), the tier it uses without user config, whether it is a crew member (a
+    delegated part) and the input type its model must take. The name shown to the user is in
+    cli/copy.py. `main` is the conversation model: never remapped."""
 
     id: str
     background: bool
     tier: str | None = None
+    crew: bool = False
+    needs: str | None = None
 
 
 ROLE_SPECS = (
     RoleSpec("main", False),
     RoleSpec("compact", True, "cheap"),
     RoleSpec("refine", True, "cheap"),
-    RoleSpec("subagent", True, "balanced"),
+    RoleSpec("worker", True, "balanced", crew=True),
+    RoleSpec("researcher", True, "cheap", crew=True),
+    RoleSpec("designer", True, "balanced", crew=True, needs="image"),
+    RoleSpec("reviewer", True, "balanced", crew=True),
 )
 ROLES = tuple(r.id for r in ROLE_SPECS if r.background)
+CREW_ROLES = tuple(r.id for r in ROLE_SPECS if r.crew)
+# Setting that covers every crew role without its own entry (also its budget, shared by them).
+SHARED_ROLE = "subagent"
+CONFIG_ROLES = (*ROLES, SHARED_ROLE)
+_NEEDS = {r.id: r.needs for r in ROLE_SPECS if r.needs}
 TIERS = ("strong", "balanced", "cheap")
 # Without user config the layer still follows this policy (the layer itself is off by default).
 DEFAULT_TIERS: dict[str, str] = {r.id: r.tier for r in ROLE_SPECS if r.background and r.tier}
@@ -218,8 +229,8 @@ def parse_config(roles: Any = None, budgets: Any = None, plan: Any = None) -> Ro
     problems: list[str] = []
     parsed_roles: dict[str, str | Target] = {}
     for role, value in _mapping(roles, "roles", problems).items():
-        if role not in ROLES:
-            problems.append(f"roles.{role}: unknown role (known: {', '.join(ROLES)})")
+        if role not in CONFIG_ROLES:
+            problems.append(f"roles.{role}: unknown role (known: {', '.join(CONFIG_ROLES)})")
         elif isinstance(value, str) and value in TIERS:
             parsed_roles[role] = value
         else:
@@ -234,7 +245,7 @@ def parse_config(roles: Any = None, budgets: Any = None, plan: Any = None) -> Ro
                 problems.append(f"roles.{role}: {exc}")
     parsed_budgets: dict[str, RoleBudget] = {}
     for role, raw in _mapping(budgets, "role_budgets", problems).items():
-        if role not in ROLES:
+        if role not in CONFIG_ROLES:
             problems.append(f"role_budgets.{role}: unknown role")
             continue
         fields = _mapping(raw, f"role_budgets.{role}", problems)
@@ -611,6 +622,13 @@ class RoleRouter:
         if usage is not None:
             spend.tokens += (usage.input_tokens or 0) + (usage.output_tokens or 0)
 
+    def setting(self, role: str) -> str | Target | None:
+        """The user's entry for a role; crew roles fall back to the shared `subagent` entry."""
+        found = self.config.roles.get(role)
+        if found is None and role in CREW_ROLES:
+            return self.config.roles.get(SHARED_ROLE)
+        return found
+
     def child_done(self, result: SubagentResult, token: Any = None) -> None:
         """A sub-agent child ended; `token` is its own launch's route (None: resumed or pinned,
         no decision was made for it). Only openhood children spend this plan. Their reported
@@ -621,8 +639,8 @@ class RoleRouter:
         target = token.target if isinstance(token, Route) else None
         if result.total_cost_usd:
             self._book(result.total_cost_usd, target)
-            if target is not None:
-                self.spent.setdefault("subagent", Spend()).cost_usd += result.total_cost_usd
+            if isinstance(token, Route) and target is not None:
+                self.spent.setdefault(token.role, Spend()).cost_usd += result.total_cost_usd
         if target is not None and result.is_error and result.subtype == "error":
             self._broken[target] = "sub-agent failed on it"
 
@@ -637,7 +655,7 @@ class RoleRouter:
         refresh_profiles()
         main = self._main()
         plan = self.config.plan
-        setting = self.config.roles.get(role)
+        setting = self.setting(role)
         explicit = setting if isinstance(setting, Target) else None
         # An explicit role on another provider is paced against that provider's own quota.
         quota = self.quota(explicit.provider if explicit else None)
@@ -649,20 +667,61 @@ class RoleRouter:
         def stay(action: Action, reason: str, fallback: str | None = None) -> Route:
             return Route(role, main, None, action, rule, tier, None, reason, quota, fallback)
 
+        def judge(candidate: Target, effective: str | None, reason: str) -> Route:
+            return self._judge(role, main, candidate, rule, tier, effective, reason, quota,
+                               explicit, context_tokens)  # fmt: skip
+
         if quota.used is not None and quota.used >= plan.exhausted:
             why = f"kota doldu: %{quota.used:.0f}"
             return stay("fallback", why, why)
-        effective = tier
         if explicit is not None:
-            candidate, reason = explicit, "kullanıcı ataması"
+            return self._marked(judge(explicit, tier, "kullanıcı ataması"))
+        assert tier is not None
+        effective, paced = pace(tier, quota, plan)
+        profile = PROFILES.get(main.provider, {})
+        model = profile.get(effective or "")
+        if effective is None or model is None:
+            found = stay("inherit", f"{main.provider} için {tier} profili yok")
         else:
-            assert tier is not None
-            effective, reason = pace(tier, quota, plan)
-            model = PROFILES.get(main.provider, {}).get(effective or "")
-            if effective is None or model is None:
-                return stay("inherit", f"{main.provider} için {tier} profili yok")
-            candidate = Target(main.provider, model, None)
-            reason = f"kademe {effective}, {reason}"
+            found = judge(
+                Target(main.provider, model, None), effective, f"kademe {effective}, {paced}"
+            )
+
+        def others() -> list[Route]:
+            """The provider's other tier models that pass every gate, strongest first."""
+            top = quota.used is None or quota.used <= plan.step_down
+            routes = [
+                judge(Target(main.provider, profile[t], None), t, f"kademe {t}, {paced}")
+                for t in TIERS
+                if t in profile and profile[t] != model and (t != "strong" or top)
+            ]
+            return [r for r in routes if r.target is not None]
+
+        if role in _NEEDS:
+            return self._with_input(found, _NEEDS[role], others, stay)
+        if role == "reviewer":
+            return self._unlike_worker(found, others, stay)
+        return found
+
+    def _judge(
+        self,
+        role: str,
+        main: Target,
+        candidate: Target,
+        rule: Literal["default", "configured", "override"],
+        tier: str | None,
+        effective: str | None,
+        reason: str,
+        quota: Quota,
+        explicit: Target | None,
+        context_tokens: int | None,
+    ) -> Route:
+        """Whether one candidate may take the role: the gates, in order."""
+        plan = self.config.plan
+
+        def stay(action: Action, reason: str, fallback: str | None = None) -> Route:
+            return Route(role, main, None, action, rule, tier, None, reason, quota, fallback)
+
         if candidate.provider == main.provider and candidate.model == main.model:
             return stay("inherit", "ana modelle aynı")
         if explicit is None and plans.trains(candidate.provider, candidate.model):
@@ -706,11 +765,60 @@ class RoleRouter:
             None, upgrade, priced, verdict, marks,
         )  # fmt: skip
 
+    def _with_input(
+        self,
+        route: Route,
+        kind: str,
+        others: Callable[[], list[Route]],
+        stay: Callable[[Action, str], Route],
+    ) -> Route:
+        """A role that needs an input type: never a model known not to take it, if one does."""
+        if _takes(route.model, kind) is not False:
+            return route
+        note = self._render.note(f"needs_{kind}", route.model.label)
+        for other in others():
+            if _takes(other.model, kind):
+                return replace(other, reason=f"{other.reason} · {note}")
+        kept = stay("inherit", note)
+        return kept if _takes(kept.model, kind) is not False else replace(route, reason=note)
+
+    def _unlike_worker(
+        self,
+        route: Route,
+        others: Callable[[], list[Route]],
+        stay: Callable[[Action, str], Route],
+    ) -> Route:
+        """A review by the model that did the work sees less: another one, if there is one."""
+        worker = pricing.base_id(self.resolve("worker").model.model)
+        if pricing.base_id(route.model.model) != worker:
+            return route
+        note = self._render.note("reviewer_differs", "")
+        if pricing.base_id(route.main.model) != worker:
+            return stay("inherit", note)
+        for other in others():
+            if pricing.base_id(other.model.model) != worker:
+                return replace(other, reason=f"{other.reason} · {note}")
+        return route
+
+    def _marked(self, route: Route) -> Route:
+        """An explicit choice stands; what the role misses in it is said."""
+        kind = _NEEDS.get(route.role)
+        if kind is None or _takes(route.model, kind) is not False:
+            return route
+        note = self._render.note(f"needs_{kind}", route.model.label)
+        return replace(route, reason=f"{route.reason} · {note}")
+
     def _over_budget(self, role: str, target: Target, quota: Quota) -> str | None:
         budget = self.config.budgets.get(role)
+        spend = self.spent.get(role, Spend())
+        if budget is None and role in CREW_ROLES:  # the shared cap counts them together
+            budget = self.config.budgets.get(SHARED_ROLE)
+            shared = [
+                self.spent.get(r, Spend()) for r in CREW_ROLES if r not in self.config.budgets
+            ]
+            spend = Spend(sum(s.cost_usd for s in shared), sum(s.tokens for s in shared))
         if budget is None:
             return None
-        spend = self.spent.get(role, Spend())
         if budget.max_cost_usd is not None:
             if _rank(target) is None:
                 return f"{target.label} fiyatı bilinmiyor, maliyet tavanı uygulanamaz"
@@ -758,19 +866,22 @@ class RoleRouter:
         events, self.pending = self.pending, []
         return events
 
-    def subagent_launch(self, harness: str) -> Launch:
-        """The decision for a fresh openhood child: CLI flags for the role's model and the route
-        as its token. No client is built here, and the event is queued by `subagent_started`
-        only once the child really started. Other harnesses are left alone."""
+    def subagent_launch(self, harness: str, role: str = "worker") -> Launch:
+        """The decision for a fresh openhood child: CLI flags for the role's model (the main
+        model when the role stays on it) and the route as its token. No client is built here,
+        and the event is queued by `subagent_started` only once the child really started. Other
+        harnesses are left alone."""
         if harness != "openhood":
             return Launch()
         self.kick_refresh()
-        route = self.resolve("subagent")
-        target = route.target
-        flags = ["-m", target.label] if target else []
-        if target and target.effort:
-            flags += ["--effort", target.effort]
-        return Launch(flags, route)
+        route = self.resolve(role)
+        chosen = route.model
+        if chosen.provider not in PROVIDERS:  # nothing the child could be told
+            return Launch([], route)
+        flags = ["-m", chosen.label]
+        if chosen.effort:
+            flags += ["--effort", chosen.effort]
+        return Launch(flags, route, chosen.provider, chosen.model, chosen.effort)
 
     def subagent_started(self, token: Any) -> None:
         if isinstance(token, Route):
@@ -843,6 +954,12 @@ class RoleRouter:
                 with contextlib.suppress(Exception):  # a failed close never matters
                     await closer()
         self._clients.clear()
+
+
+def _takes(target: Target, kind: str) -> bool | None:
+    """Whether a model takes this input type; None: unknown."""
+    found = pricing.input_types(target.provider, target.model)
+    return None if found is None else kind in found
 
 
 def _to_main(route: Route, why: str) -> Route:

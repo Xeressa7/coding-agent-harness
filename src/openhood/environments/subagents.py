@@ -11,9 +11,10 @@ import secrets
 import subprocess
 import threading
 import time
+from collections import deque
 from collections.abc import Callable
 from pathlib import Path
-from typing import cast
+from typing import IO, Protocol, cast
 
 from openhood.environments.live_client import LiveEntry, deliver
 from openhood.environments.processes import (
@@ -25,6 +26,21 @@ from openhood.environments.processes import (
 
 MAX_SUBAGENTS = 3  # concurrent sub-agents
 STOP_DEADLINE_SECONDS = 5.0  # shared budget for marker sweep + output reader + process wait
+KEPT_LINES = 200  # other output lines kept beside a watched child's events
+
+
+class Watcher(Protocol):
+    """Follows a child while it runs; its calls come from the reader thread."""
+
+    streams: bool  # read the output line by line
+
+    def begin(self) -> None: ...
+
+    def line(self, raw: bytes) -> bool:
+        """False: the line is consumed and need not be kept."""
+        ...
+
+    def close(self, stdout: str, stderr: str, exit_code: int | None, stopped: bool) -> None: ...
 
 
 class SubagentProcess:
@@ -39,10 +55,12 @@ class SubagentProcess:
         *,
         background: bool,
         cleanup: Callable[[], None] | None = None,
+        watcher: Watcher | None = None,
     ) -> None:
         self.agent_id = agent_id
         self.harness = harness
         self.prompt = prompt
+        self._watcher = watcher
         self.background = background
         self.stopped = False
         self.reported = False  # the owner was handed the result (tools/subagent.py)
@@ -67,18 +85,49 @@ class SubagentProcess:
         self._done = threading.Event()
         self._stdout = b""
         self._stderr = b""
+        if watcher is not None:
+            with contextlib.suppress(Exception):  # progress never costs the child
+                watcher.begin()
         threading.Thread(target=self._collect, name=f"agent-{agent_id}", daemon=True).start()
 
     def _collect(self) -> None:
         try:
-            self._stdout, self._stderr = cast(tuple[bytes, bytes], self._process.communicate())
+            if self._watcher is not None and self._watcher.streams:
+                self._stdout, self._stderr = self._follow(self._watcher)
+            else:
+                self._stdout, self._stderr = cast(tuple[bytes, bytes], self._process.communicate())
         finally:
             self._ended = time.monotonic()
             self._tree.close()
             if self._cleanup is not None:
                 with contextlib.suppress(Exception):
                     self._cleanup()
+            if self._watcher is not None:
+                with contextlib.suppress(Exception):
+                    self._watcher.close(
+                        self.stdout, self.stderr, self._process.returncode, self.stopped
+                    )
             self._done.set()
+
+    def _follow(self, watcher: Watcher) -> tuple[bytes, bytes]:
+        """`communicate`, showing each output line to the watcher as it comes."""
+        out = cast(IO[bytes], self._process.stdout)
+        err = cast(IO[bytes], self._process.stderr)
+        errors: list[bytes] = []
+        drain = threading.Thread(target=lambda: errors.append(err.read()), daemon=True)
+        drain.start()
+        kept: deque[bytes] = deque(maxlen=KEPT_LINES)
+        with out:
+            for line in iter(out.readline, b""):
+                keep = True
+                with contextlib.suppress(Exception):
+                    keep = watcher.line(line)
+                if keep:
+                    kept.append(line)
+        drain.join()
+        err.close()
+        self._process.wait()
+        return b"".join(kept), b"".join(errors)
 
     @property
     def finished(self) -> bool:
@@ -227,6 +276,7 @@ class SubagentTable:
         *,
         background: bool,
         cleanup: Callable[[], None] | None = None,
+        watcher: Watcher | None = None,
     ) -> SubagentProcess:
         self._check_room()
         if not self._registered:
@@ -241,6 +291,7 @@ class SubagentTable:
             env,
             background=background,
             cleanup=cleanup,
+            watcher=watcher,
         )
         self._next += 1
         self._agents[agent.agent_id] = agent

@@ -1,0 +1,178 @@
+"""What a running sub-agent reports: its parts' updates, and the reader that makes them from a
+child's `--output-format stream-json` lines."""
+
+import json
+import threading
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
+from typing import Any, Literal, cast
+
+from openhood.tools.base import short
+from openhood.tools.subagent_harnesses import SubagentResult, build_result
+
+Phase = Literal["started", "progress", "done", "failed", "stopped"]
+ACTION_WIDTH = 80
+RESULT_WIDTH = 160
+
+
+@dataclass(frozen=True)
+class PartUpdate:
+    """One moment of one part; every update carries the whole picture so far."""
+
+    part_id: str
+    call_id: str
+    role: str
+    title: str
+    harness: str
+    background: bool = False
+    phase: Phase = "started"
+    provider: str | None = None
+    model: str | None = None
+    effort: str | None = None
+    tool: str = ""  # the child's current tool
+    action: str = ""  # what it is doing, from the tool's own describe
+    steps: int = 0
+    cost_usd: float | None = None
+    result: str = ""  # one line, once it ended
+    subtype: str = ""  # how it ended, once it ended
+    denials: tuple[str, ...] = ()
+    timestamp: datetime | None = None
+
+
+class PartFeed:
+    """Updates waiting to be read. Thread-safe, never blocks the writer: a part's unread progress
+    is replaced by the newer one, so a slow reader sees at most one per part."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._queue: list[PartUpdate] = []
+        self._running: set[str] = set()
+        self._muted: set[str] = set()
+
+    def push(self, update: PartUpdate) -> None:
+        update = replace(update, timestamp=datetime.now(UTC))
+        with self._lock:
+            if update.part_id in self._muted:
+                return
+            if update.phase == "started":
+                self._running.add(update.part_id)
+            elif update.phase != "progress":
+                self._running.discard(update.part_id)
+            if update.phase == "progress":
+                for index, queued in enumerate(self._queue):
+                    if queued.part_id == update.part_id and queued.phase == "progress":
+                        self._queue[index] = update
+                        return
+            self._queue.append(update)
+
+    def drain(self) -> list[PartUpdate]:
+        with self._lock:
+            updates, self._queue = self._queue, []
+        return updates
+
+    def forget(self) -> None:
+        """The conversation was left: what its parts still say belongs to no one."""
+        with self._lock:
+            self._muted |= self._running
+            self._running.clear()
+            self._queue.clear()
+
+    @property
+    def busy(self) -> bool:
+        """A part is still running or an update is unread."""
+        with self._lock:
+            return bool(self._running or self._queue)
+
+
+def one_line(text: str) -> str:
+    """The first line that says something, without markdown marks."""
+    for line in text.splitlines():
+        bare = line.strip().strip("#*>`- ").strip()
+        if bare:
+            return short(bare, RESULT_WIDTH)
+    return ""
+
+
+def _number(value: Any) -> float | None:
+    return float(value) if isinstance(value, int | float) and not isinstance(value, bool) else None
+
+
+class PartWatcher:
+    """Follows one child (environments/subagents.py calls it from the child's reader thread).
+
+    `streams`: the child prints events while it works (openhood); others report only their start
+    and end."""
+
+    def __init__(self, feed: PartFeed, first: PartUpdate) -> None:
+        self._feed = feed
+        self._now = first
+        self.streams = first.harness == "openhood"
+
+    def begin(self) -> None:
+        self._feed.push(self._now)
+
+    def line(self, raw: bytes) -> bool:
+        """Reads one output line; False when it was an event (not kept for the result)."""
+        try:
+            data = json.loads(raw)
+        except (ValueError, RecursionError):
+            return True
+        if not isinstance(data, dict):
+            return True
+        event = cast(dict[str, Any], data)
+        kind = event.get("kind")
+        if not isinstance(kind, str):
+            return True
+        changed = self._read(kind, event)
+        if changed != self._now:
+            self._now = changed
+            self._feed.push(replace(changed, phase="progress"))
+        return False
+
+    def _read(self, kind: str, event: dict[str, Any]) -> PartUpdate:
+        now = self._now
+        if kind == "task_started":
+            named = {
+                key: value
+                for key in ("provider", "model", "effort")
+                if isinstance(value := event.get(key), str)
+            }
+            return replace(now, **named)
+        if kind == "model_started" and isinstance(step := event.get("step"), int):
+            return replace(now, steps=step)
+        if kind in ("model_replied", "context_compacted"):
+            cost = _number(event.get("cost_usd"))
+            return now if cost is None else replace(now, cost_usd=(now.cost_usd or 0.0) + cost)
+        if kind == "tool_started" and isinstance(call := event.get("call"), dict):
+            name = str(cast(dict[str, Any], call).get("name") or "")
+            summary = event.get("summary")
+            action = summary if isinstance(summary, str) and summary else name
+            return replace(now, tool=name, action=short(action, ACTION_WIDTH))
+        return now
+
+    def close(self, stdout: str, stderr: str, exit_code: int | None, stopped: bool) -> None:
+        result = build_result(self._now.harness, stdout, stderr, exit_code, stopped=stopped)
+        self._end(result)
+
+    def _end(self, result: SubagentResult) -> None:
+        now = self._now
+        if result.subtype == "stopped":
+            phase: Phase = "stopped"
+        elif result.is_error or result.subtype != "success":
+            phase = "failed"
+        else:
+            phase = "done"
+        # A failure says why; a refused permission still carries the child's answer.
+        why = result.error if phase == "failed" and not result.permission_denials else None
+        cost = result.total_cost_usd
+        self._feed.push(
+            replace(
+                now,
+                phase=phase,
+                subtype=result.subtype,
+                result=one_line(why or result.result),
+                steps=now.steps if result.num_turns is None else result.num_turns,
+                cost_usd=now.cost_usd if cost is None else cost,
+                denials=result.permission_denials,
+            )
+        )

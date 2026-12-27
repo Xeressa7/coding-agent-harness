@@ -583,7 +583,8 @@ def test_roles_are_defined_once() -> None:
     assert set(copy.ROLE_LABELS) == set(ROLES)
     assert copy.ADVISE_ROLE_LABELS["main"] == "Lider"
     advice = advise(AdvisorInputs(("deepseek",), now=NOON))
-    assert tuple(advice.roles) == ROLES
+    # no model is known to take images here, so no designer is proposed
+    assert tuple(advice.roles) == tuple(r for r in ROLES if r != "designer")
 
 
 # --- review round: data that must never break the chat ---------------------------------------

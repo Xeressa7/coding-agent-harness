@@ -317,7 +317,7 @@ def test_unknown_quota_of_another_provider_still_allows_the_explicit_role() -> N
 
 def test_explicit_choice_is_never_blocked_but_carries_the_numbers() -> None:
     rig = Rig({"subagent": f"{GO}/kimi-k3.1-pro", "refine": f"{GO}/deepseek-v4-pro"})
-    kimi = rig.router.resolve("subagent")
+    kimi = rig.router.resolve("worker")
     assert kimi.target == Target(GO, "kimi-k3.1-pro") and kimi.action == "route"
     assert "görev başı ~%6,8 aylık [tahmin]" in kimi.marks and "kapıdan geçmezdi" in kimi.marks
     assert kimi.marks in rig.router.event(kimi).summary
@@ -354,7 +354,7 @@ def test_plan_thresholds_are_settings_with_defaults() -> None:
     assert not cfg.problems and cfg.plan.gate_window_pct == 50 and cfg.plan.min_tasks == 10
     rig = Rig({"subagent": f"{GO}/kimi-k3.1-pro"}, plan={"gate_window_pct": 50})
     rig.windows = {GO: [LimitWindow(label, 0) for label in ("5 saat", "hafta", "ay")]}
-    assert "kapıdan geçmezdi" not in rig.router.resolve("subagent").marks  # 34% < 50%
+    assert "kapıdan geçmezdi" not in rig.router.resolve("worker").marks  # 34% < 50%
 
 
 # --- the advisor ------------------------------------------------------------------------------
@@ -380,7 +380,9 @@ def test_advice_for_chatgpt_plus_and_a_go_key() -> None:
     assert advice.role_map() == {
         "compact": f"{GO}/deepseek-v4.1-flash",
         "refine": f"{GO}/deepseek-v4.1-flash",
-        "subagent": f"{GO}/deepseek-v4.1-flash",
+        "worker": f"{GO}/deepseek-v4.1-flash",
+        "researcher": f"{GO}/deepseek-v4.1-flash",
+        "reviewer": f"{GO}/glm-5.3",
     }
     excluded = {v.label: v for v in advice.excluded}
     assert {f"{GO}/kimi-k3.1-pro", f"{GO}/glm-5.4", f"{GO}/deepseek-v4-pro"} <= set(excluded)
@@ -654,7 +656,9 @@ async def test_model_advise_apply_writes_the_roles_and_keeps_the_main_model(
     reply = await session.run("/model advise apply")
     roles, main = saved[0]
     assert main is None
-    assert roles == {r: f"{GO}/deepseek-v4.1-flash" for r in ("compact", "refine", "subagent")}
+    cheap = f"{GO}/deepseek-v4.1-flash"
+    same = dict.fromkeys(("compact", "refine", "worker", "researcher"), cheap)
+    assert roles == {**same, "reviewer": f"{GO}/glm-5.3"}
     assert session.roles.config.roles["compact"] == Target(GO, "deepseek-v4.1-flash")
     assert session.model == "gpt-6.2-sol" and "Roller yazıldı" in reply.text
     (event,) = [e for e in _logged(session) if isinstance(e, HarnessIntervened)]

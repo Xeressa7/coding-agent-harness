@@ -38,7 +38,7 @@ from openhood.cli.watch import WatchServer
 from openhood.core import capacity as gate
 from openhood.core import model_scorecard as scorecard
 from openhood.core.advisor import Advice, AdvisorConfig, AdvisorInputs, advise
-from openhood.core.agent import Agent
+from openhood.core.agent import Agent, part_event
 from openhood.core.anatomy import (
     DEFAULT_PRESET,
     LAYERS,
@@ -59,6 +59,7 @@ from openhood.core.events import (
     HarnessIntervened,
     ModelReplied,
     PromptRefined,
+    SubagentPart,
     TaskStarted,
     ToolFinished,
 )
@@ -347,6 +348,7 @@ class CommandReply:
     clipboard: str | None = None  # the front end copies this to the clipboard
     # The front end gives this to the agent as a task (the typed command shows): `/<skill>`.
     task: str | None = None
+    failed: bool = False  # a change that was asked for was not made
 
 
 SOURCE_LABELS = copy.SOURCE_LABELS
@@ -391,6 +393,9 @@ class _GateWords:
 
     def marks(self, verdict: gate.Verdict) -> str:
         return copy.gate_marks(verdict)
+
+    def note(self, code: str, label: str) -> str:
+        return copy.role_note(code, label)
 
 
 def _role_numbers(route: Route) -> str:
@@ -529,13 +534,13 @@ class ChatSession:
             subagent_done=self.roles.child_done if anatomy.model_roles else None,
         )
 
-    def _role_launch(self, harness: str) -> Launch:
+    def _role_launch(self, harness: str, role: str = "worker") -> Launch:
         """The role decision for a freshly launched sub-agent. A model the user pinned in
         `subagent_args` (`-m x`, `--model x`, `--model=x`) is left alone: no decision at all."""
         given = (self._subagent_args or {}).get(harness, ())
         if any(a in ("-m", "--model") or a.startswith(("--model=", "-m")) for a in given):
             return Launch()
-        return self.roles.subagent_launch(harness)
+        return self.roles.subagent_launch(harness, role)
 
     def _role_window(self, target: Target) -> int | None:
         """Context window of a model from the model lists already loaded (no network)."""
@@ -782,6 +787,7 @@ class ChatSession:
             case "/new":
                 self.log.release()
                 self.log = new_session_log(self.sessions_dir)
+                self._forget_parts()
                 self.permissions = self._new_permissions()
                 # Undo covers only the new session's tasks.
                 self.checkpoints = self._new_checkpoints()
@@ -1111,6 +1117,10 @@ class ChatSession:
         """Providers that refused for a used-up allowance or balance and are not open yet."""
         return self._limit_store.active() if self._limit_store is not None else {}
 
+    def limited_providers(self) -> Mapping[str, ProviderLimit]:
+        """Providers that refused for a used-up allowance and are not open yet."""
+        return self._limited()
+
     def limit_of_current(self) -> ProviderLimit | None:
         """The refusal still in force for the main provider (footer note)."""
         return self._limited().get(self.provider.name)
@@ -1197,7 +1207,7 @@ class ChatSession:
             return CommandReply(copy.ADVISE_USAGE)
         advice = await self._advice()
         if not advice.inputs["connected"]:
-            return CommandReply(copy.ADVISE_NOTHING)
+            return CommandReply(copy.ADVISE_NOTHING, failed=True)
         if action == "":
             self._log_advice(advice, "shown")
             when = self.roles.now().astimezone()
@@ -1208,7 +1218,7 @@ class ChatSession:
         wants_main = args[1:] == ["main"]
         no_leader = copy.ADVISE_MAIN_NO_LEADER if wants_main and advice.leader is None else ""
         if not roles:
-            return CommandReply(f"{copy.ADVISE_APPLY_NOTHING}\n{no_leader}".rstrip())
+            return CommandReply(f"{copy.ADVISE_APPLY_NOTHING}\n{no_leader}".rstrip(), failed=True)
         main = advice.leader.label if wants_main and advice.leader else None
         switched_note = ""
         before = (self.provider, self.model, self.effort, self.model_chosen)
@@ -1217,42 +1227,65 @@ class ChatSession:
             switched = await self._select_model(main, ask_effort=False, save=False)
             provider, _, model = main.partition("/")
             if (self.provider.name, self.model) != (provider, model):
-                return CommandReply(f"{copy.ADVISE_SWITCH_FAILED}: {switched.text}".rstrip(": "))
+                text = f"{copy.ADVISE_SWITCH_FAILED}: {switched.text}".rstrip(": ")
+                return CommandReply(text, failed=True)
             switched_note = switched.text
+
+        def switch_back() -> None:
+            self.provider, self.model, self.effort, self.model_chosen = before
+            self._rebuild()
+
+        opened, problem = self._write_roles(roles, main, switch_back if main else None)
+        if problem:
+            return CommandReply(problem, failed=True)
+        self._log_advice(advice, "apply main" if main else "apply")
+        note = self._with_opened(copy.advise_applied(roles, main), opened)
+        return CommandReply("\n".join(x for x in (note, switched_note, no_leader) if x))
+
+    def _write_roles(
+        self,
+        roles: dict[str, str],
+        main: str | None,
+        switch_back: Callable[[], None] | None = None,
+    ) -> tuple[list[str], str]:
+        """Opens the layers roles need and saves the entries: (layers opened, problem). On a
+        problem everything goes back as it was, the main model too (`switch_back`)."""
         layers = (self.anatomy, self.anatomy_chosen, self.tools, self.permissions)
         grants = (self.session_grants, self.dropped_grants)
 
         def undo() -> None:
             """Keeps the state consistent: layers and main model go back where they were."""
-            rebuild = self.anatomy != layers[0] or bool(main)
+            rebuild = self.anatomy != layers[0]
             self.anatomy, self.anatomy_chosen, self.tools, self.permissions = layers
             self.session_grants, self.dropped_grants = grants
-            if main:
-                self.provider, self.model, self.effort, self.model_chosen = before
-            if rebuild:
+            if switch_back is not None:
+                switch_back()
+            elif rebuild:
                 self._rebuild()
 
         try:
             opened = self._open_layers(ADVISE_LAYERS)
         except Exception as exc:  # building the tools: the chat goes on as it was
             undo()
-            return CommandReply(f"{copy.ADVISE_LAYERS_FAILED}: {copy.error_text(exc)}")
+            return [], f"{copy.ADVISE_LAYERS_FAILED}: {copy.error_text(exc)}"
         try:
             if self._save_roles is not None:
                 self._save_roles(roles, main, ADVISE_LAYERS)
         except OSError as exc:
             undo()
-            return CommandReply(f"{copy.ADVISE_SAVE_FAILED}: {copy.error_text(exc)}")
+            return [], f"{copy.ADVISE_SAVE_FAILED}: {copy.error_text(exc)}"
         # The layers are in the saved choice now; a later save must not add this run's others.
         self.anatomy_chosen = layers[1]
-        parsed = parse_config(roles)
-        self.roles.config = replace(self.roles.config, roles=parsed.roles)
-        self._log_advice(advice, "apply main" if main else "apply")
-        note = copy.advise_applied(roles, main)
-        if opened:
-            titles = [copy.label_of(copy.LAYER_TITLES, layer) for layer in opened]
-            note += f"\n{copy.advise_layers_opened(titles)}"
-        return CommandReply("\n".join(x for x in (note, switched_note, no_leader) if x))
+        entries = {**self.roles.config.roles, **parse_config(roles).roles}  # as saved: merged
+        self.roles.config = replace(self.roles.config, roles=entries)
+        return opened, ""
+
+    @staticmethod
+    def _with_opened(note: str, opened: Sequence[str]) -> str:
+        if not opened:
+            return note
+        titles = [copy.label_of(copy.LAYER_TITLES, layer) for layer in opened]
+        return f"{note}\n{copy.advise_layers_opened(titles)}"
 
     def _log_advice(self, advice: Advice, choice: str) -> None:
         leader = advice.leader.label if advice.leader else "-"
@@ -1899,6 +1932,55 @@ class ChatSession:
             timeout=10,
         )
 
+    # ------------------------------------------------------------------ crew
+
+    async def advice(self) -> Advice:
+        """What `/model advise` would say now."""
+        return await self._advice()
+
+    def served(self, provider: str) -> tuple[str, ...]:
+        """Model ids of a provider's list, if it was loaded (no network)."""
+        return tuple(m.slug for m in self._models.get(provider, ()))
+
+    async def apply_advice(self, main: bool = False) -> CommandReply:
+        """Accepts the whole proposal: `/model advise apply`."""
+        return await self._advise(["apply", "main"] if main else ["apply"])
+
+    def assign_role(self, role: str, model: str) -> CommandReply:
+        """Sets one role's model (`provider/model`), opening the layers it needs to run."""
+        opened, problem = self._write_roles({role: model}, None)
+        if problem:
+            return CommandReply(problem, failed=True)
+        self.log.write(
+            HarnessIntervened(
+                step=0,
+                layer="model_roles",
+                action="assign",
+                summary=f"{role} → {model}",
+                data={"role": role, "model": model},
+                timestamp=datetime.now(UTC),
+            )
+        )
+        return CommandReply(self._with_opened(copy.crew_assigned(role, model), opened))
+
+    def _forget_parts(self) -> None:
+        if self.tools.parts is not None:
+            self.tools.parts.forget()
+
+    def flush_parts(self) -> list[SubagentPart]:
+        """Sub-agent progress that arrived while no turn was running: logged and returned."""
+        feed = self.tools.parts
+        if feed is None:
+            return []
+        events = [part_event(0, update) for update in feed.drain()]
+        for event in events:
+            self.log.write(event)
+        return events
+
+    @property
+    def parts_busy(self) -> bool:
+        return self.tools.parts is not None and self.tools.parts.busy
+
     async def _compact(
         self, focus: str = "", on_progress: Callable[[str], None] | None = None
     ) -> str:
@@ -2144,6 +2226,8 @@ class ChatSession:
 
         previous = self.log
         current = previous if previous.path == path else None  # the open log: no rival
+        if current is None:
+            self._forget_parts()
         if current is None:
             previous.release()
         self.log = current or SessionLogger(path)

@@ -54,9 +54,9 @@ def test_training_is_read_from_the_served_alias() -> None:
 
 def test_new_facts_rebuild_the_tier_profiles(tmp_path: Path) -> None:
     session = session_for(tmp_path, [], "bash+model_roles")
-    assert session.roles.resolve("subagent").target == Target(GO, "deepseek-v4.1-flash")
+    assert session.roles.resolve("worker").target == Target(GO, "deepseek-v4.1-flash")
     live_plans.use(GO, [training_alias()])  # arrives with the model list, mid-session
-    route = session.roles.resolve("subagent")
+    route = session.roles.resolve("worker")
     assert route.target is None or "deepseek" not in route.target.model
     assert "deepseek-v4.1-flash" not in PROFILES[GO].values()
 
@@ -73,9 +73,9 @@ def test_a_default_tier_refuses_a_training_model_but_an_explicit_role_keeps_it(
     activate_plan_table(plan_table.load(user))
     live_plans.use(GO, [training_alias()])
     session = session_for(tmp_path, [], "bash+model_roles")
-    assert session.roles.resolve("subagent").target is None
+    assert session.roles.resolve("worker").target is None
     session.roles.config = parse_config({"subagent": f"{GO}/deepseek-v4.1-flash"})
-    assert session.roles.resolve("subagent").target == Target(GO, "deepseek-v4.1-flash")
+    assert session.roles.resolve("worker").target == Target(GO, "deepseek-v4.1-flash")
 
 
 # --- 2 and 3: what `apply` saves ----------------------------------------------------------------
@@ -133,7 +133,7 @@ async def test_apply_main_saves_everything_in_one_write(
     session = saving_session(tmp_path)
     await session.run("/model advise apply main")
     assert store.writes == 1 and store.saved.model == session.model == "glm-5.3"
-    assert set(store.saved.roles) == {"compact", "refine", "subagent"}
+    assert set(store.saved.roles) == {"compact", "refine", "worker", "researcher", "reviewer"}
 
 
 @pytest.mark.parametrize(

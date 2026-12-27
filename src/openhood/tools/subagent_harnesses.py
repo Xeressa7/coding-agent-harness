@@ -68,7 +68,8 @@ class OpenhoodHarness(Harness):
     def argv(self, prompt: str, session_id: str | None, extra: list[str]) -> list[str]:
         resume = ["--session", session_id] if session_id else []
         # `--print=` so a prompt starting with "-" is not read as an option.
-        return [*self.command(), f"--print={prompt}", "--output-format", "json", *resume, *extra]
+        output = ["--output-format", "stream-json"]  # progress while it runs; same result line
+        return [*self.command(), f"--print={prompt}", *output, *resume, *extra]
 
 
 class ClaudeHarness(Harness):

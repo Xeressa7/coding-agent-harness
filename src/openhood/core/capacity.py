@@ -85,9 +85,14 @@ class Renderer(Protocol):
 
     def marks(self, verdict: Verdict) -> str: ...
 
+    def note(self, code: str, label: str) -> str: ...
+
 
 class PlainRenderer:
     """Neutral wording for callers without a front end (eval, tests)."""
+
+    def note(self, code: str, label: str) -> str:
+        return f"{code}: {label}"
 
     def refused(self, label: str, verdict: Verdict) -> str:
         return f"{label} gate: " + ", ".join(r.kind for r in verdict.reasons)

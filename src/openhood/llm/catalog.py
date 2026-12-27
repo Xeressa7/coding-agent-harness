@@ -55,6 +55,7 @@ class Snapshot:
     context: dict[Key, int]
     tools: dict[Key, bool] = field(default_factory=lambda: {})
     text_out: dict[Key, bool] = field(default_factory=lambda: {})
+    inputs: dict[Key, tuple[str, ...]] = field(default_factory=lambda: {})
 
 
 @dataclass(frozen=True)
@@ -95,7 +96,7 @@ def _price(cost: dict[str, Any]) -> Entry | None:
 
 
 def parse_models_dev(payload: dict[str, Any]) -> Snapshot:
-    snap = Snapshot({}, {}, {}, {}, {})
+    snap = Snapshot({}, {}, {}, {}, {}, {})
     for name in PROVIDERS:
         models = _obj(_obj(payload.get(name)).get("models"))
         for model, raw in models.items():
@@ -115,12 +116,20 @@ def parse_models_dev(payload: dict[str, Any]) -> Snapshot:
             out_modes = _obj(entry.get("modalities")).get("output")
             if isinstance(out_modes, list):
                 snap.text_out[key] = cast(list[Any], out_modes) == ["text"]
+            in_modes = _modes(_obj(entry.get("modalities")).get("input"))
+            if in_modes:
+                snap.inputs[key] = in_modes
             status = entry.get("status")
             snap.meta[key] = (
                 str(entry.get("release_date") or ""),
                 str(status) if status else None,
             )
     return snap
+
+
+def _modes(value: Any) -> tuple[str, ...]:
+    items = cast(list[Any], value) if isinstance(value, list) else []
+    return tuple(m for m in items if isinstance(m, str))
 
 
 def _without_openrouter[T](table: dict[Key, T]) -> dict[Key, T]:
@@ -138,6 +147,7 @@ def parse_openrouter(payload: dict[str, Any], into: Snapshot) -> Snapshot:
         _without_openrouter(into.context),
         _without_openrouter(into.tools),
         _without_openrouter(into.text_out),
+        _without_openrouter(into.inputs),
     )
     for row in rows:
         pricing_row = _obj(row.get("pricing"))
@@ -161,6 +171,9 @@ def parse_openrouter(payload: dict[str, Any], into: Snapshot) -> Snapshot:
         out_modes = _obj(row.get("architecture")).get("output_modalities")
         if isinstance(out_modes, list):
             out.text_out[key] = cast(list[Any], out_modes) == ["text"]
+        in_modes = _modes(_obj(row.get("architecture")).get("input_modalities"))
+        if in_modes:
+            out.inputs[key] = in_modes
         created = _num(row.get("created"))
         released = datetime.fromtimestamp(created, UTC).date().isoformat() if created else ""
         out.meta[key] = (released, "deprecated" if row.get("expiration_date") else None)
@@ -184,12 +197,14 @@ def _dump(snap: Snapshot) -> dict[str, Any]:
             row["k"] = snap.tools[key]
         if key in snap.text_out:
             row["o"] = snap.text_out[key]
+        if key in snap.inputs:
+            row["i"] = list(snap.inputs[key])
         out.setdefault(key[0], {})[key[1]] = row
     return out
 
 
 def _load(data: dict[str, Any]) -> Snapshot:
-    snap = Snapshot({}, {}, {}, {}, {})
+    snap = Snapshot({}, {}, {}, {}, {}, {})
     for provider, models in data.items():
         for model, row in models.items():
             key = (provider, model)
@@ -206,6 +221,8 @@ def _load(data: dict[str, Any]) -> Snapshot:
                 snap.tools[key] = bool(row["k"])
             if "o" in row:
                 snap.text_out[key] = bool(row["o"])
+            if "i" in row:
+                snap.inputs[key] = _modes(row["i"])
             released, status = row["m"]
             snap.meta[key] = (str(released), status)
     return snap
@@ -246,7 +263,9 @@ def state() -> State:
 
 def _apply(snap: Snapshot, new: State) -> State:
     global _state
-    pricing.use_catalog(snap.prices, snap.meta, snap.context, snap.tools, snap.text_out)
+    pricing.use_catalog(
+        snap.prices, snap.meta, snap.context, snap.tools, snap.text_out, snap.inputs
+    )
     _state = new
     return new
 
@@ -299,7 +318,7 @@ async def refresh(
     if _failed_at is not None and not force and now - _failed_at < RETRY_AFTER:
         return _state
     problem = ""
-    snap = Snapshot({}, {}, {}, {}, {})
+    snap = Snapshot({}, {}, {}, {}, {}, {})
     try:
         snap = parse_models_dev(await _get_json(http, MODELS_DEV_URL))
         with contextlib.suppress(*_FAILURES):  # models.dev still lists OpenRouter models

@@ -10,6 +10,7 @@ Her bölümün adı, kaynağı ve boyutu turun kaydına girer (`TaskStarted.inst
 modele hangi talimatın gittiği kayıttan okunur.
 """
 
+import os
 import re
 from pathlib import Path
 from typing import Literal
@@ -17,6 +18,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict
 
 from openhood.core.anatomy import Anatomy
+from openhood.tools.subagent import AGENT_ROLE_ENV, CREW, agent_depth
 
 PROMPT_DIR = Path(__file__).parent.parent / "prompts"
 MAX_FILE_CHARS = 20_000  # kullanıcının dosyası (proje AGENTS.md'siyle aynı sınır)
@@ -162,6 +164,7 @@ def build_instructions(
             sections.append(
                 Section(kind="layer", name=layer, source=f"prompts/{name}", text=prompt_text(name))
             )
+    sections += _delegation_sections(anatomy)
     styled = style_section(style)
     if styled is not None:
         sections.append(styled)
@@ -174,6 +177,27 @@ def build_instructions(
         )
     )
     return Instructions(tuple(sections))
+
+
+def role_brief(role: str) -> str:
+    """The short text a delegated part starts with (prompts/roles/)."""
+    return prompt_text(f"roles/{role}.md")
+
+
+def _delegation_sections(anatomy: Anatomy) -> list[Section]:
+    """A user's session with the `subagents` layer is told when to split; a sub-agent is told
+    its role."""
+    if agent_depth() < 1:
+        if not anatomy.subagents:
+            return []
+        name, source = "subagents", "subagents.md"
+    else:
+        role = os.environ.get(AGENT_ROLE_ENV, "")
+        if role not in CREW:
+            return []
+        name, source = role, f"roles/{role}.md"
+    text = prompt_text(source)
+    return [Section(kind="layer", name=name, source=f"prompts/{source}", text=text)]
 
 
 def load_system_prompt(anatomy: Anatomy, language: str | None = None) -> str:

@@ -23,12 +23,15 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from functools import cache
 from pathlib import Path
-from typing import Any, ClassVar, Literal, cast
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, cast
 
 from pydantic import AliasChoices, BaseModel, ConfigDict, ValidationError
 
 from openhood.environments.jobs import JobTable
 from openhood.messages import ToolCall, ToolResult, ToolSpec
+
+if TYPE_CHECKING:
+    from openhood.tools.subagent_progress import PartFeed
 
 # Aracın ne tür iş yaptığı; izin kuralı ve zaman çizelgesindeki şeridi bundan çıkar.
 ToolCategory = Literal["read", "search", "write", "exec", "network", "plan", "other"]
@@ -208,6 +211,10 @@ class Tool[P: BaseModel](ABC):
         )
 
 
+# Id of the tool call being run, for a tool that reports on it while it works.
+CALL_ID: ContextVar[str] = ContextVar("CALL_ID", default="")
+
+
 class ToolRegistry:
     """Araçları adlarıyla tutar; modelin isteğini doğru araca yönlendirir."""
 
@@ -216,10 +223,12 @@ class ToolRegistry:
         tools: list[Tool[Any]],
         shutdown: Callable[[], None] | None = None,
         jobs: JobTable | None = None,
+        parts: "PartFeed | None" = None,
     ) -> None:
         self._tools = {tool.name: tool for tool in tools}
         self._shutdown = shutdown
         self.jobs = jobs  # the environment's background jobs, for a front end that lists them
+        self.parts = parts  # sub-agent progress; None without the delegation tools
 
     def shutdown(self) -> None:
         """Stops what these tools started (running commands, background jobs) and nothing else:
@@ -279,6 +288,7 @@ class ToolRegistry:
             return _error(call, validation_message(tool.params_model, e))
         if unknown := _unknown_parameters(tool.params_model, call.arguments):
             return _error(call, _unknown_message(tool.params_model, unknown))
+        CALL_ID.set(call.id)
         try:
             output = await tool.run(params)
         except ToolError as e:

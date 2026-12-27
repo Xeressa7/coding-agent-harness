@@ -6,7 +6,8 @@ With `live_id` the message goes to an interactive openhood chat the user already
 import asyncio
 import functools
 import os
-from collections.abc import Callable
+import secrets
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -16,10 +17,14 @@ from pydantic import Field
 from openhood.environments.live_client import LiveError, find_live
 from openhood.environments.subagents import LiveCall, Subagent, SubagentTable
 from openhood.environments.worktrees import create_worktree, remove_worktree
-from openhood.tools.base import StrictParams, Tool, ToolError, ToolOutput, short
+from openhood.tools.base import CALL_ID, StrictParams, Tool, ToolError, ToolOutput, short
 from openhood.tools.subagent_harnesses import HARNESSES, SubagentResult, build_result
+from openhood.tools.subagent_progress import PartFeed, PartUpdate, PartWatcher
 
 AGENT_DEPTH_ENV = "OPENHOOD_AGENT_DEPTH"
+AGENT_ROLE_ENV = "OPENHOOD_AGENT_ROLE"  # the child adds this role's brief to its instructions
+CREW = ("worker", "researcher", "designer", "reviewer")  # core/roles.py CREW_ROLES
+TITLE_WIDTH = 40
 LIVE_PREFIX = "openhood-live:"
 LIVE_SENDER = "openhood"  # how a live session names this agent in its approval question
 POLL_SECONDS = 0.1
@@ -47,14 +52,17 @@ class Launch:
 
     flags: list[str] = field(default_factory=lambda: [])
     token: Any = None
+    provider: str | None = None  # the model the flags name, when they name one
+    model: str | None = None
+    effort: str | None = None
 
 
-LaunchArgs = Callable[[str], Launch]
+LaunchArgs = Callable[[str, str], Launch]  # harness, role
 Started = Callable[[Any], None]  # the child really started (token of its Launch)
 Finished = Callable[[SubagentResult, Any], None]  # its result, once (token of its Launch)
 
 
-def _no_launch(harness: str) -> Launch:
+def _no_launch(harness: str, role: str) -> Launch:
     return Launch()
 
 
@@ -154,6 +162,13 @@ class AgentParams(StrictParams):
         description="session_id from an earlier result of the same harness: continue that "
         "sub-agent's conversation with prompt as the follow-up",
     )
+    role: str = Field(
+        default="worker",
+        description="Who does this part: worker writes code, researcher reads and searches, "
+        "designer does interface work, reviewer checks a finished change",
+        json_schema_extra={"enum": list(CREW)},
+    )
+    title: str = Field(default="", description="A few words naming this part")
     background: bool = Field(
         default=False,
         description="true: start it and return an agent id immediately; read it with "
@@ -195,8 +210,13 @@ class AgentTool(Tool[AgentParams]):
         launch_args: LaunchArgs | None = None,
         on_started: Started | None = None,
         on_finished: Finished | None = None,
+        feed: PartFeed | None = None,
+        briefs: Mapping[str, str] | None = None,
     ) -> None:
-        """launch_args: decided per fresh launch (not for a resumed `session_id`, which keeps
+        """feed: where a child's progress goes; briefs: role texts for harnesses that take them
+        on the command line (openhood reads its own from AGENT_ROLE_ENV).
+
+        launch_args: decided per fresh launch (not for a resumed `session_id`, which keeps
         the model its session started with); on_started: told once the child really started;
         on_finished: told each result once. All three get the launch's own token."""
         self._table = table
@@ -206,13 +226,15 @@ class AgentTool(Tool[AgentParams]):
         self._on_started = on_started
         self._worktrees = worktrees
         self._on_finished = on_finished
+        self._feed = feed
+        self._briefs = briefs or {}
 
     def describe(self, params: AgentParams) -> str:
         follow = (
             " (devam)" if params.session_id else f" @{params.live_id}" if params.live_id else ""
         )
         return f"{params.harness}{follow} {'& ' if params.background else '$ '}" + short(
-            params.prompt, 70
+            params.title or params.prompt, 70
         )
 
     async def run(self, params: AgentParams) -> ToolOutput:
@@ -225,13 +247,19 @@ class AgentTool(Tool[AgentParams]):
             )
         if params.live_id:
             return await self._run_live(params)
-        launch = Launch() if params.session_id else self._launch_args(harness.name)
-        argv = harness.argv(
-            params.prompt, params.session_id, [*launch.flags, *self._extra_args(harness.name)]
-        )
+        if params.role not in CREW:
+            raise ToolError(f"No role named '{params.role}'. Available: {', '.join(CREW)}")
+        launch = Launch() if params.session_id else self._launch_args(harness.name, params.role)
+        flags = [*launch.flags, *self._extra_args(harness.name)]
+        brief = self._briefs.get(params.role)
+        if harness.name == "claude" and brief:
+            # One line: `claude` may be a .cmd shim, which cuts an argument at a newline.
+            flags += ["--append-system-prompt", " ".join(brief.split())]
+        argv = harness.argv(params.prompt, params.session_id, flags)
         env = {
             **os.environ,
             AGENT_DEPTH_ENV: str(agent_depth() + 1),
+            AGENT_ROLE_ENV: params.role,
             "PYTHONUTF8": "1",
             "PYTHONIOENCODING": "utf-8",
         }
@@ -260,6 +288,7 @@ class AgentTool(Tool[AgentParams]):
                 env,
                 background=params.background,
                 cleanup=cleanup,
+                watcher=self._watcher(params, harness.name, launch),
             )
         except (RuntimeError, OSError) as e:
             if cleanup is not None:
@@ -290,6 +319,22 @@ class AgentTool(Tool[AgentParams]):
         result = _result_of(process)
         _report(process, result, self._on_finished)
         return _output(result, process.elapsed, note=note)
+
+    def _watcher(self, params: AgentParams, harness: str, launch: Launch) -> PartWatcher | None:
+        if self._feed is None:
+            return None
+        first = PartUpdate(
+            part_id=secrets.token_hex(4),
+            call_id=CALL_ID.get(),
+            role=params.role,
+            title=short(params.title or params.prompt, TITLE_WIDTH),
+            harness=harness,
+            background=params.background,
+            provider=launch.provider,
+            model=launch.model,
+            effort=launch.effort,
+        )
+        return PartWatcher(self._feed, first)
 
     async def _run_live(self, params: AgentParams) -> ToolOutput:
         if params.harness != "openhood":
@@ -418,6 +463,8 @@ def agent_tools(
     launch_args: LaunchArgs | None = None,
     on_started: Started | None = None,
     on_finished: Finished | None = None,
+    feed: PartFeed | None = None,
+    briefs: Mapping[str, str] | None = None,
 ) -> list[Tool[Any]]:
     return [
         AgentTool(
@@ -428,6 +475,8 @@ def agent_tools(
             launch_args=launch_args,
             on_started=on_started,
             on_finished=on_finished,
+            feed=feed,
+            briefs=briefs,
         ),
         AgentOutput(table, on_finished),
         AgentStop(table),

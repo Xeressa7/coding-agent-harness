@@ -124,6 +124,13 @@ def calls(log: Path) -> list[dict[str, Any]]:
     return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
 
 
+def brief(argv: list[str]) -> list[str]:
+    """A claude child's argv without its role brief, which must be there, on one line."""
+    at = argv.index("--append-system-prompt")
+    assert argv[at + 1].startswith("You are the worker") and "\n" not in argv[at + 1]
+    return argv[:at] + argv[at + 2 :]
+
+
 def call(name: str, **arguments: object) -> ToolCall:
     return ToolCall(id=f"c-{name}", name=name, arguments=json.dumps(arguments))
 
@@ -177,7 +184,16 @@ def test_agent_schema_lists_the_harnesses(project: Path) -> None:
     spec = next(s for s in registry(project).specs() if s.name == "agent")
     props = spec.parameters["properties"]
     assert props["harness"]["enum"] == ["openhood", "claude"]
-    assert set(props) == {"harness", "prompt", "session_id", "background", "live_id"}
+    assert set(props) == {
+        "harness",
+        "prompt",
+        "role",
+        "title",
+        "session_id",
+        "background",
+        "live_id",
+    }
+    assert props["role"]["enum"] == ["worker", "researcher", "designer", "reviewer"]
     assert spec.parameters["required"] == ["harness", "prompt"]
 
 
@@ -220,7 +236,7 @@ async def test_foreground_openhood_returns_result_and_session(fakes: Path, proje
     assert "permission_denials: edit_file" in outcome.result.content
     assert outcome.result.content.endswith("--- result ---\nanswer to: özetle")
     (record,) = calls(fakes)
-    assert record["argv"] == ["--print=özetle", "--output-format", "json"]
+    assert record["argv"] == ["--print=özetle", "--output-format", "stream-json"]
     assert Path(record["cwd"]).resolve() == project.resolve()
 
 
@@ -231,7 +247,7 @@ async def test_foreground_claude_parses_object_denials(fakes: Path, project: Pat
     assert "permission_denials: Bash" in outcome.result.content
     assert "answer to: -x görev" in outcome.result.content
     (record,) = calls(fakes)
-    assert record["argv"] == ["-p", "--output-format", "json", "--", "-x görev"]
+    assert brief(record["argv"]) == ["-p", "--output-format", "json", "--", "-x görev"]
 
 
 async def test_follow_up_resumes_the_session(fakes: Path, project: Path) -> None:
@@ -241,8 +257,16 @@ async def test_follow_up_resumes_the_session(fakes: Path, project: Path) -> None
     await tools.call(call("agent", harness="claude", prompt="c", session_id="sess-8"))
 
     first, second = calls(fakes)
-    assert first["argv"] == ["--print=b", "--output-format", "json", "--session", "sess-9"]
-    assert second["argv"] == ["-p", "--output-format", "json", "--resume", "sess-8", "--", "c"]
+    assert first["argv"] == ["--print=b", "--output-format", "stream-json", "--session", "sess-9"]
+    assert brief(second["argv"]) == [
+        "-p",
+        "--output-format",
+        "json",
+        "--resume",
+        "sess-8",
+        "--",
+        "c",
+    ]
 
 
 async def test_extra_args_come_from_settings(fakes: Path, project: Path) -> None:
@@ -259,7 +283,7 @@ async def test_extra_args_come_from_settings(fakes: Path, project: Path) -> None
 
     first, second = calls(fakes)
     assert first["argv"][-2:] == ["--allow", "edit_file"]
-    assert second["argv"] == [
+    assert brief(second["argv"]) == [
         "-p", "--output-format", "json", "--permission-mode", "acceptEdits", "--", "b"
     ]  # fmt: skip
 

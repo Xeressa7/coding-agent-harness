@@ -3,6 +3,7 @@
 import asyncio
 import time
 from contextlib import aclosing
+from dataclasses import replace
 from datetime import UTC, datetime
 
 from rich.text import Text
@@ -27,6 +28,7 @@ from openhood.cli.inspector import (
 )
 from openhood.cli.live import Incoming
 from openhood.cli.render import plan_lines
+from openhood.cli.safe_text import safe_display
 from openhood.cli.summary import elapsed
 from openhood.cli.tool_rows import (
     call_target,
@@ -56,6 +58,7 @@ from openhood.core.events import (
     PromptRefined,
     QuestionAsked,
     Steered,
+    SubagentPart,
     TaskFinished,
     TaskStarted,
     ToolFinished,
@@ -205,6 +208,8 @@ class TurnMixin(CommandsMixin):
                 self.close_group()
                 await self.acknowledge_steer(event.text)
                 await self.add_flow(f"{g.STEER} {copy.flow_steered(event.step)}")
+            case SubagentPart():
+                await self.on_part(event)
             case CodeBlocksSaved():
                 await self.add_flow(f"{g.OK} {code_blocks_summary(event)}")
             case HarnessIntervened():
@@ -332,6 +337,22 @@ class TurnMixin(CommandsMixin):
         line, group = await self.add_tool_row(call, event.summary)
         entry = await self.add_flow(f"{g.RUNNING} {copy.tool_verb(call.name, 'running')}")
         self._tool_entries[call.id] = (entry, line, group)
+
+    async def on_part(self, event: SubagentPart) -> None:
+        """A sub-agent moved: its running row says what it is doing."""
+        if event.phase in ("started", "progress"):
+            action = safe_display(event.action)
+            found = self._tool_entries.get(event.call_id)
+            if found is not None and not event.background:
+                line = found[1]
+                note = copy.part_note(event.role, action, event.steps, event.cost_usd)
+                line.set_view(replace(line.view, note=note))
+                self.set_activity(copy.part_activity(event.role, action))
+        if event.phase != "progress":
+            line_text = copy.part_line(
+                event.role, event.title, event.phase, event.result, event.denials
+            )
+            await self.add_flow(f"{g.INTERVENTION} {safe_display(line_text)}")
 
     async def on_tool_finished(self, event: ToolFinished) -> None:
         call, result, duration = event.call, event.result, event.duration_seconds

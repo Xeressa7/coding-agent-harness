@@ -7,6 +7,7 @@ question prompts, so a background tab can wait for an answer while another one w
 """
 
 import asyncio
+import contextlib
 from collections.abc import Callable
 from pathlib import Path
 from typing import ClassVar, Literal
@@ -19,12 +20,14 @@ from openhood.cli.desktop.runner import PermissionChoice, run_task
 from openhood.cli.desktop.usershell import UserCommand, UserShell
 from openhood.cli.desktop.viewmodel import PermissionAsk, QuestionAsk, SessionView
 from openhood.core.checkpoints import CheckpointUnavailable, Restored
+from openhood.core.session_log import read_session
 from openhood.environments.local import LocalEnvironment
 from openhood.tools.ask_user import pick_answer
 from openhood.tools.base import short
 
 TabState = Literal["idle", "running", "waiting"]
 TITLE_WIDTH = 24
+PARTS_POLL_SECONDS = 0.25
 
 
 class Tab:
@@ -40,6 +43,7 @@ class Tab:
         self._answer: asyncio.Future[str | None] | None = None
         self._options: tuple[str, ...] = ()
         self._shell: UserShell | None = None  # made with the first command the user types
+        self._parts: asyncio.Task[None] | None = None  # follows sub-agents between turns
 
     # ------------------------------------------------------------------ state
 
@@ -114,6 +118,10 @@ class Tab:
             self.view.add_note(copy.resume_unreadable(path.name), error=True)
             return False
         self.view.load_transcript(reply.transcript)
+        with contextlib.suppress(OSError, ValueError):  # the crew view of its last task
+            for event in read_session(self.session.log.path):
+                self.view.crew.apply(event)
+        self.view.crew.settle()
         self.view.add_note(copy.DESKTOP_RESUMED)
         return True
 
@@ -197,6 +205,9 @@ class Tab:
         if self._task is not None:
             self._task.cancel()
             await asyncio.gather(self._task, return_exceptions=True)
+        if self._parts is not None:
+            self._parts.cancel()
+            await asyncio.gather(self._parts, return_exceptions=True)
         if self._shell is not None:
             self._shell.shutdown()
         await self.session.aclose(own_only=True)
@@ -209,6 +220,17 @@ class Tab:
         finally:
             self._task = None
             self._finished()
+            if self.session.parts_busy and (self._parts is None or self._parts.done()):
+                self._parts = asyncio.ensure_future(self._follow_parts())
+
+    async def _follow_parts(self) -> None:
+        """Background sub-agents outlive the turn; a running turn publishes them itself."""
+        while not self.running:
+            for event in self.session.flush_parts():
+                self.view.apply(event)
+            if not self.session.parts_busy:
+                break
+            await asyncio.sleep(PARTS_POLL_SECONDS)
 
     # runner.Prompts
 

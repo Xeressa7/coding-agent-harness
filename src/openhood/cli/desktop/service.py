@@ -20,6 +20,7 @@ from typing import Any
 
 from openhood.cli import copy
 from openhood.cli.commands import ChatSession
+from openhood.cli.desktop import crew as crew_data
 from openhood.cli.desktop import inside as inside_data
 from openhood.cli.desktop import settings as settings_data
 from openhood.cli.desktop.compare import Comparison
@@ -149,6 +150,7 @@ class DesktopService:
         self._subscribers: set[asyncio.Queue[JSON]] = set()
         self._pending: set[str] = set()
         self._signature: dict[str, tuple[object, ...]] = {}
+        self._crew_version: dict[str, int] = {}
         self._background: set[asyncio.Future[Any]] = set()
         self._login: JSON = {"state": "idle", "message": "", "url": ""}  # the browser login
         self._comparisons: dict[str, Comparison] = {}
@@ -188,6 +190,11 @@ class DesktopService:
         if entry is None:
             return
         self.publish({"type": "session", "id": session_id, "data": self.snapshot(entry)})
+        version = entry.tab.view.crew.version
+        if self._crew_version.get(session_id) != version:
+            self._crew_version[session_id] = version
+            data = crew_data.view(entry.tab.view.crew)
+            self.publish({"type": "crew", "id": session_id, "data": data})
         signature = (entry.tab.state, entry.tab.title, len(entry.tab.review.items))
         if self._signature.get(session_id) != signature:  # the sidebar shows exactly these
             self._signature[session_id] = signature
@@ -248,7 +255,18 @@ class DesktopService:
         out: JSON = {}
         for name in dir(copy):
             if not name.startswith(
-                ("DESKTOP_", "ACTIVITY_", "THEME_LABELS", "FINISH_", "PERM_", "NATIVE_", "ROLE_")
+                (
+                    "DESKTOP_",
+                    "ACTIVITY_",
+                    "THEME_LABELS",
+                    "FINISH_",
+                    "PERM_",
+                    "NATIVE_",
+                    "ROLE_",
+                    "PART_",
+                    "LEADER_",
+                    "CREW_",
+                )
             ):
                 continue
             value = getattr(copy, name)
@@ -370,6 +388,46 @@ class DesktopService:
         entry = self._entry(session_id)
         return self.snapshot(entry) if entry is not None else None
 
+    # ------------------------------------------------------------------ crew
+
+    def crew_view(self, session_id: str) -> JSON | None:
+        entry = self._entry(session_id)
+        return crew_data.view(entry.tab.view.crew) if entry is not None else None
+
+    async def crew(self, session_id: str | None) -> JSON:
+        return await crew_data.current(self._settings_session(session_id))
+
+    async def crew_candidates(self, session_id: str | None, role: str) -> JSON | None:
+        return await crew_data.candidates(self._settings_session(session_id), role)
+
+    def _busy(self, session_id: str | None) -> bool:
+        """A change rebuilds the agent: not under a running task."""
+        entry = self._entry(session_id) if session_id else None
+        return entry is not None and entry.tab.running
+
+    async def set_role(self, session_id: str | None, role: str, value: str) -> JSON:
+        if self._busy(session_id):
+            return {"ok": False, "text": copy.CREW_BUSY}
+        reply = await crew_data.set_role(self._settings_session(session_id), role, value)
+        self._crew_changed(session_id)
+        return reply
+
+    async def apply_crew(self, session_id: str | None, main: bool) -> JSON:
+        if self._busy(session_id):
+            return {"ok": False, "text": copy.CREW_BUSY}
+        reply = await crew_data.apply(self._settings_session(session_id), main)
+        self._crew_changed(session_id)
+        return reply
+
+    def _crew_changed(self, session_id: str | None) -> None:
+        self.publish({"type": "crew_setup"})
+        entry = self._entry(session_id) if session_id else None
+        if entry is not None:  # its label and layers may have changed
+            self._touch(entry)
+            spare, self._spare = self._spare, None  # the next tab reads the saved roles
+            if spare is not None and spare is not entry.tab.session:
+                self._later(spare.aclose(own_only=True))
+
     # ------------------------------------------------------------------ sessions (open, run)
 
     def _new_tab(self) -> Open:
@@ -438,6 +496,7 @@ class DesktopService:
             return False
         self.opened.remove(entry)
         self._signature.pop(session_id, None)
+        self._crew_version.pop(session_id, None)
         await entry.tab.aclose()
         self.publish({"type": "closed", "id": session_id})
         await self.reload()

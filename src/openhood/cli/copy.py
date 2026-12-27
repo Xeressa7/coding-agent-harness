@@ -459,7 +459,7 @@ def select_limit_warning(label: str, item: "ProviderLimit") -> str:
 
 def select_gate_warning(label: str, verdict: gate.Verdict) -> str:
     """One line at selection time: what the capacity gate would have said about the choice."""
-    return f"{g.WARN} {label} kapıdan geçmezdi: {_reasons_text(verdict)}"
+    return f"{g.WARN} {label} kapıdan geçmezdi: {reasons_text(verdict)}"
 
 
 def model_in_go(slug: str) -> str:
@@ -1502,10 +1502,100 @@ _ROLE_NAMES = {
     "main": "Lider",
     "compact": "Bağlam özeti",
     "refine": "İstek netleştirme",
-    "subagent": "Alt ajan",
+    "worker": "İşçi",
+    "researcher": "Araştırmacı",
+    "designer": "Tasarımcı",
+    "reviewer": "Denetçi",
 }
-SIDE_ROLES = ("compact", "refine", "subagent")  # same ids and order as core/roles.py ROLES
+# Same ids and order as core/roles.py ROLES and CREW_ROLES.
+SIDE_ROLES = ("compact", "refine", "worker", "researcher", "designer", "reviewer")
+CREW_ROLES = ("worker", "researcher", "designer", "reviewer")
 ROLE_LABELS = {role: _ROLE_NAMES[role] for role in SIDE_ROLES}
+ROLE_CREW_LABELS = {role: _ROLE_NAMES[role] for role in ("main", *CREW_ROLES)}
+PART_STATE_LABELS = {
+    "waiting": "Bekliyor",
+    "running": "Çalışıyor",
+    "done": "Bitti",
+    "failed": "Takıldı",
+    "stopped": "Durdu",
+}
+LEADER_STATE_LABELS = {
+    "idle": "Bekliyor",
+    "working": "Yönetiyor",
+    "waiting": "Seni bekliyor",
+    "done": "Bitti",
+    "failed": "Takıldı",
+    "stopped": "Durdu",
+}
+
+
+def part_step(steps: int) -> str:
+    return f"{steps}. adım"
+
+
+def part_note(role: str, action: str, steps: int, cost: float | None) -> str:
+    """Note of a running sub-agent's tool row: who, what it does now, how far."""
+    parts = [label_of(_ROLE_NAMES, role), action or PART_STATE_LABELS["running"].lower()]
+    if steps:
+        parts.append(part_step(steps))
+    if cost is not None:
+        parts.append(f"${cost:.4f}")
+    return " · ".join(parts)
+
+
+def part_activity(role: str, action: str) -> str:
+    who = label_of(_ROLE_NAMES, role)
+    return f"{who}: {action}" if action else f"{who} {PART_STATE_LABELS['running'].lower()}"
+
+
+def part_line(role: str, title: str, phase: str, result: str, denials: Sequence[str]) -> str:
+    """Flow/plain line of a part that started or ended."""
+    state = PART_STATE_LABELS["running" if phase == "started" else phase].lower()
+    parts = [f"{label_of(_ROLE_NAMES, role)} {state}", title]
+    if denials:
+        parts.append(f"izin verilmedi: {', '.join(dict.fromkeys(denials))}")
+    if result:
+        parts.append(result)
+    return " · ".join(parts)
+
+
+def role_note(code: str, label: str) -> str:
+    """Why a role did not take its tier model."""
+    notes = {
+        "reviewer_differs": "denetçi işçiden farklı bir model olsun",
+        "needs_image": f"{label} görsel girdi almıyor",
+    }
+    return notes.get(code, code)
+
+
+CREW_LAYER_OFF = "model rolleri katmanı kapalı, parça kayıtlı ana modelle çalışır"
+CREW_MAIN_REASON = "ana modeli sen seçtin"
+CREW_NEEDS_IMAGE = "Görsel girdi almıyor."
+CREW_IMAGE_UNKNOWN = "Görsel girdi alıp almadığı bilinmiyor."
+CREW_SAME_AS_WORKER = "İşçiyle aynı model, denetçi ayrı olmalı."
+CREW_TRAINING = "Yazdıkların model eğitiminde kullanılır."
+CREW_QUOTA_UNKNOWN = "Kota payı bilinmiyor."
+CREW_UNKNOWN_ROLE = "Böyle bir rol yok."
+CREW_BUSY = "Bu oturumda görev sürüyor. Bitince ya da durdurunca değiştirebilirsin."
+CREW_NO_DESIGNER = "Görsel girdi alan uygun model yok."
+
+
+def crew_over_plan(why: str) -> str:
+    return f"Plan kaldırmaz: {why}"
+
+
+def crew_bad_model(value: str) -> str:
+    return f"Model tanınmadı: {value}. `sağlayıcı/model` biçiminde yaz."
+
+
+def crew_not_ready(provider: str, how: str) -> str:
+    return f"{provider} hazır değil: {how}"
+
+
+def crew_assigned(role: str, model: str) -> str:
+    return f"{label_of(_ROLE_NAMES, role)} {g.CURRENT} `{model}` olarak yazıldı"
+
+
 TIER_LABELS = {"strong": "güçlü", "balanced": "dengeli", "cheap": "ucuz"}
 QUOTA_SOURCES = {"provider": "sağlayıcı bildirdi", "ledger": "yerel defter, oturum içi"}
 PRICE_UNKNOWN = "fiyat bilinmiyor"
@@ -3655,7 +3745,7 @@ def advise_reason(reason: gate.Reason, verdict: gate.Verdict, *, lead: bool = Tr
             )
 
 
-def _reasons_text(verdict: gate.Verdict) -> str:
+def reasons_text(verdict: gate.Verdict) -> str:
     parts: list[str] = []
     seen_window = False
     for r in verdict.reasons:
@@ -3666,7 +3756,7 @@ def _reasons_text(verdict: gate.Verdict) -> str:
 
 def gate_refused(label: str, verdict: gate.Verdict) -> str:
     """Role reason when the gate keeps a tier model out."""
-    return f"{label} kapıdan geçmedi: {_reasons_text(verdict)}"
+    return f"{label} kapıdan geçmedi: {reasons_text(verdict)}"
 
 
 def gate_marks(verdict: gate.Verdict) -> str:
@@ -3677,11 +3767,11 @@ def gate_marks(verdict: gate.Verdict) -> str:
     if verdict.quota_unknown:
         parts.append(f"{QUOTA_UNKNOWN_SHORT} {tag('unknown')}")
     if verdict.reasons:
-        parts.append(f"{GATE_MARK_REFUSED}: {_reasons_text(verdict)}")
+        parts.append(f"{GATE_MARK_REFUSED}: {reasons_text(verdict)}")
     return " · ".join(parts)
 
 
-def _advise_why(item: "RoleAdvice", plan: tuple[str, str] | None = None) -> str:
+def advise_why(item: "RoleAdvice", plan: tuple[str, str] | None = None) -> str:
     cap = item.verdict.capacity
     parts: list[str] = []
     if item.free:
@@ -3731,9 +3821,11 @@ def advise_panel(advice: "Advice", when: datetime, layer_on: bool) -> str:
         label = ADVISE_ROLE_LABELS[role]
         if item is None:
             missing = ADVISE_NO_LEADER if role == "main" else ADVISE_NO_SIDE
+            if role == "designer":
+                missing = CREW_NO_DESIGNER
             lines.append(f"- {label}: {missing}")
         else:
-            why = _advise_why(item, advice.chatgpt_plan)
+            why = advise_why(item, advice.chatgpt_plan)
             if role == "main" and advice.leader_order:
                 why += f" · {advise_order_note(advice.leader_order, advice.leader_order_source)}"
             lines.append(f"- {label} {g.CURRENT} `{item.label}` · {why}")
@@ -3753,11 +3845,11 @@ def advise_panel(advice: "Advice", when: datetime, layer_on: bool) -> str:
         ]
     if advice.hard:
         lines += ["", f"**{ADVISE_HEAD_HARD}**"]
-        lines += [f"- `{h.label}` · {_advise_why(h, advice.chatgpt_plan)}" for h in advice.hard]
+        lines += [f"- `{h.label}` · {advise_why(h, advice.chatgpt_plan)}" for h in advice.hard]
     if advice.excluded or advice.limited:
         lines += ["", f"**{ADVISE_HEAD_EXCLUDED}**"]
         lines += [f"- `{i.provider}` · {limit_held_line(i)}" for i in advice.limited]
-        lines += [f"- `{v.label}` · {_reasons_text(v)}" for v in advice.excluded]
+        lines += [f"- `{v.label}` · {reasons_text(v)}" for v in advice.excluded]
     if advice.unplanned:
         lines += ["", f"**{ADVISE_HEAD_UNPLANNED}**"]
         lines += [advise_unplanned(u) for u in advice.unplanned]

@@ -17,7 +17,7 @@ import json
 import threading
 from collections.abc import AsyncGenerator, Awaitable, Callable, Iterator, Sequence
 from contextlib import aclosing, suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
@@ -72,6 +72,7 @@ from openhood.core.events import (
     PromptRefined,
     QuestionAsked,
     Steered,
+    SubagentPart,
     TaskFinished,
     TaskStarted,
     ToolFinished,
@@ -133,10 +134,12 @@ from openhood.tools.base import (
     short,
 )
 from openhood.tools.skill import SkillSet, SkillTool, skill_index
+from openhood.tools.subagent_progress import PartUpdate
 
 # Hafızanın "dosyaya dokununca hatırlat" kancası hangi araçlarda çalışır (ctx'in araç adlarıyla).
 _RECALL_TOOLS = {"read_file": "Read", "edit_file": "Edit", "write_file": "Write"}
 CHECKPOINT_CANCEL_WAIT_SECONDS = 2.0  # bounded wait for an in-flight snapshot on turn cancel
+PART_POLL_SECONDS = 0.25  # how often sub-agent progress is read while the agent waits
 
 # What a model-side call hands to `Agent._pump` for each event it wants the consumer to see.
 Emit = Callable[[Event], Awaitable[None]]
@@ -210,6 +213,7 @@ class Agent:
         self._llm: LLMClient = llm
         self._last_context_tokens = 0
         self._tools = tools
+        self._parts = tools.parts  # sub-agent progress to publish, when delegating
         self.permissions = permissions
         self._max_steps = max_steps
         # Anatomisiz kurulan ajan (testler, eski çağıranlar) katmanlarda varsayılanları kullanır.
@@ -438,12 +442,12 @@ class Agent:
         self, guide: DesignGuide, jobs: list[Job], step: int
     ) -> AsyncGenerator[Event]:
         """The guide's jobs, a few at a time, each in a conversation of its own (nothing of it
-        enters the main history). The side role `subagent` answers when the model-roles layer is
+        enters the main history). The role `worker` answers when the model-roles layer is
         on, else the main model; when the side model fails (a used-up plan too) this and every
         later job goes to the main model. Each call is booked and reported as a side
         `ModelReplied`, so /usage, the panels and the session record see the whole spend."""
         roles = self._roles
-        acquired = roles.acquire("subagent") if roles is not None else None
+        acquired = roles.acquire("worker") if roles is not None else None
         state: dict[str, Any] = {
             "side": acquired.llm if acquired is not None else None,
             "main": acquired,  # what main-model calls are booked as (`failed` replaces it)
@@ -667,7 +671,9 @@ class Agent:
         `emit` is lock-step: the work waits until the consumer asked for the next event, so a
         slow consumer slows the stream down (as with a plain loop) and its time is kept in
         `out.blocked`, outside the call's own time."""
-        queue: asyncio.Queue[tuple[Event, asyncio.Future[None] | None] | None] = asyncio.Queue()
+        queue: asyncio.Queue[tuple[Event, asyncio.Future[None] | None] | tuple[()] | None] = (
+            asyncio.Queue()
+        )
         waits = self._waits
 
         def on_wait(wait: Waited) -> None:
@@ -693,13 +699,28 @@ class Agent:
         task = asyncio.ensure_future(timed())
         task.add_done_callback(lambda _: queue.put_nowait(None))
         try:
-            while (item := await queue.get()) is not None:
+            while True:
+                if self._parts is None:
+                    item = await queue.get()
+                else:  # a child's progress goes out while this waits
+                    try:
+                        item = await asyncio.wait_for(queue.get(), PART_POLL_SECONDS)
+                    except TimeoutError:
+                        item = ()
+                    for part in self._drain_parts(step):
+                        yield part
+                if item is None:
+                    break
+                if not item:
+                    continue
                 event, ack = item
                 try:
                     yield event
                 finally:
                     if ack is not None and not ack.done():
                         ack.set_result(None)
+            for part in self._drain_parts(step):  # before what follows the work
+                yield part
             out.value = task.result()
         finally:
             if waits is not None:
@@ -791,6 +812,11 @@ class Agent:
         """A main-model call counts against the plan ledger (layer on only)."""
         if self._roles is not None and self._provider and self._model_label:
             self._roles.record_main(Target(self._provider, self._model_label), usage)
+
+    def _drain_parts(self, step: int) -> list[SubagentPart]:
+        if self._parts is None:
+            return []
+        return [part_event(step, update) for update in self._parts.drain()]
 
     def _drain_roles(self) -> list[HarnessIntervened]:
         """Role decisions made since the last call (compaction, refinement, sub-agent launch)."""
@@ -1121,8 +1147,9 @@ class Agent:
                     guide_move = None
                 if self._roles is not None:
                     self._roles.step = step
-                    for decision in self._drain_roles():  # e.g. a sub-agent launched last step
-                        yield decision
+                # A sub-agent launched last step; progress that arrived between turns or steps.
+                for decision in [*self._drain_roles(), *self._drain_parts(step)]:
+                    yield decision
                 if self._layers.compaction and not compaction_failed:
                     window = await self._window()
                     if window:
@@ -1617,8 +1644,14 @@ class Agent:
     ) -> AsyncGenerator[Event]:
         """Runs the batch's runnable calls together, then finishes every call in call order."""
         runnable = [t for t in batch if t.result is None and t.outcome is None]
-        if runnable:
+        if runnable and self._parts is None:
             await self._execute_all(runnable)
+        elif runnable:
+            async with aclosing(
+                self._pump(step, lambda _: self._execute_all(runnable), _Pumped[None]())
+            ) as stream:
+                async for event in stream:
+                    yield event
         for ticket in batch:
             if ticket.result is not None:  # settled without running: blocked or denied
                 self.history.append(ticket.result)
@@ -1803,6 +1836,10 @@ class Agent:
             full_content=full_content,
             timestamp=datetime.now(UTC),
         )
+
+
+def part_event(step: int, update: PartUpdate) -> SubagentPart:
+    return SubagentPart(step=step, **{f.name: getattr(update, f.name) for f in fields(update)})
 
 
 class _WaitLog(list[Waited]):
