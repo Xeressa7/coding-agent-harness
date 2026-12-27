@@ -1,6 +1,7 @@
 """Edit diffs: line numbers, context, the tool's pre-run file state, theme-colored markup."""
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 
 from openhood.cli import copy
@@ -138,21 +139,23 @@ def test_a_big_file_with_many_scattered_changes_is_diffed_fast_and_correctly() -
 
 
 def test_preview_never_reads_outside_the_root_or_follows_a_link_out(
-    tmp_path: Path,
+    tmp_path: Path, symlink: Callable[[str | Path, Path], None]
 ) -> None:
     root = tmp_path / "proje"
     root.mkdir()
     secret = tmp_path / "gizli.txt"
     secret.write_text("GİZLİ İÇERİK\n", encoding="utf-8")
     link = root / "link.txt"
-    link.symlink_to(secret)
+    symlink(secret, link)
 
     for path in (str(secret), "../gizli.txt", "link.txt"):
         rows = edit_diff(call("write_file", path=path, content="yeni\n"), root)
         assert rows is None, path
 
 
-def test_preview_stays_inside_the_root_even_when_outside_is_allowed(tmp_path: Path) -> None:
+def test_preview_stays_inside_the_root_even_when_outside_is_allowed(
+    tmp_path: Path, symlink: Callable[[str | Path, Path], None]
+) -> None:
     from openhood.tools.base import OUTSIDE_ROOT_ALLOWED
 
     root = tmp_path / "proje"
@@ -160,7 +163,7 @@ def test_preview_stays_inside_the_root_even_when_outside_is_allowed(tmp_path: Pa
     secret = tmp_path / "gizli.txt"
     secret.write_text("GİZLİ İÇERİK\n", encoding="utf-8")
     link = root / "link.txt"
-    link.symlink_to(secret)
+    symlink(secret, link)
 
     token = OUTSIDE_ROOT_ALLOWED.set(True)
     try:

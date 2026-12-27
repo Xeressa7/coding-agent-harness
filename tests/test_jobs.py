@@ -4,6 +4,8 @@
 """
 
 import json
+import subprocess
+import sys
 from pathlib import Path
 from time import perf_counter
 
@@ -109,9 +111,11 @@ async def test_redirected_ampersand_job_keeps_running(tmp_path: Path) -> None:
 
 
 def test_closing_a_process_tree_twice_is_harmless() -> None:
-    from openhood.environments.processes import ProcessTree
+    from openhood.environments.processes import ProcessTree, spawn_options
 
-    tree = ProcessTree(2**22)  # no such process: nothing to watch
+    process = subprocess.Popen([sys.executable, "-c", ""], **spawn_options())
+    tree = ProcessTree(process.pid)  # on Windows this also resumes the suspended child
+    process.wait(timeout=30)
     tree.close()
     tree.close()
     tree.kill()

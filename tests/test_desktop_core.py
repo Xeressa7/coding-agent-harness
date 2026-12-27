@@ -651,29 +651,39 @@ def test_memory_folder_has_to_be_inside_the_project(tmp_path: Path) -> None:
     assert load_memory(tmp_path / "yok", layer_on=False).memory_dir is None
 
 
-def test_desktop_theme_is_its_own_setting_and_falls_back_to_violet(tmp_path: Path) -> None:
+def test_desktop_theme_is_its_own_setting_in_two_versions(tmp_path: Path) -> None:
     from openhood.cli.desktop import settings as settings_data
     from openhood.core.config import Settings, load_settings, save_settings
 
     path = tmp_path / "settings.json"
-    assert settings_data.saved_theme(path) == settings_data.DEFAULT_THEME
+    assert settings_data.saved_theme(path) == "dark"
     # the terminal chat's theme is a different setting: the desktop never inherits it
     save_settings(Settings(theme="paper"), path)
-    assert settings_data.saved_theme(path) == settings_data.DEFAULT_THEME
+    assert settings_data.saved_theme(path) == "dark"
 
-    assert settings_data.save_theme("paper", path)
-    assert settings_data.saved_theme(path) == "paper"
+    assert settings_data.save_theme("light", path)
     saved = load_settings(path)
-    assert saved.desktop_theme == "paper" and saved.theme == "paper"  # the other fields stay
+    assert saved.desktop_theme == "light" and saved.theme == "paper"  # the other fields stay
+    assert not settings_data.save_theme("violet", path)
+    assert settings_data.saved_theme(path) == "light"
 
-    assert not settings_data.save_theme("yok-boyle-tema", path)
-    assert settings_data.saved_theme(path) == "paper"
-    save_settings(saved.model_copy(update={"desktop_theme": "silinmis"}), path)
-    assert settings_data.saved_theme(path) == settings_data.DEFAULT_THEME
+    options = settings_data.theme_options("light")
+    assert [(o.value, o.current) for o in options] == [("dark", False), ("light", True)]
 
-    options = settings_data.theme_options("paper")
-    assert [o.value for o in options if o.current] == ["paper"]
-    assert {"violet", "light", "dark"} <= {o.value for o in options}
+
+@pytest.mark.parametrize(
+    ("old", "now"),
+    [("violet", "dark"), ("night", "dark"), ("paper", "light"), ("silinmis", "dark")],
+)
+def test_a_theme_of_an_older_release_becomes_dark_or_light(
+    tmp_path: Path, old: str, now: str
+) -> None:
+    from openhood.cli.desktop import settings as settings_data
+    from openhood.core.config import Settings, save_settings
+
+    path = tmp_path / "settings.json"
+    save_settings(Settings(desktop_theme=old), path)
+    assert settings_data.saved_theme(path) == now
 
 
 def test_git_status_is_read_into_branch_and_changed_files() -> None:
@@ -1134,7 +1144,7 @@ def test_each_model_call_leaves_its_cost_and_tokens_for_the_step_line() -> None:
 
 
 def test_memory_drops_a_symlink_that_points_outside_the_memory_folder(
-    tmp_path: Path,
+    tmp_path: Path, symlink: Callable[[str | Path, Path], None]
 ) -> None:
     from openhood.cli.desktop.memory import Note, load_memory, read_note
 
@@ -1142,7 +1152,7 @@ def test_memory_drops_a_symlink_that_points_outside_the_memory_folder(
     outside = tmp_path / "dis-not.md"
     outside.write_text("# dışarıdaki not\n\nGİZLİ\n", encoding="utf-8")
     link = base / "harici.md"
-    link.symlink_to(outside)
+    symlink(outside, link)
 
     state = load_memory(tmp_path, layer_on=True)
     rels = {note.rel for note in state.notes}
@@ -1152,7 +1162,9 @@ def test_memory_drops_a_symlink_that_points_outside_the_memory_folder(
     assert read_note(forged) == ""
 
 
-def test_compare_copy_skips_symlinks_that_leave_the_project(tmp_path: Path) -> None:
+def test_compare_copy_skips_symlinks_that_leave_the_project(
+    tmp_path: Path, symlink: Callable[[str | Path, Path], None]
+) -> None:
     from openhood.cli.desktop.compare import copy_project, project_files
 
     project = tmp_path / "proje"
@@ -1160,7 +1172,7 @@ def test_compare_copy_skips_symlinks_that_leave_the_project(tmp_path: Path) -> N
     (project / "normal.txt").write_text("normal içerik", encoding="utf-8")
     outside = tmp_path / "gizli.txt"
     outside.write_text("proje dışı gizli", encoding="utf-8")
-    (project / "link.txt").symlink_to(outside)
+    symlink(outside, project / "link.txt")
 
     listed = project_files(project)
     assert [path.name for path, _ in listed] == ["normal.txt"]
@@ -1172,7 +1184,7 @@ def test_compare_copy_skips_symlinks_that_leave_the_project(tmp_path: Path) -> N
 
 
 def test_compare_copy_rejects_a_file_swapped_for_a_symlink_after_listing(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, symlink: Callable[[str | Path, Path], None]
 ) -> None:
     from openhood.cli.desktop import compare as compare_module
     from openhood.cli.desktop.compare import copy_project
@@ -1182,7 +1194,7 @@ def test_compare_copy_rejects_a_file_swapped_for_a_symlink_after_listing(
     outside = tmp_path / "gizli.txt"
     outside.write_text("proje dışı gizli", encoding="utf-8")
     swapped = project / "degisen.txt"
-    swapped.symlink_to(outside)
+    symlink(outside, swapped)
     # The listing saw a regular file; by copy time the entry is a symlink to outside.
     monkeypatch.setattr(compare_module, "project_files", lambda root: [(swapped, 10)])
     target = tmp_path / "kopya"
@@ -1193,7 +1205,7 @@ def test_compare_copy_rejects_a_file_swapped_for_a_symlink_after_listing(
 
 def test_memory_read_does_not_follow_a_folder_swapped_for_a_symlink(
     tmp_path: Path,
-    symlink: Callable[[str | Path, Path], None],
+    dir_link: Callable[[Path, Path], None],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from openhood.cli.desktop.memory import load_memory, read_note
@@ -1212,7 +1224,7 @@ def test_memory_read_does_not_follow_a_folder_swapped_for_a_symlink(
         if not swapped["done"]:
             swapped["done"] = True
             facts.rename(moved)
-            symlink(outside, facts)
+            dir_link(outside, facts)
 
     def swap_then_open(handle: Path, *args: object, **kwargs: object):
         if handle.name == "araclar.md":
@@ -1230,7 +1242,7 @@ def test_memory_read_does_not_follow_a_folder_swapped_for_a_symlink(
 
 def test_compare_copy_refuses_a_folder_swapped_for_a_symlink_after_listing(
     tmp_path: Path,
-    symlink: Callable[[str | Path, Path], None],
+    dir_link: Callable[[Path, Path], None],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import shutil
@@ -1247,7 +1259,7 @@ def test_compare_copy_refuses_a_folder_swapped_for_a_symlink_after_listing(
     (outside / "degisen.txt").write_text("proje dışı gizli", encoding="utf-8")
     monkeypatch.setattr(compare_module, "project_files", lambda root: [(source, 8)])
     shutil.rmtree(project / "alt")
-    symlink(outside, project / "alt")
+    dir_link(outside, project / "alt")
     target = tmp_path / "kopya"
     target.mkdir()
     copy_project(project, target)
@@ -1472,3 +1484,18 @@ async def test_stopping_a_comparison_during_preparation_starts_no_arm(
     assert built == []
     assert all(arm.session is None and arm.tab is None for arm in comparison.arms)
     await comparison.close()
+
+
+def test_compare_copy_does_not_walk_into_a_folder_link(
+    tmp_path: Path, dir_link: Callable[[Path, Path], None]
+) -> None:
+    from openhood.cli.desktop.compare import project_files
+
+    project, outside = tmp_path / "proje", tmp_path / "disarida"
+    project.mkdir()
+    outside.mkdir()
+    (project / "normal.txt").write_text("x", encoding="utf-8")
+    (outside / "gizli.txt").write_text("gizli", encoding="utf-8")
+    dir_link(outside, project / "bag")
+
+    assert [path.name for path, _ in project_files(project)] == ["normal.txt"]

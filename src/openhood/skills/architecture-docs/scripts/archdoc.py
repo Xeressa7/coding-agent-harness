@@ -24,11 +24,12 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
 from collections import Counter, defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import date
 from functools import cached_property
@@ -345,6 +346,33 @@ class Facts:
         return data
 
 
+def _is_link(path: str | Path) -> bool:
+    """A symlink or a Windows junction; an entry that cannot be read counts as one."""
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return True
+    reparse = getattr(info, "st_file_attributes", 0) & 0x400  # FILE_ATTRIBUTE_REPARSE_POINT
+    # tag bit 0x20000000: the entry stands for another path
+    return stat.S_ISLNK(info.st_mode) or bool(reparse and info.st_reparse_tag & 0x20000000)
+
+
+def _walk(root: Path) -> Iterator[tuple[Path, list[str], list[str]]]:
+    """`os.walk` that leaves folder links out (on Python 3.12 it enters junctions)."""
+    for folder, dirs, files in os.walk(root):
+        dirs[:] = [d for d in dirs if not _is_link(os.path.join(folder, d))]
+        yield Path(folder), dirs, files
+
+
+def _python_files(root: Path) -> list[Path]:
+    """Every `.py` file outside skipped, hidden and linked folders, in path order."""
+    found: list[Path] = []
+    for folder, dirs, files in _walk(root):
+        dirs[:] = [d for d in dirs if d not in SKIP_DIRS and not d.startswith(".")]
+        found += [folder / name for name in files if name.endswith(".py")]
+    return sorted(found, key=lambda p: p.relative_to(root).as_posix())
+
+
 def _safe_path(root: Path, path: Path) -> Path | None:
     """The resolved path when it is a regular file inside `root` (no FIFO, no link out)."""
     try:
@@ -509,7 +537,7 @@ def _resolve(name: str, known: set[str]) -> str | None:
 def collect(root: Path) -> Facts:
     root = root.resolve()
     trees: dict[str, tuple[Path, ast.Module, int]] = {}
-    for path in sorted(root.rglob("*.py"), key=lambda p: p.relative_to(root).as_posix()):
+    for path in _python_files(root):
         if _skipped(path, root) or _safe_path(root, path) is None:
             continue
         name = _module_name(path, root)
@@ -674,7 +702,7 @@ def deployment_files(root: Path) -> list[str]:
     found: set[str] = set()
     for pattern in DEPLOY_PATTERNS:
         for path in root.glob(pattern):
-            if path.is_file() and not _skipped(path, root):
+            if _safe_path(root, path) is not None and not _skipped(path, root):
                 found.add(path.relative_to(root).as_posix())
     return sorted(found)
 
@@ -1440,7 +1468,7 @@ def sub_projects(root: Path, depth: int = 3) -> list[Path]:
         nxt: list[Path] = []
         for folder in level:
             try:
-                children = sorted(p for p in folder.iterdir() if p.is_dir())
+                children = sorted(p for p in folder.iterdir() if p.is_dir() and not _is_link(p))
             except OSError:
                 continue
             for child in children:
@@ -1485,10 +1513,8 @@ MAX_DEP_CHANGES = 6
 def test_files(root: Path) -> list[Path]:
     """Python test files: under a test directory or named `test_*.py` / `*_test.py`."""
     found: list[Path] = []
-    for path in sorted(root.rglob("*.py"), key=lambda p: p.relative_to(root).as_posix()):
+    for path in _python_files(root):
         parts = path.relative_to(root).parts
-        if any(p in SKIP_DIRS or p.startswith(".") for p in parts[:-1]):
-            continue
         if _safe_path(root, path) is None:
             continue
         if any(p in TEST_DIRS for p in parts[:-1]) or re.fullmatch(r"test_.*|.*_test", path.stem):
@@ -1591,18 +1617,18 @@ def _title(root: Path, path: Path) -> str:
 def decision_files(root: Path) -> list[Path]:
     """ADR-style files: adr/decisions folders, `*.adr.md`, `ADR-*.md`, `.memory/decisions`."""
     found: list[Path] = []
-    for folder, dirs, files in os.walk(root):
+    for folder, dirs, files in _walk(root):
         dirs[:] = sorted(
             d for d in dirs if d not in SKIP_DIRS and (not d.startswith(".") or d == ".memory")
         )
-        rel = Path(folder).relative_to(root)
+        rel = folder.relative_to(root)
         for name in sorted(files):
             if not name.lower().endswith(".md"):
                 continue
             in_dir = any(p.lower() in DECISION_DIRS for p in rel.parts)
             adr_name = name.lower().endswith(".adr.md") or re.match(r"adr-.*\.md$", name, re.I)
             if (in_dir or adr_name) and name.lower() != "readme.md":
-                found.append(Path(folder) / name)
+                found.append(folder / name)
     return sorted(found, key=lambda p: p.relative_to(root).as_posix())[:MAX_DECISION_FILES]
 
 
@@ -2533,7 +2559,7 @@ def _type_files(root: Path, depth: int = 3) -> list[Path]:
                 if entry.name in SKIP_DIRS or entry.name.startswith("."):
                     continue
                 found.append(entry)
-                if entry.is_dir():
+                if entry.is_dir() and not _is_link(entry):
                     nxt.append(entry)
         level = nxt
     return found

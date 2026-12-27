@@ -423,6 +423,33 @@ def web_css() -> str:
     )
 
 
+# The desktop wears one look, the brand's, in a dark and a light version
+# (docs/tasarim/roller). The terminal keeps every palette above.
+DESKTOP_PALETTES: dict[str, Palette] = {
+    "dark": replace(
+        PALETTES["dark"],
+        primary="#62b6e8",
+        foreground="#eae8e0",
+        background="#0f100e",
+        surface="#161512",
+        muted="#98968b",
+        border="#33342e",
+        success="#2aa67f",
+        warning="#e3cf4a",
+        error="#ec6a4c",
+    ),
+    "light": replace(PALETTES["light"], surface="#f3f2ec"),
+}
+
+
+def desktop_theme(name: str | None) -> str:
+    """The desktop version for a saved name: an older theme maps to dark or light by its ground."""
+    if name in DESKTOP_PALETTES:
+        return name
+    old = PALETTES.get(name or "")
+    return "light" if old is not None and not old.dark else "dark"
+
+
 def desktop_css(palette: Palette) -> str:
     """The desktop window's palette as CSS variables: one theme (the one the user picked), no
     media query. The window's own style files hold no colour, only these names."""

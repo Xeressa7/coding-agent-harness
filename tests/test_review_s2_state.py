@@ -182,6 +182,7 @@ def test_save_key_raises_when_the_lock_file_cannot_open(tmp_path: Path) -> None:
 
     path = tmp_path / "auth.json"
     save_key("A_KEY", "old", path)
+    (tmp_path / "auth.json.lock").unlink(missing_ok=True)  # Windows cannot remove it while open
     (tmp_path / "auth.json.lock").mkdir()
 
     with pytest.raises(credentials.CredentialsError):

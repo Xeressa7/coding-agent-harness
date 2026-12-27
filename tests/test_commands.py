@@ -145,11 +145,12 @@ def test_session_dirs_of_paths_that_differ_only_in_separators_do_not_collide(
 def test_an_old_sessions_folder_is_renamed_in_place(tmp_path: Path) -> None:
     home = tmp_path / "home"
     home.mkdir()
-    new = project_sessions_dir(tmp_path / "proje", home=home)
+    root = Path("/proje")  # a short name: the old folder carried the whole path
+    new = project_sessions_dir(root, home=home)
     legacy = new.with_name(new.name.rsplit("-", 1)[0])
     legacy.mkdir()
 
-    assert project_sessions_dir(tmp_path / "proje", home=home) == new
+    assert project_sessions_dir(root, home=home) == new
     assert new.is_dir() and not legacy.exists()
 
 
@@ -988,7 +989,7 @@ async def test_model_advise_refresh_without_candidates(
 
 
 async def test_export_refuses_existing_explicit_target_symlink_and_the_session_log(
-    tmp_path: Path,
+    tmp_path: Path, symlink: Callable[[str | Path, Path], None]
 ) -> None:
     session, _ = make_session(tmp_path)
     await turn(session, "selam")
@@ -1004,7 +1005,7 @@ async def test_export_refuses_existing_explicit_target_symlink_and_the_session_l
     victim = tmp_path / "kurban.md"
     victim.write_text("dokunma", encoding="utf-8")
     link = tmp_path / "link.md"
-    link.symlink_to(victim)
+    symlink(victim, link)
     refused_link = await session.run("/export link.md")
     assert refused_link.text == copy.export_target_exists(link)
     assert victim.read_text(encoding="utf-8") == "dokunma" and link.is_symlink()
@@ -1100,3 +1101,13 @@ async def test_export_default_target_picks_the_next_free_name(tmp_path: Path) ->
     assert "## Sen" in next_target.read_text(encoding="utf-8")
     assert first.text == copy.export_done(next_target)
     assert second.text == copy.export_done(third_target)
+
+
+def test_a_deep_project_still_gets_a_short_session_folder(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    deep = tmp_path / ("a" * 150) / ("b" * 150) / "proje"
+
+    folder = project_sessions_dir(deep, home=home)
+
+    assert len(folder.name) <= 89 and "proje-" in folder.name  # one slug limit + digest
+    assert folder != project_sessions_dir(deep.parent / "other" / "proje", home=home)

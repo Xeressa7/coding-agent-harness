@@ -1,6 +1,7 @@
 """PermissionManager: izin ver / sor / reddet kararı, araç içeriğine bakmadan."""
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -156,9 +157,11 @@ def test_writes_into_protected_folders_ask_even_when_granted(tmp_path: Path, pat
     assert manager.decide(plain) is Decision.ALLOW
 
 
-def test_a_link_into_a_protected_folder_asks_and_bypass_still_allows(tmp_path: Path) -> None:
+def test_a_link_into_a_protected_folder_asks_and_bypass_still_allows(
+    tmp_path: Path, dir_link: Callable[[Path, Path], None]
+) -> None:
     (tmp_path / ".git").mkdir()
-    (tmp_path / "innocent").symlink_to(tmp_path / ".git")
+    dir_link(tmp_path / ".git", tmp_path / "innocent")
     manager = make_manager(tmp_path)
     manager.grant("write_file")
     call = ToolCall(
@@ -169,10 +172,12 @@ def test_a_link_into_a_protected_folder_asks_and_bypass_still_allows(tmp_path: P
     assert manager.decide(call) is Decision.ALLOW
 
 
-def test_deleting_a_link_is_judged_by_the_link_not_its_target(tmp_path: Path) -> None:
+def test_deleting_a_link_is_judged_by_the_link_not_its_target(
+    tmp_path: Path, dir_link: Callable[[Path, Path], None]
+) -> None:
     outside = tmp_path.parent / (tmp_path.name + "-outside")
     outside.mkdir()
-    (tmp_path / "link").symlink_to(outside)
+    dir_link(outside, tmp_path / "link")
     manager = make_manager(tmp_path)
     call = ToolCall(id="1", name="delete_file", arguments='{"path": "link"}')
     assert manager.decide(call) is Decision.ASK  # not DENY: only the link is removed

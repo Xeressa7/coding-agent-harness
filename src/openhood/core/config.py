@@ -217,6 +217,9 @@ def find_project_root(start: Path, home: Path | None = None) -> Path:
     return start
 
 
+_SLUG_LIMIT = 80
+
+
 def project_sessions_dir(root: Path, home: Path = DEFAULT_SESSIONS_HOME) -> Path:
     r"""Bir projenin kayıt klasörü: okunabilir ad + yolun kısa özeti.
 
@@ -230,7 +233,11 @@ def project_sessions_dir(root: Path, home: Path = DEFAULT_SESSIONS_HOME) -> Path
     digest = hashlib.sha256(resolved.encode("utf-8")).hexdigest()[:8]
     path = home / f"{slug}-{digest}"
     legacy = home / slug
-    if not path.exists() and legacy.is_dir() and not legacy.is_symlink():
+    used = len(slug) <= 246 and any(path.glob("*.jsonl"))  # a long folder in use is kept
+    # Windows refuses paths past 260 characters; elsewhere only one name has a limit.
+    if len(slug) > (_SLUG_LIMIT if os.name == "nt" else 246) and not used:
+        path = home / f"{slug[-_SLUG_LIMIT:].lstrip('-.')}-{digest}"
+    if not path.exists() and len(slug) <= 255 and legacy.is_dir() and not legacy.is_symlink():
         try:
             legacy.rename(path)
         except OSError:  # açık dosya (Windows) ya da izin: eski klasör yerinde kalır

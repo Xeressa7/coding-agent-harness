@@ -3,9 +3,9 @@
 Model-facing layers read project files and write harness spill files with paths a project
 could turn into symlinks between a check and the open. On POSIX every component is opened
 relative to an already-open directory descriptor with O_NOFOLLOW, so a component that is a
-link (or becomes one) is refused and the open cannot leave the root. On Windows, which has
-neither dir_fd nor O_NOFOLLOW, the earlier containment + lstat/is_file checks are kept as a
-fallback.
+link (or becomes one) is refused and the open cannot leave the root. Windows has neither dir_fd
+nor O_NOFOLLOW: there the real location of the opened file is read from its handle before the
+file is used, and a write holds its folders open, so none of them can be swapped meanwhile.
 """
 
 from __future__ import annotations
@@ -14,7 +14,11 @@ import contextlib
 import os
 import secrets
 import stat
+import sys
+from collections.abc import Iterator
 from pathlib import Path
+
+from openhood.environments import links
 
 DIR_FD = (
     os.name == "posix"
@@ -30,6 +34,77 @@ _CLOEXEC = getattr(os, "O_CLOEXEC", 0)
 _BINARY = getattr(os, "O_BINARY", 0)
 _NONBLOCK = getattr(os, "O_NONBLOCK", 0)
 _READ_FLAGS = os.O_RDONLY | _NOFOLLOW | _NONBLOCK | _CLOEXEC | _BINARY
+
+
+_SHARE = 0x3  # FILE_SHARE_READ | FILE_SHARE_WRITE; without DELETE a held folder cannot be renamed
+
+if sys.platform == "win32":
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    _KERNEL = ctypes.WinDLL("kernel32", use_last_error=True)
+    _KERNEL.CreateFileW.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.HANDLE,
+    ]
+    _KERNEL.CreateFileW.restype = wintypes.HANDLE
+    _KERNEL.CloseHandle.argtypes = [wintypes.HANDLE]
+    _KERNEL.GetFinalPathNameByHandleW.argtypes = [
+        wintypes.HANDLE,
+        wintypes.LPWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+    ]
+    _KERNEL.GetFinalPathNameByHandleW.restype = wintypes.DWORD
+    _MAX_PATH_CHARS = 32768
+    _FILE_LIST_DIRECTORY = 0x1
+    _OPEN_EXISTING = 3
+    _FILE_FLAG_BACKUP_SEMANTICS = 0x02000000  # needed to open a folder
+
+    def _handle_path(handle: int) -> Path:
+        """Where the open file or folder really is, after every link on the way."""
+        buffer = ctypes.create_unicode_buffer(_MAX_PATH_CHARS)
+        length = _KERNEL.GetFinalPathNameByHandleW(handle, buffer, _MAX_PATH_CHARS, 0)
+        if not 0 < length < _MAX_PATH_CHARS:
+            raise ctypes.WinError(ctypes.get_last_error())
+        return Path(links.plain_path(buffer.value))
+
+    def _real_location(descriptor: int, path: Path) -> Path:
+        return _handle_path(msvcrt.get_osfhandle(descriptor))
+
+    @contextlib.contextmanager
+    def _held(folder: Path) -> Iterator[Path]:
+        """Keeps `folder` open, so it cannot be renamed or removed; yields its real location."""
+        handle = _KERNEL.CreateFileW(
+            links.long_path(folder),
+            _FILE_LIST_DIRECTORY,
+            _SHARE,
+            None,
+            _OPEN_EXISTING,
+            _FILE_FLAG_BACKUP_SEMANTICS,
+            None,
+        )
+        if handle in (None, wintypes.HANDLE(-1).value):
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            yield _handle_path(handle)
+        finally:
+            _KERNEL.CloseHandle(handle)
+
+else:
+
+    def _real_location(descriptor: int, path: Path) -> Path:
+        return path.resolve()
+
+    @contextlib.contextmanager
+    def _held(folder: Path) -> Iterator[Path]:
+        yield folder.resolve(strict=True)
 
 
 def _root_real(root: Path) -> Path:
@@ -103,24 +178,37 @@ def _open_regular(root: Path, parts: tuple[str, ...]) -> int:
     return descriptor
 
 
-def _inside_path(root_real: Path, path: Path) -> bool:
-    try:
-        return root_real in path.resolve().parents
-    except OSError:
-        return False
+def _check_inside(root_real: Path, real: Path) -> None:
+    if real == root_real or not links.within(str(real), str(root_real)):
+        raise OSError(f"path leaves the project root: {real}")
 
 
 def _fallback_regular(root: Path, parts: tuple[str, ...]) -> Path | None:
-    """Containment + is_file (Windows): the file a path-based check would have opened."""
+    """Containment + is_file (Windows): a first check by path; `_open_checked` decides."""
     root_real = _root_real(root)
     path = _root_real(root).joinpath(*parts)
     try:
         resolved = path.resolve()
-        if root_real not in resolved.parents or not resolved.is_file():
+        if root_real not in resolved.parents or not os.path.isfile(links.long_path(resolved)):
             return None
         return resolved
     except (OSError, ValueError):
         return None
+
+
+def _open_checked(root: Path, parts: tuple[str, ...]) -> int:
+    """Windows: opens the file, then makes sure the opened one is a plain file inside `root`."""
+    resolved = _fallback_regular(root, parts)
+    if resolved is None:
+        raise FileNotFoundError(root.joinpath(*parts))
+    descriptor = os.open(links.long_path(resolved), _READ_FLAGS | getattr(os, "O_NOINHERIT", 0))
+    try:
+        _check_regular(descriptor, resolved)
+        _check_inside(_root_real(root), _real_location(descriptor, resolved))
+    except BaseException:
+        os.close(descriptor)
+        raise
+    return descriptor
 
 
 def read_text(
@@ -135,29 +223,21 @@ def read_text(
     parts = relative_parts(root, rel, allow_absolute=allow_absolute)
     if parts is None:
         return None
-    if DIR_FD:
-        try:
-            descriptor = _open_regular(root, parts)
-        except (OSError, ValueError):
-            return None
-        try:
-            handle = os.fdopen(descriptor, "r", encoding="utf-8", errors=errors)
-        except (OSError, ValueError):
-            os.close(descriptor)
-            return None
-        try:
-            return handle.read()
-        except (OSError, ValueError):
-            return None
-        finally:
-            handle.close()
-    resolved = _fallback_regular(root, parts)
-    if resolved is None:
-        return None
     try:
-        return resolved.read_text(encoding="utf-8", errors=errors)
+        descriptor = _open_regular(root, parts) if DIR_FD else _open_checked(root, parts)
     except (OSError, ValueError):
         return None
+    try:
+        handle = os.fdopen(descriptor, "r", encoding="utf-8", errors=errors)
+    except (OSError, ValueError):
+        os.close(descriptor)
+        return None
+    try:
+        return handle.read()
+    except (OSError, ValueError):
+        return None
+    finally:
+        handle.close()
 
 
 def is_regular(root: Path, rel: str | Path, *, allow_absolute: bool = False) -> bool:
@@ -241,6 +321,56 @@ def _write_at(
         raise
 
 
+@contextlib.contextmanager
+def _held_parent(root_real: Path, parts: tuple[str, ...], *, create: bool) -> Iterator[Path]:
+    """The real folder `root/parts...` with every folder down to it held open and checked."""
+    with contextlib.ExitStack() as held:
+        folder = held.enter_context(_held(root_real))
+        for part in parts:
+            place = folder / part
+            if create:
+                with contextlib.suppress(FileExistsError):
+                    os.mkdir(links.long_path(place))
+            folder = held.enter_context(_held(place))
+            _check_inside(root_real, folder)
+        yield folder
+
+
+def _write_in(
+    folder: Path,
+    name: str,
+    text: str,
+    *,
+    root_real: Path,
+    exclusive: bool,
+    mode: int,
+    newline: str | None,
+) -> None:
+    """`_write_at` for a held folder (Windows): nothing is written before the new file's real
+    location is known to be inside the root."""
+    target = folder / name
+    if links.kind(target) not in ("missing", "file"):
+        raise OSError(f"refusing non-regular file: {target}")
+    created = target if exclusive else folder / f".secure-fs-{secrets.token_hex(8)}.tmp"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | _NOFOLLOW | _BINARY
+    descriptor = os.open(links.long_path(created), flags | getattr(os, "O_NOINHERIT", 0), mode)
+    try:
+        try:
+            created = _real_location(descriptor, created)  # also what a failure removes
+            _check_regular(descriptor, created)
+            _check_inside(root_real, created)
+        except BaseException:
+            os.close(descriptor)
+            raise
+        _write_descriptor(descriptor, text, newline)
+        if not exclusive:
+            os.replace(links.long_path(created), links.long_path(created.with_name(name)))
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(links.long_path(created))
+        raise
+
+
 def write_text(
     root: Path,
     rel: str | Path,
@@ -272,45 +402,13 @@ def write_text(
             os.close(parent)
     else:
         root_real = _root_real(root)
-        path = root_real.joinpath(*parts)
-        if not _inside_path(root_real, path):
-            raise OSError(f"spill path leaves the project root: {path}")
-        if mkdirs:
-            path.parent.mkdir(parents=True, exist_ok=True)
-        if not _inside_path(root_real, path):
-            raise OSError(f"spill path leaves the project root: {path}")
-        try:
-            info = os.lstat(path)
-        except FileNotFoundError:
-            info = None
-        if info is not None and not stat.S_ISREG(info.st_mode):
-            raise OSError(f"refusing non-regular file: {path}")
-        flags = os.O_WRONLY | _NOFOLLOW | _NONBLOCK | _BINARY
-        if exclusive:
-            descriptor = os.open(path, flags | os.O_CREAT | os.O_EXCL, mode)
-            try:
-                try:
-                    _check_regular(descriptor, path)
-                except BaseException:
-                    os.close(descriptor)
-                    raise
-                _write_descriptor(descriptor, text, newline)
-            except BaseException:
-                with contextlib.suppress(OSError):
-                    path.unlink(missing_ok=True)
-                raise
-            return
-        temp_path = path.with_name(f".secure-fs-{secrets.token_hex(8)}.tmp")
-        descriptor = os.open(temp_path, flags | os.O_CREAT | os.O_EXCL, mode)
-        try:
-            try:
-                _check_regular(descriptor, temp_path)
-            except BaseException:
-                os.close(descriptor)
-                raise
-            _write_descriptor(descriptor, text, newline)
-            os.replace(temp_path, path)
-        except BaseException:
-            with contextlib.suppress(OSError):
-                temp_path.unlink(missing_ok=True)
-            raise
+        with _held_parent(root_real, parts[:-1], create=mkdirs) as folder:
+            _write_in(
+                folder,
+                parts[-1],
+                text,
+                root_real=root_real,
+                exclusive=exclusive,
+                mode=mode,
+                newline=newline,
+            )
