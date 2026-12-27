@@ -52,7 +52,9 @@ def plant(project: Path, *names: str) -> Path:
 
 
 def version_of(command: list[str], project: Path) -> subprocess.CompletedProcess[str]:
-    env = {**os.environ, "PYTHONPATH": SOURCE}
+    given = os.environ.get("PYTHONPATH", "").split(os.pathsep)  # may hold the dependencies
+    paths = [SOURCE, *(p for p in given if os.path.isabs(p))]
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(paths)}
     return subprocess.run(
         [*command, "--version"], cwd=project, env=env, capture_output=True, text=True, timeout=60
     )
