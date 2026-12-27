@@ -7,6 +7,7 @@ import math
 import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from typing import Any, cast
 
 from openhood.core import capacity as gate
@@ -15,17 +16,22 @@ from openhood.core.instructions import prompt_text
 from openhood.core.roles import CREW_ROLES, Target
 from openhood.llm import plans, pricing
 from openhood.llm.base import LLMClient, ModelInfo
+from openhood.llm.limits import LimitWindow
 from openhood.llm.providers import PROVIDERS
 from openhood.messages import AssistantMessage, Message, TokenUsage, UserMessage
 
 PROPOSAL_ROLES = ("main", *CREW_ROLES)
 PLAN_PROVIDERS = ("chatgpt", "opencode-go")  # subscriptions with a quota window
 MAX_MODELS = 40  # per provider; a gateway serves hundreds
+MIN_TASKS_LEFT = 5  # fewer before a window resets: the model cannot be picked
 TIME_LIMIT_SECONDS = 180
 _REASON_CHARS = 360
 _DESCRIPTION_CHARS = 110
 
+_WINDOW_WORDS = {"5 saat": "5-hour window", "hafta": "week", "ay": "month"}
 _UNFIT_WORDS = {
+    "not_included": "not part of the user's plan",
+    "exhausted": f"under {MIN_TASKS_LEFT} tasks left before the quota resets",
     "training": "trains on prompts",
     "quota_unknown": "share of the plan unknown",
     "over_plan": "does not fit the plan's quota",
@@ -128,15 +134,54 @@ def _inputs(row: Candidate, info: ModelInfo | None) -> tuple[str, ...] | None:
     return ("text", "image") if info.images else ("text",)
 
 
+def _left(capacity: gate.Capacity | None, windows: Sequence[LimitWindow]) -> dict[str, int]:
+    """Whole tasks still left in each plan window that was read, if the model did them alone."""
+    if capacity is None:
+        return {}
+    return {
+        w.label: math.floor(max(0.0, 100 - w.percent) / share)
+        for w in windows
+        if w.percent is not None and (share := capacity.window_pct.get(w.label))
+    }
+
+
+def _facts_against(row: Candidate, left: Mapping[str, int]) -> dict[str, str]:
+    """Role -> why the model cannot take it. Facts only: how well it fits is for the model
+    that proposes to judge."""
+    out: dict[str, str] = {}
+    for role in PROPOSAL_ROLES:
+        if row.training:
+            out[role] = "training"
+        elif plans.not_included(row.provider, row.model):
+            out[role] = "not_included"
+        elif left and min(left.values()) < MIN_TASKS_LEFT:
+            out[role] = "exhausted"
+        elif role == "designer" and row.inputs is None:
+            out[role] = "image_unknown"
+        elif role == "designer" and "image" not in (row.inputs or ()):
+            out[role] = "needs_image"
+    return out
+
+
+def _retirement(reasons: Sequence[gate.Reason]) -> str:
+    for reason in reasons:
+        if reason.kind == "deprecated":
+            return "marked as retiring by its provider"
+        if reason.kind == "superseded":
+            return f"a newer model exists: {reason.by}"
+    return ""
+
+
 def listing(
     rows: Mapping[str, Sequence[Candidate]],
     models: Mapping[str, Sequence[ModelInfo]],
     verdict: Callable[[Target, bool], gate.Verdict],
-    used: Mapping[str, float | None],
+    windows: Mapping[str, Sequence[LimitWindow]],
     keep: Target,
 ) -> list[Listed]:
     """The list for the prompt. rows: candidate rows per connected provider; models: the served
-    model lists; used: share of each provider's fullest plan window (%)."""
+    model lists; verdict: the capacity numbers of a model (its gate is not applied here);
+    windows: each provider's plan windows as last read."""
     out: list[Listed] = []
     for provider, found in rows.items():
         served = {m.slug: m for m in models.get(provider, ())}
@@ -146,16 +191,14 @@ def listing(
             inputs = _inputs(row, info)
             row = _with_inputs(row, inputs)
             target = Target(row.provider, row.model)
-            refused = {
-                role: code
-                for role in PROPOSAL_ROLES
-                if (code := unfit(role, row, verdict(target, role == "main")))
-            }
+            read = windows.get(provider, ())
+            judged = verdict(target, False)
+            left = _left(judged.capacity, read)
+            refused = _facts_against(row, left)
             efforts = row.efforts or tuple(e.name for e in (info.efforts if info else []))
             levels = PROVIDERS[provider].efforts
             if levels:  # a level the settings would drop is not offered
                 efforts = tuple(e for e in efforts if e in levels)
-            window = used.get(provider)
             description = row.description or (info.description if info else "")
             parts = [
                 f"- {target.label}",
@@ -165,13 +208,17 @@ def listing(
                 "inputs: " + (", ".join(inputs) if inputs else "unknown"),
                 "efforts: " + (", ".join(efforts) or "-"),
                 f"released {row.release_date or 'unknown'}",
-                "plan window " + ("unknown" if window is None else f"{window:.0f}% used"),
+                "tasks left before reset: "
+                + ", ".join(f"{_WINDOW_WORDS.get(k, k)} {n}" for k, n in left.items())
+                if left
+                else "",
+                _retirement(judged.reasons),
                 "TRAINS ON PROMPTS" if row.training else "",
                 _one_line(description, _DESCRIPTION_CHARS),
                 _not_for(refused),
             ]
             line = " | ".join(p for p in parts if p)
-            unreadable = provider in PLAN_PROVIDERS and window is None
+            unreadable = provider in PLAN_PROVIDERS and not any(w.percent is not None for w in read)
             out.append(Listed(provider, row.model, line, efforts, refused, unreadable))
     return out
 
@@ -197,10 +244,45 @@ def family(model: str) -> str:
     return found.group() if found else name
 
 
-def prompt(listed: Sequence[Listed], user_plans: Mapping[str, str | None] | None = None) -> str:
-    known = user_plans or {}
-    providers = dict.fromkeys(m.provider for m in listed)
-    lines = [f"- {p}: plan {known[p] or 'unknown'}" if p in known else f"- {p}" for p in providers]
+def _until(moment: datetime, now: datetime) -> str:
+    hours = max(0.0, (moment - now).total_seconds() / 3600)
+    return f"{hours / 24:.0f} days" if hours >= 48 else f"{max(1, round(hours))} hours"
+
+
+def _window_words(window: LimitWindow, now: datetime) -> str:
+    text = f"{_WINDOW_WORDS.get(window.label, window.label)} {window.percent:.0f}% used"
+    if window.resets_at is None:
+        return text
+    reset = window.resets_at.replace(tzinfo=window.resets_at.tzinfo or UTC)
+    return f"{text}, resets in {_until(reset, now)}"
+
+
+def _provider_line(
+    provider: str,
+    user_plans: Mapping[str, str | None],
+    windows: Sequence[LimitWindow],
+    now: datetime,
+) -> str:
+    parts = [f"plan {user_plans[provider] or 'unknown'}"] if provider in user_plans else []
+    read = [_window_words(w, now) for w in windows if w.percent is not None]
+    if read:
+        parts += read
+    elif provider in PLAN_PROVIDERS:
+        parts.append("quota cannot be read")
+    return f"- {provider}: " + "; ".join(parts) if parts else f"- {provider}"
+
+
+def prompt(
+    listed: Sequence[Listed],
+    user_plans: Mapping[str, str | None] | None = None,
+    windows: Mapping[str, Sequence[LimitWindow]] | None = None,
+    now: datetime | None = None,
+) -> str:
+    moment = now or datetime.now(UTC)
+    lines = [
+        _provider_line(p, user_plans or {}, (windows or {}).get(p, ()), moment)
+        for p in dict.fromkeys(m.provider for m in listed)
+    ]
     return prompt_text("crew_proposal.md").format(
         providers="\n".join(lines), models="\n".join(m.line for m in listed)
     )
@@ -360,9 +442,11 @@ async def ask(
     llm: LLMClient,
     listed: Sequence[Listed],
     user_plans: Mapping[str, str | None] | None = None,
+    windows: Mapping[str, Sequence[LimitWindow]] | None = None,
+    now: datetime | None = None,
 ) -> tuple[dict[str, Pick], tuple[TokenUsage | None, ...]]:
     """One call, and a second one naming the problem when the answer breaks a rule."""
-    messages: list[Message] = [UserMessage(text=prompt(listed, user_plans))]
+    messages: list[Message] = [UserMessage(text=prompt(listed, user_plans, windows, now))]
     usages: list[TokenUsage | None] = []
     problems: list[str] = []
     for _ in range(2):

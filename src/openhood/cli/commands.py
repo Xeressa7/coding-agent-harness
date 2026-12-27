@@ -1384,18 +1384,12 @@ class ChatSession:
         if "opencode-go" in connected and self.provider.name != "opencode":
             connected = [p for p in connected if p != "opencode"]
         main = Target(self.provider.name, self.model, self.effort)
-        used = {
-            name: max(
-                (w.percent for w in self.roles.windows(name) if w.percent is not None),
-                default=None,
-            )
-            for name in connected
-        }
+        windows = {name: self.roles.windows(name) for name in connected}
         listed = crew_proposal.listing(
             {name: candidate_rows(name, self.served(name)) for name in connected},
             {name: self._models.get(name, []) for name in connected},
             lambda target, leader: self.roles.verdict(target, leader=leader),
-            used,
+            windows,
             main,
         )
         if not any("main" not in m.refused for m in listed):
@@ -1408,7 +1402,9 @@ class ChatSession:
         llm = None
         try:
             llm = self._make_llm(PROVIDERS[by.provider], by.model, by.effort)
-            picks, usages = await crew_proposal.ask(llm, listed, plans_now)
+            picks, usages = await crew_proposal.ask(
+                llm, listed, plans_now, windows, self.roles.now()
+            )
         except crew_proposal.ProposalFailed as exc:
             self._log_proposal(by, {}, self._book_proposal(by, exc.usages), exc)
             return None, copy.crew_proposal_failed(exc.code, exc.detail)

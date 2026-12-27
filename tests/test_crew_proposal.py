@@ -4,6 +4,7 @@ the window and the terminal command. Fake model clients, no network."""
 import asyncio
 import json
 from collections.abc import AsyncIterator, Sequence
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +26,7 @@ from openhood.core.permissions import PermissionMode
 from openhood.core.roles import Target, activate_plan_table, parse_config
 from openhood.llm import live_plans, plan_table
 from openhood.llm.base import ModelInfo
+from openhood.llm.limits import LimitWindow
 from openhood.llm.providers import get_provider
 from openhood.messages import AssistantMessage, Message, TokenUsage, ToolSpec
 
@@ -75,7 +77,10 @@ def session_for(
 ) -> ChatSession:
     async def served(provider: object) -> list[ModelInfo]:
         efforts = [{"name": "low"}, {"name": "high"}]
-        names = CLAUDE if getattr(provider, "name", "") == "anthropic" else SERVED
+        name = getattr(provider, "name", "")
+        names = CLAUDE if name == "anthropic" else SERVED
+        if name.startswith("opencode"):
+            names = ("glm-5.3", "deepseek-v4.1-flash")
         return [ModelInfo(slug=n, display_name=n, efforts=efforts) for n in names]
 
     def make_llm(provider: Any, name: str, effort: str | None) -> Model:
@@ -136,7 +141,10 @@ async def settled(window: Window) -> dict[str, Any]:
 # ---------------------------------------------------------------- the list and the checks
 
 
-def go_listing() -> list[crew_proposal.Listed]:
+NOW = datetime(2026, 12, 27, 12, 0, tzinfo=UTC)
+
+
+def go_listing(month_used: float = 36.0) -> list[crew_proposal.Listed]:
     data = Path(__file__).parent / "data" / "go_models.json"
     entries = json.loads(data.read_text(encoding="utf-8"))
     live_plans.use(GO, entries)
@@ -144,8 +152,8 @@ def go_listing() -> list[crew_proposal.Listed]:
     return crew_proposal.listing(
         {GO: candidate_rows(GO, tuple(e["id"] for e in entries))},
         {},
-        lambda target, leader: gate.Verdict(target.provider, target.model, None),
-        {GO: 36.0},
+        capacity_of,
+        {GO: (LimitWindow("ay", month_used, NOW + timedelta(days=2)),)},
         Target(GO, "glm-5.3"),
     )
 
@@ -154,9 +162,31 @@ def test_the_list_carries_price_allowance_tasks_and_window() -> None:
     listed = {m.model: m for m in go_listing()}
     line = listed["glm-5.3"].line
     assert "- opencode-go/glm-5.3 |" in line and "per 1M" in line
-    assert "a month" in line and "tasks a month" in line and "plan window 36% used" in line
+    assert "a month" in line and "tasks a month" in line
     assert "inputs: " in line and "released " in line
     assert listed["glm-5.3"].efforts
+
+
+def capacity_of(target: Target, leader: bool) -> gate.Verdict:
+    return gate.judge(target.provider, target.model, {}, gate_pct=20, min_tasks=30, leader=leader)
+
+
+def test_the_capacity_gate_informs_but_does_not_refuse() -> None:
+    # The fixed rule would keep GLM-5.3 out as leader (under 30 tasks left this month).
+    leader = next(m for m in go_listing(64.0) if m.model == "glm-5.3")
+    assert "main" not in leader.refused and "month 29" in leader.line
+    empty = next(m for m in go_listing(96.0) if m.model == "glm-5.3")
+    assert set(empty.refused) == set(ROLE_NAMES) and "under 5 tasks left" in empty.line
+
+
+def test_the_prompt_says_when_each_window_resets() -> None:
+    windows = {GO: (LimitWindow("ay", 64.0, NOW + timedelta(days=2)),
+                    LimitWindow("5 saat", 3.0, NOW + timedelta(hours=4)))}  # fmt: skip
+    listed = two_providers()
+    text = crew_proposal.prompt(listed, {"chatgpt": "plus"}, windows, NOW)
+    assert "month 64% used, resets in 2 days" in text
+    assert "5-hour window 3% used, resets in 4 hours" in text
+    assert "- chatgpt: plan plus; quota cannot be read" in text
 
 
 def test_a_training_model_is_never_eligible() -> None:
@@ -397,6 +427,7 @@ def test_fallback_and_family_rules(role: str, change: dict[str, Any], word: str)
 def test_the_prompt_says_the_plan_or_that_it_is_unknown() -> None:
     text = crew_proposal.prompt(two_providers(), {"chatgpt": None, GO: "go"})
     assert "- chatgpt: plan unknown" in text and f"- {GO}: plan go" in text
+    assert "ChatGPT üyeliğin" in text and "havuz" in text  # the examples and the ban
 
 
 async def test_fallbacks_are_shown_and_accepted_with_the_roles(
@@ -457,3 +488,17 @@ def test_saved_settings_keep_the_fallbacks_and_the_plan() -> None:
     read = parse_config(plan=saved.plan, fallbacks=saved.role_fallbacks)
     assert read.fallbacks == {"main": Target(GO, "glm-5.3", "high")}
     assert read.plan.chatgpt == "plus" and not read.problems
+
+
+async def test_zen_is_left_out_when_go_is_connected(
+    tmp_path: Path, world: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OPENCODE_API_KEY", "test-key-not-used")
+    for main in ("openai", "opencode"):
+        model = Model(["yok", "yok"])
+        session = session_for(tmp_path / main, model, [], [], ("openai", "opencode", "opencode-go"))
+        session.provider = get_provider(main)
+        await session.run("/model advise")
+        text = model.asked[0][0].text  # type: ignore[union-attr]
+        assert "- opencode-go/" in text
+        assert ("- opencode/" in text) is (main == "opencode")
