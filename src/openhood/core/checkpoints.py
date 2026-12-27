@@ -347,6 +347,8 @@ class Checkpoints:
         # The old ignore rules come first, outer folders before inner ones: they tell which of the
         # "new" files the task did not create but only stopped ignoring.
         lost = "link_lost" if self._missing_targets(point, changes) else ""
+        if len(rules) < sum(path.rpartition("/")[2] == ".gitignore" for _, path in changes):
+            lost = "rules_lost"  # an ignore file was left out above, so it does not come back
         for depth in sorted({path.count("/") for _, path in rules}):
             self._apply(point, [c for c in rules if c[1].count("/") == depth], done, lost)
             if any(done.skipped.get(path, "link_lost") != "link_lost" for _, path in rules):

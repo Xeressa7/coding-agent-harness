@@ -526,6 +526,30 @@ def test_no_new_file_is_deleted_while_the_ignore_file_is_in_use(
     assert read(root / ".env") == "KEY"
 
 
+def test_no_new_file_is_deleted_while_an_ignore_file_is_occupied(
+    points: Checkpoints, root: Path, outside: Path, dir_link: Link
+) -> None:
+    write(root / ".gitignore", ".env\n")
+    write(root / ".env", "KEY")
+    dir_link(outside, root / "x")
+    points.save("zero")
+    (root / ".gitignore").unlink()
+    points.save("one")
+    write(root / ".gitignore", "other\n")
+    outside.rename(outside.with_name("away"))
+    assert reasons(points.undo()) == {".gitignore": "link_lost"}
+    again = points.undo()
+    assert again is not None and again.dropped
+    outside.with_name("away").rename(outside)
+
+    found = reasons(points.undo())  # the kept new ignore file stands in the way of the old one
+
+    assert found == {".gitignore": "occupied", ".env": "rules_lost"}
+    while points.undo() is not None:
+        pass
+    assert read(root / ".env") == "KEY"
+
+
 # ------------------------------------------------------------------ 5. single file
 
 
