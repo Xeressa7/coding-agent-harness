@@ -1099,6 +1099,24 @@ def test_models_and_checkpoints_are_counted_from_the_events() -> None:
     assert view.models == {} and view.checkpoints == 0
 
 
+def test_an_unnamed_reply_counts_for_the_main_model_of_its_task() -> None:
+    """Without routing the core leaves the model out of each reply: the task's start names it."""
+    view = SessionView()
+    now = datetime.now(UTC)
+    for model, replies in (("glm", 3), ("luna", 1)):  # the model was changed between two tasks
+        view.apply(TaskStarted(task="x", provider="go", model=model, timestamp=now))
+        for step in range(replies):
+            view.apply(ModelReplied(step=step, text="x", timestamp=now))
+    assert view.models == {"go · glm": 3, "go · luna": 1}
+
+
+def test_the_context_gauge_is_short_and_never_says_zero_for_a_little() -> None:
+    assert copy.desktop_context_short(47_200, 200_000) == "47 / 200 bin"
+    assert copy.desktop_context_short(4_341, 1_000_000) == "4,3 / 1.000 bin"
+    assert copy.desktop_context_short(4_000, None) == "4 bin"
+    assert "%1'den az" in copy.desktop_ring_text(0.4) and "%47" in copy.desktop_ring_text(47.2)
+
+
 def test_a_tool_call_is_a_conversation_row_that_closes_with_its_outcome() -> None:
     call = ToolCall(id="c1", name="read_file", arguments=json.dumps({"path": "a.py"}))
     view = SessionView()

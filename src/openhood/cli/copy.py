@@ -3558,8 +3558,20 @@ def desktop_peak_text(basis: str, n: int, text: str) -> str:
     return f"{label_of(DESKTOP_STEPS_PEAK, basis)}: {desktop_step_n(n)} ({text})"
 
 
-def desktop_ring_text(percent: int) -> str:
-    return f"Ajanın aynı anda aklında tutabildiği yer: %{percent} dolu."
+def desktop_ring_text(percent: float) -> str:
+    share = "%1'den az" if 0 < percent < 1 else f"%{round(percent)}"
+    return f"Ajanın aynı anda aklında tutabildiği yer: {share} dolu."
+
+
+def desktop_context_short(used: int, window: int | None) -> str:
+    """The context gauge in thousands of tokens: `47 / 200 bin`."""
+
+    def thousands(tokens: int) -> str:
+        if tokens < 10_000:
+            return f"{tokens / 1000:.1f}".replace(".", ",").removesuffix(",0")
+        return f"{round(tokens / 1000):,}".replace(",", ".")
+
+    return f"{thousands(used)} / {thousands(window)} bin" if window else f"{thousands(used)} bin"
 
 
 DESKTOP_INSIDE_TITLE = "Modele giden her şey"

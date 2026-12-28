@@ -198,6 +198,7 @@ export interface ContextGauge {
   used: number;
   window: number | null;
   percent: number | null;
+  short: string; // "47 / 200 bin"
   sentence?: string;
   tone: "" | "ok" | "warn" | "err";
 }

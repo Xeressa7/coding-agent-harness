@@ -96,7 +96,7 @@ function Gauges({ session }: { session: Session }) {
 
   const none = T("DESKTOP_GAUGE_NONE");
   const context = meter?.context ?? null;
-  const contextText = context ? (context.percent !== null ? `%${Math.round(context.percent)}` : number(context.used)) : none;
+  const contextText = context?.short ?? none;
   const gauges: { id: Which; label: string; value: string }[] = [
     { id: "context", label: T("DESKTOP_GAUGE_CONTEXT"), value: contextText },
     { id: "model", label: T("DESKTOP_GAUGE_MODEL"), value: session.models.length ? String(session.models.length) : none },
@@ -132,8 +132,7 @@ function Detail({ which, session, meter }: { which: Which; session: Session; met
       <>
         <Gauge gauge={context} wide />
         <p>
-          <span className={`tone ${context.tone}`}>{context.percent !== null ? `%${Math.round(context.percent)}` : ""}</span>{" "}
-          {number(context.used)}
+          <span className={`tone ${context.tone}`}>{number(context.used)}</span>
           {context.window ? ` / ${number(context.window)}` : ""} {T("DESKTOP_TOKEN_UNIT")} {T("DESKTOP_GAUGE_CONTEXT_USED")}
         </p>
         {context.sentence && <p className="muted">{context.sentence}</p>}

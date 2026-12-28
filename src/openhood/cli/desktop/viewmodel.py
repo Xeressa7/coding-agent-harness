@@ -216,6 +216,7 @@ class SessionView:
     flow: list[FlowItem] = field(default_factory=lambda: [])
     interventions: list[Intervention] = field(default_factory=lambda: [])
     models: dict[str, int] = field(default_factory=lambda: {})  # "provider · model" -> calls
+    _main: tuple[str | None, str | None] = field(default=(None, None), repr=False)
     checkpoints: int = 0  # how many times the folder's state was saved before a task
     _seen: int = field(default=0, repr=False)  # interventions seen so far (numbers the rows)
     calls: list[CallUse] = field(default_factory=lambda: [])
@@ -246,7 +247,10 @@ class SessionView:
         self._notify()
 
     def _count_model(self, maker: str | None, model: str | None) -> None:
-        """One more call answered by this model (old records and fakes carry no model: skipped)."""
+        """One more call answered by this model. An event names it only when calls are routed: with
+        no name it was the task's main model (an old record has neither: not counted)."""
+        if not model:
+            maker, model = self._main
         if model:
             name = f"{maker} · {model}" if maker else model
             self.models[name] = self.models.get(name, 0) + 1
@@ -280,6 +284,7 @@ class SessionView:
         self.flow.clear()
         self.interventions.clear()
         self.models.clear()
+        self._main = (None, None)
         self.checkpoints = 0
         self._seen = 0
         self.calls.clear()
@@ -295,7 +300,8 @@ class SessionView:
     def apply(self, event: Event) -> None:
         self.crew.apply(event)
         match event:
-            case TaskStarted():
+            case TaskStarted(provider=maker, model=model):
+                self._main = (maker, model)
                 self.stages.clear()
                 self.flow.clear()
                 self.running = True
