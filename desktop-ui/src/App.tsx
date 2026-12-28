@@ -9,6 +9,7 @@ import { Rail } from "./Rail";
 import { SessionView } from "./SessionView";
 import { SettingsView } from "./SettingsView";
 import { TasksView } from "./TasksView";
+import { LayersView } from "./LayersView";
 import { TitleBar } from "./TitleBar";
 import { loadTexts, T } from "./texts";
 import type { Connections, Home, Session } from "./types";
@@ -184,6 +185,7 @@ export default function App() {
           {!link && <div className="banner" role="alert">{T("DESKTOP_LINK_LOST")}</div>}
           {(route.page === "home" || route.page === "tasks") && <TasksView writing={route.page === "home" ? route : undefined} />}
           {route.page === "session" && session && <SessionView session={session} view={route.view} />}
+          {route.page === "layers" && <LayersView />}
           {route.page === "memory" && <MemoryPage />}
           {route.page === "custom" && <CustomPage />}
           {route.page === "settings" && <SettingsView />}

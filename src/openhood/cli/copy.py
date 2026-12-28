@@ -1354,7 +1354,8 @@ LAYER_LONG = {
     "dönülür. Ana model görev ortasında hiç değişmez. Hangi rolün hangi modelde "
     "çalışacağı settings.json'da yazılır.",
     "design_guide": "Mimari doküman isteğinde (ya da /design ile) harness skill'in aşamalarını "
-    "yürütür: olgular, hikâye kartı, en çok 7 soru, iskelet, doldurma, doğrulama, rapor. "
+    "yürütür: olgular, okuma, hikâye kartı, iskelet, doldurma, doğrulama, rapor. Önce soru "
+    "sorması için /design --ask yazılır. "
     "Araçlar aşamaya göre kısılır. Kaynağı belli olmayan iddia etiketlenir ya da Açık soru "
     "olur. Cevap yoksa (-p) hiçbir şey uydurulmaz.",
 }
@@ -1369,10 +1370,10 @@ PRESET_DETAIL_FALLBACK = "Deney tabanı"
 
 # --- Layer menu (the /anatomy window) -------------------------------------------------------------
 LAYER_GROUPS = {
-    "context": "Bağlam yönetimi",
+    "instructions": "Talimat",
+    "context": "Bağlam",
     "tools": "Araçlar",
     "safety": "Güvenlik ağları",
-    "instructions": "Talimat",
     "experiment": "Deney",
 }
 LAYER_ON = "açık"
@@ -3085,7 +3086,7 @@ DESKTOP_MEMORY_SEARCH = "Notlarda ara"
 DESKTOP_MEMORY_NO_MATCH = "Eşleşen not yok."
 DESKTOP_MEMORY_PICK = "Soldan bir not seç."
 DESKTOP_MEMORY_LAYER_ON = "Hafıza katmanı açık"
-DESKTOP_MEMORY_LAYER_OFF = "Hafıza katmanı kapalı. Ayarlar'dan açılır."
+DESKTOP_MEMORY_LAYER_OFF = "Hafıza katmanı kapalı. Katmanlar'dan açılır."
 DESKTOP_MEMORY_NO_CTX = "ctx kurulu değil, katman çalışmaz. Notlar yine okunur."
 DESKTOP_MEMORY_NO_CONFIG = "context.yaml yok, katman çalışmaz."
 DESKTOP_MEMORY_FOLDERS = {
@@ -3132,7 +3133,6 @@ DESKTOP_SETTINGS_CATEGORIES = {
     "model": "Model",
     "look": "Görünüm",
     "permission": "İzinler",
-    "layers": "Katmanlar",
     "connections": "Bağlantılar",
 }
 DESKTOP_SETTINGS_SCOPE = "Seçimler öndeki oturum için geçerli. Yeni oturumlar da bunları kullanır."
@@ -3142,15 +3142,11 @@ DESKTOP_SETTINGS_MODEL = "Model"
 DESKTOP_SETTINGS_THEME = "Görünüm"
 DESKTOP_SETTINGS_THEME_NOTE = "Masaüstünün renk teması. Terminaldeki temayı etkilemez."
 DESKTOP_SETTINGS_EFFORT = "Düşünme düzeyi"
-DESKTOP_SETTINGS_APPLY = "Uygula"
-DESKTOP_SETTINGS_NO_CHANGE = "Değişen bir şey yok."
 DESKTOP_SETTINGS_PERMISSION = "İzinler"
 DESKTOP_SETTINGS_PERMISSION_TEXT = (
     "Her yazmayı sor. Dosya değişikliği önce sana gösterilir, sen izin verince yapılır. "
     "Masaüstünde bu kapatılamaz."
 )
-DESKTOP_SETTINGS_LAYERS = "Katmanlar"
-DESKTOP_SETTINGS_LAYERS_NOTE = "Ajanın çevresindeki katmanlar. Açıp kapatabilirsin."
 DESKTOP_SETTINGS_CONNECTIONS = "Bağlantılar"
 DESKTOP_SETTINGS_CONNECTIONS_NOTE = (
     "Anahtarlar yalnız bu bilgisayarda saklanır ve burada hiç gösterilmez."
@@ -3237,7 +3233,66 @@ DESKTOP_FOLDER_SHOW_FAILED = "Klasör dosya yöneticisinde açılamadı."
 DESKTOP_FOLDER_OTHERS = "Diğer klasörler"
 DESKTOP_FOLDER_GO = "Bu klasöre geç"
 DESKTOP_PERMISSION_TIP = "İzin kipini Ayarlar'dan değiştirebilirsin"
-DESKTOP_LAYERS_TIP = "Katmanları Ayarlar'dan açıp kapatabilirsin"
+DESKTOP_LAYERS_TIP = "Katmanları aç, kapat"
+DESKTOP_NAV_LAYERS = "Katmanlar"
+DESKTOP_LAYERS_LEAD = "Harness'ın her parçası sökülür. Aç, kapat, farkı ölç."
+DESKTOP_LAYERS_BUSY = "Görev sürerken katman değişmez. Görev bitince burada."
+DESKTOP_LAYERS_PACK = "Araç paketi"
+DESKTOP_LAYERS_RESET = "Ürün varsayılanına dön"
+DESKTOP_LAYERS_DIFFERS = "Ürün varsayılanından farklı"
+DESKTOP_LAYERS_SELECTED = "Seçili katman"
+DESKTOP_LAYERS_NONE = "Seçili katman yok."
+DESKTOP_LAYERS_NONE_TEXT = (
+    "Soldan bir satıra tıkla. O katmanın ne yaptığı, ne zaman devreye girdiği ve ölçülen etkisi "
+    "burada durur."
+)
+DESKTOP_LAYERS_STATE = {"on": "açık", "off": "kapalı"}
+DESKTOP_LAYERS_ARMS = {"on": "Açık", "off": "Kapalı"}
+DESKTOP_LAYERS_EFFECT = {
+    "prompt": "değişince önbellek sıfırlanır",
+    "runtime": "değişiklik hemen geçerli",
+}
+DESKTOP_LAYERS_CHANGES = "değişiklik"
+DESKTOP_LAYERS_PENDING = {
+    "prompt": "önbellek sıfırlanır, sıradaki görevde geçerli",
+    "runtime": "hemen geçerli",
+}
+DESKTOP_LAYERS_APPLY = "Uygula"
+DESKTOP_LAYERS_CANCEL = "Vazgeç"
+DESKTOP_LAYERS_SUCCESS = "Açıkken ve kapalıyken başarı"
+DESKTOP_LAYERS_PAIR = "Aynı görev, iki koşu"
+DESKTOP_LAYERS_UNMEASURED = (
+    "Bu katman için henüz karşılaştırma koşusu yok. Aynı görevleri katman açıkken ve kapalıyken "
+    "koş, fark burada görünür."
+)
+DESKTOP_LAYERS_COMMAND = "Terminalde ölç"
+DESKTOP_LAYERS_COMMAND_NOTE = (
+    "Her görev katman açıkken ve kapalıyken üçer kez koşar. Model kotandan ya da bakiyenden harcar."
+)
+DESKTOP_LAYERS_STAGES = "Aşamalar ve yürüten"
+# The stages of core/design_guide.py: code, name, who runs it, what happens.
+LAYER_GUIDE_STAGES = (
+    ("S0", "Olgular", "harness", "Kod tabanının yapısı ve olguları çıkarılır"),
+    ("S1", "Okuma", "model", "Paketler tek tek okunur, hikâye kartı yazılır"),
+    ("S2", "Kart", "harness", "Hikâye kartı sana gösterilir"),
+    ("S3", "İskelet", "harness", "Dokümanın bölümleri boş olarak yazılır"),
+    ("S4", "Doldurma", "model", "Bölümler yazılır, her iddia kaynağıyla"),
+    ("S5", "Doğrulama", "harness, model", "Çizimler ve kaynaklar kodda var mı bakılır"),
+    ("S6", "Rapor", "harness", "Dokümanın raporu üretilir"),
+)
+DESKTOP_LAYER_GROUP_NOTES = {
+    "instructions": "modele baştan ne söylenir",
+    "context": "pencerede ne kalır, ne çıkar",
+    "tools": "model neyi yapabilir",
+    "safety": "model ne zaman durdurulur",
+    "experiment": "yalnız ölçüm için",
+}
+DESKTOP_LAYER_PACKS = {
+    "raw": "Seviye 0 · araç yok, ham model",
+    "files": "Seviye 1 · dosya araçları ve plan",
+    "bash": "Seviye 2 · komut çalıştırma",
+    "full": "Seviye 3 · web erişimi",
+}
 DESKTOP_TAB_STATE = {
     "idle": "Boşta",
     "running": "Çalışıyor",
@@ -4257,6 +4312,52 @@ def desktop_waits_review(files: int) -> str:
 
 def desktop_layers_on(count: int) -> str:
     return f"{count} katman açık"
+
+
+def desktop_layers_now(count: int, added: Sequence[str], removed: Sequence[str], pack: str) -> str:
+    """The sentence under the page title: how many are open and what differs from the product."""
+    parts = [f"{STATUS_PACK} {pack}"] if pack else []
+    parts += [*(f"+ {t}" for t in added), *(f"− {t}" for t in removed)]
+    now = f"Şu an {desktop_layers_on(count)}"
+    if not parts:
+        return f"{now}, ürün varsayılanı."
+    return f"{now}, ürün varsayılanından farkı: {', '.join(parts)}."
+
+
+def desktop_layer_seen(tasks: int, hit: int, times: int) -> str:
+    """How often a layer stepped in lately; "" when it never did (some layers leave no event)."""
+    if not hit:
+        return ""
+    if tasks == 1:
+        return "son görevde araya girdi"
+    if hit == tasks:
+        return f"son {tasks} görevin hepsinde araya girdi"
+    return f"son {tasks} görevde {times} kez araya girdi"
+
+
+def desktop_measured_line(tasks: int, runs: int, model: str) -> str:
+    return f"{tasks} görev · kol başına {runs} koşu · {model} · %95 Wilson aralığı"
+
+
+def desktop_measured_verdict(overlap: bool, better: bool) -> tuple[str, str]:
+    """What the two ranges allow to say, and nothing more."""
+    if overlap:
+        return (
+            "Başarı farkı kesin değil.",
+            "İki aralık örtüşüyor, bu kadar koşuyla biri daha başarılı denemez.",
+        )
+    arm = "açıkken" if better else "kapalıyken"
+    return ("Fark belirgin.", f"Aralıklar örtüşmüyor, katman {arm} daha çok görev geçti.")
+
+
+DESKTOP_MEASURE_STEPS = "Ortalama adım"
+DESKTOP_MEASURE_COST = "Görev başı maliyet"
+DESKTOP_MEASURE_LIMIT = "Adım sınırına takılan koşu"
+
+
+def desktop_run_outcome(passed: bool, reason: str, steps: int) -> str:
+    said = "geçti" if passed else ("adım sınırı" if reason == "step_limit" else "kaldı")
+    return f"{said}, {steps} adım"
 
 
 def desktop_folder_meta(tasks: int, last: datetime | None) -> str:

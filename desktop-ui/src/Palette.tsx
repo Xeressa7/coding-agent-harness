@@ -17,6 +17,7 @@ interface Entry {
 
 const PAGES: { page: Route["page"]; icon: IconName; text: string }[] = [
   { page: "tasks", icon: "tasks", text: "DESKTOP_NAV_TASKS" },
+  { page: "layers", icon: "layers", text: "DESKTOP_NAV_LAYERS" },
   { page: "memory", icon: "memory", text: "DESKTOP_NAV_MEMORY" },
   { page: "custom", icon: "sliders", text: "DESKTOP_NAV_CUSTOM" },
   { page: "settings", icon: "settings", text: "DESKTOP_NAV_SETTINGS" },

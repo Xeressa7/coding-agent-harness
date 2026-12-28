@@ -49,6 +49,10 @@ export function Rail({ project, path, branch }: { project: string; path: string;
         <Icon name="tasks" size={16} />
         {T("DESKTOP_NAV_TASKS")}
       </button>
+      <button type="button" className={`srow ${page === "layers" ? "on" : ""}`} aria-current={page === "layers" ? "page" : undefined} onClick={() => app.go({ page: "layers" })}>
+        <Icon name="layers" size={16} />
+        {T("DESKTOP_NAV_LAYERS")}
+      </button>
 
       <div className="side-list">
         {data?.groups.length === 0 && <p className="muted small pad">{T("DESKTOP_RECENT_NONE")}</p>}

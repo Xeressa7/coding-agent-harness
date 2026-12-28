@@ -23,11 +23,13 @@ from openhood.cli import copy
 from openhood.cli.commands import ChatSession
 from openhood.cli.desktop import crew as crew_data
 from openhood.cli.desktop import inside as inside_data
+from openhood.cli.desktop import layers as layers_data
 from openhood.cli.desktop import settings as settings_data
 from openhood.cli.desktop.compare import Comparison
 from openhood.cli.desktop.connections import kind_of as connection_kind
 from openhood.cli.desktop.connections import links
 from openhood.cli.desktop.customizations import load_customizations
+from openhood.cli.desktop.experiments import measured_layers
 from openhood.cli.desktop.files import MAX_ENTRIES, list_dir, read_log
 from openhood.cli.desktop.memory import load_memory, read_note, search
 from openhood.cli.desktop.overview import GitInfo, read_git
@@ -51,12 +53,13 @@ from openhood.cli.desktop.tasks import (
 from openhood.cli.desktop.terminal import job_rows, stop_job
 from openhood.cli.desktop.viewmodel import Intervention, Message, SessionView
 from openhood.cli.diff_view import DiffLine, edit_diff
-from openhood.cli.layer_menu import build_menu
+from openhood.cli.layer_menu import build_menu, layer_names
 from openhood.cli.summary import cost_text, elapsed
 from openhood.cli.themes import DESKTOP_PALETTES, desktop_css
+from openhood.core.anatomy import PRESETS
 from openhood.core.checkpoints import CheckpointUnavailable
 from openhood.core.compaction import estimate_context
-from openhood.core.config import is_unsafe_root, project_sessions_dir
+from openhood.core.config import OPENHOOD_HOME, is_unsafe_root, project_sessions_dir
 from openhood.core.session_log import SessionSummary, list_sessions
 from openhood.environments.local import shutdown_all
 from openhood.llm.credentials import key_source
@@ -226,12 +229,14 @@ class DesktopService:
         settings_path: Path | None = None,
         projects_file: Path | None = None,
         pins_file: Path | None = None,
+        evals_dir: Path | None = None,
     ) -> None:
         self._make_session = make_session
         self._make_session_in = make_session_in  # None: one project only
         self._settings_path = settings_path  # None: the user's settings file
         self._projects_file = projects_file  # None: kept in memory, never written
         self._pins_file = pins_file
+        self._evals_dir = evals_dir or OPENHOOD_HOME / "evals"  # what `openhood eval` wrote
         self._spare: ChatSession | None = first  # the session the next tab will use
         self._first = first.root
         self._first_dir = first.sessions_dir
@@ -1360,7 +1365,6 @@ class DesktopService:
     async def settings(self, session_id: str | None = None) -> JSON:
         session = self._settings_session(session_id)
         data = await settings_data.load(session)
-        layers = data.layers
         return {
             "busy": self._locked(session_id),
             "model": data.model,
@@ -1372,19 +1376,6 @@ class DesktopService:
                 {"value": o.value, "label": o.label, "current": o.current} for o in data.efforts
             ],
             "effortsNote": data.efforts_note,
-            "layers": [
-                {
-                    "name": r.name,
-                    "group": r.group,
-                    "title": r.title,
-                    "detail": r.detail,
-                    "long": r.long,
-                    "effect": r.effect,
-                    "on": r.on,
-                    "differs": r.differs,
-                }
-                for r in (layers.rows if layers is not None else ())
-            ],
             "connections": [
                 {"name": c.name, "label": c.label, "ready": c.ready} for c in data.connections
             ],
@@ -1414,10 +1405,41 @@ class DesktopService:
         async with session.setup:
             return await settings_data.set_effort(session, value)
 
-    def set_layers(self, session_id: str | None, on: list[str]) -> str:
-        if self._locked(session_id):
-            return copy.DESKTOP_SETTINGS_BUSY
-        return settings_data.set_layers(self._settings_session(session_id), frozenset(on))
+    async def layers(self, session_id: str | None = None) -> JSON:
+        """Every layer of the session (without one: of the next task), what differs from the
+        product default and what the experiments on this computer measured."""
+        measured = await asyncio.to_thread(measured_layers, self._evals_dir)
+        return {
+            "busy": self._locked(session_id),
+            **layers_data.page(self._crew_session(session_id).anatomy, self._tasks),
+            "measured": await asyncio.to_thread(
+                lambda: {name: layers_data.measured(item) for name, item in measured.items()}
+            ),
+        }
+
+    async def set_layers(self, session_id: str | None, on: list[str], pack: str | None) -> JSON:
+        """Switches the session to these layers. Every session that has not started yet follows,
+        so the next task runs with what the page shows."""
+        if not layer_names() >= set(on) or (pack is not None and pack not in PRESETS):
+            return {"ok": False, "text": copy.DESKTOP_COMPARE_UNKNOWN_LAYER}
+        source = self._crew_session(session_id)
+        if self._in_use(source):
+            return {"ok": False, "text": copy.DESKTOP_LAYERS_BUSY}
+        async with source.setup:
+            if self._in_use(source):  # a task started while it waited
+                return {"ok": False, "text": copy.DESKTOP_LAYERS_BUSY}
+            reply = source.apply_layers(frozenset(on), pack)
+            if reply.failed:
+                return {"ok": False, "text": settings_data.plain(reply.text)}
+            waiting = [e.tab.session for e in self.opened if e.tab.blank]
+            for session in (*waiting, self._ensure_spare()):
+                if session is not source and not session.setup.locked():
+                    session.adopt_layers(source)
+        for entry in self.opened:
+            if entry.tab.blank or entry.tab.session is source:
+                self._touch(entry)
+        self.publish({"type": "home"})
+        return {"ok": True, "text": settings_data.plain(reply.text)}
 
     def set_theme(self, name: str) -> bool:
         if name not in DESKTOP_PALETTES:

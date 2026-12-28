@@ -245,9 +245,15 @@ def create_desktop_app(service: DesktopService, token: str, port: int | None = N
 
     @app.post("/api/settings/layers")
     async def set_layers(
-        on: Annotated[list[str], Body(embed=True)], session: str | None = None
+        on: Annotated[list[str], Body()],
+        pack: Annotated[str | None, Body()] = None,
+        session: str | None = None,
     ) -> JSON:
-        return {"text": service.set_layers(session, on)}
+        return await service.set_layers(session, on, pack)
+
+    @app.get("/api/layers")
+    async def layers(session: str | None = None) -> JSON:
+        return await service.layers(session)
 
     @app.post("/api/settings/theme")
     async def set_theme(value: Text) -> JSON:

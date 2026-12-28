@@ -7,6 +7,7 @@ and a log is read again only when it has changed.
 """
 
 import json
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime
 from functools import lru_cache
@@ -38,6 +39,7 @@ class TaskRecord:
     harness: tuple[int, ...] = ()  # the steps where a layer stepped in (0: before the first one)
     failed: tuple[int, ...] = ()  # the steps where a tool or a command failed
     files: int = 0  # files its edit tools changed (what a command changed is not in the log)
+    layers: tuple[tuple[str, int], ...] = ()  # layer -> how many times it stepped in
 
 
 def scan_tasks(folder: Path) -> list[TaskRecord]:
@@ -63,6 +65,7 @@ class _Draft:
     harness: set[int] = field(default_factory=lambda: set())
     failed: set[int] = field(default_factory=lambda: set())
     files: set[str] = field(default_factory=lambda: set())
+    layers: Counter[str] = field(default_factory=lambda: Counter())
 
     def add(self, record: dict[str, Any]) -> None:
         match record.get("kind"):
@@ -73,6 +76,7 @@ class _Draft:
             case "harness_intervened" if record.get("layer") != "checkpoint":
                 step = record.get("step")
                 self.harness.add(step if isinstance(step, int) else self.step)
+                self.layers[str(record.get("layer"))] += 1
             case "tool_finished":
                 result, details = _part(record, "result"), _part(record, "details")
                 if result.get("is_error") or details.get("exit_code"):
@@ -95,7 +99,14 @@ class _Draft:
             tuple(sorted(self.harness)),
             tuple(sorted(self.failed)),
             len(self.files),
+            tuple(self.layers.items()),
         )
+
+
+def read_run(log: Path) -> TaskRecord | None:
+    """The first task of one log (an experiment's run holds a single one)."""
+    stat = log.stat()
+    return next(iter(_read_log(log, stat.st_mtime_ns, stat.st_size)), None)
 
 
 @lru_cache(maxsize=2048)

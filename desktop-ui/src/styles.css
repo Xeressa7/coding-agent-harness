@@ -142,7 +142,7 @@ code, pre { font-family: var(--font-mono); font-size: var(--f2); font-stretch: 8
 .srow-wrap:hover .pin, .srow-wrap .pin.on { opacity: 1; }
 .srow-wrap .pin.on { color: var(--accent); }
 .srow-wrap:hover .count { display: none; }
-.group h4, .history h4, .layer-group h4 { font-family: var(--font-mono); font-stretch: 90%; font-size: var(--f1); font-weight: 500; letter-spacing: .1em; text-transform: uppercase; color: var(--muted); padding: 8px 8px 4px; }
+.group h4, .history h4 { font-family: var(--font-mono); font-stretch: 90%; font-size: var(--f1); font-weight: 500; letter-spacing: .1em; text-transform: uppercase; color: var(--muted); padding: 8px 8px 4px; }
 .search { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border: 0; border-bottom: 1.5px solid var(--line); border-radius: 0; background: transparent; color: var(--muted); }
 .search:focus-within { border-bottom-color: var(--accent); }
 .search input { flex: 1; min-width: 0; border: 0; background: none; outline: none; color: var(--text); }

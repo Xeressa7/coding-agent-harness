@@ -10,8 +10,10 @@ from dataclasses import dataclass
 from openhood.cli import copy
 from openhood.core.anatomy import DEFAULT_PRESET, LAYERS, Anatomy, get_preset
 
-# Group key -> its layers, in menu order. `timeout_hint` is an old name kept for saved settings.
+# Group key -> its layers, in menu order: the way a request takes, from the instructions to the
+# safety nets. `timeout_hint` is an old name kept for saved settings.
 GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("instructions", ("agents_md", "environment", "narrow_scope", "scope_focus", "prompt_refine")),
     (
         "context",
         ("context_prune", "compaction", "output_limit", "output_spill", "memory", "model_roles"),
@@ -31,7 +33,6 @@ GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
         ),
     ),
     ("safety", ("loop_guard", "test_guard", "finish_check")),
-    ("instructions", ("agents_md", "environment", "narrow_scope", "scope_focus", "prompt_refine")),
     ("experiment", ("minimal_prompt",)),
 )
 HIDDEN = frozenset({"timeout_hint"})

@@ -355,7 +355,7 @@ async def test_settings_show_connections_but_never_a_key(
     text = json.dumps(data)
     assert "cok-gizli" not in text
     assert all(set(c) == {"name", "label", "ready"} for c in data["connections"])
-    assert data["layers"] and [t["value"] for t in data["themes"]] == ["dark", "light"]
+    assert [t["value"] for t in data["themes"]] == ["dark", "light"]
 
 
 @pytest.mark.anyio

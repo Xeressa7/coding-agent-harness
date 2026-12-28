@@ -664,6 +664,7 @@ def test_task_history_marks_the_steps_where_the_harness_came_in_or_a_tool_failed
     (task,) = scan_tasks(tmp_path)
     assert (task.reason, task.steps, task.files) == (None, 3, 1)  # still open: the last step seen
     assert (task.harness, task.failed) == ((0, 3), (2, 3))
+    assert dict(task.layers) == {"agents_md": 1, "loop_guard": 1}  # a checkpoint is no layer
 
     with log.open("a", encoding="utf-8") as stream:  # the log grew: it is read again
         stream.write(log_line(kind="task_finished", reason="done", steps=4, duration_seconds=2))
@@ -693,22 +694,10 @@ async def test_settings_data_comes_from_the_session_and_shows_no_key(tmp_path: P
     data = await settings_data.load(session)
     assert "luna" in data.model
     assert "`" not in data.model
-    assert data.layers is not None and any(row.name == "loop_guard" for row in data.layers.rows)
     names = {c.name for c in data.connections}
     assert {"chatgpt", "anthropic"} <= names
     secrets = " ".join(f"{c.name} {c.label}" for c in data.connections)
     assert "sk-" not in secrets
-
-    # a layer change goes through the session's own rules and is reported in words
-    before = session.anatomy_layers()
-    flipped = (
-        frozenset(before) - {"loop_guard"}
-        if "loop_guard" in before
-        else (frozenset(before) | {"loop_guard"})
-    )
-    text = settings_data.set_layers(session, flipped)
-    assert text and ("loop_guard" in session.anatomy_layers()) != ("loop_guard" in before)
-    assert settings_data.set_layers(session, flipped) == copy.DESKTOP_SETTINGS_NO_CHANGE
 
 
 def bash_script(command: str) -> list[AssistantMessage]:

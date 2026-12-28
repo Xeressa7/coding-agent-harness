@@ -83,6 +83,8 @@ export interface Session {
   title: string;
   state: "idle" | "running" | "waiting";
   running: boolean;
+  /** The task runs, or a background part of it still does. */
+  working: boolean;
   status: string;
   project: string;
   path: string;
@@ -199,6 +201,46 @@ export interface Terminal {
   yours: { id: string; command: string; running: boolean; failed: boolean; output: string; background: boolean; state: string }[];
 }
 
+export interface LayerRow {
+  name: string;
+  title: string;
+  detail: string;
+  long: string;
+  /** "prompt": switching it resets the provider's cache. */
+  effect: string;
+  on: boolean;
+  /** How often it stepped in lately, "" when it never did. */
+  seen: string;
+  /** The experiment that measures it, "" when ordinary tasks cannot. */
+  command: string;
+}
+
+type RunLine = Pick<TaskRow, "steps" | "harness" | "failed" | "line"> & { outcome: string };
+
+/** A layer's newest experiment: closed against open. */
+export interface Measured {
+  off: { rate: number; low: number; high: number };
+  on: { rate: number; low: number; high: number };
+  line: string;
+  verdict: string;
+  why: string;
+  rows: [string, string, string][];
+  task: string;
+  pair: { off: RunLine; on: RunLine };
+}
+
+export interface Layers {
+  busy: boolean;
+  pack: string;
+  packs: { name: string; note: string; on: string[] }[];
+  default: { pack: string; on: string[] };
+  now: string;
+  groups: { key: string; label: string; note: string; rows: LayerRow[] }[];
+  measured: Record<string, Measured>;
+  /** The design guide's stages: code, name, who runs it, what happens. */
+  stages: [string, string, string, string][];
+}
+
 export interface Settings {
   busy: boolean;
   model: string;
@@ -206,7 +248,6 @@ export interface Settings {
   modelsNote: string;
   efforts: { value: string; label: string; current: boolean }[];
   effortsNote: string;
-  layers: { name: string; group: string; title: string; detail: string; long: string; effect: string; on: boolean; differs: boolean }[];
   connections: { name: string; label: string; ready: boolean }[];
   themes: { value: string; label: string; current: boolean }[];
 }

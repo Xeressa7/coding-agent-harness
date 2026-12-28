@@ -94,7 +94,7 @@ async def test_layer_menu_detail_shows_the_layer_id(tmp_path: Path) -> None:
         assert isinstance(screen, LayerScreen)
         await until(pilot, lambda: screen.current_row() is not None, "the cursor row")
         detail = str(screen.query_one("#layer-detail", Static).render())
-        assert "context_prune" in detail and copy.LAYER_TITLES["context_prune"] in detail
+        assert "agents_md" in detail and copy.LAYER_TITLES["agents_md"] in detail
 
 
 async def test_welcome_shows_example_prompts(tmp_path: Path) -> None:

@@ -121,7 +121,7 @@ export function TasksView({ writing }: { writing: Route | undefined }) {
                 <button type="button" className="chip" onClick={() => app.go({ page: "settings" })} title={T("DESKTOP_PERMISSION_TIP")}>
                   {home.permission}
                 </button>
-                <button type="button" className="chip" onClick={() => app.go({ page: "settings" })} title={T("DESKTOP_LAYERS_TIP")}>
+                <button type="button" className="chip" onClick={() => app.go({ page: "layers" })} title={T("DESKTOP_LAYERS_TIP")}>
                   {home.layers}
                 </button>
               </>
@@ -218,7 +218,7 @@ function Row({ task, onOpen }: { task: TaskRow; onOpen: (task: TaskRow) => void 
 }
 
 /** Steps 0 to the last one, as on the strip. One that is too long is drawn in groups of steps. */
-function StepLine({ task }: { task: TaskRow }) {
+export function StepLine({ task }: { task: Pick<TaskRow, "steps" | "harness" | "failed" | "line"> }) {
   if (task.steps === 0) return <span />;
   const total = task.steps + 1;
   const group = Math.ceil(total / NOTCHES);
