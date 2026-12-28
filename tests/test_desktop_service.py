@@ -172,6 +172,12 @@ async def test_a_task_waits_for_permission_then_writes_and_shows_its_work(writin
     rows = [m for m in done["messages"] if m["kind"] == "tool"]
     assert len(rows) == 1 and rows[0]["tool"]["target"].endswith("notlar.txt")
     assert rows[0]["tool"]["status"] != "running"
+    # opened, the row shows the new file's lines; the snapshot itself carries only its number
+    n = rows[0]["tool"]["opens"]
+    shown = await writing.get(f"/api/sessions/{session_id}/tool/{n}")
+    assert shown["rows"] == [{"kind": "add", "number": 1, "text": "içerik"}]
+    gone = await writing.client.get(f"/api/sessions/{session_id}/tool/99", params={"token": TOKEN})
+    assert gone.status_code == 404
     assert done["steps"] >= 1 and "duration" in done
     assert isinstance(done["interventions"], list)
 

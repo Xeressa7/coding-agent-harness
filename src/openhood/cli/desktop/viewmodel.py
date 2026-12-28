@@ -16,6 +16,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Literal, cast
 
 from openhood.cli import copy
+from openhood.cli.desktop.opened import Opened, edit_counts, kept_text, opened
 from openhood.cli.summary import WorkSummary
 from openhood.cli.tool_rows import call_target
 from openhood.core.crew import CrewState
@@ -72,6 +73,17 @@ class ToolRun:
     added: int | None = None
     removed: int | None = None
     plan: list[tuple[str, str]] = field(default_factory=lambda: [])  # update_plan: (step, status)
+    n: int = 0  # running number in the session (call ids may repeat): opening a row asks by it
+    done: ToolFinished | None = None  # how it ended: what the opened row is built from
+    text: str = ""  # what came back, at most `opened.MAX_TEXT` characters of it
+    cut: bool = False
+
+    def open(self) -> Opened | None:
+        """What the row shows when it is opened; None while the call runs."""
+        if self.done is None:
+            return None
+        failed = self.status == "failed"
+        return opened(self.done.call, self.done.details, self.text, failed=failed, cut=self.cut)
 
 
 @dataclass
@@ -243,6 +255,7 @@ class SessionView:
     strip: list[StepMark] = field(default_factory=lambda: [])  # steps of the last task, from 0 on
     task: int = 0  # tasks started so far: step numbers begin again with each one
     _at: int = field(default=0, repr=False)  # the step the task is at
+    _rows: int = field(default=0, repr=False)  # tool rows so far (numbers them), never reset
     calls: list[CallUse] = field(default_factory=lambda: [])
     crew: CrewState = field(default_factory=CrewState)  # leader and delegated parts
     status: str = ""
@@ -388,7 +401,9 @@ class SessionView:
                 if verb != "ask":  # a question has its own card
                     target = summary or call_target(call)
                     shown = "agent" if call.name == "agent" else verb
-                    self.messages.append(Message("tool", target, ToolRun(call.id, shown, target)))
+                    self._rows += 1
+                    line = ToolRun(call.id, shown, target, n=self._rows)
+                    self.messages.append(Message("tool", target, line))
                 if call.name == "bash":
                     self.commands.append(CommandRun(call.id, _command_of(call)))
                     del self.commands[:-MAX_COMMANDS]
@@ -420,6 +435,11 @@ class SessionView:
                         _count(details.get("added")),
                         _count(details.get("removed")),
                     )
+                    if row.added is not None and (real := edit_counts(call, details)):
+                        row.added, row.removed = real
+                    whole = done.full_content or result.content
+                    row.text, row.cut = kept_text(call.name, whole)
+                    row.done = done
                     if call.name == "update_plan" and not result.is_error:
                         row.plan = _plan_steps(details.get("steps"))
                 if result.is_error and self.stages:

@@ -212,6 +212,13 @@ button.tl:hover { background: var(--surface); }
 .tl .out > .said { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .tl.working { color: var(--text-2); }
 .tb { margin: 2px 0 6px 27px; background: var(--surface); padding: 4px 0; }
+.tb-scroll { max-height: 320px; overflow: auto; }
+.tb-scroll:focus-visible { outline-offset: -1.5px; }
+.tb .diff { padding: 4px 0; }
+.tb .fold .tb { margin-right: 8px; background: var(--surface-2); }
+.tb .tl { margin: 0; padding: 0 14px; } .tb button.tl { width: 100%; } .tb button.tl:hover { background: var(--surface-2); }
+pre.term { margin: 0; padding: 10px 14px; font-family: var(--font-mono); font-stretch: 85%; font-size: var(--f2); line-height: 1.7; color: var(--text-2); white-space: pre-wrap; overflow-wrap: anywhere; }
+.said-note { padding: 8px 14px 4px; color: var(--muted); font-size: 12px; }
 .tb.plan { padding: 11px 16px; display: grid; gap: 7px; }
 .plan li { display: flex; gap: 11px; align-items: baseline; color: var(--text-2); overflow-wrap: anywhere; }
 .plan .now { color: var(--text); font-weight: 600; }

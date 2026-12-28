@@ -87,6 +87,10 @@ def create_desktop_app(service: DesktopService, token: str, port: int | None = N
     async def session(session_id: str) -> JSON:
         return found(service.session(session_id))
 
+    @app.get("/api/sessions/{session_id}/tool/{n}")
+    async def tool_row(session_id: str, n: int) -> JSON:
+        return found(service.tool_row(session_id, n))
+
     @app.post("/api/sessions/{session_id}/send")
     async def send(session_id: str, text: Text) -> JSON:
         return {"ok": service.send(session_id, text)}

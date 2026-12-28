@@ -9,11 +9,13 @@ import os
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from openhood.cli import copy
 from openhood.cli.commands import ChatSession
+from openhood.cli.desktop.opened import MAX_TEXT, Opened
 from openhood.cli.desktop.runner import PermissionChoice, run_task
 from openhood.cli.desktop.service import _message_json
 from openhood.cli.desktop.tab import Tab
@@ -151,6 +153,79 @@ def test_a_plan_call_keeps_its_own_steps_in_the_chat() -> None:
     assert row["plan"]["text"] == "0 / 2 iş bitti"
     assert row["plan"]["steps"][0] == {"step": "Bak", "status": "in_progress"}
     assert _message_json(view.messages[1], 0)["plan"]["text"] == "2 işin hepsi bitti"
+
+
+def _opened(name: str, details: dict[str, object], content: str = "ok", **more: Any) -> Opened:
+    """The row of one finished call, opened."""
+    view = SessionView()
+    asked = ToolCall(id="c", name=name, arguments=json.dumps(more.get("args", {})))
+    view.apply(ToolStarted(call=asked, category="write", timestamp=NOW))
+    row = view.messages[-1].tool
+    assert row is not None and row.open() is None  # nothing to show while it runs
+    result = ToolResult(tool_call_id="c", content=content, is_error=more.get("error", False))
+    full = more.get("full")
+    view.apply(
+        ToolFinished(call=asked, result=result, details=details, full_content=full, timestamp=NOW)
+    )
+    shown = row.open()
+    assert shown is not None
+    return shown
+
+
+def test_an_opened_edit_shows_its_diff_with_the_lines_of_the_file() -> None:
+    args = {"path": "a.py", "old_text": "a\nb\nc", "new_text": "a\nB\nc"}
+    shown = _opened("edit_file", {"line": 40, "replaced": 3}, args=args)
+    assert [(r.kind, r.number, r.text) for r in shown.rows] == [
+        ("ctx", 40, "a"),
+        ("del", 41, "b"),
+        ("add", 41, "B"),
+        ("ctx", 42, "c"),
+    ]
+    assert shown.notes == (copy.desktop_row_places(3),)
+    failed = _opened("edit_file", {}, "old_text not found", args=args, error=True)
+    assert failed.rows == [] and failed.text == "old_text not found"  # no change was made
+
+
+def test_an_edit_row_counts_the_lines_that_changed_not_the_text_it_sent() -> None:
+    view = SessionView()
+    args = {"path": "a.py", "old_text": "a\nc", "new_text": "a\nb\nc"}
+    asked = ToolCall(id="c", name="edit_file", arguments=json.dumps(args))
+    view.apply(ToolStarted(call=asked, category="write", timestamp=NOW))
+    details = {"line": 1, "added": 6, "removed": 4, "replaced": 2}  # what the tool reports
+    result = ToolResult(tool_call_id="c", content="ok")
+    view.apply(ToolFinished(call=asked, result=result, details=details, timestamp=NOW))
+    row = view.messages[-1].tool
+    assert row is not None and (row.added, row.removed) == (2, 0)
+
+
+def test_an_opened_write_is_a_diff_only_for_a_new_file() -> None:
+    args = {"path": "a.py", "content": "x\ny\n"}
+    new = _opened("write_file", {"created": True}, args=args)
+    assert [(r.kind, r.number, r.text) for r in new.rows] == [("add", 1, "x"), ("add", 2, "y")]
+    over = _opened("write_file", {"created": False}, args=args)  # the old text is not in the event
+    assert over.rows == [] and over.text == "x\ny\n"
+    assert over.notes == (copy.DESKTOP_ROW_REWRITTEN,)
+
+
+def test_a_long_result_keeps_the_end_of_a_command_and_the_start_of_the_rest() -> None:
+    long = "baş" + "x" * MAX_TEXT + "son"
+    ran = _opened("bash", {"exit_code": 1}, "kısa", full=long)
+    assert ran.text.endswith("son") and len(ran.text) == MAX_TEXT
+    assert ran.notes == (copy.DESKTOP_ROW_CUT_START,)
+    read = _opened("read_file", {}, long)
+    assert read.text.startswith("baş") and read.notes == (copy.DESKTOP_ROW_CUT_END,)
+    assert _opened("read_file", {}, "kısa").notes == ()
+
+
+def test_tool_rows_are_numbered_even_when_call_ids_repeat() -> None:
+    view = SessionView()
+    for text in ("bir", "iki"):
+        same = ToolCall(id="call_0", name="read_file", arguments="{}")
+        view.apply(ToolStarted(call=same, category="read", timestamp=NOW))
+        result = ToolResult(tool_call_id="call_0", content=text)
+        view.apply(ToolFinished(call=same, result=result, timestamp=NOW))
+    rows = [m.tool for m in view.messages if m.tool]
+    assert [(r.n, r.text) for r in rows] == [(1, "bir"), (2, "iki")]
 
 
 def test_question_message_lists_its_options() -> None:

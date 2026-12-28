@@ -3397,6 +3397,17 @@ DESKTOP_TOOL_VERBS_RUNNING = {
     "other": "Araç",
 }
 DESKTOP_TOOL_DISCOVERY = "Keşif"
+DESKTOP_ROW_REWRITTEN = "Dosya baştan yazıldı. Burada yeni hâli var."
+DESKTOP_ROW_CUT_START = "Çıktı uzun, burada yalnız sonu var."
+DESKTOP_ROW_CUT_END = "Uzun olduğu için burada yalnız başı var."
+DESKTOP_ROW_FAILED = "Ayrıntı alınamadı. Satırı kapatıp yeniden aç."
+
+
+def desktop_row_places(count: int) -> str:
+    """An opened edit that replaced every occurrence: the diff shows one of them."""
+    return f"Aynı değişiklik {count} yerde yapıldı. Burada ilki var."
+
+
 DESKTOP_TOOL_FILES_READ = "dosya okundu"
 DESKTOP_TOOL_SEARCHES = "arama"
 DESKTOP_STAGES_TITLE = "Aşamalar"

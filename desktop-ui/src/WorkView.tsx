@@ -10,8 +10,8 @@ import { Markdown } from "./markdown";
 import { Ray } from "./Ray";
 import { Strip } from "./Strip";
 import { T, L } from "./texts";
-import type { Message, Plan, Session, ToolRow } from "./types";
-import { Icon, IconButton, type IconName } from "./ui";
+import type { Message, OpenedRow, Plan, Session, ToolRow } from "./types";
+import { Icon, IconButton, useResource, type IconName } from "./ui";
 
 const VERB_ICON: Record<string, IconName> = {
   read: "read",
@@ -73,12 +73,17 @@ export function WorkView({ session }: { session: Session }) {
   const chat = useRef<HTMLDivElement | null>(null);
   const [selected, setSelected] = useState<{ step: number; block: number | null } | null>(null); // null: the live end
   const [openRow, setOpenRow] = useState<number | null>(null);
-  useEffect(() => {
+  const follow = useRef(true); // the reader is at the end: new rows keep the end in sight
+  const toEnd = () => {
+    follow.current = true;
     setSelected(null);
+  };
+  useEffect(() => {
+    toEnd();
     setOpenRow(null);
   }, [session.id]);
   useEffect(() => {
-    if (session.running) setSelected(null); // a new task starts the steps again
+    if (session.running) toEnd(); // a new task starts the steps again
   }, [session.running]);
   const [dialog, confirm] = useConfirm();
   const [answering, setAnswering] = useState(false);
@@ -91,8 +96,13 @@ export function WorkView({ session }: { session: Session }) {
   currentQuestion.current = questionKey;
   const locked = answering || (session.question !== null && answeredKey === questionKey);
   useEffect(() => {
-    if (!selected) end.current?.scrollIntoView({ block: "end" }); // looking at a step: leave it in sight
-  }, [session.messages, session.permission, session.question, selected]);
+    // Looking at a step, or reading further up: leave it in sight.
+    if (!selected && follow.current) end.current?.scrollIntoView({ block: "end" });
+  }, [session.messages, selected]);
+  const asks = session.permission ? `p${session.permission.id}` : questionKey;
+  useEffect(() => {
+    if (!selected && asks) end.current?.scrollIntoView({ block: "end" }); // a card waits for an answer
+  }, [asks]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (selected) chat.current?.querySelector(".blk.sel")?.scrollIntoView({ block: "center" });
   }, [selected]);
@@ -187,7 +197,8 @@ export function WorkView({ session }: { session: Session }) {
   const lastPlan = blocks.filter((b) => "message" in b && b.message.plan).pop()?.key;
   const goTo = (step: number, mark: number | null) => {
     const live = session.running && step === session.strip.length - 1 && mark === null;
-    setSelected(live ? null : { step, block: blockAt(blocks, step, mark) });
+    if (live) toEnd();
+    else setSelected({ step, block: blockAt(blocks, step, mark) });
     if (mark !== null) setOpenRow(mark);
   };
 
@@ -210,7 +221,7 @@ export function WorkView({ session }: { session: Session }) {
           )}
           <span className="grow" />
           {selected && (
-            <button type="button" className="btn sm ghost" onClick={() => setSelected(null)}>
+            <button type="button" className="btn sm ghost" onClick={toEnd}>
               {T(session.running ? "DESKTOP_STRIP_LIVE" : "DESKTOP_STRIP_END")}
             </button>
           )}
@@ -223,7 +234,19 @@ export function WorkView({ session }: { session: Session }) {
           <IconButton icon="close" title={T("DESKTOP_CLOSE_TITLE")} onClick={() => void close()} />
         </div>
 
-        <div className="chat" ref={chat}>
+        <div
+          className="chat"
+          ref={chat}
+          onScroll={(e) => {
+            const box = e.currentTarget;
+            const left = box.scrollHeight - box.scrollTop - box.clientHeight;
+            follow.current = left < (follow.current ? 60 : 4); // left the end: only the very end takes it back
+          }}
+          onClick={(e) => {
+            // Opening a row is reading it: the next event must not carry it away.
+            if ((e.target as Element).closest('button.tl[aria-expanded="false"]')) follow.current = false;
+          }}
+        >
           <div className="col-read">
             {session.messages.length === 0 && (
               <div className="empty-line">
@@ -233,8 +256,8 @@ export function WorkView({ session }: { session: Session }) {
             )}
             {blocks.map((block) => (
               <div key={block.key} className={selected && selected.block === block.key ? "blk sel" : "blk"}>
-                {"found" in block ? <Discovery rows={block.found} /> : (
-                  <Row message={block.message} onMark={setOpenRow} latest={block.key === lastPlan} live={session.running} />
+                {"found" in block ? <Discovery rows={block.found} sid={session.id} /> : (
+                  <Row message={block.message} onMark={setOpenRow} latest={block.key === lastPlan} live={session.running} sid={session.id} />
                 )}
               </div>
             ))}
@@ -311,12 +334,13 @@ export function WorkView({ session }: { session: Session }) {
 
 /** `onMark` opens the same row of the harness list, for a note a layer left. `latest` marks the
  * newest plan; `live` says the task still runs. */
-function Row({ message, onMark, latest, live }: { message: Message; onMark: (n: number) => void; latest: boolean; live: boolean }) {
+function Row(props: { message: Message; onMark: (n: number) => void; latest: boolean; live: boolean; sid: string }) {
+  const { message, onMark, latest, live, sid } = props;
   const { kind, text, tool } = message;
   if (kind === "user") return <div className="user">{text}</div>;
   if (kind === "agent") return <Markdown text={text} />;
   if (message.plan) return <PlanRow plan={message.plan} latest={latest} live={live} />;
-  if (kind === "tool" && tool) return <ToolLine tool={tool} />;
+  if (kind === "tool" && tool) return <ToolLine tool={tool} sid={sid} />;
   if (kind === "note") {
     const [title, ...rest] = text.split(" · ");
     const body = rest.join(" · ");
@@ -342,13 +366,16 @@ function Row({ message, onMark, latest, live }: { message: Message; onMark: (n: 
   return <p className="note err">{text}</p>;
 }
 
-function ToolLine({ tool }: { tool: ToolRow }) {
+/** One call as a line. Once it has ended it opens in place: an edit shows its diff, a command its
+ * output, anything else the text that came back. */
+function ToolLine({ tool, sid }: { tool: ToolRow; sid: string }) {
+  const [open, setOpen] = useState(false);
   const running = tool.status === "running";
   const verbs = running ? "DESKTOP_TOOL_VERBS_RUNNING" : "DESKTOP_TOOL_VERBS";
   const failed = tool.status === "failed";
   const edit = tool.added !== null || tool.removed !== null;
-  return (
-    <div className="tl">
+  const line = (
+    <>
       {running ? <span className="spin" aria-hidden="true" /> : <Icon name={VERB_ICON[tool.verb] ?? "exec"} size={16} />}
       <b>{L(verbs, tool.verb)}</b>
       <span className="arg" title={tool.target}>
@@ -367,7 +394,41 @@ function ToolLine({ tool }: { tool: ToolRow }) {
           </span>
         )}
         {seconds(tool.seconds) && <span className="num">{seconds(tool.seconds)}</span>}
+        {tool.opens !== null && <Icon name={open ? "down" : "chevr"} size={12} />}
       </span>
+    </>
+  );
+  if (tool.opens === null) return <div className="tl">{line}</div>;
+  return (
+    <div className="fold">
+      <button type="button" className="tl" aria-expanded={open} onClick={() => setOpen(!open)}>
+        {line}
+      </button>
+      {open && <ToolDetail path={`/api/sessions/${sid}/tool/${tool.opens}`} label={tool.target} fromEnd={tool.verb === "exec"} />}
+    </div>
+  );
+}
+
+/** `fromEnd`: a command opens at the end of its output, that is where an error is. */
+function ToolDetail({ path, label, fromEnd }: { path: string; label: string; fromEnd: boolean }) {
+  const { data, failed } = useResource<OpenedRow>(path);
+  const box = useRef<HTMLDivElement>(null);
+  const inner = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (data && fromEnd && inner.current) inner.current.scrollTop = inner.current.scrollHeight;
+    if (data) box.current?.scrollIntoView({ block: "nearest" }); // opened at the bottom edge: bring it up
+  }, [data, fromEnd]);
+  if (!data) return failed ? <p className="tb said-note">{T("DESKTOP_ROW_FAILED")}</p> : null;
+  return (
+    <div className="tb" ref={box}>
+      {data.notes.map((note) => (
+        <p key={note} className="said-note">
+          {note}
+        </p>
+      ))}
+      <div className="tb-scroll" ref={inner} role="region" aria-label={label} tabIndex={0}>
+        {data.rows.length > 0 ? <DiffView rows={data.rows} /> : <pre className="term">{data.text}</pre>}
+      </div>
     </div>
   );
 }
@@ -400,7 +461,7 @@ function PlanRow({ plan, latest, live }: { plan: Plan; latest: boolean; live: bo
   );
 }
 
-function Discovery({ rows }: { rows: ToolRow[] }) {
+function Discovery({ rows, sid }: { rows: ToolRow[]; sid: string }) {
   const [open, setOpen] = useState(false);
   const reads = rows.filter((r) => r.verb === "read").length;
   const searches = rows.length - reads;
@@ -420,7 +481,7 @@ function Discovery({ rows }: { rows: ToolRow[] }) {
       {open && (
         <div className="tb">
           {rows.map((row, index) => (
-            <ToolLine key={index} tool={row} />
+            <ToolLine key={index} tool={row} sid={sid} />
           ))}
         </div>
       )}

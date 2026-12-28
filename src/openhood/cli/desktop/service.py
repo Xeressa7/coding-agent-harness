@@ -150,6 +150,7 @@ def _message_json(m: Message, task: int) -> JSON:
             "seconds": None if t.seconds is None else round(t.seconds, 1),
             "added": t.added,
             "removed": t.removed,
+            "opens": t.n if t.done is not None and t.text else None,
         }
         if t.plan:
             done = sum(status == "completed" for _, status in t.plan)
@@ -449,6 +450,16 @@ class DesktopService:
     def session(self, session_id: str) -> JSON | None:
         entry = self._entry(session_id)
         return self.snapshot(entry) if entry is not None else None
+
+    def tool_row(self, session_id: str, n: int) -> JSON | None:
+        """What tool row `n` shows when it is opened. Asked for on demand: a snapshot goes out
+        with every event and must stay small."""
+        entry = self._entry(session_id)
+        rows = [m.tool for m in entry.tab.view.messages if m.tool] if entry is not None else []
+        shown = next((row.open() for row in rows if row.n == n), None)
+        if shown is None:
+            return None
+        return {"rows": _rows(shown.rows), "text": shown.text, "notes": list(shown.notes)}
 
     # ------------------------------------------------------------------ crew
 

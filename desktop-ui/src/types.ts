@@ -21,6 +21,15 @@ export interface ToolRow {
   seconds: number | null;
   added: number | null;
   removed: number | null;
+  /** The row's number when it has something to show: opening it asks for `OpenedRow`. */
+  opens: number | null;
+}
+
+/** An opened tool row: a diff or a text, and what needs saying about it. */
+export interface OpenedRow {
+  rows: DiffRow[];
+  text: string;
+  notes: string[];
 }
 
 /** The agent's work plan as one call wrote it. */
