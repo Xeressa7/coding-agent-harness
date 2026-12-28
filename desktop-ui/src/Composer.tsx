@@ -13,6 +13,8 @@ export function Composer(props: {
   seed?: { text: string; n: number };
   stop?: { onStop: () => void } | null;
   autoFocus?: boolean;
+  /** Another word on the send button (the start page starts a task). */
+  sendLabel?: string;
   /** Controls that sit at the left of the bar (the model in use); without them the bar shows the hint. */
   chips?: ReactNode;
 }) {
@@ -81,8 +83,8 @@ export function Composer(props: {
           </button>
         ) : (
           <button type="button" className="btn primary" onClick={() => void send()} disabled={props.disabled || sending || !text.trim()}>
-            {T("NATIVE_SEND")}
-            <Icon name="send" size={15} />
+            {props.sendLabel ?? T("NATIVE_SEND")}
+            {!props.sendLabel && <Icon name="send" size={15} />}
           </button>
         )}
       </div>

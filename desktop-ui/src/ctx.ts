@@ -7,7 +7,7 @@ export type View = "work" | "changes" | "terminal" | "files" | "inside" | "timel
 export type Route =
   | { page: "home" }
   | { page: "session"; id: string; view: View }
-  | { page: "projects" | "tasks" | "memory" | "custom" | "settings" };
+  | { page: "tasks" | "memory" | "custom" | "settings" };
 
 export interface App {
   route: Route;

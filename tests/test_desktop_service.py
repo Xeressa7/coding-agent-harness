@@ -26,6 +26,7 @@ from openhood.cli.desktop.service import (
 from openhood.cli.desktop.tab import Tab
 from openhood.cli.desktop.viewmodel import SessionView
 from openhood.core.anatomy import get_preset
+from openhood.core.checkpoints import FileChange
 from openhood.core.events import ContextCompacted, HarnessIntervened, ModelStarted, TaskStarted
 from openhood.environments.links import remove_link
 from openhood.llm.base import LLMError, ModelInfo
@@ -437,6 +438,7 @@ async def test_projects_open_only_where_the_window_can_and_never_remove_one_in_u
         assert (await api.post("/api/projects/open", path=str(two)))["ok"] is True
         view = await api.get("/api/projects")
         assert {p["name"]: p["active"] for p in view["projects"]} == {"bir": False, "iki": True}
+        assert {p["meta"] for p in view["projects"]} == {"henüz görev yok"}
         assert (await api.post("/api/projects/remove", path=str(two)))["ok"] is False  # active
         assert (await api.post("/api/projects/remove", path=str(one)))["ok"] is True
         started = await api.post("/api/sessions", text="iki içinde")
@@ -447,16 +449,44 @@ async def test_projects_open_only_where_the_window_can_and_never_remove_one_in_u
 
 
 @pytest.mark.anyio
+async def test_an_open_task_is_listed_while_it_wants_something(writing: Api) -> None:
+    session_id = (await writing.post("/api/sessions", text="notlar yaz"))["id"]
+    await until(lambda: writing.service.session(session_id)["state"] == "waiting")  # type: ignore[index]
+    (row,) = (await writing.get("/api/tasks"))["open"]
+    assert (row["id"], row["state"], row["text"]) == (session_id, "ask", "notlar yaz")
+    assert "notlar.txt" in row["sub"] and row["time"]
+
+    await writing.post(f"/api/sessions/{session_id}/permission", choice="allow")
+    await writing.settled(session_id)
+    await writing.service.reload()
+    review = writing.service.opened[0].tab.review  # this session keeps no checkpoints: made here
+    review.items = [FileChange("notlar.txt", "A", None, "içerik")]
+    tasks = writing.service.tasks()
+    (row,) = tasks["open"]
+    assert (row["state"], row["sub"]) == ("review", "1 dosya bakmanı bekliyor")
+    assert row["steps"] >= 2
+    assert tasks["done"] == []  # the same task is not listed twice
+
+    review.items = []  # decided
+    tasks = await writing.get("/api/tasks")
+    assert tasks["open"] == [] and [t["state"] for t in tasks["done"]] == ["done"]
+
+
+@pytest.mark.anyio
 async def test_home_tasks_memory_and_customizations_read_the_real_project(api: Api) -> None:
     session_id = (await api.post("/api/sessions", text="selam ver"))["id"]
     await api.settled(session_id)
     await api.service.reload()
     home = await api.get("/api/home")
-    assert home["stats"]["open"] == 1 and home["stats"]["done"] == 1
-    assert home["activity"][0]["text"] == "selam ver" and home["suggestions"]
-    tasks = await api.get("/api/tasks", kind="done", q="selam")
-    assert [t["text"] for t in tasks["history"]] == ["selam ver"]
-    assert (await api.get("/api/tasks", kind="problem"))["history"] == []
+    assert home["permission"] == copy.PERM_ASK and home["layers"] and "luna" in home["model"]
+    assert home["project"]["path"] == str(api.service.active)
+    tasks = await api.get("/api/tasks")
+    assert tasks["open"] == []  # an open session that wants nothing is only in the sidebar
+    (done,) = tasks["done"]
+    assert (done["text"], done["state"], done["id"]) == ("selam ver", "done", None)
+    assert done["sub"].startswith("bugün") and done["steps"] == 1 and done["time"]
+    (here,) = (await api.get("/api/projects"))["projects"]
+    assert here["active"] and here["meta"] == "1 görev · son bugün"
     memory = await api.get("/api/memory")
     assert memory["notes"] == [] and memory["note"]
     custom = await api.get("/api/customizations")

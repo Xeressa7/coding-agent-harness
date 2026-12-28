@@ -214,8 +214,8 @@ def create_desktop_app(service: DesktopService, token: str, port: int | None = N
     # ---------------------------------------------------------------- tasks, memory, custom
 
     @app.get("/api/tasks")
-    async def tasks(kind: str = "all", q: str = "") -> JSON:
-        return service.tasks(kind, q)
+    async def tasks() -> JSON:
+        return service.tasks()
 
     @app.get("/api/memory")
     async def memory(q: str = "") -> JSON:

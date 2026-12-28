@@ -1,0 +1,41 @@
+/* The tasks screen (docs/tasarim/masaustu/index.html, view "home"): one 1040 px column. */
+.tasks { width: 100%; max-width: 1040px; margin: 0 auto; padding: 6px 0 20px; container-type: inline-size; }
+.tasks .cwd { --bk: var(--muted); }
+.cwd { display: flex; align-items: center; justify-content: space-between; gap: 10px 20px; padding: 20px 24px; background-color: var(--surface); }
+.cwd-text { min-width: 0; display: grid; gap: 4px; }
+.cwd h1 { font-family: var(--font-mono); font-stretch: 88%; font-size: var(--f5); font-weight: 600; line-height: 1.3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cwd .path, .prow .path { font-family: var(--font-mono); font-stretch: 85%; font-size: var(--f2); color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cwd .path { font-size: 12px; }
+.cwd .acts { display: flex; gap: 8px; flex: none; }
+.hbox { margin-top: 2px; }
+.hbox .composer { padding: 14px 16px 12px; }
+.hbox .composer textarea { padding: 0 8px; min-height: 40px; font-size: var(--f4); }
+.tgroup { margin-top: 34px; }
+.tgroup > h2 { margin: 0 0 6px; }
+.tgroup > .btn { margin-top: 6px; }
+.legend { display: inline-flex; align-items: center; gap: 12px; font-family: var(--font-ui); font-stretch: 100%; font-size: 12px; font-weight: 400; letter-spacing: 0; text-transform: none; color: var(--text-2); }
+.tline { display: inline-flex; align-items: flex-end; gap: 1px; height: 14px; }
+.tline i { width: 3px; height: 4px; background: color-mix(in srgb, var(--model) 55%, transparent); }
+.tline i.h { height: 14px; background: var(--harness); }
+.tline i.f { height: 9px; background: var(--err); }
+.trow, .prow { display: grid; gap: 18px; align-items: center; width: calc(100% + 24px); margin: 0 -12px; padding: 0 12px; background: none; border: 0; border-radius: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.trow { grid-template-columns: 16px minmax(0, 1fr) 170px 82px 60px; padding-block: 9px; }
+.trow:hover, .prow:hover:not(:disabled) { background: var(--surface); }
+.ticon { width: 16px; height: 16px; display: grid; place-items: center; }
+.ticon .lamp { color: var(--accent); }
+.trow .tt { font-size: var(--f4); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.trow .ts { display: block; font-size: 12px; font-weight: 400; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; }
+.trow .r { text-align: right; font-family: var(--font-mono); font-stretch: 85%; font-size: var(--f2); color: var(--text-2); white-space: nowrap; }
+.prow-wrap { position: relative; }
+.prow { grid-template-columns: 16px 200px minmax(0, 1fr) auto auto; height: 44px; color: var(--text-2); }
+.prow:hover:not(:disabled) { color: var(--text); }
+.prow:disabled { cursor: default; opacity: .6; }
+.prow b { font-family: var(--font-mono); font-stretch: 88%; font-size: 12px; font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.prow-wrap .icon-btn { position: absolute; left: calc(100% + 8px); top: 8px; opacity: 0; }
+.prow-wrap:hover .icon-btn, .prow-wrap .icon-btn:focus-visible { opacity: 1; }
+@container (max-width: 760px) {
+  .cwd { flex-wrap: wrap; }
+  .trow { grid-template-columns: 16px minmax(0, 1fr) 110px 82px 52px; gap: 12px; }
+  .trow .tline { overflow: hidden; }
+  .prow { grid-template-columns: 16px 140px minmax(0, 1fr) auto auto; gap: 12px; }
+}

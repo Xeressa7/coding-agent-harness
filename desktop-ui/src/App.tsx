@@ -4,11 +4,11 @@ import { connect, get, listen, post, del, themeUrl, type Push } from "./api";
 import { ConnectDialog } from "./ConnectDialog";
 import { notifyChange } from "./notify";
 import { Palette } from "./Palette";
-import { HomePage } from "./HomePage";
-import { CustomPage, MemoryPage, ProjectsPage, TasksPage } from "./Pages";
+import { CustomPage, MemoryPage } from "./Pages";
 import { Rail } from "./Rail";
 import { SessionView } from "./SessionView";
 import { SettingsView } from "./SettingsView";
+import { TasksView } from "./TasksView";
 import { TitleBar } from "./TitleBar";
 import { loadTexts, T } from "./texts";
 import type { Connections, Home, Session } from "./types";
@@ -106,6 +106,7 @@ export default function App() {
 
   const go = useCallback((next: Route) => {
     setRoute(next);
+    setSeed(undefined); // a suggestion is for the page it opened, not for every later visit
     if (next.page === "session") setFront(next.id);
   }, []);
   open.current = (id) => go({ page: "session", id, view: "work" });
@@ -181,10 +182,8 @@ export default function App() {
         <Rail project={header.project} path={header.path} branch={header.branch} />
         <main className="main">
           {!link && <div className="banner" role="alert">{T("DESKTOP_LINK_LOST")}</div>}
-          {route.page === "home" && <HomePage />}
+          {(route.page === "home" || route.page === "tasks") && <TasksView writing={route.page === "home"} />}
           {route.page === "session" && session && <SessionView session={session} view={route.view} />}
-          {route.page === "projects" && <ProjectsPage />}
-          {route.page === "tasks" && <TasksPage />}
           {route.page === "memory" && <MemoryPage />}
           {route.page === "custom" && <CustomPage />}
           {route.page === "settings" && <SettingsView />}

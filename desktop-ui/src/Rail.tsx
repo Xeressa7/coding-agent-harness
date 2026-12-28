@@ -23,7 +23,7 @@ export function Rail({ project, path, branch }: { project: string; path: string;
 
   return (
     <nav className="side" aria-label="Openhood">
-      <button type="button" className={`plate ${page === "projects" ? "on" : ""}`} onClick={() => app.go({ page: "projects" })} title={T("DESKTOP_PLATE_TIP")}>
+      <button type="button" className="plate" onClick={() => app.go({ page: "tasks" })} title={T("DESKTOP_PLATE_TIP")}>
         <span className="cap">{T("DESKTOP_PLATE_CAP")}</span>
         <b>{project}</b>
         <span className="path" title={path}>

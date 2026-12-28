@@ -125,40 +125,43 @@ export interface Sidebar {
   searching: boolean;
 }
 
+/** A task of the working folder. `harness` and `failed` are step numbers; 0 is the task's start. */
 export interface TaskRow {
+  /** The open session; null for a task read from a saved one. */
+  id: string | null;
   key: string;
+  state: "run" | "ask" | "review" | "done" | "stopped" | "problem";
   text: string;
-  kind: "done" | "problem" | "stopped";
-  label: string;
-  meta: string;
+  sub: string;
+  steps: number;
+  harness: number[];
+  failed: number[];
+  /** The step line in words. */
+  line: string;
+  time: string;
+  cost: string;
 }
 
 export interface Home {
-  greeting: string;
-  sub: string;
-  badge: { text: string; tone: "ok" | "warn" | "active" };
   model: string;
-  project: { name: string; path: string; git: Git | null; sessions: string };
-  stats: { projects: number; open: number; running: number; done: number; problems: number };
-  suggestions: { label: string; prompt: string }[];
-  activity: TaskRow[];
+  permission: string;
+  layers: string;
+  project: { name: string; path: string; shown: string; git: Git | null };
 }
 
 export interface Tasks {
-  live: { id: string; title: string; state: string; label: string; project: string }[];
-  filters: { kind: string; label: string }[];
-  summary: string;
-  history: TaskRow[];
+  open: TaskRow[];
+  done: TaskRow[];
 }
 
 export interface ProjectRow {
   path: string;
+  shown: string;
   name: string;
   exists: boolean;
   active: boolean;
   inUse: boolean;
   meta: string;
-  git: Git | null;
 }
 
 export interface Review {

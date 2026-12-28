@@ -3020,9 +3020,7 @@ def desktop_session_row(glyph: str, title: str, changed: int, project: str) -> s
 
 
 DESKTOP_RECENT_NONE = "Bu projede henüz oturum yok."
-DESKTOP_HOME_TITLE = "Bugün ne üzerinde çalışıyoruz?"
-DESKTOP_HOME_HINT = "Görevi doğal dille yaz. Ajan plan yapar, dosyaları okur ve değişiklik önerir."
-DESKTOP_HOME_PLACEHOLDER = "Örnek: login testlerindeki hatayı bul ve düzelt"
+DESKTOP_HOME_PLACEHOLDER = "Bu klasörde yapılacak işi yaz"
 DESKTOP_START = "Başlat"
 DESKTOP_NEW_SESSION = "Yeni görev"
 DESKTOP_NAV_REVIEW = "İnceleme"
@@ -3056,21 +3054,12 @@ DESKTOP_TOKEN_MISSING = "Jeton gerekli: OPENHOOD_SIDECAR_TOKEN ortam değişkeni
 DESKTOP_TREE_SECRET = "Bu dosya gizli bilgi taşıyabilir, gösterilmiyor."
 DESKTOP_TREE_NO_GIT = "Bu klasör bir git deposu değil, geçmiş yok."
 DESKTOP_TREE_NO_COMMITS = "Henüz commit yok."
-DESKTOP_NAV_PROJECTS = "Çalışma klasörleri"
-DESKTOP_PROJECTS_TITLE = "Çalışma klasörleri"
-DESKTOP_PROJECTS_NOTE = "Çalıştığın klasörler. Her klasörün oturumları ve izinleri ayrı tutulur."
-DESKTOP_PROJECT_ADD = "Klasör ekle"
 DESKTOP_PROJECT_PICK = "Çalışma klasörünü seç"
-DESKTOP_PROJECT_OPEN = "Aç"
 DESKTOP_PROJECT_REMOVE = "Listeden kaldır"
 DESKTOP_PROJECT_REMOVE_TIP = "Klasör silinmez, yalnız listeden çıkar"
-DESKTOP_PROJECT_REMOVE_BUSY = "Etkin klasörü ya da açık oturumu olan klasörü kaldıramazsın"
-DESKTOP_PROJECT_ACTIVE = "Etkin"
 DESKTOP_PROJECT_MISSING = "Klasör bulunamadı"
 DESKTOP_PROJECT_FAILED_TITLE = "Klasör açılamadı"
 DESKTOP_PROJECT_FAILED = "Bu klasör açılamadı. Var olan bir klasör seçtiğinden emin ol."
-DESKTOP_STAT_PROJECTS = "Klasör"
-DESKTOP_ALL_PROJECTS = "Tüm klasörler"
 DESKTOP_SECTION_WORK = "Çalışma"
 DESKTOP_SECTION_DEV = "Geliştirme"
 DESKTOP_SECTION_KNOWLEDGE = "Bilgi"
@@ -3084,38 +3073,10 @@ DESKTOP_STATUS_TITLE = "Durum"
 DESKTOP_CURRENT_TASK = "Şu anki görev"
 DESKTOP_CURRENT_TASK_NONE = "Henüz görev yok."
 DESKTOP_GIT_TITLE = "Git değişiklikleri"
-DESKTOP_NO_GIT = "Git bilgisi yok. Klasör bir git deposu değil ya da git kurulu değil."
 DESKTOP_GIT_CLEAN = "Değişiklik yok"
 DESKTOP_GIT_DETACHED = "dal yok"
-DESKTOP_READY = "Hazır"
-DESKTOP_HOME_ASK = "Bugün ne geliştirmek istiyorsun?"
 DESKTOP_MODEL_TIP = "Modeli Ayarlar'dan değiştirebilirsin"
-DESKTOP_STAT_OPEN = "Açık oturum"
-DESKTOP_STAT_RUNNING = "Çalışan görev"
-DESKTOP_STAT_DONE = "Biten görev"
-DESKTOP_STAT_PROBLEMS = "Sorunlu görev"
-DESKTOP_PROJECT_TITLE = "Çalışma klasörü"
 DESKTOP_CHANGED_FILES = "Değişen dosyalar"
-DESKTOP_ACTIVITY_TITLE = "Son aktivite"
-DESKTOP_ACTIVITY_EMPTY_TITLE = "Henüz görev yok"
-DESKTOP_ACTIVITY_EMPTY_TEXT = "İlk görevini yukarıdaki kutuya yaz, ajan çalışmaya başlasın."
-DESKTOP_ACTIVITY_EMPTY_ACTION = "Görev yaz"
-DESKTOP_SUGGESTIONS = (
-    (
-        "Projeyi analiz et",
-        "Projeyi analiz et: yapısını, ana parçalarını ve dikkat çeken sorunları özetle.",
-    ),
-    (
-        "Hata bul ve düzelt",
-        "Kodda olası hataları bul, bulduklarını açıkla ve düzelt.",
-    ),
-    ("Test yaz", "Testi olmayan önemli kısımlar için test yaz ve çalıştır."),
-    (
-        "Kodu sadeleştir",
-        "Gereksiz karmaşık yerleri bul ve davranışı değiştirmeden sadeleştir.",
-    ),
-    ("Kodu açıkla", "Bu projenin nasıl çalıştığını baştan sona sade bir dille anlat."),
-)
 DESKTOP_MEMORY_TITLE = "Hafıza"
 DESKTOP_MEMORY_NOTE = "Projenin .memory klasöründeki notlar. Buradan yalnız okunur."
 DESKTOP_MEMORY_NONE = "Bu projede hafıza klasörü yok. ctx ile oluşturulur."
@@ -3256,10 +3217,27 @@ DESKTOP_CONN_UNKNOWN = "Bu sağlayıcıyı tanımıyorum."
 DESKTOP_CONNECTED = "bağlı"
 DESKTOP_NOT_CONNECTED = "bağlı değil"
 DESKTOP_TASKS_TITLE = "Görevler"
-DESKTOP_TASKS_LIVE = "Şimdi"
-DESKTOP_TASKS_LIVE_NONE = "Açık oturum yok."
-DESKTOP_TASKS_HISTORY = "Geçmiş"
-DESKTOP_TASKS_NONE = "Bu projede henüz görev yok."
+DESKTOP_TASKS_NONE = "Bu klasörde henüz biten görev yok."
+DESKTOP_TASKS_OPEN = "Süren ve seni bekleyen"
+DESKTOP_TASKS_DONE = "Bu klasörde bitenler"
+DESKTOP_TASKS_LEGEND = "çizgi adım, uzun çizgi harness"
+DESKTOP_TASKS_MORE = "Hepsini göster"
+DESKTOP_TASKS_LESS = "Yalnız sonuncuları göster"
+DESKTOP_TASK_STATES = {
+    "run": "Çalışıyor",
+    "ask": "Sana soruyor",
+    "review": "Bakmanı bekliyor",
+    "done": "Bitti",
+    "stopped": "Durduruldu",
+    "problem": "Yarıda kaldı",
+}
+DESKTOP_FOLDER_CHANGE = "Klasör değiştir"
+DESKTOP_FOLDER_SHOW = "Dosya yöneticisinde aç"
+DESKTOP_FOLDER_SHOW_FAILED = "Klasör dosya yöneticisinde açılamadı."
+DESKTOP_FOLDER_OTHERS = "Diğer klasörler"
+DESKTOP_FOLDER_GO = "Bu klasöre geç"
+DESKTOP_PERMISSION_TIP = "İzin kipini Ayarlar'dan değiştirebilirsin"
+DESKTOP_LAYERS_TIP = "Katmanları Ayarlar'dan açıp kapatabilirsin"
 DESKTOP_TAB_STATE = {
     "idle": "Boşta",
     "running": "Çalışıyor",
@@ -3282,14 +3260,6 @@ DESKTOP_REVIEW_SHARE = "Harness'ın payı"
 DESKTOP_REVIEW_COMPARE = "Bu katmanlar kapalı olsaydı"
 DESKTOP_REVIEW_FOOT = "Geri aldığın değişiklik diskte görev öncesi hâline döner."
 DESKTOP_REVIEW_DECISIONS = {"accepted": "Kabul edildi", "rejected": "Geri alındı"}
-DESKTOP_TASKS_FILTERS = {
-    "all": "Tümü",
-    "done": "Biten",
-    "problem": "Sorunlu",
-    "stopped": "Durduruldu",
-}
-DESKTOP_TASKS_SEARCH = "Görevlerde ara"
-DESKTOP_TASKS_NO_MATCH = "Eşleşen görev yok."
 DESKTOP_REVIEW_OFF = "Bu oturumda değişiklikler izlenmiyor (geri alma noktası kapalı)."
 DESKTOP_REVIEW_RUNNING = "Görev sürerken inceleme yapılmaz. Görev bitince değişiklikler burada."
 DESKTOP_REVIEW_REVERTING = "Bir dosya geri alınıyor. Bitince görevi yeniden başlat."
@@ -3666,25 +3636,6 @@ DESKTOP_SESSION_EMPTY_TEXT = (
 )
 DESKTOP_FOLDER_UP = "Üst klasör"
 DESKTOP_PANEL_CONTEXT = "Bağlam"
-
-
-def desktop_tasks_summary(total: int, done: int, problems: int, stopped: int, cost: str) -> str:
-    parts = [f"{total} görev", f"{done} bitti"]
-    if stopped:
-        parts.append(f"{stopped} durduruldu")
-    if problems:
-        parts.append(f"{problems} sorunlu")
-    if cost:
-        parts.append(cost)
-    return " · ".join(parts)
-
-
-def desktop_task_meta(label: str, when: str, steps: int | None, seconds: str, cost: str) -> str:
-    parts = [label, when]
-    if steps is not None:
-        parts.append(f"{steps} adım")
-    parts += [part for part in (seconds, cost) if part]
-    return " · ".join(parts)
 
 
 def desktop_terminal_stop_text(command: str) -> str:
@@ -4243,27 +4194,73 @@ def scorecard_summary(event: Mapping[str, Any]) -> str:
     )
 
 
-def desktop_greeting(hour: int) -> str:
-    if 5 <= hour < 12:
-        return "Günaydın"
-    if 12 <= hour < 18:
-        return "Merhaba"
-    return "İyi akşamlar" if 18 <= hour < 23 else "İyi geceler"
-
-
-def desktop_home_sub(project: str) -> str:
-    return f"{project} projesinde çalışıyorsun."
-
-
-def desktop_busy(running: int, waiting: int) -> str:
-    """The workspace badge: what the open sessions are doing right now."""
-    if waiting:
-        return f"{waiting} oturum senden bekliyor"
-    return f"{running} görev çalışıyor"
-
-
 def desktop_model_chip(label: str) -> str:
     return f"Model: {label}"
+
+
+_MONTHS = (
+    "Ocak",
+    "Şubat",
+    "Mart",
+    "Nisan",
+    "Mayıs",
+    "Haziran",
+    "Temmuz",
+    "Ağustos",
+    "Eylül",
+    "Ekim",
+    "Kasım",
+    "Aralık",
+)
+
+
+def desktop_day(when: datetime, now: datetime | None = None) -> str:
+    """bugün, dün, 12 Aralık; another year is named too."""
+    now = now or datetime.now()
+    days = (now.date() - when.date()).days
+    if days in (0, 1):
+        return "dün" if days else "bugün"
+    year = f" {when.year}" if when.year != now.year else ""
+    return f"{when.day} {_MONTHS[when.month - 1]}{year}"
+
+
+def desktop_task_sub(reason: str | None, when: datetime, steps: int, files: int) -> str:
+    """The second line of a task that ended: the day, then how it went."""
+    if reason == "done":
+        how = f"{files} dosya düzenlendi" if files else ""
+    elif reason == "cancelled":
+        how = f"{steps}. adımda sen durdurdun" if steps else "sen durdurdun"
+    elif reason == "step_limit":
+        how = "adım sınırına takıldı"
+    else:
+        how = "hatayla bitti" if reason == "error" else "yarım kaldı"
+    return " · ".join(part for part in (desktop_day(when), how) if part)
+
+
+def desktop_task_line(steps: int, harness: int, failed: int) -> str:
+    """The step line of a task in words."""
+    parts = [f"{steps} adım"]
+    if harness:
+        parts.append(f"harness {harness} adımda araya girdi")
+    if failed:
+        parts.append(f"{failed} adımda hata çıktı")
+    return ", ".join(parts)
+
+
+def desktop_step_now(step: int, status: str) -> str:
+    return " · ".join(part for part in (f"adım {step}" if step else "", status) if part)
+
+
+def desktop_waits_review(files: int) -> str:
+    return f"{files} dosya bakmanı bekliyor"
+
+
+def desktop_layers_on(count: int) -> str:
+    return f"{count} katman açık"
+
+
+def desktop_folder_meta(tasks: int, last: datetime | None) -> str:
+    return f"{tasks} görev · son {desktop_day(last)}" if last else "henüz görev yok"
 
 
 def desktop_git_line(branch: str, changed: int) -> str:
@@ -4273,18 +4270,6 @@ def desktop_git_line(branch: str, changed: int) -> str:
 
 def desktop_more_files(count: int) -> str:
     return f"ve {count} dosya daha"
-
-
-def desktop_project_sessions(count: int, last: str) -> str:
-    return f"{count} oturum · son çalışma {last}" if last else f"{count} oturum"
-
-
-def desktop_project_meta(open_sessions: int, last: str) -> str:
-    return f"{open_sessions} açık oturum · son açılış {last}"
-
-
-def desktop_filter_label(kind: str, count: int) -> str:
-    return f"{DESKTOP_TASKS_FILTERS[kind]} ({count})"
 
 
 def desktop_decision(path: str, verdict: str, when: str) -> str:

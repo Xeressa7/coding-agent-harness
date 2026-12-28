@@ -266,6 +266,8 @@ class SessionView:
     strip: list[StepMark] = field(default_factory=lambda: [])  # steps of the last task, from 0 on
     task: int = 0  # tasks started so far: step numbers begin again with each one
     _at: int = field(default=0, repr=False)  # the step the task is at
+    request: str = ""  # the last task in the person's words
+    _spent: float = field(default=0.0, repr=False)  # the session's cost when the task started
     _rows: int = field(default=0, repr=False)  # tool rows so far (numbers them), never reset
     calls: list[CallUse] = field(default_factory=lambda: [])
     crew: CrewState = field(default_factory=CrewState)  # leader and delegated parts
@@ -336,7 +338,7 @@ class SessionView:
         self.models.clear()
         self.model_costs.clear()
         self.strip.clear()
-        self._at = 0
+        self._at, self._spent = 0, 0.0
         self._main = (None, None)
         self.checkpoints = 0
         self._seen = 0
@@ -354,10 +356,12 @@ class SessionView:
         self.crew.apply(event)
         before = len(self.messages)
         match event:
-            case TaskStarted(provider=maker, model=model):
+            case TaskStarted(task=task, request=request, provider=maker, model=model):
+                self.request = request or task
                 self._main = (maker, model)
                 self.task += 1
                 self._at = 0
+                self._spent = self.summary.cost or 0.0
                 self.strip = [StepMark(0)]
                 self.stages.clear()
                 self.flow.clear()
@@ -522,6 +526,11 @@ class SessionView:
     def _mark(self) -> StepMark | None:
         """The notch of the step the task is at; None outside a task."""
         return self.strip[self._at] if self._at < len(self.strip) else None
+
+    @property
+    def task_cost(self) -> float | None:
+        """What the last task cost so far; None while no price is known."""
+        return None if self.summary.cost is None else self.summary.cost - self._spent
 
     def _reach(self, step: int) -> None:
         """The strip has a notch for every step up to this one (index = step number)."""

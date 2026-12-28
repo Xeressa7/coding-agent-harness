@@ -606,7 +606,7 @@ def log_line(**record: object) -> str:
 
 
 def test_task_history_reads_outcome_cost_and_cut_off_tasks(tmp_path: Path) -> None:
-    from openhood.cli.desktop.tasks import scan_tasks, totals
+    from openhood.cli.desktop.tasks import kind_of, scan_tasks
 
     started = {"kind": "task_started", "timestamp": "2026-12-15T10:00:00"}
     lines = [
@@ -629,9 +629,60 @@ def test_task_history_reads_outcome_cost_and_cut_off_tasks(tmp_path: Path) -> No
     assert first.cost == pytest.approx(0.03)
     assert by_text["ikinci (düzeltilmiş)"].cost is None  # no price known
     assert by_text["üçüncü"].reason is None
-    count = totals(found)
-    assert (count.total, count.done, count.stopped, count.problems) == (3, 1, 1, 1)
+    assert sorted(kind_of(t) for t in found) == ["done", "problem", "stopped"]
     assert scan_tasks(tmp_path / "yok") == []
+
+
+def test_task_history_marks_the_steps_where_the_harness_came_in_or_a_tool_failed(
+    tmp_path: Path,
+) -> None:
+    from openhood.cli.desktop.tasks import scan_tasks
+
+    def tool(name: str, path: str, *, error: bool = False, **details: object) -> str:
+        made = {"id": "c", "name": name, "arguments": json.dumps({"path": path})}
+        result = {"call_id": "c", "content": "x", "is_error": error}
+        return log_line(kind="tool_finished", call=made, result=result, details=details)
+
+    log = tmp_path / "a.jsonl"
+    lines = [
+        log_line(kind="task_started", timestamp="2026-12-15T10:00:00", task="iş"),
+        log_line(kind="harness_intervened", step=0, layer="checkpoint", action="save"),
+        log_line(kind="harness_intervened", step=0, layer="agents_md", action="add"),
+        log_line(kind="model_started", step=1),
+        tool("edit_file", "a.py"),
+        tool("write_file", "a.py"),
+        log_line(kind="model_started", step=2),
+        tool("edit_file", "b.py", error=True),
+        log_line(kind="model_started", step=3),
+        tool("bash", "", exit_code=1),
+        tool("read_file", "c.py"),
+        log_line(kind="harness_intervened", step=3, layer="loop_guard", action="warn"),
+        # a part's own events are inside one record: they are not the task's
+        log_line(kind="subagent_part", step=3, event={"kind": "task_finished", "reason": "error"}),
+    ]
+    log.write_text("".join(lines), encoding="utf-8")
+    (task,) = scan_tasks(tmp_path)
+    assert (task.reason, task.steps, task.files) == (None, 3, 1)  # still open: the last step seen
+    assert (task.harness, task.failed) == ((0, 3), (2, 3))
+
+    with log.open("a", encoding="utf-8") as stream:  # the log grew: it is read again
+        stream.write(log_line(kind="task_finished", reason="done", steps=4, duration_seconds=2))
+    (task,) = scan_tasks(tmp_path)
+    assert (task.reason, task.steps, task.seconds) == ("done", 4, 2.0)
+
+
+def test_a_task_that_ended_says_when_and_how() -> None:
+    now = datetime(2026, 1, 1, 9, 0)
+    assert copy.desktop_day(datetime(2026, 1, 1, 1, 0), now) == "bugün"
+    assert copy.desktop_day(datetime(2025, 12, 31, 23, 0), now) == "dün"
+    assert copy.desktop_day(datetime(2025, 12, 12), now) == "12 Aralık 2025"
+    assert copy.desktop_day(datetime(2026, 3, 5), datetime(2026, 3, 9)) == "5 Mart"
+    today = datetime.now()
+    assert copy.desktop_task_sub("done", today, 4, 3) == "bugün · 3 dosya düzenlendi"
+    assert copy.desktop_task_sub("done", today, 4, 0) == "bugün"
+    assert copy.desktop_task_sub("cancelled", today, 13, 3) == "bugün · 13. adımda sen durdurdun"
+    assert copy.desktop_task_sub(None, today, 0, 0) == "bugün · yarım kaldı"
+    assert copy.desktop_task_line(8, 2, 0) == "8 adım, harness 2 adımda araya girdi"
 
 
 @pytest.mark.anyio
@@ -828,7 +879,7 @@ def test_git_status_is_read_into_branch_and_changed_files() -> None:
 def test_read_git_of_a_real_folder_and_of_one_that_is_no_repository(tmp_path: Path) -> None:
     import subprocess
 
-    from openhood.cli.desktop.overview import project_overview, read_git
+    from openhood.cli.desktop.overview import read_git
 
     plain = tmp_path / "plain"
     plain.mkdir()
@@ -839,12 +890,6 @@ def test_read_git_of_a_real_folder_and_of_one_that_is_no_repository(tmp_path: Pa
     (repo / "a.txt").write_text("x", encoding="utf-8")
     info = read_git(repo)
     assert info is not None and info.branch == "main" and info.changed == ("a.txt",)
-    from datetime import datetime
-
-    now = datetime.now()
-    overview = project_overview(repo, [now, now.replace(year=2020)])
-    assert (overview.sessions, overview.last_work) == (2, now)
-    assert project_overview(plain, []).last_work is None
 
 
 def test_project_list_remembers_forgets_and_survives_a_broken_file(tmp_path: Path) -> None:
@@ -885,27 +930,14 @@ def test_project_list_remembers_forgets_and_survives_a_broken_file(tmp_path: Pat
     assert load_projects(file) == []
 
 
-def test_tasks_are_grouped_and_searched_by_their_outcome_and_words(tmp_path: Path) -> None:
-    from openhood.cli.desktop.tasks import TaskRecord, filter_tasks, kind_of
+def test_tasks_are_grouped_by_their_outcome(tmp_path: Path) -> None:
+    from openhood.cli.desktop.tasks import TaskRecord, kind_of
 
-    def task(text: str, reason: str | None) -> TaskRecord:
-        return TaskRecord(tmp_path / f"{text}.jsonl", text, reason, 1, 1.0, None, datetime.now())
+    def kind(reason: str | None) -> str:
+        return kind_of(TaskRecord(tmp_path, "iş", reason, 1, 1.0, None, datetime.now()))
 
-    tasks = [
-        task("login testi yaz", "done"),
-        task("login hatasını düzelt", "error"),
-        task("belge çevir", "cancelled"),
-        task("yarım iş", None),
-        task("adım sınırı", "max_steps"),
-    ]
-    assert [kind_of(t) for t in tasks] == ["done", "problem", "stopped", "problem", "problem"]
-    assert len(filter_tasks(tasks)) == 5
-    assert [t.text for t in filter_tasks(tasks, "done")] == ["login testi yaz"]
-    assert len(filter_tasks(tasks, "problem")) == 3
-    assert [t.text for t in filter_tasks(tasks, "stopped")] == ["belge çevir"]
-    assert len(filter_tasks(tasks, "all", "LOGIN")) == 2  # case does not matter
-    assert [t.text for t in filter_tasks(tasks, "problem", "login")] == ["login hatasını düzelt"]
-    assert filter_tasks(tasks, "all", "yok böyle") == []
+    assert [kind(r) for r in ("done", "cancelled")] == ["done", "stopped"]
+    assert {kind(r) for r in ("error", "step_limit", None)} == {"problem"}
 
 
 def page_count(page: object) -> int:

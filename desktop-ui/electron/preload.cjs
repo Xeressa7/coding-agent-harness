@@ -5,5 +5,6 @@ const { contextBridge, ipcRenderer } = require("electron");
 contextBridge.exposeInMainWorld("openhood", {
   endpoint: () => ipcRenderer.invoke("endpoint"),
   pickFolder: (title) => ipcRenderer.invoke("pick-folder", title),
+  openFolder: (folder) => ipcRenderer.invoke("open-folder", folder),
   titleBar: (colours) => ipcRenderer.invoke("title-bar", colours),
 });

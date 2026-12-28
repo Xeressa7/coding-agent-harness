@@ -11,6 +11,7 @@ not produce a message per token.
 """
 
 import asyncio
+import time
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -29,7 +30,7 @@ from openhood.cli.desktop.connections import links
 from openhood.cli.desktop.customizations import load_customizations
 from openhood.cli.desktop.files import MAX_ENTRIES, list_dir, read_log
 from openhood.cli.desktop.memory import load_memory, read_note, search
-from openhood.cli.desktop.overview import GitInfo, project_overview, read_git
+from openhood.cli.desktop.overview import GitInfo, read_git
 from openhood.cli.desktop.projects import (
     Project,
     forget,
@@ -42,12 +43,9 @@ from openhood.cli.desktop.review import analyse
 from openhood.cli.desktop.sidebar import SessionRow, build_groups, load_pins, save_pins
 from openhood.cli.desktop.tab import Tab
 from openhood.cli.desktop.tasks import (
-    TASK_KINDS,
     TaskRecord,
-    filter_tasks,
     kind_of,
     scan_tasks,
-    totals,
     when_text,
 )
 from openhood.cli.desktop.terminal import job_rows, stop_job
@@ -68,7 +66,6 @@ from openhood.tools.base import is_secret, short
 JSON = dict[str, Any]
 PUSH_DELAY = 0.05  # seconds: a burst of changes becomes one message
 RECENT = 8  # saved sessions in the sidebar when nothing is searched
-RECENT_TASKS = 8  # tasks on the start page
 MAX_PREVIEW = 100_000  # characters of a file the file view reads
 MAX_CHANGED_SHOWN = 6
 SUBSCRIBER_QUEUE = 256  # pushes a slow window may fall behind before old ones are dropped
@@ -691,10 +688,10 @@ class DesktopService:
         folder = self._dir_of(root)
         found = await asyncio.to_thread(lambda: list_sessions(folder) if folder.is_dir() else [])
         tasks = await asyncio.to_thread(scan_tasks, folder)
-        overview = await asyncio.to_thread(project_overview, root, [s.updated for s in found])
+        git = await asyncio.to_thread(read_git, root)
         if not same_folder(root, self._active):  # another project was opened while this read
             return
-        self._found, self._tasks, self._git = found, tasks, overview.git
+        self._found, self._tasks, self._git = found, tasks, git
         self.publish({"type": "sidebar"})
         self.publish({"type": "home"})
 
@@ -753,119 +750,146 @@ class DesktopService:
         self.publish({"type": "sidebar"})
         return key in self._pins
 
-    def _task_json(self, task: TaskRecord) -> JSON:
-        label = (
-            copy.UNFINISHED
-            if task.reason is None
-            else copy.label_of(copy.FINISH_LABELS, task.reason)
-        )
-        return {
-            "key": str(task.path),
-            "text": short(task.text.replace("\n", " "), 120),
-            "kind": kind_of(task),
-            "label": label,
-            "meta": copy.desktop_task_meta(
-                label,
-                when_text(task.when),
-                task.steps,
-                elapsed(task.seconds) if task.seconds is not None else "",
-                cost_text(task.cost) if task.cost is not None else "",
-            ),
-        }
-
-    def _history(self) -> list[TaskRecord]:
-        working = {e.tab.log_path for e in self.opened if e.tab.running}
-        return [t for t in self._tasks if not (t.reason is None and t.path in working)]
-
     def home(self) -> JSON:
-        history = self._history()
-        count = totals(history)
-        running = sum(e.tab.running for e in self.opened)
-        waiting = sum(e.tab.state == "waiting" for e in self.opened)
-        if waiting:
-            badge = {"text": copy.desktop_busy(running, waiting), "tone": "warn"}
-        elif running:
-            badge = {"text": copy.desktop_busy(running, 0), "tone": "active"}
-        else:
-            badge = {"text": copy.DESKTOP_READY, "tone": "ok"}
-        last = max((s.updated for s in self._found), default=None)
+        """The working folder and what the next task would run with."""
+        self._ensure_spare()  # kept ready even with a blank tab open: settings changes reach it too
+        session = self._crew_session(None)
         return {
-            "greeting": copy.desktop_greeting(datetime.now().hour),
-            "sub": copy.desktop_home_sub(self._active.name),
-            "badge": badge,
-            "model": self._ensure_spare().label,
+            "model": session.label,
+            "permission": copy.label_of(copy.PERM_LABELS, session.permission_mode.value),
+            "layers": copy.desktop_layers_on(len(build_menu(session.anatomy).on)),
             "project": {
                 "name": self._active.name,
                 "path": str(self._active),
+                "shown": copy.relativize(str(self._active), None),
                 "git": self._git_json(self._git),
-                "sessions": copy.desktop_project_sessions(
-                    len(self._found), when_text(last) if last else ""
-                ),
             },
-            "stats": {
-                "projects": len(self.projects),
-                "open": len(self.opened),
-                "running": running,
-                "done": count.done,
-                "problems": count.problems,
-            },
-            "suggestions": [{"label": a, "prompt": b} for a, b in copy.DESKTOP_SUGGESTIONS],
-            "activity": [self._task_json(t) for t in history[:RECENT_TASKS]],
         }
 
-    def tasks(self, kind: str = "all", query: str = "") -> JSON:
-        history = self._history()
-        live = [
-            {
-                "id": e.id,
-                "title": e.tab.title,
-                "state": e.tab.state,
-                "label": copy.label_of(copy.DESKTOP_TAB_STATE, e.tab.state),
-                "project": e.tab.session.root.name,
-            }
-            for e in self.opened
-        ]
-        count = totals(history)
-        cost = cost_text(count.cost) if count.cost is not None else ""
+    def tasks(self) -> JSON:
+        """The working folder's tasks: the open ones that run or wait for the person, then those
+        that ended."""
+        here = [e for e in self.opened if same_folder(e.tab.session.root, self._active)]
+        rows = [row for e in here if (row := self._open_task(e)) is not None]
+        order = ["ask", "run", "review"]
+        ended = self._ended({e.tab.log_path for e in here if self._open_state(e) == "review"})
         return {
-            "live": live,
-            "filters": [
-                {
-                    "kind": k,
-                    "label": copy.desktop_filter_label(
-                        k, len(filter_tasks(history, k)) if k != "all" else len(history)
-                    ),
-                }
-                for k in TASK_KINDS
-            ],
-            "summary": copy.desktop_tasks_summary(
-                count.total, count.done, count.problems, count.stopped, cost
-            ),
-            "history": [
-                self._task_json(t)
-                for t in filter_tasks(history, kind if kind in TASK_KINDS else "all", query)
-            ],
+            "open": sorted(rows, key=lambda r: order.index(r["state"])),
+            "done": [self._ended_task(t) for t in ended],
+        }
+
+    @staticmethod
+    def _open_state(entry: Open) -> str:
+        """What an open session wants: "run", "ask", "review", or "" when it is just open."""
+        if entry.tab.state in {"running", "waiting"}:
+            return "run" if entry.tab.state == "running" else "ask"
+        return "review" if entry.tab.review.items else ""
+
+    def _open_task(self, entry: Open) -> JSON | None:
+        tab, view, state = entry.tab, entry.tab.view, self._open_state(entry)
+        if not state:
+            return None
+        steps = max(len(view.strip) - 1, 0)
+        if state == "review":
+            sub = copy.desktop_waits_review(len(tab.review.items))
+        elif state == "run":
+            sub = copy.desktop_step_now(steps, view.status)
+        elif view.permission is not None:
+            sub = copy.permission_title(view.permission.call.name, view.permission.summary)
+        else:
+            sub = view.question.question if view.question is not None else ""
+        started, last = view.summary.started, view.summary.last_duration
+        seconds = time.monotonic() - started if started is not None else last
+        return self._task_row(
+            entry.id,
+            str(tab.log_path),
+            state,
+            view.request or tab.title,
+            sub,
+            steps,
+            [s.n for s in view.strip if s.marks],
+            [s.n for s in view.strip if any(t.bad for t in s.tools)],
+            seconds,
+            view.task_cost,
+        )
+
+    def _ended(self, waiting: set[Path]) -> list[TaskRecord]:
+        """The history without what the open list shows: the task a session is at, and the last
+        one of a session whose changes wait for a decision."""
+        working = {e.tab.log_path for e in self.opened if e.tab.running}
+        rows: list[TaskRecord] = []
+        for task in self._tasks:  # the newest first
+            if task.path in waiting:
+                waiting = waiting - {task.path}
+            elif task.reason is not None or task.path not in working:
+                rows.append(task)
+        return rows
+
+    def _ended_task(self, task: TaskRecord) -> JSON:
+        sub = copy.desktop_task_sub(task.reason, task.when, task.steps or 0, task.files)
+        return self._task_row(
+            None,
+            str(task.path),
+            kind_of(task),
+            task.text,
+            sub,
+            task.steps or 0,
+            list(task.harness),
+            list(task.failed),
+            task.seconds,
+            task.cost,
+        )
+
+    @staticmethod
+    def _task_row(
+        session_id: str | None,
+        key: str,
+        state: str,
+        text: str,
+        sub: str,
+        steps: int,
+        harness: list[int],
+        failed: list[int],
+        seconds: float | None,
+        cost: float | None,
+    ) -> JSON:
+        return {
+            "id": session_id,
+            "key": key,
+            "state": state,
+            "text": short(" ".join(text.split()), 120),
+            "sub": short(" ".join(sub.split()), 120),
+            "steps": steps,
+            "harness": harness,
+            "failed": failed,
+            "line": copy.desktop_task_line(steps, len(harness), len(failed)),
+            "time": elapsed(seconds) if seconds is not None else "",
+            "cost": cost_text(cost) if cost is not None else "",
         }
 
     # ------------------------------------------------------------------ projects
 
     async def projects_view(self) -> JSON:
-        gits = await asyncio.to_thread(
-            lambda: {p.path: read_git(p.path) for p in self.projects if p.exists}
+        """The folders worked in before, with what their session logs say."""
+        found = await asyncio.to_thread(
+            lambda: {p.path: scan_tasks(self._dir_of(p.path)) for p in self.projects if p.exists}
         )
         rows: list[JSON] = []
         for project in self.projects:
             active = same_folder(project.path, self._active)
-            sessions = sum(same_folder(e.tab.session.root, project.path) for e in self.opened)
+            tasks = found.get(project.path)
             rows.append(
                 {
                     "path": str(project.path),
+                    "shown": copy.relativize(str(project.path), None),
                     "name": project.name,
-                    "exists": project.exists,
+                    "exists": tasks is not None,
                     "active": active,
-                    "inUse": active or sessions > 0,
-                    "meta": copy.desktop_project_meta(sessions, when_text(project.opened)),
-                    "git": self._git_json(gits.get(project.path)),
+                    "inUse": active
+                    or any(same_folder(e.tab.session.root, project.path) for e in self.opened),
+                    "meta": copy.DESKTOP_PROJECT_MISSING
+                    if tasks is None
+                    else copy.desktop_folder_meta(len(tasks), tasks[0].when if tasks else None),
                 }
             )
         return {"projects": rows, "canAdd": self._make_session_in is not None}

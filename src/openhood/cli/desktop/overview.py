@@ -1,13 +1,11 @@
-"""What the start page and the workspace panel say about the project (pure).
+"""What git says about the working folder (pure).
 
-Everything here is read from the project itself: `git` for the branch and the changed files, the
-session logs for the history. Nothing is made up: a folder that is not a git repository has no
-git information, and the page says so instead of showing a number.
+A folder that is not a git repository has no git information, and the page leaves that part out
+instead of showing a number.
 """
 
 import subprocess
 from dataclasses import dataclass
-from datetime import datetime
 from pathlib import Path
 
 from openhood.environments.git import git_environment, git_program, safe_git_args
@@ -25,15 +23,6 @@ class GitInfo:
     @property
     def clean(self) -> bool:
         return not self.changed
-
-
-@dataclass(frozen=True)
-class ProjectOverview:
-    """The numbers of the start page: what the logs and git say, read together off the UI thread."""
-
-    git: GitInfo | None
-    sessions: int
-    last_work: datetime | None
 
 
 def read_git(root: Path) -> GitInfo | None:
@@ -91,8 +80,3 @@ def _branch(header: str) -> tuple[str, bool]:
     if header.startswith("Initial commit on "):
         return header.removeprefix("Initial commit on ").strip(), False
     return header.split("...")[0].split(" ")[0], False
-
-
-def project_overview(root: Path, updated: list[datetime]) -> ProjectOverview:
-    """`updated`: the last update time of each saved session of the project."""
-    return ProjectOverview(read_git(root), len(updated), max(updated, default=None))
