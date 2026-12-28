@@ -3403,6 +3403,14 @@ DESKTOP_STAGES_TITLE = "Aşamalar"
 DESKTOP_STAGES_NONE = "Görev başlayınca aşamalar burada görünür."
 DESKTOP_PLAN_TITLE = "Plan"
 DESKTOP_PLAN_NONE = "Ajan henüz plan yazmadı."
+DESKTOP_PLAN_STATES = {"completed": "Bitti", "in_progress": "Şimdi", "pending": "Sırada"}
+
+
+def desktop_plan_done(done: int, total: int) -> str:
+    """The plan row's one line: how much of the plan is behind."""
+    return f"{total} işin hepsi bitti" if done == total else f"{done} / {total} iş bitti"
+
+
 DESKTOP_SESSION_MEMORY_NONE = "Bu oturumda hafıza notu kullanılmadı."
 DESKTOP_MEMORY_ACTIONS = {"inject": "Not haritası", "recall": "Not anıldı", "skip": "Kapalı"}
 DESKTOP_FILES_TITLE = "Dokunulan dosyalar"

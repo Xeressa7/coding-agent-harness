@@ -10,7 +10,7 @@ import { Markdown } from "./markdown";
 import { Ray } from "./Ray";
 import { Strip } from "./Strip";
 import { T, L } from "./texts";
-import type { Message, Session, ToolRow } from "./types";
+import type { Message, Plan, Session, ToolRow } from "./types";
 import { Icon, IconButton, type IconName } from "./ui";
 
 const VERB_ICON: Record<string, IconName> = {
@@ -184,6 +184,7 @@ export function WorkView({ session }: { session: Session }) {
   const lastIsAsk = session.question !== null && session.messages[session.messages.length - 1]?.kind === "question";
   const messages = lastIsAsk ? session.messages.slice(0, -1) : session.messages;
   const blocks = blocksOf(messages);
+  const lastPlan = blocks.filter((b) => "message" in b && b.message.plan).pop()?.key;
   const goTo = (step: number, mark: number | null) => {
     const live = session.running && step === session.strip.length - 1 && mark === null;
     setSelected(live ? null : { step, block: blockAt(blocks, step, mark) });
@@ -232,7 +233,9 @@ export function WorkView({ session }: { session: Session }) {
             )}
             {blocks.map((block) => (
               <div key={block.key} className={selected && selected.block === block.key ? "blk sel" : "blk"}>
-                {"found" in block ? <Discovery rows={block.found} /> : <Row message={block.message} onMark={setOpenRow} />}
+                {"found" in block ? <Discovery rows={block.found} /> : (
+                  <Row message={block.message} onMark={setOpenRow} latest={block.key === lastPlan} live={session.running} />
+                )}
               </div>
             ))}
             {session.permission && (
@@ -306,11 +309,13 @@ export function WorkView({ session }: { session: Session }) {
   );
 }
 
-/** `onMark` opens the same row of the harness list, for a note a layer left. */
-function Row({ message, onMark }: { message: Message; onMark: (n: number) => void }) {
+/** `onMark` opens the same row of the harness list, for a note a layer left. `latest` marks the
+ * newest plan; `live` says the task still runs. */
+function Row({ message, onMark, latest, live }: { message: Message; onMark: (n: number) => void; latest: boolean; live: boolean }) {
   const { kind, text, tool } = message;
   if (kind === "user") return <div className="user">{text}</div>;
   if (kind === "agent") return <Markdown text={text} />;
+  if (message.plan) return <PlanRow plan={message.plan} latest={latest} live={live} />;
   if (kind === "tool" && tool) return <ToolLine tool={tool} />;
   if (kind === "note") {
     const [title, ...rest] = text.split(" · ");
@@ -356,9 +361,41 @@ function ToolLine({ tool }: { tool: ToolRow }) {
             {tool.removed !== null && tool.removed > 0 && <span className="errc"> −{tool.removed}</span>}
           </span>
         )}
-        {!edit && tool.outcome && <span className={failed ? "errc" : ""}>{tool.outcome}</span>}
+        {!edit && tool.outcome && (
+          <span className={failed ? "said errc" : "said"} title={tool.outcome}>
+            {tool.outcome}
+          </span>
+        )}
         {seconds(tool.seconds) && <span className="num">{seconds(tool.seconds)}</span>}
       </span>
+    </div>
+  );
+}
+
+/** The agent writes the whole plan again each time: only the newest one starts open. */
+function PlanRow({ plan, latest, live }: { plan: Plan; latest: boolean; live: boolean }) {
+  const [chosen, setChosen] = useState<boolean | null>(null); // null: not touched, follow `latest`
+  const open = chosen ?? latest;
+  return (
+    <div className="fold">
+      <button type="button" className="tl" aria-expanded={open} onClick={() => setChosen(!open)}>
+        <Icon name="plan" size={16} />
+        <b>{T("DESKTOP_PLAN_TITLE")}</b>
+        <span>{plan.text}</span>
+        <span className="out">
+          <Icon name={open ? "down" : "chevr"} size={12} />
+        </span>
+      </button>
+      {open && (
+        <ul className="tb plan plain">
+          {plan.steps.map((item, index) => (
+            <li key={index} className={item.status === "in_progress" ? "now" : ""}>
+              <span className={`ck ${item.status} ${live && latest ? "live" : ""}`} role="img" aria-label={L("DESKTOP_PLAN_STATES", item.status)} />
+              <span>{item.step}</span>
+            </li>
+          ))}
+        </ul>
+      )}
     </div>
   );
 }

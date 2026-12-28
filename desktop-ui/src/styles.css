@@ -78,7 +78,7 @@ code, pre { font-family: var(--font-mono); font-size: var(--f2); font-stretch: 8
 .dot.stopped { background: var(--muted); }
 .dot.idle { background: var(--muted); }
 @keyframes pulse { 50% { opacity: .35; } }
-@media (prefers-reduced-motion: reduce) { .dot, .pulse, .spin { animation: none !important; } }
+@media (prefers-reduced-motion: reduce) { .dot, .pulse, .spin, .ck.live { animation: none !important; } }
 
 /* ---- cards, pages ---- */
 .card {
@@ -208,8 +208,17 @@ button.tl:hover { background: var(--surface); }
 .tl b { font-weight: 600; color: var(--text); white-space: nowrap; }
 .tl .arg { font-family: var(--font-mono); font-stretch: 85%; font-size: var(--f2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .tl .out { margin-left: auto; font-size: 12px; white-space: nowrap; display: flex; gap: 12px; align-items: center; padding-left: 12px; }
+.tl .out { flex: none; max-width: 60%; } /* a long error is cut, the row never pushes the chat sideways */
+.tl .out > .said { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .tl.working { color: var(--text-2); }
 .tb { margin: 2px 0 6px 27px; background: var(--surface); padding: 4px 0; }
+.tb.plan { padding: 11px 16px; display: grid; gap: 7px; }
+.plan li { display: flex; gap: 11px; align-items: baseline; color: var(--text-2); overflow-wrap: anywhere; }
+.plan .now { color: var(--text); font-weight: 600; }
+.ck { width: 11px; height: 11px; flex: none; box-shadow: inset 0 0 0 1.5px var(--muted); }
+.ck.completed { background: var(--model); box-shadow: none; }
+.ck.in_progress { box-shadow: inset 0 0 0 1.5px var(--accent); }
+.ck.in_progress.live { animation: pulse 1.4s ease-in-out infinite; }
 .spin { width: 12px; height: 12px; margin: 0 2px; flex: none; box-shadow: inset 0 0 0 1.5px var(--accent); animation: pulse 1.1s ease-in-out infinite; }
 .hxin { display: flex; align-items: center; gap: 13px; min-height: 28px; color: var(--text-2); padding: 0 8px 0 11px; margin: 0 -8px; }
 .hxin b { font-weight: 600; color: var(--text); white-space: nowrap; }

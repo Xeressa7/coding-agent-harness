@@ -15,6 +15,7 @@ import pytest
 from openhood.cli import copy
 from openhood.cli.commands import ChatSession
 from openhood.cli.desktop.runner import PermissionChoice, run_task
+from openhood.cli.desktop.service import _message_json
 from openhood.cli.desktop.tab import Tab
 from openhood.cli.desktop.viewmodel import PermissionAsk, QuestionAsk, SessionView
 from openhood.core.anatomy import get_preset
@@ -124,6 +125,32 @@ def test_touched_files_plan_and_the_permission_request_come_from_events() -> Non
     assert view.permission is not None and view.permission.summary == "b.py"
     view.apply(started("write_file", "write", path="b.py"))
     assert view.permission is None
+
+
+def test_a_plan_call_keeps_its_own_steps_in_the_chat() -> None:
+    view = SessionView()
+    first = [{"step": "Bak", "status": "in_progress"}, {"step": "Yaz", "status": "pending"}]
+    second = [{"step": "Bak", "status": "completed"}, {"step": "Yaz", "status": "completed"}]
+    for i, steps in enumerate((first, second)):
+        plan = ToolCall(id=f"p{i}", name="update_plan", arguments="{}")
+        view.apply(ToolStarted(call=plan, category="plan", timestamp=NOW))
+        assert view.messages[-1].tool is not None and view.messages[-1].tool.plan == []
+        view.apply(
+            ToolFinished(
+                call=plan,
+                result=ToolResult(tool_call_id=plan.id, content="ok"),
+                duration_seconds=0.1,
+                details={"steps": steps},
+                timestamp=NOW,
+            )
+        )
+    plans = [m.tool.plan for m in view.messages if m.tool]
+    assert plans[0] == [("Bak", "in_progress"), ("Yaz", "pending")]  # an old row stays as it was
+    assert plans[1] == [("Bak", "completed"), ("Yaz", "completed")]
+    row = _message_json(view.messages[0], 0)
+    assert row["plan"]["text"] == "0 / 2 iş bitti"
+    assert row["plan"]["steps"][0] == {"step": "Bak", "status": "in_progress"}
+    assert _message_json(view.messages[1], 0)["plan"]["text"] == "2 işin hepsi bitti"
 
 
 def test_question_message_lists_its_options() -> None:

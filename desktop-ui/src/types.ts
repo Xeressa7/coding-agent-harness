@@ -23,10 +23,18 @@ export interface ToolRow {
   removed: number | null;
 }
 
+/** The agent's work plan as one call wrote it. */
+export interface Plan {
+  text: string;
+  steps: { step: string; status: string }[];
+}
+
 export interface Message {
   kind: "user" | "agent" | "note" | "error" | "question" | "tool";
   text: string;
   tool?: ToolRow;
+  /** A tool row that wrote the plan. */
+  plan?: Plan;
   /** A note a harness layer left in the conversation: which layer. */
   layer?: string;
   /** The same intervention's number in the harness list. */

@@ -151,6 +151,12 @@ def _message_json(m: Message, task: int) -> JSON:
             "added": t.added,
             "removed": t.removed,
         }
+        if t.plan:
+            done = sum(status == "completed" for _, status in t.plan)
+            row["plan"] = {
+                "text": copy.desktop_plan_done(done, len(t.plan)),
+                "steps": [{"step": step, "status": status} for step, status in t.plan],
+            }
     return row
 
 

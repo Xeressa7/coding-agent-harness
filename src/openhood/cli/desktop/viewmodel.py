@@ -13,7 +13,7 @@ text, so it is not shown).
 import json
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
-from typing import Literal, cast
+from typing import Any, Literal, cast
 
 from openhood.cli import copy
 from openhood.cli.summary import WorkSummary
@@ -71,6 +71,7 @@ class ToolRun:
     seconds: float | None = None
     added: int | None = None
     removed: int | None = None
+    plan: list[tuple[str, str]] = field(default_factory=lambda: [])  # update_plan: (step, status)
 
 
 @dataclass
@@ -187,6 +188,14 @@ class CommandRun:
     output: str = ""
     outcome: str = ""  # "çıkış kodu 1", "40 satır"... as the tool reported it
     seconds: float | None = None
+
+
+def _plan_steps(steps: object) -> list[tuple[str, str]]:
+    """The steps update_plan reports in its details: what to do and how far it is."""
+    if not isinstance(steps, list):
+        return []
+    rows = [cast(dict[str, Any], s) for s in cast(list[object], steps) if isinstance(s, dict)]
+    return [(str(r.get("step", "")), str(r.get("status", ""))) for r in rows]
 
 
 def _count(value: object) -> int | None:
@@ -411,6 +420,8 @@ class SessionView:
                         _count(details.get("added")),
                         _count(details.get("removed")),
                     )
+                    if call.name == "update_plan" and not result.is_error:
+                        row.plan = _plan_steps(details.get("steps"))
                 if result.is_error and self.stages:
                     self.stages[-1].status = "failed"
                 run = next((c for c in reversed(self.commands) if c.call_id == call.id), None)
