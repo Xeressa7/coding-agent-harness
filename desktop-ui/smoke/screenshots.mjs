@@ -31,7 +31,7 @@ const page = await app.firstWindow();
 let code = 0;
 // Views that are not tabs any more (the title bar shows two) are reached from the command palette.
 const view = async (name) => {
-  await page.keyboard.press("Control+k");
+  await page.keyboard.press("Control+p");
   await page.keyboard.type(name);
   await page.waitForTimeout(500); // the palette filters after a short pause
   await page.keyboard.press("Enter");

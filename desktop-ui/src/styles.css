@@ -29,6 +29,12 @@ code, pre { font-family: var(--font-mono); font-size: var(--f2); font-stretch: 8
 .boot { display: grid; place-items: center; height: 100%; color: var(--muted); }
 .shell { --side: 264px; --ray: 384px; display: grid; grid-template-columns: var(--side) minmax(0, 1fr); grid-template-rows: 44px minmax(0, 1fr); height: 100%; }
 @media (max-width: 1700px) { .shell { --side: 224px; --ray: 324px; } }
+@media (max-width: 1700px) {
+  .ws.hood { grid-template-columns: minmax(0, 1fr) 560px; }
+  .ray.hood .ray-cols { grid-template-columns: 1fr; overflow-y: auto; }
+  .ray.hood .ray-cols .iv { overflow: visible; }
+  .ray.hood .ray-sections { overflow: visible; padding-top: 0; }
+}
 .main { min-width: 0; min-height: 0; display: flex; flex-direction: column; position: relative; }
 .banner { background: var(--warn); color: var(--bg); padding: 6px 16px; text-align: center; font-weight: 600; }
 
@@ -167,6 +173,7 @@ code, pre { font-family: var(--font-mono); font-size: var(--f2); font-stretch: 8
 .tab:hover { color: var(--text); }
 .tab.on { color: var(--text); border-bottom-color: var(--accent); }
 .ws { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) var(--ray); }
+.ws.hood { grid-template-columns: minmax(0, 1fr) 880px; }
 .cabin { min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--bg); position: relative; }
 .cab-head { display: flex; align-items: center; gap: 16px; padding: 18px 32px 12px; }
 .cab-head > * { white-space: nowrap; flex: none; }
@@ -222,6 +229,10 @@ kbd { font-family: var(--font-mono); font-size: var(--f1); padding: 1px 5px; box
 .ray-head { padding: 20px 6px 10px; min-height: 50px; }
 .ray-head .cap b { color: var(--text-2); font-weight: 500; }
 .iv { flex: 1; min-height: 0; overflow-y: auto; display: grid; align-content: start; margin: 0; padding: 0; }
+.ray-cols { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; }
+.ray-sections { min-height: 0; overflow-y: auto; display: grid; align-content: start; gap: 14px; padding: 20px 6px 16px; }
+.ray-section { display: grid; gap: 6px; }
+.ray-section p { margin: 0; }
 .ivh { display: grid; grid-template-columns: 9px auto minmax(0, 1fr) auto; gap: 12px; align-items: center; height: 34px; padding: 0 8px; }
 .ivh:hover { background: var(--surface); }
 .ivh b { font-weight: 600; white-space: nowrap; }
@@ -349,6 +360,10 @@ kbd { font-family: var(--font-mono); font-size: var(--f1); padding: 1px 5px; box
 .palette-item.on { background: var(--accent-wash); box-shadow: inset 2px 0 0 var(--accent); }
 .tabs .grow { flex: 1; }
 .split-pick { padding-right: 4px; }
+.mode-switch { display: inline-flex; align-items: center; gap: 2px; margin-left: 8px; padding: 2px; background: var(--surface); }
+.mode-switch button { border: 0; background: transparent; color: var(--text-2); padding: 3px 9px; font-family: var(--font-mono); font-stretch: 90%; font-size: var(--f1); letter-spacing: .08em; text-transform: uppercase; cursor: pointer; }
+.mode-switch button:hover { color: var(--text); }
+.mode-switch button.on { background: var(--surface-3); color: var(--text); box-shadow: inset 0 -2px 0 var(--accent); }
 .select.slim { width: auto; padding: 4px 8px; font-size: 12.5px; }
 .pane { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .session-body.two { display: grid; grid-template-columns: 1fr 1fr; }

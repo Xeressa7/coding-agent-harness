@@ -7,6 +7,7 @@ import { useApp } from "./ctx";
 import { useConfirm } from "./Dialog";
 import { DiffView } from "./DiffView";
 import { Markdown } from "./markdown";
+import { useMode } from "./mode";
 import { Ray } from "./Ray";
 import { T, L } from "./texts";
 import type { Message, Session, ToolRow } from "./types";
@@ -57,6 +58,7 @@ const QUIET_MS = 500; // silence before a letter may answer a permission card
 
 export function WorkView({ session }: { session: Session }) {
   const app = useApp();
+  const mode = useMode();
   const end = useRef<HTMLDivElement | null>(null);
   const [dialog, confirm] = useConfirm();
   const [answering, setAnswering] = useState(false);
@@ -160,7 +162,7 @@ export function WorkView({ session }: { session: Session }) {
   const messages = lastIsAsk ? session.messages.slice(0, -1) : session.messages;
 
   return (
-    <div className="ws">
+    <div className={mode === "kaput" ? "ws hood" : "ws"}>
       {dialog}
       <div className="cabin">
         <div className="cab-head">
