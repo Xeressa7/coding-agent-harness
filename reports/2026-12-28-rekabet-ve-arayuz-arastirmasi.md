@@ -3,16 +3,29 @@
 **Tarih:** 28 Aralık 2026 · **Hedef:** `main` @ `f1d1b83` (+ açık PR #13 ve uzak dallar)
 **Yöntem:** 6 paralel araştırma ajanı (Claude Code, Codex, açık kaynak TUI'ler, diğer ticari CLI'lar, editör gömülü ajanlar, UI/UX desenleri) resmî doküman ve sürüm notlarını 28 Aralık 2026'da taradı ([arastirma dosyaları özeti](#sınırlar-ve-doğrulanamayanlar)); Openhood tarafı bu oturumda kaynak kodu, tasarım belgesi ve ekran görüntüleriyle denetlendi. Dışarıdan gelen her iddia numaralı kaynak taşır; Openhood hakkındaki ifadeler kod ve dokümandan doğrulandı.
 
-> **Not:** Projenin `.memory` hafıza reposu bu makinede ve GitHub'da yok; yalnız `AGENTS.md` içindeki harita (38 notun başlığı + tek satırı) okunabildi. Bu rapor README, `docs/tasarim/masaustu/DESIGN.md`, docs ve koddan çıkarıldı. Laptop'taki `.memory` getirilince notlarla çapraz kontrol yapılmalı.
+> **Not:** Projenin `.memory` hafıza reposu 28 Aralık'ta laptop'tan (`~/Dev/coding_harness/.memory`) rsync ile bu makinedeki repoya alındı (`~/Dev/coding-agent-harness/.memory`, 46 not + git geçmişi). Rapor bu notlarla çapraz kontrol edildi; vizyon etkisi §1.5'te. `.memory` gitignore'lu ve GitHub'da yok; oraya gönderilmemeli.
 
 ## 1. Kısa sonuç
 
 - Pazar 2026'da **komuta merkezine** yakınsadı: oturum rayı, paralel ajanlar, worktree, oturum içi diff inceleme, izin profilleri ve kalıcı thread'ler artık standart.[8][20][37][38] Openhood'un "gösterge paneli" yönü bu eğilimin tersi değil, tam ortası; fark, kararları kart yığını yerine çizgi, satır ve rayla okunur kılmak.
 - Openhood'un **altyapısı güçlü ve özgün**: 24 açılıp kapanan katman, 13 araç, 9 sağlayıcı, JSONL oturumlar, `-p json/stream-json`, `inspect`/`replay`/`watch`/`eval`, crew, çevrimdışı çalışabilme, Türkçe arayüz. Rakiplerin hiçbirinde bu katman görünürlüğü ve deney düzeneği aynı biçimde yok.
-- **Eksikler ürün yüzeyinde ve ekosistemde.** Öncelikli altı boşluk: (1) izin motoru ve kipler, (2) plan modu + onay kapısı, (3) MCP istemcisi, (4) OS sandbox + sır maskeleme, (5) inceleme (hunk kabul/ret, satır yorumu, kelime bazlı diff, commit/PR), (6) konuşma rewind/fork.
+- **Eksikler ürün yüzeyinde ve ekosistemde.** Pazar standardına göre en kritik altı boşluk: (1) izin motoru ve kipler, (2) plan modu + onay kapısı, (3) MCP istemcisi, (4) OS sandbox + sır maskeleme, (5) inceleme (hunk kabul/ret, satır yorumu, kelime bazlı diff, commit/PR), (6) konuşma rewind/fork. **Ancak proje hafızası bu listenin bir kısmını (MCP, plugin, bulut...) bilinçli olarak kapsam dışı bırakıyor; asıl filtre §1.5'te.**
 - **UI'da hedef tasarım ile kod arasında sapma var.** `DESIGN.md` Sade/Kaput anahtarını `Ctrl+K`'ye veriyor; kodda `Ctrl+K` komut paleti. Adım şeridi, dört gösterge (PR #13'te), Katmanlar ve Çıktılar sayfaları, parça bazlı inceleme, "Depoya işle", danışman ve görsel yapıştırma henüz yok. `docs/gorseller/` eski mor tasarımı gösteriyor.
 - **Keşfedilebilirlik ve durum dili zayıf.** Başlık çubuğunda yalnız Çalışma/İnceleme sekmeleri var; Terminal, Dosyalar, Çizelge, Kaput ve Karşılaştırma yalnız palet veya bölünmüş görünümden açılabiliyor. Oturum satırı durum + başlık + değişen sayısından ibaret; sektör standardı olan "son eylem + süre + branch/worktree + maliyet" yok.
 - Sektörün ortak şikâyetleri (onay yorgunluğu, mod-politika ayrışması, okunaksız diff, görünmeyen bağlam/maliyet, kaybolan oturum) Openhood için **ayrıştırıcı fırsat**: İzin Defteri, karar günlüğü rayı, yakıt satırı ve "son incelemeden beri" tabanı.
+
+## 1.5 Vizyon ve teslim filtresi (`.memory` notları)
+
+İlk taslak yalnız repo ve dokümanlarla yazılmıştı; notlar gelince öncelikler üç noktada netleşti:
+
+- **Ürün genel amaçlı coding agent değil, şeffaf harness.** `.memory/decisions/seffaf-harness-vizyonu.md`: "bunu Claude Code/Codex yerine kullanmazsın; onların içinde ne olduğunu görmek ve hangi katmanın sonuca ne kadar katkı verdiğini ölçmek için kullanırsın." Dört parça: katmanlı çekirdek, trace + replay, dış harness röntgeni (Codex önce), web paneli. **Teslim Ocak ortası; Ocak ilk hafta poster.**
+- **Özellik kabul testi var.** `.memory/decisions/urun-ilkeleri.md`: adı ne yaptığını söyler, tek cümlede derdini çözer, öğrenmeden işe yarar, etkisi gösterilebilir, çekirdeğe dokunmadan sökülür; `/help` tek ekrana sığar. Değerli özellikler arasında `/plan`, `/cost` göstergesi, `/undo`, otomatik kontrol, takılma tespiti, `/notes`, `/review` sayılıyor. Yani Claude/Codex'teki her özellik hedef değil.
+- **Kapsam kararı:** `.memory/tasks/OPEN.md` ve `.memory/decisions/esitlik-tabani.md` (7 Ara): Ocak ortasına kadar sıra "önce ham harness"; **MCP, web_search, Codex röntgeni kapsam dışı**; taban hedefi OpenCode'a yakınlık (eşitlik pilotu). Gerekçe: "standartın altındaki harness'ta katman etkisi genellenmez." Arayüz kararı `.memory/decisions/masaustu-arayuz-web.md` (15 Ara): Qt değil web + Electron, gösterge paneli kimliği, Sade ve Kaput açık ("jüri ekranı") kipleri.
+
+**Sonuç — boşluklar iki kümeye ayrılır:**
+
+1. **Vizyonu ve teslimi doğrudan besleyenler (şimdi):** jüriye gösterilecek gösterge paneli (DESIGN.md sapmalarını kapatmak), Harness rayı/karar günlüğü, bağlam–maliyet–katman görünürlüğü, kabul testinden geçmiş `/plan`, `/review`, `/cost` eksikleri, Çizelge/geri alma ve inceleme, gerçek kabul denemesi.
+2. **Eşitlik tabanı / ikinci dönem (ayrı karar ister):** MCP, plugin, OS sandbox, bulut, IDE/ACP, agent view, i18n. Bunlar 7 Aralık planında açıkça kapsam dışı; rapor onları "pazarın standardı" olarak listeler, "bu dönem yapılacak" olarak değil. Karar değişirse sıra §5'te.
 
 ## 2. Openhood bugün nerede? (kod doğrulaması)
 
@@ -150,23 +163,19 @@ Mevcut kimliği bozmadan, kart eklemeden:
 
 ## 5. Önerilen sıra
 
-**Dalga 1 — güven ve günlük akış (P0):**
-1) izin motoru + en az `plan`, `acceptEdits`, `dontAsk` kipleri + İzin Defteri + onay diyaloğu;
-2) plan modu + onay kapısı (plan kalıcı belge);
-3) inceleme yükseltmesi: hunk kabul/ret, satır yorumu, kelime bazlı diff, "bu adım/tüm oturum", "Depoya işle" + PR;
-4) MCP istemcisi (stdio + HTTP, izin entegrasyonu, `/mcp`);
-5) checkpoint/rewind tamamlama (konuşma geri alma, fork, "buradan özetle");
-6) OS sandbox + sır maskeleme.
-**Dalga 2 — ekosistem ve ölçek (P1):** plugin/özel araç/komut; ACP/IDE + LSP; agent view/worktree/side chat/kuyruk-steer; statusline/keymap/Vim/ekran okuyucu; otomatik güncelleme + doctor; PR inceleme hattı.
-**Dalga 3 — genişleme (P2):** uzaktan/bulut/web-mobil; agent teams/workflows; SDK/app-server; repo map/kod indeksi; i18n; auto-memory; tarayıcı/computer use.
+**Mevcut kararlara göre (Ocak ortası teslimi, `.memory/decisions/esitlik-tabani.md` + `OPEN.md`):**
 
-**Arayüzde paralel iş:** PR #13'ü birleştir (ray satırı + dört gösterge + soru kartı); Sade/Kaput anahtarı ve `Ctrl+K` çakışmasını çöz; Katmanlar/Çıktılar sayfaları, danışman ve görsel yapıştırma; `docs/gorseller` ve `electron-gecis-plani` durum notunu güncelle; sonra §4.3'teki 1–15 numaralı davranış sözleşmeleri.
+1. **Jüri ekranı / gösterge paneli:** PR #13'ü birleştir (ray satırı + dört gösterge + soru kartı); Sade/Kaput anahtarı ve `Ctrl+K` çakışmasını çöz; adım şeridi; `DESIGN.md`'deki Katmanlar/Çıktılar sayfalarından teslime hangileri sığıyorsa; danışman ve görsel yapıştırma; `docs/gorseller` + `electron-gecis-plani` durum notu. Farkı gösteren: Harness rayı = karar günlüğü, Bağlam/Model/Tutar/Geri alma göstergeleri, Çizelge, A/B katman deneyi.
+2. **Kabul testindeki eksikler:** `/plan` onay kapısı (`update_plan` yalnız araç); `/review` (temiz bağlamlı inceleyici); `/cost`/bağlam göstergesinin masaüstü karşılığı; inceleme yükseltmesi (hunk kabul/ret, satır yorumu, kelime diff'i, "Depoya işle"); en az `plan` ve `acceptEdits` izin kipleri (hem jüri hem günlük kullanım).
+3. **Kabul ve sağlamlık:** gerçek modelle kabul denemeleri (Go kotasında), Tur 32 incelemesinden kalan P0/P1'ler, `eval` sonuçlarının rapora bağlanması.
 
-**İlk somut adım önerisi (bu oturumda başlanacaksa):** izin motoru + İzin Defteri ya da PR #13'ün birleştirilip Sade/Kaput anahtarının tamamlanması. İkisi de diğer her şeyin güven zeminini kurar.
+**Teslimden sonra / ikinci dönem adayı (ayrı karar):** MCP istemcisi, plugin/özel komut, OS sandbox + sır maskeleme, ACP/IDE + LSP, agent view/worktree, bulut/web-mobil, i18n, auto-memory. Bu sıra pazarın taban çizgisini (§3) takip eder; 7 Aralık kapsam kararıyla çeliştiği için önce ürün sahibi kararı gerekir.
+
+**İlk somut adım önerisi (bu oturumda başlanacaksa):** PR #13'ü birleştirip Sade/Kaput anahtarını tamamlamak ya da izin motoru + İzin Defteri. İkisi de diğer her şeyin güven zeminini kurar.
 
 ## Sınırlar ve doğrulanamayanlar
 
-- **Proje hafızası yok:** `.memory` bu makinede, bu depoda ve GitHub'da bulunmuyor; yalnız `AGENTS.md` haritası okundu. Bu rapordaki "önceki karar/ilke" bağlantıları README, `DESIGN.md` ve koddan çıkarıldı; laptop'tan getirilen notlarla çapraz kontrol gerekir.
+- **Proje hafızası:** `.memory` 28 Aralık'ta laptop'tan alındı (`~/Dev/coding_harness/.memory` → bu makinede `~/Dev/coding-agent-harness/.memory`, 46 not + git geçmişi, `master` @ `c9b6404`). Rapor notlarla çapraz kontrol edildi; `.memory` gitignore'lu olduğu için GitHub'a gönderilmedi. Daha eski notlarla çelişki olursa tarih ve `superseded_by` alanına bakılmalı.
 - **Araştırma yöntemi:** altı ajan resmî doküman, sürüm notu, changelog ve bir kısmı forum/issue olmak üzere ~500 kaynak taradı; her biri kendi "doğrulanamayanlar" listesini tuttu. Ayrıntılı dosyalar `/home/hermes/.hermes/cache/scratch/arastirma-*.md` altındadır (bu depoda değil).
 - **Sürüm kayması:** Claude Code 2.1.358 (24 Ara), Codex CLI 0.180.0 (23 Ara), OpenCode v2.6.7 (22 Ara), Crush v1.2.1 (24 Ara), Gemini CLI v0.74.1 (17 Ara), Qwen Code v0.33.1 (28 Ara), Zed 1.33.0, Cursor 3.x; 28 Ara itibarıyla daha yeni sürümler çıkmış olabilir.
 - **Ürün değişimleri:** Roo Code 15 Mayıs 2026'da kapandı (Roomote'a geçti);[72] Continue Haziran 2026'da Cursor tarafından satın alındı ve durduruldu;[73] Cline 16 Aralık 2026'da Replit'e katılma duyurusu yaptı, açık kaynak istemciler sürüyor;[71] Aider Aralık 2026 itibarıyla hareketsiz (son sürüm 0.86.2, Şubat 2026);[74] Windsurf Cascade "legacy", ürün Devin Desktop'a dönüştü;[75] Cursor CLI, Grok Build TUI adıyla devam ediyor.[76] Bu ürünlere dair özellikler birincil dokümanlarından alındı; kurumsal/staging farkları değişebilir.
