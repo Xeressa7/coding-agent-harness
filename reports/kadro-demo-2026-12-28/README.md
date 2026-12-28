@@ -53,6 +53,7 @@ Video: `kadro-akis.mp4` — "İş başında" sekmesinin 4 saniyelik karelerinden
 
 ## Bulgular / notlar
 
+- **Demo müdahalesi (önemli):** Görev metnindeki "Bu işi tek başına yapma, kadronu kullan: araştırmacı önce baksın, işçi düzeltsin, denetçi kontrol etsin" cümlesi ürün metni değil, operatörün eklediği yönlendirmedir. Ürünün kendi lider talimatı (`prompts/subagents.md`) bölme kuralını zaten veriyor: bağımsız dosya değişiklikleri, geniş arama gerektiren düzenlemeler, bitmiş ve önemsiz olmayan değişiklikler için parça aç; soru, küçük/tek dosyalık veya birbirine bağımlı adımlarda tek başına yap. Bu yüzden bu koşu, bölünmenin kendiliğinden olup olmadığını kanıtlamaz; cümlesiz taze bir koşu gerekir. İlk küçük görevde lider tek başına çalışmıştı (ürünün "küçükse bölme" kuralına uygun).
 - Küçük görev (tek dosyalık hata) kadroya bölünmedi; lider kendisi yaptı. Bölünme için işin gerçekten çok parçalı olması gerekiyor (ya da kullanıcı açıkça istemeli).
 - Öneri kalitesi iyi: model, ChatGPT Plus sınırına dikkat ederek Go modellerini seçti; yedek olarak ChatGPT'yi yazdı.
 - Arayüz notu: "İş başında" listesi sona kaydırıldığı için final ekranında 1–2. kartlar görünmüyor; tek ekranda 6 parçanın tamamı görünmüyor (ekran görüntüsünde 3–6 arası var).
