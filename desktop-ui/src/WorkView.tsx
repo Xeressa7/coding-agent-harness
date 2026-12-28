@@ -53,6 +53,8 @@ function seconds(value: number | null): string {
   return value === null ? "" : `${String(value).replace(".", ",")} ${T("DESKTOP_FLOW_SECONDS")}`;
 }
 
+const QUIET_MS = 500; // silence before a letter may answer a permission card
+
 export function WorkView({ session }: { session: Session }) {
   const app = useApp();
   const end = useRef<HTMLDivElement | null>(null);
@@ -114,6 +116,18 @@ export function WorkView({ session }: { session: Session }) {
     setAnsweredKey(null);
   }, [questionKey]);
 
+  // Someone may be typing when the card (or the window) comes to the front: a letter answers the
+  // permission only after a short silence, and every key starts that silence again.
+  const lastKey = useRef(0);
+  useEffect(() => {
+    const restart = () => {
+      lastKey.current = performance.now();
+    };
+    restart();
+    window.addEventListener("focus", restart);
+    return () => window.removeEventListener("focus", restart);
+  }, [session.id, session.permission?.id]);
+
   // E / O / R answer the permission card, 1 2 3 the question, unless you are typing in a field.
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -123,8 +137,10 @@ export function WorkView({ session }: { session: Session }) {
       if (event.ctrlKey || event.metaKey || event.altKey || target?.closest("input, textarea, select")) return;
       const key = event.key.toLowerCase();
       if (session.permission) {
+        const quiet = performance.now() - lastKey.current >= QUIET_MS;
+        lastKey.current = performance.now();
         const choice = { e: "allow", o: "always", r: "deny" }[key];
-        if (choice) decide(choice);
+        if (choice && quiet) decide(choice);
       } else if (session.question && /^[1-9]$/.test(key)) {
         const option = session.question.options[Number(key) - 1];
         if (option) void answer(option);
