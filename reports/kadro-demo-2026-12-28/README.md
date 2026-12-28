@@ -32,12 +32,12 @@ Bu klasör, Openhood'un kadro akışını (`Kadro öner` → onay → görev →
 |---|---|---|---|---|
 | 1 | Araştırmacı | `subq-savant-1.5` | Kapanış yarış analizi | ✓ 2 dk 02 sn · ~$0,029 |
 | 2 | İşçi | `muse-ember-1.1` | Kapanış yarış düzeltmesi | ✓ 2 dk 02 sn · ~$0,016 |
-| 3 | Denetçi | `glm-5.3` | Kapanış yarış düzeltmesi denetimi | ✓ 2 dk 46 sn · ~$0,304 |
+| 3 | Denetçi | `glm-5.3` | Kapanış yarış düzeltmesi denetimi | ✓ 2 dk 46 sn · ~$0,384 |
 | 4 | İşçi | `muse-ember-1.1` | Denetim bulgularının uygulanması | ✓ 1 dk 30 sn · ~$0,017 |
 | 5 | İşçi | `muse-ember-1.1` | Geri alınan değişikliklerin yeniden uygulanması | ✓ 23 sn · ~$0,010 |
 | 6 | Denetçi | `glm-5.3` | Kapanış düzeltmesi son denetim | ✓ 1 dk 23 sn · ~$0,190 |
 
-- Toplam: **888 sn (14 dk 48 sn)**, 39 adım, **1.486.239 token**; lider oturumu **$0,59**, **alt ajanlar dahil ~$1,23** (kadro toplamı).
+- Toplam: **888 sn (14 dk 48 sn)**, 39 adım, **1.486.239 token**; lider oturumu **$0,59**, **alt ajanlar dahil ~$1,23** (kadro toplamı). Denetçi iki geçişte ~$0,574 (toplamın ~%46'sı): $0,384 + $0,190. Lider ~$0,589; araştırmacı $0,029; işçi üç turda $0,043.
 - Tasarımcı hiç çağrılmadı (arayüz değişmiyor); izin kartları otomatik "İzin ver" ile 19 kez geçildi (`08-izin-karti.png`).
 - Lider ara notu: "Kilitleme/atomik yazma altyapısı yok gibi; yazmalar doğrudan `os.WriteFile`. Araştırmacıyı işin başına koyuyorum." Sonrasında işçiye "Kapanış yarış düzeltmesi", denetçiye "Kapanış yarış düzeltmesi denetimi" verdi; denetçi blokoyan bulgu bulamadı, iyileştirme önerileri için işçiyi tekrar çalıştırdı, sonra son denetimi yaptı.
 - Şeffaflık notu (liderin son cevabından): mutasyon denemesi sırasında hatalı bir `git checkout` işçinin 4 dosyadaki değişikliğini sildi; işçi yeniden uyguladı, denetçi sıfırdan doğruladı.
