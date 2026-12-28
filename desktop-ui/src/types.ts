@@ -17,6 +17,8 @@ export interface ToolRow {
   verb: string;
   target: string;
   status: "running" | "done" | "failed";
+  /** It did not work out: the call failed or its command ended with an error code. */
+  bad: boolean;
   outcome: string;
   seconds: number | null;
   added: number | null;
@@ -70,6 +72,10 @@ export interface StepMark {
   n: number;
   marks: number[];
   label: string;
+  /** How long the model took, and the tokens in the window after its reply. */
+  seconds: number | null;
+  context: number | null;
+  tools: { verb: string; bad: boolean }[];
 }
 
 export interface Session {
@@ -84,7 +90,7 @@ export interface Session {
   messages: Message[];
   interventions: Intervention[];
   strip: StepMark[];
-  models: { name: string; calls: number }[];
+  models: { name: string; calls: number; cost: string }[];
   checkpoints: number;
   steps: number;
   duration: string;
@@ -234,6 +240,8 @@ export interface ContextGauge {
 
 export interface Meter {
   context: ContextGauge | null;
+  /** Where on the window an open layer steps in by itself, in percent. */
+  marks: { layer: string; label: string; percent: number }[];
   tokens: number | null;
   cost: string;
   limits: { label: string; percent: number | null; detail: string; resets: string; tone: "" | "ok" | "warn" | "err" }[];

@@ -124,7 +124,12 @@ def _strip_json(view: SessionView) -> list[JSON]:
         {
             "n": s.n,
             "marks": s.marks,
-            "label": copy.desktop_step_label(s.n, [titles[m] for m in s.marks if m in titles]),
+            "seconds": s.seconds,
+            "context": s.context,
+            "tools": [{"verb": t.verb, "bad": t.bad} for t in s.tools],
+            "label": copy.desktop_step_label(
+                s.n, [titles[m] for m in s.marks if m in titles], s.seconds, s.context
+            ),
         }
         for s in view.strip
     ]
@@ -146,6 +151,7 @@ def _message_json(m: Message, task: int) -> JSON:
             "verb": t.verb,
             "target": t.target,
             "status": t.status,
+            "bad": t.bad,
             "outcome": t.outcome,
             "seconds": None if t.seconds is None else round(t.seconds, 1),
             "added": t.added,
@@ -383,7 +389,14 @@ class DesktopService:
             "interventions": [
                 _intervention_json(i) for i in view.interventions if i.layer != "checkpoint"
             ],
-            "models": [{"name": name, "calls": n} for name, n in view.models.items()],
+            "models": [
+                {
+                    "name": name,
+                    "calls": n,
+                    "cost": cost_text(view.model_costs[name]) if name in view.model_costs else "",
+                }
+                for name, n in view.models.items()
+            ],
             "checkpoints": view.checkpoints,
             "steps": summary.model_calls,
             "duration": (
@@ -1394,6 +1407,9 @@ class DesktopService:
         return {
             "context": inside_data.context_view(
                 summary.context_used, info.context_window if info is not None else None
+            ),
+            "marks": inside_data.context_marks(
+                session.anatomy, info.context_window if info is not None else None
             ),
             "tokens": summary.input_tokens + summary.output_tokens if summary.usage_seen else None,
             "cost": cost_text(summary.cost) if summary.cost is not None else "",

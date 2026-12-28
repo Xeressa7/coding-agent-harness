@@ -7,25 +7,17 @@ import { useApp } from "./ctx";
 import { useConfirm } from "./Dialog";
 import { DiffView } from "./DiffView";
 import { Markdown } from "./markdown";
+import { useMeter } from "./Gauges";
+import { useMode } from "./mode";
 import { Ray } from "./Ray";
 import { Strip } from "./Strip";
 import { T, L } from "./texts";
 import type { Message, OpenedRow, Plan, Session, ToolRow } from "./types";
-import { Icon, IconButton, useResource, type IconName } from "./ui";
-
-const VERB_ICON: Record<string, IconName> = {
-  read: "read",
-  search: "find",
-  write: "write",
-  exec: "exec",
-  network: "find",
-  plan: "plan",
-  agent: "agent",
-  other: "exec",
-};
+import { Icon, IconButton, useResource } from "./ui";
+import { VERB_ICON } from "./verbs";
 
 /** A tool row, or a fold of several reads and searches in a row. */
-type Block = { key: number; step?: number } & ({ message: Message } | { found: ToolRow[] });
+type Block = { key: number; step?: number; to?: number } & ({ message: Message } | { found: ToolRow[] });
 
 function blocksOf(messages: Message[]): Block[] {
   const out: Block[] = [];
@@ -33,7 +25,8 @@ function blocksOf(messages: Message[]): Block[] {
   let start = 0; // index of the first row of the run: it keys the fold, so a growing fold keeps its state
   const flush = () => {
     const step = messages[start]?.step;
-    if (run.length > 1) out.push({ key: start, step, found: run });
+    const to = messages[start + run.length - 1]?.step;
+    if (run.length > 1) out.push({ key: start, step, to, found: run });
     else if (run.length === 1) out.push({ key: start, step, message: { kind: "tool", text: run[0]!.target, tool: run[0] } });
     run = [];
   };
@@ -51,10 +44,21 @@ function blocksOf(messages: Message[]): Block[] {
   return out;
 }
 
+/** The step number beside a block: only where a new step begins, "2-4" for a fold of several. */
+function stepName(blocks: Block[], index: number): string {
+  const { step, to } = blocks[index]!;
+  const before = blocks.slice(0, index).reverse().find((b) => b.step !== undefined);
+  const seen = before?.to ?? before?.step;
+  const end = to ?? step;
+  if (!step || end === seen) return "";
+  const from = step === seen ? step + 1 : step; // a fold may begin in the step above it
+  return from === end ? String(from) : `${from}–${end}`;
+}
+
 /** Where the conversation goes for a step: its first row, else the last row before it. */
 function blockAt(blocks: Block[], step: number, mark: number | null): number | null {
   const own = mark === null ? undefined : blocks.find((b) => "message" in b && b.message.n === mark);
-  const first = own ?? blocks.find((b) => b.step === step);
+  const first = own ?? blocks.find((b) => b.step !== undefined && b.step <= step && step <= (b.to ?? b.step));
   if (first) return first.key;
   const known = blocks.filter((b) => b.step !== undefined);
   const before = known.filter((b) => b.step! < step).pop();
@@ -73,6 +77,10 @@ export function WorkView({ session }: { session: Session }) {
   const chat = useRef<HTMLDivElement | null>(null);
   const [selected, setSelected] = useState<{ step: number; block: number | null } | null>(null); // null: the live end
   const [openRow, setOpenRow] = useState<number | null>(null);
+  const mode = useMode();
+  const meter = useMeter(session);
+  const [stripOpen, setStripOpen] = useState(mode === "hood");
+  useEffect(() => setStripOpen(mode === "hood"), [mode]);
   const follow = useRef(true); // the reader is at the end: new rows keep the end in sight
   const toEnd = () => {
     follow.current = true;
@@ -203,9 +211,21 @@ export function WorkView({ session }: { session: Session }) {
   };
 
   return (
-    <div className={session.strip.length > 0 ? "ws ruled" : "ws"}>
+    <div className={["ws", session.strip.length > 0 && "ruled", mode === "hood" && "hood"].filter(Boolean).join(" ")}>
       {dialog}
-      {session.strip.length > 0 && <Strip steps={session.strip} running={session.running} selected={selected?.step ?? null} onSelect={goTo} />}
+      {session.strip.length > 0 && (
+        <Strip
+          steps={session.strip}
+          interventions={session.interventions}
+          meter={meter}
+          running={session.running}
+          open={stripOpen}
+          onToggle={() => setStripOpen(!stripOpen)}
+          selected={selected?.step ?? null}
+          mark={openRow}
+          onSelect={goTo}
+        />
+      )}
       <div className="cabin">
         <div className="cab-head">
           <h1 title={session.title}>{session.title}</h1>
@@ -254,8 +274,13 @@ export function WorkView({ session }: { session: Session }) {
                 <span className="muted">{T("DESKTOP_SESSION_EMPTY_TEXT")}</span>
               </div>
             )}
-            {blocks.map((block) => (
+            {blocks.map((block, index) => (
               <div key={block.key} className={selected && selected.block === block.key ? "blk sel" : "blk"}>
+                {stepName(blocks, index) && (
+                  <button type="button" className="stepno" title={session.strip[block.step!]?.label} onClick={() => goTo(block.step!, null)}>
+                    {stepName(blocks, index)}
+                  </button>
+                )}
                 {"found" in block ? <Discovery rows={block.found} sid={session.id} /> : (
                   <Row message={block.message} onMark={setOpenRow} latest={block.key === lastPlan} live={session.running} sid={session.id} />
                 )}
@@ -327,7 +352,7 @@ export function WorkView({ session }: { session: Session }) {
         </div>
       </div>
 
-      <Ray key={session.id} session={session} open={openRow} onOpen={setOpenRow} />
+      <Ray key={session.id} session={session} meter={meter} mode={mode} open={openRow} onOpen={setOpenRow} />
     </div>
   );
 }
@@ -372,7 +397,6 @@ function ToolLine({ tool, sid }: { tool: ToolRow; sid: string }) {
   const [open, setOpen] = useState(false);
   const running = tool.status === "running";
   const verbs = running ? "DESKTOP_TOOL_VERBS_RUNNING" : "DESKTOP_TOOL_VERBS";
-  const failed = tool.status === "failed";
   const edit = tool.added !== null || tool.removed !== null;
   const line = (
     <>
@@ -389,7 +413,7 @@ function ToolLine({ tool, sid }: { tool: ToolRow; sid: string }) {
           </span>
         )}
         {!edit && tool.outcome && (
-          <span className={failed ? "said errc" : "said"} title={tool.outcome}>
+          <span className={tool.bad ? "said errc" : "said"} title={tool.outcome}>
             {tool.outcome}
           </span>
         )}

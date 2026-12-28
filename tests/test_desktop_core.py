@@ -15,12 +15,13 @@ import pytest
 
 from openhood.cli import copy
 from openhood.cli.commands import ChatSession
+from openhood.cli.desktop.inside import context_marks
 from openhood.cli.desktop.opened import MAX_TEXT, Opened
 from openhood.cli.desktop.runner import PermissionChoice, run_task
 from openhood.cli.desktop.service import _message_json
 from openhood.cli.desktop.tab import Tab
 from openhood.cli.desktop.viewmodel import PermissionAsk, QuestionAsk, SessionView
-from openhood.core.anatomy import get_preset
+from openhood.core.anatomy import Anatomy, get_preset
 from openhood.core.events import (
     ContextCompacted,
     HarnessIntervened,
@@ -38,7 +39,7 @@ from openhood.core.events import (
 from openhood.llm.base import ModelInfo
 from openhood.llm.providers import get_provider
 from openhood.llm.scripted import ScriptedLLM
-from openhood.messages import AssistantMessage, ToolCall, ToolResult
+from openhood.messages import AssistantMessage, TokenUsage, ToolCall, ToolResult
 
 NOW = datetime.now(UTC)
 
@@ -1240,6 +1241,46 @@ def test_a_step_of_the_strip_is_named_in_words() -> None:
     assert copy.desktop_step_label(0, []) == "Görevin başı"
     text = copy.desktop_step_label(5, ["Döngü koruması", "Döngü koruması"])
     assert text == "Adım 5, harness 2 kez araya girdi: Döngü koruması"
+    assert (
+        copy.desktop_step_label(2, [], 9.84, 26_100)
+        == "Adım 2 · model 9,8 sn · bağlam 26 bin token"
+    )
+
+
+def test_a_step_keeps_what_the_open_strip_draws() -> None:
+    view = SessionView()
+    view.apply(TaskStarted(task="a", provider="openai", model="ana", timestamp=NOW))
+    view.apply(ModelStarted(step=1, timestamp=NOW))
+    usage = TokenUsage(input_tokens=900, output_tokens=100)
+    reply = ModelReplied(
+        step=1, text="", usage=usage, duration_seconds=2.5, cost_usd=0.25, timestamp=NOW
+    )
+    view.apply(reply)
+    job = TokenUsage(input_tokens=5, output_tokens=5)
+    side = {"provider": "x", "model": "ucuz", "side": True}
+    view.apply(reply.model_copy(update={**side, "usage": job, "duration_seconds": 9.0}))
+    ran = call("bash", command="false")
+    view.apply(ToolStarted(call=ran, category="exec", timestamp=NOW))
+    assert not view.strip[1].tools[0].bad
+    result = ToolResult(tool_call_id=ran.id, content="exit code: 1")
+    details = {"exit_code": 1}
+    view.apply(ToolFinished(call=ran, result=result, details=details, timestamp=NOW))
+    step = view.strip[1]
+    assert (step.seconds, step.context) == (2.5, 1000)  # a side job is not the step's own call
+    assert [(t.verb, t.status, t.bad) for t in step.tools] == [("exec", "done", True)]
+    assert view.model_costs == {"openai · ana": 0.25, "x · ucuz": 0.25}
+
+
+def test_the_window_marks_only_the_layers_that_are_open() -> None:
+    both = Anatomy(name="x", context_prune=True, compaction=True)
+    marks = context_marks(both, 200_000)
+    assert [(m["layer"], m["percent"]) for m in marks] == [
+        ("context_prune", 30),
+        ("compaction", 85),
+    ]
+    assert context_marks(Anatomy(name="x", context_prune=False, compaction=False), 200_000) == []
+    assert context_marks(both, None) == []
+    assert [m["layer"] for m in context_marks(both, 32_000)] == ["compaction"]  # past the window
 
 
 def test_the_context_gauge_is_short_and_never_says_zero_for_a_little() -> None:

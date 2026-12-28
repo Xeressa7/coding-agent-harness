@@ -15,7 +15,8 @@ from openhood.cli import copy
 from openhood.cli.layer_menu import build_menu
 from openhood.cli.summary import cost_text
 from openhood.core.anatomy import Anatomy
-from openhood.core.pruning import CHARS_PER_TOKEN
+from openhood.core.compaction import TRIGGER_SHARE
+from openhood.core.pruning import CHARS_PER_TOKEN, PRUNE_THRESHOLD_TOKENS
 from openhood.llm.limits import LimitWindow
 from openhood.tools.base import ToolSpec
 
@@ -137,6 +138,22 @@ def context_view(used: int | None, window: int | None) -> dict[str, object] | No
         "tone": tone_of(percent, CONTEXT_WARN_AT, CONTEXT_DANGER_AT),
         "sentence": copy.desktop_ring_text(percent) if percent is not None else "",
     }
+
+
+def context_marks(anatomy: Anatomy, window: int | None) -> list[dict[str, object]]:
+    """Where on the window an open layer steps in by itself: pruning at a token count, the
+    summary at a share of the window. A closed layer or an unknown window has no mark."""
+    if not window:
+        return []
+    found = {
+        "context_prune": 100 * PRUNE_THRESHOLD_TOKENS / window if anatomy.context_prune else None,
+        "compaction": 100 * TRIGGER_SHARE if anatomy.compaction else None,
+    }
+    return [
+        {"layer": layer, "label": copy.DESKTOP_CONTEXT_MARKS[layer], "percent": round(at, 1)}
+        for layer, at in found.items()
+        if at is not None and at < 100
+    ]
 
 
 def step_series(calls: Sequence[tuple[int, float | None, int | None]]) -> dict[str, object]:

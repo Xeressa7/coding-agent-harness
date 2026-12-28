@@ -3329,9 +3329,33 @@ DESKTOP_STRIP_LIVE = "Canlıya dön"
 DESKTOP_STRIP_END = "Sona dön"
 
 
-def desktop_step_label(step: int, layers: list[str]) -> str:
-    """One notch of the step strip in words: which step, and which layers stepped in at it."""
-    name = f"Adım {step}" if step else "Görevin başı"
+DESKTOP_STRIP_TIME = "Model süresi"
+DESKTOP_STRIP_TOOLS = "Araç"
+DESKTOP_STRIP_CONTEXT = "Bağlam"
+DESKTOP_STRIP_MODEL = "model"
+DESKTOP_STRIP_HARNESS = "harness"
+DESKTOP_MODE_GROUP = "Görünüm kipi"
+DESKTOP_HOOD_CONTEXT = "Bağlam penceresi"
+DESKTOP_HOOD_MODELS = "Modeller"
+DESKTOP_HOOD_COST = "Maliyet ve kota"
+DESKTOP_HOOD_UNDO = "Geri alma noktaları"
+DESKTOP_HOOD_UNDO_BUSY = "Görev bitince noktalar burada listelenir."
+DESKTOP_HOOD_UNDO_NONE = "Henüz geri alma noktası yok."
+DESKTOP_HOOD_FILES = "dosya"
+DESKTOP_CONTEXT_MARKS = {"context_prune": "budama", "compaction": "özet"}
+
+
+def desktop_step_label(
+    step: int, layers: list[str], seconds: float | None = None, context: int | None = None
+) -> str:
+    """One notch of the step strip in words: which step, how long the model took, how full the
+    window was, and which layers stepped in at it."""
+    parts = [f"Adım {step}" if step else "Görevin başı"]
+    if seconds is not None:
+        parts.append(f"model {seconds:.1f} sn".replace(".", ","))
+    if context is not None:
+        parts.append(f"bağlam {desktop_context_short(context, None)} token")
+    name = " · ".join(parts)
     if not layers:
         return name
     return f"{name}, harness {len(layers)} kez araya girdi: {', '.join(dict.fromkeys(layers))}"

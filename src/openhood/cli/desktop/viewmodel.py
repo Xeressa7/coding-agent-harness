@@ -85,6 +85,13 @@ class ToolRun:
         failed = self.status == "failed"
         return opened(self.done.call, self.done.details, self.text, failed=failed, cut=self.cut)
 
+    @property
+    def bad(self) -> bool:
+        """It did not work out: the call failed, or its command ended with an error code (which
+        is no tool error)."""
+        code = _count(self.done.details.get("exit_code")) if self.done is not None else None
+        return self.status == "failed" or bool(code)
+
 
 @dataclass
 class Message:
@@ -99,11 +106,14 @@ class Message:
 
 @dataclass
 class StepMark:
-    """One notch of the step strip: a model step (0 is the task's start) and the interventions
-    (their running numbers) that came at it."""
+    """One notch of the step strip: a model step (0 is the task's start), the interventions
+    (their running numbers) that came at it, and for the open strip what the step was made of."""
 
     n: int
     marks: list[int] = field(default_factory=lambda: [])
+    seconds: float | None = None  # how long the model took
+    context: int | None = None  # tokens in the window after its reply, as the provider counted
+    tools: list[ToolRun] = field(default_factory=lambda: [])
 
 
 @dataclass(frozen=True)
@@ -249,6 +259,7 @@ class SessionView:
     flow: list[FlowItem] = field(default_factory=lambda: [])
     interventions: list[Intervention] = field(default_factory=lambda: [])
     models: dict[str, int] = field(default_factory=lambda: {})  # "provider · model" -> calls
+    model_costs: dict[str, float] = field(default_factory=lambda: {})  # the same, where known
     _main: tuple[str | None, str | None] = field(default=(None, None), repr=False)
     checkpoints: int = 0  # how many times the folder's state was saved before a task
     _seen: int = field(default=0, repr=False)  # interventions seen so far (numbers the rows)
@@ -283,7 +294,7 @@ class SessionView:
             self.messages.append(Message("user" if role == copy.ROLE_USER else "agent", text))
         self._notify()
 
-    def _count_model(self, maker: str | None, model: str | None) -> None:
+    def _count_model(self, maker: str | None, model: str | None, cost: float | None) -> None:
         """One more call answered by this model. An event names it only when calls are routed: with
         no name it was the task's main model (an old record has neither: not counted)."""
         if not model:
@@ -291,6 +302,8 @@ class SessionView:
         if model:
             name = f"{maker} · {model}" if maker else model
             self.models[name] = self.models.get(name, 0) + 1
+            if cost is not None:
+                self.model_costs[name] = self.model_costs.get(name, 0.0) + cost
 
     def _close_compaction(self, done: ContextCompacted) -> None:
         """The summary is written: the compaction row that opened it now knows what it did."""
@@ -321,6 +334,7 @@ class SessionView:
         self.flow.clear()
         self.interventions.clear()
         self.models.clear()
+        self.model_costs.clear()
         self.strip.clear()
         self._at = 0
         self._main = (None, None)
@@ -363,14 +377,22 @@ class SessionView:
             case ModelReasoningDelta():
                 self.status = copy.ACTIVITY_THINKING  # the reasoning text itself is not shown
             case ModelReplied(
-                text=text, usage=usage, cost_usd=cost, side=side, provider=maker, model=model
+                text=text,
+                usage=usage,
+                cost_usd=cost,
+                side=side,
+                provider=maker,
+                model=model,
+                duration_seconds=seconds,
             ):
-                self._count_model(maker, model)
+                self._count_model(maker, model, cost)
                 tokens = None
                 if usage is not None and (usage.input_tokens is not None or usage.output_tokens):
                     tokens = (usage.input_tokens or 0) + (usage.output_tokens or 0)
                 self.calls.append(CallUse(self.summary.model_calls + 1, cost, tokens))
                 del self.calls[:-MAX_CALLS]
+                if not side and (mark := self._mark()) is not None:
+                    mark.seconds, mark.context = seconds, tokens
                 if not side:  # a job's call leaves the open reply as it is
                     if self._reply is None and text:
                         self.messages.append(Message("agent", text))
@@ -404,6 +426,8 @@ class SessionView:
                     self._rows += 1
                     line = ToolRun(call.id, shown, target, n=self._rows)
                     self.messages.append(Message("tool", target, line))
+                    if (mark := self._mark()) is not None:
+                        mark.tools.append(line)
                 if call.name == "bash":
                     self.commands.append(CommandRun(call.id, _command_of(call)))
                     del self.commands[:-MAX_COMMANDS]
@@ -458,7 +482,7 @@ class SessionView:
                         seconds,
                     )
             case ContextCompacted() as done:
-                self._count_model(done.provider, done.model)
+                self._count_model(done.provider, done.model, done.cost_usd)
                 self._close_compaction(done)
             case HarnessIntervened(step=at, layer=layer, summary=summary, action=action):
                 text = copy.intervention_text(layer, summary, event.data)
@@ -494,6 +518,10 @@ class SessionView:
         self.question = None
 
     # ------------------------------------------------------------------ helpers
+
+    def _mark(self) -> StepMark | None:
+        """The notch of the step the task is at; None outside a task."""
+        return self.strip[self._at] if self._at < len(self.strip) else None
 
     def _reach(self, step: int) -> None:
         """The strip has a notch for every step up to this one (index = step number)."""
