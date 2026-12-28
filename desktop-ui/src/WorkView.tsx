@@ -96,7 +96,16 @@ export function WorkView({ session }: { session: Session }) {
       setAnswerFailed(true);
     }
   };
-  const decide = (choice: string) => void post(`/api/sessions/${session.id}/permission`, { choice });
+  // A permission is answered once: a double click or a second key must not reach the next card.
+  const decided = useRef("");
+  const decide = (choice: string) => {
+    const id = session.permission?.id;
+    if (!id || decided.current === id) return;
+    decided.current = id;
+    post(`/api/sessions/${session.id}/permission`, { choice }).catch(() => {
+      if (decided.current === id) decided.current = ""; // it never arrived: let them try again
+    });
+  };
   const asking = session.question !== null;
   useEffect(() => {
     setAnswerFailed(false);
@@ -191,13 +200,21 @@ export function WorkView({ session }: { session: Session }) {
               </section>
             )}
             {session.question && (
-              <div className="chips wrap">
-                {session.question.options.map((option) => (
-                  <button key={option} type="button" className="chip" disabled={locked} onClick={() => void answer(option)}>
-                    {option}
-                  </button>
-                ))}
-              </div>
+              <section className="ask-box" aria-label={T("DESKTOP_QUESTION_PLACEHOLDER")}>
+                <h3>
+                  <Icon name="q" size={16} />
+                  {session.question.question}
+                </h3>
+                {session.question.why && <p className="why t2">{session.question.why}</p>}
+                <div className="opts">
+                  {session.question.options.map((option, index) => (
+                    <button key={option} type="button" disabled={locked} onClick={() => void answer(option)}>
+                      <kbd>{index + 1}</kbd>
+                      {option}
+                    </button>
+                  ))}
+                </div>
+              </section>
             )}
             {answerFailed && <p className="note err" role="alert">{T("DESKTOP_SESSION_GONE")}</p>}
             {session.running && !session.permission && !session.question && session.status && (

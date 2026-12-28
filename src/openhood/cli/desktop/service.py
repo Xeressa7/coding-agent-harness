@@ -289,6 +289,7 @@ class DesktopService:
         if asking is not None:
             diff = edit_diff(asking.call, tab.session.root)
             permission = {
+                "id": asking.call.id,
                 "title": copy.permission_title(asking.call.name, asking.summary),
                 "name": asking.call.name,
                 "summary": asking.summary,
