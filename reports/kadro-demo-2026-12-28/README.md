@@ -37,7 +37,7 @@ Bu klasör, Openhood'un kadro akışını (`Kadro öner` → onay → görev →
 | 5 | İşçi | `muse-ember-1.1` | Geri alınan değişikliklerin yeniden uygulanması | ✓ 23 sn · ~$0,010 |
 | 6 | Denetçi | `glm-5.3` | Kapanış düzeltmesi son denetim | ✓ 1 dk 23 sn · ~$0,190 |
 
-- Toplam: **888 sn (14 dk 48 sn)**, 39 adım, **1.486.239 token**; lider oturumu **$0,59**, **alt ajanlar dahil ~$1,23** (kadro toplamı). Denetçi iki geçişte ~$0,574 (toplamın ~%46'sı): $0,384 + $0,190. Lider ~$0,589; araştırmacı $0,029; işçi üç turda $0,043.
+- Toplam: **888 sn (14 dk 48 sn)**; **lider 39 adım / 1.486.239 token**, alt ajanlarla birlikte **147 adım / 6.069.260 token** (araştırmacı 519.565, işçi üç turda 3.140.567, denetçi 597.022 + 325.867); lider oturumu **$0,59**, **alt ajanlar dahil ~$1,23** (kadro toplamı). Denetçi iki geçişte ~$0,574 (toplamın ~%46'sı): $0,384 + $0,190. Lider ~$0,589; araştırmacı $0,029; işçi üç turda $0,043.
 - Tasarımcı hiç çağrılmadı (arayüz değişmiyor); izin kartları otomatik "İzin ver" ile 19 kez geçildi (`08-izin-karti.png`).
 - Lider ara notu: "Kilitleme/atomik yazma altyapısı yok gibi; yazmalar doğrudan `os.WriteFile`. Araştırmacıyı işin başına koyuyorum." Sonrasında işçiye "Kapanış yarış düzeltmesi", denetçiye "Kapanış yarış düzeltmesi denetimi" verdi; denetçi blokoyan bulgu bulamadı, iyileştirme önerileri için işçiyi tekrar çalıştırdı, sonra son denetimi yaptı.
 - Şeffaflık notu (liderin son cevabından): mutasyon denemesi sırasında hatalı bir `git checkout` işçinin 4 dosyadaki değişikliğini sildi; işçi yeniden uyguladı, denetçi sıfırdan doğruladı.
@@ -55,10 +55,11 @@ Video: `kadro-akis.mp4` — "İş başında" sekmesinin 4 saniyelik karelerinden
 
 - Görev metni aynı; yalnızca **"Bu işi tek başına yapma, kadronu kullan: araştırmacı önce baksın, işçi düzeltsin, denetçi kontrol etsin."** cümlesi yok. Proje `f5def5c` kopyası (`~/Dev/agent-context-temiz`), aynı kadro ve ana model (`glm-5.3`, high), aynı otomasyon.
 - **Sonuç:** Lider kodu kendisi yazdı, testleri kendisi koşturdu; yalnızca son denetim için **1 parça** açtı: Denetçi `glm-5.3` (10 adım, 1 dk 44 sn, $0,210). Kadro görünümü: **"İş 1 parçada bitti"**; çağrılmayanlar: İşçi, Araştırmacı, Tasarımcı.
-- Süre **6 dk 44 sn** (404 sn), 55 adım, 2.374.074 token; lider $0,928, denetçi $0,210, toplam **$1,138**; 39 izin. Görsel: `gorseller/11-temiz-is-basinda.png`.
+- Süre **6 dk 44 sn** (404 sn); **lider 55 adım / 2.374.074 token**, denetçiyle birlikte **65 adım / 2.681.487 token**. Lider $0,928, denetçi $0,210, toplam **$1,138**; 39 izin. Görsel: `gorseller/11-temiz-is-basinda.png`.
 - 9 dosya **+534 / −8**: yeni `closewrite.go` (134), `closewrite_unix.go` (45), `closewrite_windows.go` (52), `closewrite_test.go` (248); değişen `close.go`, `flush.go`, `handoff.go`, `index.go`, `SPEC.md`. `go vet ./...` ve `go test ./...` bu makinede tekrar koşuldu: geçti.
 - Denetçi Windows'ta 2 hata buldu (kilit dosyası silinmeden kapanıyordu; yok-yol hatası bekletiyordu), lider düzeltti. 5 yeni test (paralel 8 kapanış, paralel 3 oturum, aynı damga, kapı edin/bırak).
-- **Karşılaştırma:** cümleli koşu 6 parça / 14:48 / 39 adım / 1,49M token / $1,23; temiz koşu 1 parça / 6:44 / 55 adım / 2,37M token / $1,14.
+- **Karşılaştırma:** cümleli koşu 6 parça / 14:48 / 147 toplam adım (lider 39) / 6,07M toplam token (lider 1,49M) / $1,23; temiz koşu 1 parça / 6:44 / 65 toplam adım (lider 55) / 2,68M toplam token (lider 2,37M) / $1,14.
+- **Token tuzağı:** Oturum özeti (`tokens`, `steps`) alt ajanları saymıyor; ekranda temiz koşu "daha çok token/adım" gibi görünür ama gerçek toplamda cümleli koşu daha çok: 6,07M vs 2,68M token, 147 vs 65 adım. İşçi tek başına 3,14M token yaktı ama ucuz modelde yalnız $0,043 tuttu; maliyetin neredeyse tamamı glm-5.3'ün (lider + denetçi) token'ı.
 - **Yorum:** "kadronu kullan" dikte edilince lider 6 parçaya bölmüştü. Kendi kararıyla ürünün `prompts/subagents.md` kuralına göre geniş aramayı ve düzenlemeyi kendi yaptı, bitmiş işi denetçiye verdi. Yani 6 parçalı dağılım doğal davranış değil, prompt müdahalesinin sonucuydu.
 
 ## Bulgular / notlar

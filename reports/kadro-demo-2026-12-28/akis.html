@@ -210,7 +210,8 @@
     <div class="chips">
       <span class="chip"><b>6</b> parça</span>
       <span class="chip"><b>14:48</b> süre</span>
-      <span class="chip"><b>39</b> adım</span>
+      <span class="chip"><b>147</b> adım</span>
+      <span class="chip"><b>6,07M</b> token</span>
       <span class="chip"><b>$1,23</b> toplam</span>
     </div>
   </div>
@@ -246,7 +247,7 @@
         <span class="cap">lider</span>
         <span class="num">6 parça açtı</span>
         <span class="num muted">14 dk 48 sn · $0,589</span>
-        <span class="num muted">39 adım · 1,49M token</span>
+        <span class="num muted">lider 39 adım · 1,49M token</span>
       </div>
     </div>
   </section>
@@ -408,11 +409,11 @@
         <div class="statline">
           <div><span class="cap">parça</span><b>1</b></div>
           <div><span class="cap">süre</span><b>6:44</b></div>
-          <div><span class="cap">adım</span><b>55</b></div>
+          <div><span class="cap">adım (toplam)</span><b>65</b></div>
           <div><span class="cap">toplam</span><b>$1,14</b></div>
         </div>
-        <p class="small muted" style="margin-top:8px">Lider $0,928 · Denetçi $0,210 · 2,37M token · 39 izin. 9 dosya, +534 / −8 (<code>closewrite.go</code>, <code>closewrite_unix.go</code>, <code>closewrite_windows.go</code>, <code>closewrite_test.go</code> + 5 dosya); <code>go vet</code> ve <code>go test ./...</code> temiz. Denetçi Windows'ta 2 hata buldu, lider düzeltti.</p>
-        <p class="small muted" style="margin-top:6px">Ders: "kadronu kullan" cümlesi 6 parçalı dağılımı zorlamıştı. Ürünün doğal davranışı bu görevde: geniş aramayı ve düzenlemeyi lider kendi yapıyor, bitmiş değişikliği denetçiye veriyor.</p>
+        <p class="small muted" style="margin-top:8px">Lider $0,928 (55 adım · 2,37M token) · Denetçi $0,210 (10 adım · 0,31M token) · toplam 65 adım, 2,68M token · 39 izin. 9 dosya, +534 / −8 (<code>closewrite.go</code>, <code>closewrite_unix.go</code>, <code>closewrite_windows.go</code>, <code>closewrite_test.go</code> + 5 dosya); <code>go vet</code> ve <code>go test ./...</code> temiz. Denetçi Windows'ta 2 hata buldu, lider düzeltti.</p>
+        <p class="small muted" style="margin-top:6px">Ders: "kadronu kullan" cümlesi 6 parçalı dağılımı zorlamıştı. Ürünün doğal davranışı bu görevde: geniş aramayı ve düzenlemeyi lider kendi yapıyor, bitmiş değişikliği denetçiye veriyor. <b style="color:var(--text)">Token tuzağı:</b> oturum özeti yalnız liderin token'ını sayıyor (1,49M vs 2,37M); alt ajanlar dahil gerçek toplam tersine dönüyor: <b style="color:var(--text)">6,07M vs 2,68M</b>. İşçi tek başına 3,14M token yaktı ama ucuz modelde yalnız $0,043 tuttu; pahalı glm'de iki denetim turu $0,574.</p>
       </div>
       <div class="measure">
         <span class="cap">iki koşu yan yana</span>
@@ -421,8 +422,10 @@
           <div class="cmp-row"><span>parça</span><b>6</b><b>1 (denetçi)</b></div>
           <div class="cmp-row"><span>roller</span><b>araştırmacı · işçi · denetçi</b><b>denetçi</b></div>
           <div class="cmp-row"><span>süre</span><b>14:48</b><b>6:44</b></div>
-          <div class="cmp-row"><span>adım</span><b>39</b><b>55</b></div>
-          <div class="cmp-row"><span>token</span><b>1,49M</b><b>2,37M</b></div>
+          <div class="cmp-row"><span>adım (lider)</span><b>39</b><b>55</b></div>
+          <div class="cmp-row"><span>adım (toplam)</span><b>147</b><b>65</b></div>
+          <div class="cmp-row"><span>token (lider)</span><b>1,49M</b><b>2,37M</b></div>
+          <div class="cmp-row"><span>token (toplam)</span><b>6,07M</b><b>2,68M</b></div>
           <div class="cmp-row"><span>maliyet</span><b>$1,23</b><b>$1,14</b></div>
           <div class="cmp-row"><span>testler</span><b class="green">geçti</b><b class="green">geçti</b></div>
         </div>
