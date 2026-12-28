@@ -4,7 +4,8 @@ The list comes from the session's checkpoints (`core/checkpoints.py`): the folde
 the session's first task against the folder now, so a change made by a shell command shows up as
 well as one made by an edit tool. Keeping a change only marks it (the file is already on disk);
 rejecting puts that one file back as it was, and no other file is touched. A kept change waits for
-a decision again if the file changes afterwards.
+a decision again if the file changes afterwards. Python's own cache files are left out: running a
+test writes them, nobody reviews them.
 """
 
 import asyncio
@@ -12,6 +13,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime
 from functools import lru_cache
+from pathlib import PurePosixPath
 
 from openhood.cli import copy
 from openhood.cli.commands import ChatSession
@@ -29,6 +31,12 @@ MAX_DIFF_LINES = 20_000  # above this (old + new) no line diff is computed
 # SequenceMatcher without autojunk is superquadratic on repeated lines; the budget bounds
 # len(old) * len(new) of the part that differs (an equal head and tail cost nothing).
 MAX_DIFF_CELLS = 100_000
+
+
+def worth_review(change: FileChange) -> bool:
+    """False for the bytecode Python writes beside a module (`__pycache__/x.pyc`)."""
+    path = PurePosixPath(change.path)
+    return path.parent.name != "__pycache__" or path.suffix != ".pyc"
 
 
 @dataclass(frozen=True)
@@ -110,7 +118,7 @@ class Review:
             self.items, self.kept, self.message = [], [], copy.DESKTOP_REVIEW_OFF
             return
         try:
-            found = await asyncio.to_thread(points.changes)
+            found = [c for c in await asyncio.to_thread(points.changes) if worth_review(c)]
         except CheckpointUnavailable as exc:
             self.items, self.kept = [], []
             self.message = copy.desktop_review_broken(str(exc))

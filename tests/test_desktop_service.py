@@ -185,7 +185,7 @@ async def test_a_task_waits_for_permission_then_writes_and_shows_its_work(writin
     assert shown["rows"] == [{"kind": "add", "number": 1, "text": "içerik"}]
     gone = await writing.client.get(f"/api/sessions/{session_id}/tool/99", params={"token": TOKEN})
     assert gone.status_code == 404
-    assert done["steps"] >= 1 and "duration" in done
+    assert done["steps"] == len(done["strip"]) - 1 >= 1 and "duration" in done
     assert isinstance(done["interventions"], list)
 
 

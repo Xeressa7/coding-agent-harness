@@ -66,7 +66,8 @@ function blockAt(blocks: Block[], step: number, mark: number | null): number | n
 }
 
 function seconds(value: number | null): string {
-  return value === null ? "" : `${String(value).replace(".", ",")} ${T("DESKTOP_FLOW_SECONDS")}`;
+  if (!value) return ""; // not known, or under a tenth of a second
+  return `${String(value).replace(".", ",")} ${T("DESKTOP_FLOW_SECONDS")}`;
 }
 
 const QUIET_MS = 500; // silence before a letter may answer a permission card

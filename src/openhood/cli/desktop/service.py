@@ -430,7 +430,7 @@ class DesktopService:
                 for name, n in view.models.items()
             ],
             "checkpoints": view.checkpoints,
-            "steps": summary.model_calls,
+            "steps": max(len(view.strip) - 1, 0),  # of the last task, as the duration is
             "duration": (
                 elapsed(summary.last_duration) if not tab.running and summary.last_duration else ""
             ),

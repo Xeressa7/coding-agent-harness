@@ -543,6 +543,26 @@ async def test_review_lists_what_the_task_changed_and_keeps_the_decision(tmp_pat
 
 
 @pytest.mark.anyio
+async def test_review_leaves_pythons_cache_files_out(tmp_path: Path) -> None:
+    tab = Tab(chat_session(tmp_path, overwrite_script("a.txt", "a\n")))
+    tab.send("yaz")
+    await settle(lambda: tab.state == "waiting")
+    tab.choose_permission("allow")
+    await settle(lambda: not tab.running)
+    for name in (
+        "__pycache__/a.cpython-312.pyc",
+        "src/__pycache__/b.pyc",
+        "__pycache__/not.txt",
+        "c.pyc",
+    ):
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"\0x")
+    await tab.refresh_review()
+    assert {c.path for c in tab.review.items} == {"a.txt", "__pycache__/not.txt", "c.pyc"}
+
+
+@pytest.mark.anyio
 async def test_reject_puts_one_file_back_and_never_while_a_task_runs(tmp_path: Path) -> None:
     (tmp_path / "eski.txt").write_bytes(b"bir\n")
     script = [

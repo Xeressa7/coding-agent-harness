@@ -138,6 +138,7 @@ code, pre { font-family: var(--font-mono); font-size: var(--f2); font-stretch: 8
 .plate:hover, .plate.on { background: var(--surface-2); }
 .plate b { font-family: var(--font-mono); font-stretch: 90%; font-size: var(--f3); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .plate .path { display: flex; align-items: center; gap: 4px; font-family: var(--font-mono); font-stretch: 80%; font-size: var(--f1); color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.plate .path:not(.branch) { display: block; }
 .plate .swap { position: absolute; right: 10px; top: 12px; color: var(--text-2); }
 .srow { display: flex; align-items: center; gap: 11px; height: 32px; padding: 0 12px; width: 100%; min-width: 0; background: none; border: 0; border-radius: 0; color: var(--text-2); text-align: left; cursor: pointer; }
 .srow:hover { background: var(--surface); }
@@ -241,7 +242,8 @@ button.tl:hover { background: var(--surface); }
 .tl b { font-weight: 600; color: var(--text); white-space: nowrap; }
 .tl .arg { font-family: var(--font-mono); font-stretch: 85%; font-size: var(--f2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .tl .out { margin-left: auto; font-size: 12px; white-space: nowrap; display: flex; gap: 12px; align-items: center; padding-left: 12px; }
-.tl .out { flex: none; max-width: 60%; } /* a long error is cut, the row never pushes the chat sideways */
+.tl .arg { flex: 0 1 auto; } .tl .out { flex: none; max-width: 60%; } /* a long error is cut, the row never pushes the chat sideways */
+.tl .out:has(.said) { flex: 0 1 auto; min-width: 174px; justify-content: flex-end; } .tl .out > :not(.said) { flex: none; } /* short of room, command and outcome share it */
 .tl .out > .said { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .tl.working { color: var(--text-2); }
 .tb { margin: 2px 0 6px 27px; background: var(--surface); padding: 4px 0; }
@@ -283,7 +285,7 @@ kbd { font-family: var(--font-mono); font-size: var(--f1); padding: 1px 5px; box
 .composer-wrap .composer { max-width: 780px; margin: 0 auto; }
 .composer-bar .chip { display: inline-flex; align-items: center; gap: 8px; height: 28px; padding: 0 9px; background: none; color: var(--text-2); font-size: 12px; white-space: nowrap; max-width: 320px; overflow: hidden; text-overflow: ellipsis; }
 .composer-bar .chip:hover { background: var(--surface-2); color: var(--text); }
-.composer-bar .chip b { color: var(--text); font-family: var(--font-mono); font-stretch: 85%; font-size: var(--f2); font-weight: 500; }
+.composer-bar .chip { min-width: 0; } .composer-bar .chip b { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text); font-family: var(--font-mono); font-stretch: 85%; font-size: var(--f2); font-weight: 500; }
 .stop { display: inline-flex; align-items: center; gap: 9px; height: 30px; padding: 0 13px; border: 0; border-radius: var(--r-control); background: var(--surface-3); font-weight: 600; cursor: pointer; }
 .stop i { width: 8px; height: 8px; background: var(--text); }
 
