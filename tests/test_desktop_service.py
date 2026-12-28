@@ -157,7 +157,7 @@ async def test_a_task_waits_for_permission_then_writes_and_shows_its_work(writin
     await until(lambda: writing.service.session(session_id)["state"] == "waiting")  # type: ignore[index]
     waiting = await writing.get(f"/api/sessions/{session_id}")
     assert waiting["permission"]["name"] == "write_file"
-    assert waiting["permission"]["id"]  # the page answers one call once, by its id
+    assert waiting["permission"]["id"] == 1  # the page answers one card once, by this number
     assert not (writing.service.active / "notlar.txt").exists()  # nothing happens before the answer
     await writing.post(f"/api/sessions/{session_id}/permission", choice="allow")
     done = await writing.settled(session_id)

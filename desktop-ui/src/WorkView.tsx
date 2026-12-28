@@ -99,8 +99,9 @@ export function WorkView({ session }: { session: Session }) {
   // A permission is answered once: a double click or a second key must not reach the next card.
   const decided = useRef("");
   const decide = (choice: string) => {
-    const id = session.permission?.id;
-    if (!id || decided.current === id) return;
+    if (!session.permission) return;
+    const id = `${session.id}:${session.permission.id}`;
+    if (decided.current === id) return;
     decided.current = id;
     post(`/api/sessions/${session.id}/permission`, { choice }).catch(() => {
       if (decided.current === id) decided.current = ""; // it never arrived: let them try again

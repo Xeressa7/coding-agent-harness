@@ -223,6 +223,7 @@ class SessionView:
     status: str = ""
     running: bool = False
     permission: PermissionAsk | None = None
+    asked: int = 0  # permissions asked so far, never reset: tells one card from the next
     question: QuestionAsk | None = None
     changed: Callable[[], None] = field(default=lambda: None, repr=False)
     _reply: Message | None = field(default=None, repr=False)
@@ -325,6 +326,7 @@ class SessionView:
                     self._reply = None
             case PermissionRequested(call=call, summary=summary):
                 self.permission = PermissionAsk(call, summary)
+                self.asked += 1
                 self.status = copy.ACTIVITY_WAITING_PERMISSION
             case QuestionAsked(question=question, options=options, why=why):
                 self.question = QuestionAsk(question, options, why or "")

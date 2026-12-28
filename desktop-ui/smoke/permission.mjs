@@ -1,5 +1,5 @@
 // The window's permission card, for real: a scripted model asks to write a file, the card shows,
-// "Reddet" sends the refusal and the file is not written, then a second task is allowed and the
+// "Verme" sends the refusal and the file is not written, then a second task is allowed and the
 // file appears. Run: npm run build && node smoke/permission.mjs [screenshot.png]
 import { _electron as electron } from "playwright-core";
 import { execFileSync, spawn } from "node:child_process";
@@ -27,11 +27,11 @@ try {
   await page.waitForSelector(".ask-box", { timeout: 60000 });
   console.log("card text:", (await page.locator(".ask-box").innerText()).replace(/\n/g, " | "));
   if (process.argv[2]) await page.screenshot({ path: process.argv[2] });
-  await page.getByRole("button", { name: "Reddet" }).click();
+  await page.getByRole("button", { name: "Verme" }).click();
   await page.waitForFunction(() => !document.querySelector(".composer .stop"), null, { timeout: 60000 });
   console.log("file after refusal:", existsSync(path.join(folder, "not.txt")));
   if (existsSync(path.join(folder, "not.txt"))) throw new Error("the refused file was written");
-  await page.getByRole("button", { name: "Yeni oturum" }).click();
+  await page.getByRole("button", { name: "Yeni görev" }).click();
   await page.locator(".composer textarea").fill("tekrar yaz");
   await page.keyboard.press("Enter");
   await page.waitForSelector(".ask-box", { timeout: 60000 });

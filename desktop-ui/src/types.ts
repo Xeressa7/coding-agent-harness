@@ -66,7 +66,7 @@ export interface Session {
   touched: { path: string; marks: string }[];
   tokens: string;
   cost: string;
-  permission: { id: string; title: string; name: string; summary: string; diff: DiffRow[] | null } | null;
+  permission: { id: number; title: string; name: string; summary: string; diff: DiffRow[] | null } | null;
   question: { question: string; options: string[]; why: string } | null;
   changes: number;
   warning: string;
