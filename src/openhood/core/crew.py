@@ -1,9 +1,10 @@
-"""The crew view of a session: who leads, which parts the task was split into and how each one
-is doing. A fold over the session's events, so a live session and a saved log read the same."""
+"""The crew view of a session: who leads, which parts a task was split into, how each one is
+doing and in what order it happened. A fold over the session's events, so a live session and a
+saved log read the same. Every task of the session stays readable."""
 
 import json
 from collections.abc import Iterable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any, Literal, cast
 
@@ -55,6 +56,8 @@ class Part:
     subtype: str = ""
     denials: tuple[str, ...] = ()
     carried: bool = False  # still running from an earlier task
+    asked: str = ""  # what the leader told it to do
+    answer: str = ""  # its whole answer, when the leader waited for it
 
 
 def _elapsed(start: datetime | None, end: datetime | None, now: datetime) -> float | None:
@@ -77,7 +80,34 @@ def _waiting(call: ToolCall) -> Part | None:
     title = str(args.get("title") or args.get("prompt") or "")
     harness = str(args.get("harness") or "openhood")
     role = str(args.get("role") or "worker") if harness == "openhood" else harness
-    return Part("", call.id, role, short(title, 40))
+    return Part("", call.id, role, short(title, 40), asked=str(args.get("prompt") or ""))
+
+
+def _answer(content: str) -> str:
+    """The child's own text of an `agent` result, without the lines about the run."""
+    _, marker, text = content.partition("\n--- result ---\n")
+    return text if marker else content
+
+
+@dataclass
+class _Task:
+    """One task of the session."""
+
+    title: str = ""
+    provider: str | None = None
+    model: str | None = None
+    effort: str | None = None
+    state: LeaderState = "idle"
+    started: datetime | None = None
+    ended: datetime | None = None
+    cost: float | None = None
+    split: bool = False  # this task started a part
+    parts: list[Part] = field(default_factory=lambda: [])
+    notes: list[dict[str, Any]] = field(default_factory=lambda: [])  # why the crew fell short
+    flow: list[dict[str, Any]] = field(default_factory=lambda: [])  # hand-outs, in order
+    steps: int = 0  # the leader's replies since its last hand-out
+    acted: bool = False  # it wrote or ran something itself since then
+    last_text: str = ""  # its latest reply that called no tool
 
 
 class CrewState:
@@ -88,78 +118,107 @@ class CrewState:
         self.reset()
 
     def reset(self) -> None:
-        self._parts: list[Part] = []
-        self._provider: str | None = None
-        self._model: str | None = None
-        self._effort: str | None = None
-        self._state: LeaderState = "idle"
-        self._started: datetime | None = None
-        self._ended: datetime | None = None
-        self._cost: float | None = None
-        self._split = False  # this task started a part
+        self._past: list[_Task] = []
+        self._task = _Task()
         self._seen: set[str] = set()  # part ids of the whole session
-        self._notes: list[dict[str, Any]] = []  # why the crew did not work as set up
         self.version += 1
 
     def apply(self, event: Event) -> None:
+        task = self._task
         match event:
             case TaskStarted():
-                self._parts = [
-                    replace(p, carried=True) for p in self._parts if p.state == "running"
-                ]
-                self._provider, self._model = event.provider, event.model
-                self._effort = event.effort
-                self._state, self._split, self._cost = "working", False, None
-                self._notes = []
-                self._started, self._ended = event.timestamp, None
+                carried = [replace(p, carried=True) for p in task.parts if p.state == "running"]
+                if task.started is not None:
+                    self._past.append(task)
+                self._task = _Task(
+                    title=event.request or event.task,
+                    provider=event.provider,
+                    model=event.model,
+                    effort=event.effort,
+                    state="working",
+                    started=event.timestamp,
+                    parts=carried,
+                )
             case ModelReplied():
                 self._spend(event.cost_usd)
                 if not event.side:
-                    self._parts += [p for p in map(_waiting, event.tool_calls) if p is not None]
+                    self._reply(event)
             case ContextCompacted():
                 self._spend(event.cost_usd)
             case PermissionRequested() | QuestionAsked():
-                self._state = "waiting"
-            case ModelStarted() | ToolStarted():
-                if self._state != "waiting" or isinstance(event, ToolStarted):
-                    self._state = "working"
+                task.state = "waiting"
+            case ModelStarted():
+                if task.state != "waiting":
+                    task.state = "working"
+            case ToolStarted(category=category):
+                task.state = "working"
+                task.acted = task.acted or category in ("write", "exec")
             case ToolFinished(call=call):
-                self._state = "working"
+                task.state = "working"
                 # Refused or failed before a child started: nothing is waiting any more.
-                self._parts = [
-                    p for p in self._parts if not (p.call_id == call.id and p.state == "waiting")
+                task.parts = [
+                    p for p in task.parts if not (p.call_id == call.id and p.state == "waiting")
                 ]
+                if call.name == "agent":
+                    text = _answer(event.full_content or event.result.content)
+                    task.parts = [
+                        replace(p, answer=text) if p.call_id == call.id and not p.background else p
+                        for p in task.parts
+                    ]
             case SubagentPart():
                 self._part(event)
             case HarnessIntervened():
                 if not self._note(event):
                     return
             case TaskFinished(reason=reason):
-                self._state, self._ended = _LEADER_END[reason], event.timestamp
-                self._parts = [p for p in self._parts if p.state != "waiting"]
+                task.state, task.ended = _LEADER_END[reason], event.timestamp
+                task.parts = [p for p in task.parts if p.state != "waiting"]
                 if reason in ("cancelled", "error"):  # the waits were cut: their children too
-                    self._parts = [
+                    task.parts = [
                         replace(p, state="stopped", ended_at=event.timestamp)
                         if p.state == "running" and not p.background
                         else p
-                        for p in self._parts
+                        for p in task.parts
                     ]
+                if task.split:
+                    self._say(task.last_text, final=True)
             case _:
                 return
         self.version += 1
 
+    def _reply(self, event: ModelReplied) -> None:
+        task = self._task
+        task.steps += 1
+        task.last_text = "" if event.tool_calls else event.text.strip()
+        started = [p for p in map(_waiting, event.tool_calls) if p is not None]
+        if not started:
+            return
+        task.parts += started
+        task.steps -= 1  # the hand-out itself is not the leader looking around
+        self._say(event.text.strip())
+        calls = [p.call_id for p in started]
+        task.flow.append({"kind": "round", "parts": calls})
+
+    def _say(self, text: str, *, final: bool = False) -> None:
+        """The leader's entry before a hand-out, and the one that closes the task."""
+        task = self._task
+        entry = {"kind": "leader", "text": text, "steps": task.steps, "acted": task.acted}
+        task.flow.append({**entry, "final": final})
+        task.steps, task.acted = 0, False
+
     def settle(self) -> None:
         """A replayed log: nothing in it can still be running."""
-        self._parts = [
-            replace(p, state="stopped", ended_at=p.ended_at or p.started_at)
-            if p.state == "running"
-            else p
-            for p in self._parts
-            if p.state != "waiting"
-        ]
-        if self._state in ("working", "waiting"):
-            self._state = "stopped"
-            self._ended = self._ended or self._started
+        for task in (*self._past, self._task):
+            task.parts = [
+                replace(p, state="stopped", ended_at=p.ended_at or p.started_at)
+                if p.state == "running"
+                else p
+                for p in task.parts
+                if p.state != "waiting"
+            ]
+            if task.state in ("working", "waiting"):
+                task.state = "stopped"
+                task.ended = task.ended or task.started
         self.version += 1
 
     def _note(self, event: HarnessIntervened) -> bool:
@@ -172,38 +231,55 @@ class CrewState:
             and role not in ("compact", "refine")
         )
         note = {"code": data.get("code"), "role": role, "summary": event.summary}
-        new = (told or routed_away) and note not in self._notes
+        new = (told or routed_away) and note not in self._task.notes
         if new:
-            self._notes.append(note)
+            self._task.notes.append(note)
         return new
 
     def _spend(self, cost: float | None) -> None:
         if cost is not None:
-            self._cost = (self._cost or 0.0) + cost
+            self._task.cost = (self._task.cost or 0.0) + cost
 
     def _part(self, event: SubagentPart) -> None:
-        index = next((i for i, p in enumerate(self._parts) if p.id == event.part_id), None)
-        if index is None and event.part_id in self._seen:
-            return  # the late end of an earlier task's part
-        self._seen.add(event.part_id)
-        if index is None:
+        task = self._task
+        owners = [t for t in (*self._past, task) if any(p.id == event.part_id for p in t.parts)]
+        if not owners:
+            if event.part_id in self._seen:
+                return
+            self._seen.add(event.part_id)
             index = next(
                 (
                     i
-                    for i, p in enumerate(self._parts)
+                    for i, p in enumerate(task.parts)
                     if p.state == "waiting" and p.call_id == event.call_id
                 ),
-                len(self._parts),
+                len(task.parts),
             )
-            old = Part(event.part_id, event.call_id, event.role, event.title)
-            self._split = True
+            if index == len(task.parts):  # no reply announced it: it joins the latest round
+                self._join_round(event)
+                task.parts.append(Part(event.part_id, event.call_id, event.role, event.title))
+            task.parts[index] = self._moved(task.parts[index], event)
+            task.split = True
+            return
+        for owner in owners:  # a carried part moves in the task that handed it out too
+            owner.parts = [
+                self._moved(p, event) if p.id == event.part_id else p for p in owner.parts
+            ]
+
+    def _join_round(self, event: SubagentPart) -> None:
+        flow = self._task.flow
+        if flow and flow[-1]["kind"] == "round":
+            flow[-1] = {**flow[-1], "parts": [*flow[-1]["parts"], event.call_id]}
         else:
-            old = self._parts[index]
+            flow.append({"kind": "round", "parts": [event.call_id]})
+
+    @staticmethod
+    def _moved(old: Part, event: SubagentPart) -> Part:
         running = event.phase in ("started", "progress")
         state: PartState = (
             "running" if running else cast(PartState, event.phase)  # done, failed, stopped
         )
-        part = replace(
+        return replace(
             old,
             id=event.part_id,
             role=event.role,
@@ -223,11 +299,14 @@ class CrewState:
             subtype=event.subtype,
             denials=event.denials,
         )
-        self._parts[index : index + 1] = [part]
 
-    def view(self, now: datetime | None = None) -> dict[str, Any]:
-        """JSON-ready. `elapsed_s` of a running part counts up to `now`."""
+    def view(self, now: datetime | None = None, task: int | None = None) -> dict[str, Any]:
+        """JSON-ready view of one task (`task` counts from 0, None: the latest; out of range:
+        the latest). `elapsed_s` of a running part counts up to `now`."""
         now = now or datetime.now(UTC)
+        every = [*self._past, self._task] if self._task.started is not None else [self._task]
+        index = task if task is not None and 0 <= task < len(every) else len(every) - 1
+        shown = every[index]
         parts = [
             {
                 "id": p.id or None,
@@ -249,35 +328,59 @@ class CrewState:
                 "result": p.result,
                 "subtype": p.subtype,
                 "denials": list(p.denials),
+                "asked": p.asked,
+                "answer": p.answer,
             }
-            for p in self._parts
+            for p in shown.parts
         ]
-        costs = [c for c in (self._cost, *(p.cost_usd for p in self._parts)) if c is not None]
-        elapsed = _elapsed(self._started, self._ended, now)
+        costs = [c for c in (shown.cost, *(p.cost_usd for p in shown.parts)) if c is not None]
+        elapsed = _elapsed(shown.started, shown.ended, now)
         counts = {
-            state: sum(p.state == state for p in self._parts)
+            state: sum(p.state == state for p in shown.parts)
             for state in ("waiting", "running", "done", "failed", "stopped")
         }
-        finished = self._state in ("done", "failed", "stopped")
+        finished = shown.state in ("done", "failed", "stopped")
+        kept = {p.call_id for p in shown.parts}
+        flow: list[dict[str, Any]] = []
+        for entry in shown.flow:
+            if entry["kind"] != "round":
+                flow.append(dict(entry))
+            elif calls := [c for c in entry["parts"] if c in kept]:
+                flow.append({**entry, "parts": calls})
+            elif flow and flow[-1]["kind"] == "leader":
+                flow.pop()  # every call of the hand-out was refused: there was none
         return {
             "leader": {
-                "provider": self._provider,
-                "model": self._model,
-                "effort": self._effort,
-                "state": self._state,
-                "started_at": self._started.isoformat() if self._started else None,
+                "provider": shown.provider,
+                "model": shown.model,
+                "effort": shown.effort,
+                "state": shown.state,
+                "started_at": shown.started.isoformat() if shown.started else None,
                 "elapsed_s": elapsed,
-                "cost_usd": self._cost,
+                "cost_usd": shown.cost,
             },
             "parts": parts,
+            "flow": flow,
             "totals": {
                 "parts": len(parts),
                 **counts,
                 "cost_usd": sum(costs) if costs else None,
                 "elapsed_s": elapsed,
             },
-            "not_split": finished and not self._split,
-            "notes": [dict(n) for n in self._notes],
+            "not_split": finished and not shown.split,
+            "notes": [dict(n) for n in shown.notes],
+            "task": index,
+            "tasks": [
+                {
+                    "index": i,
+                    "title": short(t.title, 80),
+                    "state": t.state,
+                    "parts": len(t.parts),
+                    "at": t.started.isoformat() if t.started else None,
+                }
+                for i, t in enumerate(every)
+                if t.started is not None
+            ],
         }
 
 

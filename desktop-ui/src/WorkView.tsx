@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { post } from "./api";
 import { Composer } from "./Composer";
+import { Head } from "./CrewArt";
 import { useApp } from "./ctx";
 import { useConfirm } from "./Dialog";
 import { DiffView } from "./DiffView";
@@ -272,6 +273,13 @@ function Row({ message }: { message: Message }) {
   if (kind === "user") return <div className="user">{text}</div>;
   if (kind === "agent") return <Markdown text={text} />;
   if (kind === "tool" && tool) return <ToolLine tool={tool} />;
+  if (kind === "part" && message.role)
+    return (
+      <div className="cr-chat">
+        <Head role={message.role} size={32} mod={message.phase === "started" ? "lit" : message.phase === "failed" ? "error" : ""} />
+        <span>{text}</span>
+      </div>
+    );
   if (kind === "note") {
     const [title, ...rest] = text.split(" · ");
     const body = rest.join(" · ");

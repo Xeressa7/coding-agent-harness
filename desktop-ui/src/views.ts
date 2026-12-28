@@ -5,6 +5,7 @@ import type { IconName } from "./ui";
 
 export const VIEWS: { view: View; icon: IconName; text: string }[] = [
   { view: "work", icon: "work", text: "DESKTOP_VIEW_WORK" },
+  { view: "crew", icon: "agent", text: "DESKTOP_VIEW_CREW" },
   { view: "changes", icon: "changes", text: "DESKTOP_TAB_REVIEW" },
   { view: "terminal", icon: "terminal", text: "DESKTOP_NAV_TERMINAL" },
   { view: "files", icon: "file", text: "DESKTOP_NAV_FILES" },

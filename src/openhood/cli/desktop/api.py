@@ -244,8 +244,8 @@ def create_desktop_app(service: DesktopService, token: str, port: int | None = N
     # ---------------------------------------------------------------- crew
 
     @app.get("/api/sessions/{session_id}/crew")
-    async def crew_view(session_id: str) -> Any:
-        return found(service.crew_view(session_id))
+    async def crew_view(session_id: str, task: int | None = None) -> Any:
+        return found(service.crew_view(session_id, task))
 
     @app.get("/api/crew")
     async def crew(session: str | None = None) -> JSON:

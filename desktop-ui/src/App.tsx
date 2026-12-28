@@ -11,7 +11,9 @@ import { SessionView } from "./SessionView";
 import { SettingsView } from "./SettingsView";
 import { TitleBar } from "./TitleBar";
 import { loadTexts, T } from "./texts";
-import type { Connections, Home, Session } from "./types";
+import type { Connections, CrewView, Home, Session } from "./types";
+import { CrewDefs } from "./CrewArt";
+import "./crew.css";
 
 const SEEN = "openhood.connect.seen";
 
@@ -47,13 +49,14 @@ export default function App() {
   const [palette, setPalette] = useState(false);
   const seen = useRef<Record<string, Session>>({});
   const open = useRef<(id: string) => void>(() => {});
-  const [ticks, setTicks] = useState({ sidebar: 0, home: 0, project: 0, connections: 0, compare: 0 });
+  const [ticks, setTicks] = useState({ sidebar: 0, home: 0, project: 0, connections: 0, compare: 0, crew_setup: 0 });
+  const [crews, setCrews] = useState<Record<string, CrewView>>({});
   const [theme, setTheme] = useState(0);
   const [seed, setSeed] = useState<{ text: string; n: number }>();
   const [error, setError] = useState(false);
   const [header, setHeader] = useState({ project: "", path: "", branch: "" });
 
-  const bump = useCallback((what: "sidebar" | "home" | "project" | "connections" | "compare" = "project") => setTicks((t) => ({ ...t, [what]: t[what] + 1 })), []);
+  const bump = useCallback((what: "sidebar" | "home" | "project" | "connections" | "compare" | "crew_setup" = "project") => setTicks((t) => ({ ...t, [what]: t[what] + 1 })), []);
 
   useEffect(() => {
     let stop = () => {};
@@ -76,6 +79,7 @@ export default function App() {
                 return rest;
               });
             else if (push.type === "theme") setTheme((n) => n + 1);
+            else if (push.type === "crew") setCrews((all) => ({ ...all, [push.id]: push.data as CrewView }));
             else bump(push.type);
           },
           (open) => {
@@ -137,6 +141,9 @@ export default function App() {
       sessions,
       front,
       ticks,
+      crews,
+      // A pushed view is newer than an answer that was still on its way.
+      crewLoaded: (id, view) => setCrews((all) => (all[id] ? all : { ...all, [id]: view })),
       seed,
       suggest: (text) => {
         setSeed({ text, n: Date.now() });
@@ -166,7 +173,7 @@ export default function App() {
       connect: () => setConnecting(true),
       palette: () => setPalette(true),
     }),
-    [route, go, sessions, front, ticks, seed, bump],
+    [route, go, sessions, front, ticks, crews, seed, bump],
   );
 
   if (error) return <div className="boot">{T("DESKTOP_LINK_LOST")}</div>;
@@ -176,6 +183,7 @@ export default function App() {
   return (
     <AppContext.Provider value={app}>
       <link rel="stylesheet" href={themeUrl(theme)} onLoad={markMode} />
+      <CrewDefs />
       <div className="shell">
         <TitleBar />
         <Rail project={header.project} path={header.path} branch={header.branch} />

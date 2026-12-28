@@ -24,11 +24,14 @@ export interface ToolRow {
 }
 
 export interface Message {
-  kind: "user" | "agent" | "note" | "error" | "question" | "tool";
+  kind: "user" | "agent" | "note" | "error" | "question" | "tool" | "part";
   text: string;
   tool?: ToolRow;
   /** A note a harness layer left in the conversation: which layer. */
   layer?: string;
+  /** A part that started or ended: whose, and which of the two. */
+  role?: PartRole;
+  phase?: "started" | "done" | "failed" | "stopped";
 }
 
 export interface Intervention {
@@ -72,6 +75,10 @@ export interface Session {
   warning: string;
   git: Git | null;
   logPath: string;
+  /** Both crew layers are open: a task here is split into parts. */
+  crewOn: boolean;
+  /** The task runs, or a background part of it still does. */
+  working: boolean;
 }
 
 export interface SidebarRow {
@@ -104,7 +111,6 @@ export interface Home {
   badge: { text: string; tone: "ok" | "warn" | "active" };
   model: string;
   project: { name: string; path: string; git: Git | null; sessions: string };
-  stats: { projects: number; open: number; running: number; done: number; problems: number };
   suggestions: { label: string; prompt: string }[];
   activity: TaskRow[];
 }
@@ -268,4 +274,111 @@ export interface Timeline {
   busy: boolean;
   note?: string;
   steps: TimelineStep[];
+}
+
+export type CrewRole = "main" | "worker" | "researcher" | "designer" | "reviewer";
+/** A crew role, or another harness a part was handed to (no crew picture). */
+export type PartRole = CrewRole | "claude";
+export type PartState = "waiting" | "running" | "done" | "failed" | "stopped";
+export type LeaderState = "idle" | "working" | "waiting" | "done" | "failed" | "stopped";
+
+export interface CrewPart {
+  id: string | null;
+  call_id: string;
+  role: PartRole;
+  role_label: string;
+  title: string;
+  state: PartState;
+  state_label: string;
+  model: string | null;
+  provider_label: string;
+  effort: string | null;
+  carried: boolean;
+  /** What the leader asked for, and the whole answer when it waited for it. */
+  asked: string;
+  answer: string;
+  background: boolean;
+  started_at: string | null;
+  elapsed_s: number | null;
+  cost_usd: number | null;
+  action: string;
+  result: string;
+  subtype: string;
+  denials: string[];
+}
+
+/** The order things happened in: the leader's words before a hand-out, then the parts it sent. */
+export type CrewEntry =
+  | { kind: "leader"; line: string; text: string; final: boolean }
+  | { kind: "round"; parts: string[] };
+
+/** One session's leader and parts (core/crew.py, worded by cli/desktop/crew.py). */
+export interface CrewView {
+  leader: {
+    model: string | null;
+    provider_label: string;
+    effort: string | null;
+    state: LeaderState;
+    state_label: string;
+    headline: string;
+    started_at: string | null;
+    elapsed_s: number | null;
+    cost_usd: number | null;
+  };
+  parts: CrewPart[];
+  flow: CrewEntry[];
+  /** Which task of the session this is, and all of them in the order they ran. */
+  task: number;
+  tasks: { index: number; label: string }[];
+  totals: { parts: number; running: number; cost_usd: number | null; elapsed_s: number | null; tally: string };
+  not_split: boolean;
+  /** Why the crew did not work as it was set up, one line each. */
+  notes: { code: string | null; role: string | null; text: string }[];
+}
+
+export type CrewInputs = Record<"image" | "video" | "audio", boolean | null>;
+
+export interface CrewChoice {
+  provider: string;
+  provider_label: string;
+  model: string;
+  effort: string | null;
+  training: boolean;
+}
+
+export interface CrewRow extends CrewChoice {
+  role: CrewRole;
+  label: string;
+  /** One or two sentences, written by the model that proposed the crew. */
+  reason: string;
+  /** Who takes the job when this model's quota runs out. */
+  fallback: { provider: string; model: string; effort: string | null; reason: string } | null;
+  tasks_per_month: number | null;
+  unlimited: boolean;
+}
+
+export interface CrewSetup {
+  status: "none" | "thinking" | "proposed" | "on";
+  proposed_by: { provider: string; model: string } | null;
+  roles: CrewRow[];
+  /** Connected providers that have plan sizes; `plan` is null until the person says which. */
+  plans: { provider: string; plan: string | null; options: string[] }[];
+  /** Why the last proposal failed. */
+  error?: string;
+}
+
+export interface CrewCandidate {
+  value: string;
+  provider: string;
+  provider_label: string;
+  model: string;
+  name: string;
+  efforts: string[];
+  inputs: CrewInputs;
+  tasks_per_month: number | null;
+  unlimited: boolean;
+  training: boolean;
+  current: boolean;
+  suitable: boolean;
+  reason: string;
 }

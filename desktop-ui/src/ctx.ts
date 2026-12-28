@@ -1,9 +1,9 @@
 // What every view shares: where the window is, the open sessions and the "something changed"
 // counters the sidecar's pushes bump.
 import { createContext, useContext } from "react";
-import type { Session } from "./types";
+import type { CrewView, Session } from "./types";
 
-export type View = "work" | "changes" | "terminal" | "files" | "inside" | "timeline" | "compare";
+export type View = "work" | "crew" | "changes" | "terminal" | "files" | "inside" | "timeline" | "compare";
 export type Route =
   | { page: "home" }
   | { page: "session"; id: string; view: View }
@@ -15,7 +15,10 @@ export interface App {
   sessions: Record<string, Session>;
   /** The session last looked at: settings apply to it. */
   front: string | undefined;
-  ticks: { sidebar: number; home: number; project: number; connections: number; compare: number };
+  ticks: { sidebar: number; home: number; project: number; connections: number; compare: number; crew_setup: number };
+  /** The crew view of the sessions, as pushed. */
+  crews: Record<string, CrewView>;
+  crewLoaded: (id: string, view: CrewView) => void;
   start: (text: string) => Promise<void>;
   openSaved: (key: string) => Promise<void>;
   close: (id: string) => Promise<void>;
