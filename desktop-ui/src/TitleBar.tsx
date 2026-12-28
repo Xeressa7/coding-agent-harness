@@ -1,6 +1,7 @@
 // The title bar: the brand, the task's name and its two tabs. In the Electron window it replaces the
 // system bar (the window controls are drawn over its right end), so the empty part drags the window.
 import { useApp } from "./ctx";
+import { setMode, useMode, type Density } from "./mode";
 import { setSide, useSide } from "./side";
 import { T } from "./texts";
 import { IconButton, Mark } from "./ui";
@@ -11,9 +12,15 @@ const TABS = [
   { view: "changes", text: "DESKTOP_TAB_REVIEW" },
 ] as const;
 
+const MODES: { mode: Density; text: string }[] = [
+  { mode: "sade", text: "DESKTOP_TERM_MODE_SADE" },
+  { mode: "kaput", text: "DESKTOP_TERM_MODE_HOOD" },
+];
+
 export function TitleBar() {
   const app = useApp();
   const side = useSide();
+  const mode = useMode();
   const route = app.route;
   const session = route.page === "session" ? app.sessions[route.id] : undefined;
   const view = route.page === "session" ? route.view : undefined;
@@ -46,6 +53,15 @@ export function TitleBar() {
                 </button>
               ))}
             </div>
+            {view === "work" && (
+              <div className="mode-switch" role="group" aria-label={T("DESKTOP_MODE_SWITCH")} title={T("DESKTOP_MODE_TIP")}>
+                {MODES.map((option) => (
+                  <button key={option.mode} type="button" aria-pressed={mode === option.mode} className={mode === option.mode ? "on" : ""} onClick={() => setMode(option.mode)}>
+                    {T(option.text)}
+                  </button>
+                ))}
+              </div>
+            )}
           </>
         )}
         <span className="grow" />

@@ -1,16 +1,37 @@
 // The side list of the work area: what the harness did, one line each. A line opens in place
-// (one at a time) and the four gauges under the list open a window with the detail.
+// (one at a time). In Sade mode four gauges under the list open a window with the detail; in
+// Kaput mode the same four sit open in a second column beside the list.
 import { useEffect, useRef, useState } from "react";
 import { get } from "./api";
 import { Gauge, number } from "./Meter";
+import { useMode } from "./mode";
 import { T } from "./texts";
 import type { Intervention, Meter, Session } from "./types";
 
 export function Ray({ session }: { session: Session }) {
   const [open, setOpen] = useState<string>("");
+  const [meter, setMeter] = useState<Meter | null>(null);
+  const hood = useMode() === "kaput";
   const list = [...session.interventions].reverse();
+  // A run streams many updates: the gauges are read again a moment after the last one.
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      get<Meter>(`/api/sessions/${session.id}/meter`).then(setMeter).catch(() => setMeter(null));
+    }, 600);
+    return () => window.clearTimeout(timer);
+  }, [session.id, session.state, session.tokens]);
+  const gauges = gaugeRows(session, meter);
+  const items = (
+    <ul className="iv plain">
+      {list.length === 0 && <li className="iv-empty muted">{T("DESKTOP_RAY_EMPTY")}</li>}
+      {list.map((item) => {
+        const key = String(item.n);
+        return <Row key={key} item={item} open={open === key} onToggle={() => setOpen(open === key ? "" : key)} />;
+      })}
+    </ul>
+  );
   return (
-    <aside className="ray" aria-label={T("DESKTOP_TERM_HARNESS_DID")}>
+    <aside className={hood ? "ray hood" : "ray"} aria-label={T("DESKTOP_TERM_HARNESS_DID")}>
       <div className="ray-head">
         <h2 className="cap rule">
           {T("DESKTOP_TERM_HARNESS_DID")}
@@ -21,14 +42,24 @@ export function Ray({ session }: { session: Session }) {
           )}
         </h2>
       </div>
-      <ul className="iv plain">
-        {list.length === 0 && <li className="iv-empty muted">{T("DESKTOP_RAY_EMPTY")}</li>}
-        {list.map((item) => {
-          const key = String(item.n);
-          return <Row key={key} item={item} open={open === key} onToggle={() => setOpen(open === key ? "" : key)} />;
-        })}
-      </ul>
-      <Gauges session={session} />
+      {hood ? (
+        <div className="ray-cols">
+          {items}
+          <div className="ray-sections">
+            {gauges.map((g) => (
+              <section key={g.id} className="ray-section">
+                <h3 className="cap rule">{g.label}</h3>
+                <Detail which={g.id} session={session} meter={meter} />
+              </section>
+            ))}
+          </div>
+        </div>
+      ) : (
+        <>
+          {items}
+          <Gauges session={session} meter={meter} gauges={gauges} />
+        </>
+      )}
     </aside>
   );
 }
@@ -65,18 +96,21 @@ function Row({ item, open, onToggle }: { item: Intervention; open: boolean; onTo
 }
 
 type Which = "context" | "model" | "cost" | "undo";
+type GaugeRow = { id: Which; label: string; value: string };
 
-function Gauges({ session }: { session: Session }) {
-  const [meter, setMeter] = useState<Meter | null>(null);
+function gaugeRows(session: Session, meter: Meter | null): GaugeRow[] {
+  const none = T("DESKTOP_GAUGE_NONE");
+  return [
+    { id: "context", label: T("DESKTOP_GAUGE_CONTEXT"), value: meter?.context?.short ?? none },
+    { id: "model", label: T("DESKTOP_GAUGE_MODEL"), value: session.models.length ? String(session.models.length) : none },
+    { id: "cost", label: T("DESKTOP_GAUGE_COST"), value: meter?.cost || none },
+    { id: "undo", label: T("DESKTOP_GAUGE_UNDO"), value: String(session.checkpoints) },
+  ];
+}
+
+function Gauges({ session, meter, gauges }: { session: Session; meter: Meter | null; gauges: GaugeRow[] }) {
   const [which, setWhich] = useState<Which | "">("");
   const box = useRef<HTMLDivElement>(null);
-  // A run streams many updates: the gauges are read again a moment after the last one.
-  useEffect(() => {
-    const timer = window.setTimeout(() => {
-      get<Meter>(`/api/sessions/${session.id}/meter`).then(setMeter).catch(() => setMeter(null));
-    }, 600);
-    return () => window.clearTimeout(timer);
-  }, [session.id, session.state, session.tokens]);
   // One window at a time: a click outside or Esc closes it.
   useEffect(() => {
     if (!which) return;
@@ -94,15 +128,6 @@ function Gauges({ session }: { session: Session }) {
     };
   }, [which]);
 
-  const none = T("DESKTOP_GAUGE_NONE");
-  const context = meter?.context ?? null;
-  const contextText = context?.short ?? none;
-  const gauges: { id: Which; label: string; value: string }[] = [
-    { id: "context", label: T("DESKTOP_GAUGE_CONTEXT"), value: contextText },
-    { id: "model", label: T("DESKTOP_GAUGE_MODEL"), value: session.models.length ? String(session.models.length) : none },
-    { id: "cost", label: T("DESKTOP_GAUGE_COST"), value: meter?.cost || none },
-    { id: "undo", label: T("DESKTOP_GAUGE_UNDO"), value: String(session.checkpoints) },
-  ];
   const current = gauges.find((g) => g.id === which);
   return (
     <div className="ray-foot" ref={box}>

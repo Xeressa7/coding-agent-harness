@@ -5,6 +5,7 @@ import { ConnectDialog } from "./ConnectDialog";
 import { notifyChange } from "./notify";
 import { Palette } from "./Palette";
 import { HomePage } from "./HomePage";
+import { setMode, useMode } from "./mode";
 import { CustomPage, MemoryPage, ProjectsPage, TasksPage } from "./Pages";
 import { Rail } from "./Rail";
 import { SessionView } from "./SessionView";
@@ -110,19 +111,25 @@ export default function App() {
   }, []);
   open.current = (id) => go({ page: "session", id, view: "work" });
 
-  // Ctrl+K (Cmd+K on a Mac) opens the command palette from anywhere.
+  // Ctrl+P (Cmd+P on a Mac) opens the command palette; Ctrl+K flips the workspace density.
+  const mode = useMode();
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+      if (!(event.ctrlKey || event.metaKey)) return;
+      const key = event.key.toLowerCase();
+      if (key === "p") {
         event.preventDefault();
         setPalette((on) => !on);
+      } else if (key === "k") {
+        event.preventDefault();
+        setMode(mode === "sade" ? "kaput" : "sade");
       }
     };
     window.addEventListener("keydown", onKey);
     return () => {
       window.removeEventListener("keydown", onKey);
     };
-  }, []);
+  }, [mode]);
 
   // A session in front that this window has not read yet (opened from another place).
   useEffect(() => {
