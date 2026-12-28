@@ -1,16 +1,16 @@
-"""The crew as the window shows it: a session's parts, the current role map, the candidates of
-one role and the two ways to change it. Every number and reason comes from here."""
+"""The crew as the window shows it: a session's parts, the crew or its proposal, the candidates
+of one role and the ways to change it. Every number and reason comes from here."""
 
 import math
 from typing import Any
 
 from openhood.cli import copy
-from openhood.cli.commands import ChatSession
+from openhood.cli.commands import ChatSession, CommandReply
 from openhood.cli.desktop.settings import plain
-from openhood.core import capacity as gate
-from openhood.core.advisor import Advice, Candidate, candidate_rows
+from openhood.core.advisor import Candidate, candidate_rows
 from openhood.core.crew import CrewState
-from openhood.core.roles import CREW_ROLES, Target, parse_target
+from openhood.core.crew_proposal import Proposal, fact_against, family, tasks_left
+from openhood.core.roles import CREW_ROLES, SHARED_ROLE, Target, parse_target
 from openhood.llm import plans, pricing
 from openhood.llm.providers import PROVIDERS
 from openhood.tools.subagent_progress import one_line
@@ -83,7 +83,16 @@ def _training(target: Target) -> bool:
     return facts is not None and facts.training
 
 
-def _role_row(session: ChatSession, role: str, target: Target, reason: str) -> JSON:
+def _fallback(target: Target, spare: Target | None, reason: str) -> JSON | None:
+    if spare is None or spare.provider == target.provider:
+        return None
+    return {"provider": spare.provider, "model": spare.model, "effort": spare.effort,
+            "reason": reason}  # fmt: skip
+
+
+def _role_row(
+    session: ChatSession, role: str, target: Target, reason: str, fallback: JSON | None
+) -> JSON:
     verdict = session.roles.verdict(target, leader=role == "main")
     capacity = verdict.capacity
     return {
@@ -95,30 +104,11 @@ def _role_row(session: ChatSession, role: str, target: Target, reason: str) -> J
         "effort": target.effort,
         "training": _training(target),
         "reason": reason,
+        "fallback": fallback,
         "tasks_per_month": _per_month(capacity.month_pct if capacity else None),
         "unlimited": plans.unlimited(target.provider, target.model),
         "inputs": inputs_of(target.provider, target.model),
     }
-
-
-def _proposal(advice: Advice) -> JSON:
-    items = dict(advice.roles)
-    if advice.leader is not None:
-        items["main"] = advice.leader
-    out: JSON = {}
-    for role in SHOWN_ROLES:
-        item = items.get(role)
-        if item is not None:
-            out[role] = {
-                "provider": item.target.provider,
-                "model": item.target.model,
-                "reason": copy.advise_why(item, advice.chatgpt_plan),
-                "inputs": inputs_of(item.target.provider, item.target.model),
-                "tasks_per_month": _per_month(
-                    item.verdict.capacity.month_pct if item.verdict.capacity else None
-                ),
-            }
-    return out
 
 
 def is_on(session: ChatSession) -> bool:
@@ -126,55 +116,106 @@ def is_on(session: ChatSession) -> bool:
     return session.anatomy.model_roles and session.anatomy.subagents
 
 
-async def current(session: ChatSession) -> JSON:
-    """Who would take each role now, and what accepting the proposal would write."""
-    advice = await session.advice()
-    await session.roles.refresh_quota()
-    layers_on = session.anatomy.model_roles
+def _proposed_rows(session: ChatSession, proposal: Proposal) -> list[JSON]:
+    return [
+        _role_row(
+            session,
+            role,
+            pick.target,
+            pick.reason or copy.CREW_PICKED,
+            _fallback(pick.target, pick.fallback, pick.fallback_reason),
+        )
+        for role in SHOWN_ROLES
+        if (pick := proposal.picks.get(role)) is not None
+    ]
+
+
+def _crew_rows(session: ChatSession) -> list[JSON]:
+    """The crew at work: each with the sentence of the accepted proposal, or that the user
+    picked it."""
+    accepted = session.crew_setup.accepted
+    chosen = session.roles.config.roles
     rows: list[JSON] = []
     for role in SHOWN_ROLES:
         if role == "main":
             target, reason = _main_target(session), copy.CREW_MAIN_REASON
-        elif not layers_on:
-            target, reason = _main_target(session), copy.CREW_LAYER_OFF
         else:
             route = session.roles.resolve(role)
             target, reason = route.model, route.reason
-            if pinned := session.pinned_model():
-                target, reason = _pinned(session, pinned), copy.CREW_PINNED
-        rows.append(_role_row(session, role, target, reason))
-    return {
+            if role in chosen or SHARED_ROLE in chosen:
+                reason = copy.CREW_PICKED
+        pick = accepted.picks.get(role) if accepted is not None else None
+        if pick is not None and pick.reason and pick.target[:2] == target[:2]:
+            reason = pick.reason
+        if role != "main" and (pinned := session.pinned_model()):
+            target, reason = _pinned(session, pinned), copy.CREW_PINNED
+        spare = session.roles.config.fallbacks.get(role)
+        why = pick.fallback_reason if pick is not None and pick.fallback == spare else ""
+        rows.append(_role_row(session, role, target, reason, _fallback(target, spare, why)))
+    return rows
+
+
+async def current(session: ChatSession) -> JSON:
+    """The crew as it stands: nothing until asked, then the proposal, then the crew at work.
+    No model is chosen or asked here."""
+    setup, status = session.crew_setup, session.crew_status()
+    rows: list[JSON] = []
+    by: Target | None = None
+    proposal: Proposal | None = None
+    if status == "proposed" and setup.proposal is not None:
+        proposal, by = setup.proposal, setup.proposal.by
+        await session.roles.refresh_quota()
+        rows = _proposed_rows(session, proposal)
+    elif status == "on":
+        await session.roles.refresh_quota()
+        rows = _crew_rows(session)
+        by = setup.accepted.by if setup.accepted is not None else None
+    data: JSON = {
+        "status": status,
+        "proposed_by": None if by is None else {"provider": by.provider, "model": by.model},
         "roles": rows,
-        "proposal": _proposal(advice),
+        "proposal": {row["role"]: row for row in rows} if proposal is not None else {},
         "layers_on": is_on(session),
+        "plans": session.plans(),
     }
+    if proposal is not None:
+        data["cost_text"] = copy.crew_proposal_cost(proposal)
+    if setup.error:
+        data["error"] = setup.error
+    return data
 
 
-def _why_not(session: ChatSession, role: str, row: Candidate, worker: str) -> str:
-    """The one sentence against a candidate; empty when it fits."""
-    provider, model = row.provider, row.model
-    if row.training:
-        return copy.CREW_TRAINING
-    held = session.limited_providers().get(provider)
-    if held is not None:
+def _why_not(session: ChatSession, role: str, row: Candidate, worker_family: str) -> str:
+    """The one sentence against a candidate; empty when it can take the role. The same facts
+    the proposal is checked against; `worker_family` is empty when no other family fits."""
+    held = session.limited_providers().get(row.provider)
+    if held is not None and not row.training:
         return copy.limit_held_line(held)
-    if (
-        plans.has_allowances(provider)
-        and plans.allowance(provider, model) is None
-        and not row.unlimited
-    ):
-        return copy.CREW_QUOTA_UNKNOWN
-    verdict: gate.Verdict = session.roles.verdict(Target(provider, model), leader=role == "main")
-    if not verdict.ok:
-        return copy.crew_over_plan(_per_month(row.month_pct))
-    if role == "designer":
-        if row.inputs is None:
+    capacity = session.roles.verdict(Target(row.provider, row.model)).capacity
+    match fact_against(role, row, tasks_left(capacity, session.roles.windows(row.provider))):
+        case "training":
+            return copy.CREW_TRAINING
+        case "not_included":
+            return copy.CREW_NOT_IN_PLAN
+        case "exhausted":
+            return copy.CREW_EXHAUSTED
+        case "image_unknown":
             return copy.CREW_IMAGE_UNKNOWN
-        if "image" not in row.inputs:
+        case "needs_image":
             return copy.CREW_NEEDS_IMAGE
-    if role == "reviewer" and pricing.base_id(model) == worker:
-        return copy.CREW_SAME_AS_WORKER
-    return ""
+        case _:
+            same = role == "reviewer" and family(row.model) == worker_family
+            return copy.CREW_SAME_AS_WORKER if same else ""
+
+
+def _target_of(session: ChatSession, role: str) -> Target:
+    """Who has the role: in the pending proposal, else at work."""
+    proposal = session.crew_setup.proposal
+    if proposal is not None and (pick := proposal.picks.get(role)) is not None:
+        return pick.target
+    if role == "main" or not session.anatomy.model_roles:
+        return _main_target(session)
+    return session.roles.resolve(role).model
 
 
 async def candidates(session: ChatSession, role: str) -> JSON | None:
@@ -183,43 +224,47 @@ async def candidates(session: ChatSession, role: str) -> JSON | None:
         return None
     advice = await session.advice()
     await session.roles.refresh_quota()
-    main = _main_target(session)
-    if role == "main":
-        now = main
-    else:
-        now = session.roles.resolve(role).model if session.anatomy.model_roles else main
-    worker = session.roles.resolve("worker").model if session.anatomy.model_roles else main
+    now = _target_of(session, role)
+    worker = _target_of(session, "worker")
+    out: list[JSON] = []
+    rows = [
+        row
+        for provider in advice.inputs["connected"]
+        for row in candidate_rows(provider, session.served(provider))
+    ]
+    kind = family(worker.model)
+    if not any(family(r.model) != kind and not _why_not(session, role, r, "") for r in rows):
+        kind = ""  # one family only: the reviewer shares it
     # A provider with no fixed levels (ChatGPT) names them per model: known for the leader's.
     levels = await _main_levels(session) if role == "main" else []
-    out: list[JSON] = []
-    for provider in advice.inputs["connected"]:
-        for row in candidate_rows(provider, session.served(provider)):
-            reason = _why_not(session, role, row, pricing.base_id(worker.model))
-            out.append(
-                {
-                    "value": f"{row.provider}/{row.model}",
-                    "provider": row.provider,
-                    "provider_label": copy.provider_label(row.provider),
-                    "model": row.model,
-                    "name": row.name,
-                    "description": row.description,
-                    "efforts": _efforts(row)
-                    or (levels if (row.provider, row.model) == (main.provider, main.model) else []),
-                    "context": row.context,
-                    "inputs": inputs_of(row.provider, row.model),
-                    "tasks_per_month": _per_month(row.month_pct),
-                    "unlimited": row.unlimited,
-                    "training": row.training,
-                    "current": (row.provider, row.model) == (now.provider, now.model),
-                    "suitable": not reason,
-                    "reason": reason,
-                }
-            )
+    main = _main_target(session)
+    for row in rows:
+        reason = _why_not(session, role, row, kind)
+        out.append(
+            {
+                "value": f"{row.provider}/{row.model}",
+                "provider": row.provider,
+                "provider_label": copy.provider_label(row.provider),
+                "model": row.model,
+                "name": row.name,
+                "description": row.description,
+                "efforts": _row_efforts(row)
+                or (levels if (row.provider, row.model) == (main.provider, main.model) else []),
+                "context": row.context,
+                "inputs": inputs_of(row.provider, row.model),
+                "tasks_per_month": _per_month(row.month_pct),
+                "unlimited": row.unlimited,
+                "training": row.training,
+                "current": (row.provider, row.model) == (now.provider, now.model),
+                "suitable": not reason,
+                "reason": reason,
+            }
+        )
     out.sort(key=lambda r: not r["suitable"])  # stable: smallest quota share stays first
     return {"role": role, "label": copy.ROLE_CREW_LABELS[role], "candidates": out}
 
 
-def _efforts(row: Candidate) -> list[str]:
+def _row_efforts(row: Candidate) -> list[str]:
     """Levels `set_role` accepts for this model; the provider's when the model names none."""
     offered = PROVIDERS[row.provider].efforts
     return [e for e in row.efforts if e in offered] or list(offered)
@@ -235,35 +280,59 @@ def _refused(text: str) -> JSON:
     return {"ok": False, "text": text}
 
 
+def _efforts(target: Target) -> tuple[str, ...]:
+    facts = pricing.live_facts(target.provider, target.model)
+    return PROVIDERS[target.provider].efforts or (facts.efforts if facts else ())
+
+
 async def set_role(session: ChatSession, role: str, value: str) -> JSON:
-    """One role's model, as the person picked it (`provider/model` or with `#effort`)."""
+    """One role's model, as the person picked it (`provider/model` or with `#effort`). With a
+    proposal pending it edits the proposal and writes nothing."""
     if role not in SHOWN_ROLES:
         return _refused(copy.CREW_UNKNOWN_ROLE)
     try:
         target = parse_target(value)
     except ValueError:
         return _refused(copy.crew_bad_model(value))
-    offered = PROVIDERS[target.provider].efforts
+    known = _efforts(target)
     # For the leader of a provider with no fixed levels, `/effort` checks the level itself.
-    if target.effort and target.effort not in offered and (offered or role != "main"):
+    if target.effort and target.effort not in known and not (role == "main" and not known):
         return _refused(copy.crew_bad_model(value))
     ready, how = session.roles.ready(target.provider)
     if not ready:
         return _refused(copy.crew_not_ready(target.provider, how))
+    kinds = pricing.input_types(target.provider, target.model)
+    if role == "designer" and kinds is not None and "image" not in kinds:
+        return _refused(copy.CREW_NEEDS_IMAGE)
+    if session.crew_setup.proposal is not None:
+        session.edit_proposal(role, target)
+        return {"ok": True, "text": plain(copy.crew_proposal_edited(role, target.label))}
     if role == "main":
         reply = await session.run(f"/model {target.label}")
         ok = (session.provider.name, session.model) == (target.provider, target.model)
         if ok and (target.effort or session.effort):  # no level in the value: the default
             await session.run(f"/effort {target.effort or copy.EFFORT_DEFAULT}")
         return {"ok": ok, "text": plain(reply.text)}
-    kinds = pricing.input_types(target.provider, target.model)
-    if role == "designer" and kinds is not None and "image" not in kinds:
-        return _refused(copy.CREW_NEEDS_IMAGE)
     reply = session.assign_role(role, value.strip())
     return {"ok": not reply.failed, "text": plain(reply.text)}
 
 
-async def apply(session: ChatSession, main: bool) -> JSON:
-    """Accept the whole proposal."""
-    reply = await session.apply_advice(main)
+def _answer(reply: CommandReply) -> JSON:
     return {"ok": not reply.failed, "text": plain(reply.text)}
+
+
+async def apply(session: ChatSession) -> JSON:
+    """Accept the proposal."""
+    return _answer(await session.accept_crew())
+
+
+def dismiss(session: ChatSession) -> JSON:
+    return _answer(session.dismiss_crew())
+
+
+def set_plan(session: ChatSession, provider: str, plan: str | None) -> JSON:
+    return _answer(session.set_plan(provider, plan or None))
+
+
+def off(session: ChatSession) -> JSON:
+    return _answer(session.crew_off())

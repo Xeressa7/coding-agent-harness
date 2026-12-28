@@ -110,6 +110,9 @@ class Settings(BaseModel):
     roles: Any = {}
     role_budgets: Any = {}
     plan: Any = {}
+    # Who stands in when a role's provider runs out: role -> "provider/model#effort" (also
+    # `main`, the leader). Written when a crew proposal is accepted.
+    role_fallbacks: Any = {}
     # `/model advise` (core/advisor.py): {"leader_order": [...], "local_side": bool}. Checked by
     # `parse_advisor_config`; typed `Any` so a wrong entry cannot make the file unreadable.
     advisor: Any = {}

@@ -28,6 +28,7 @@ from openhood.cli.commands import ChatSession
 from openhood.cli.desktop.api import create_desktop_app
 from openhood.cli.desktop.service import DesktopService
 from openhood.core.crew import crew_view
+from openhood.core.crew_proposal import Pick, Proposal
 from openhood.core.events import (
     ContextAssembled,
     Event,
@@ -437,7 +438,13 @@ async def test_a_task_sent_during_a_change_starts_with_the_new_crew(
 ) -> None:
     entry = open_blank(window)
     session, gate = entry.tab.session, asyncio.Event()
-    slow = "_advice" if change == "apply" else "_models_of"
+    if change == "apply":
+        picks = {
+            "main": Pick(Target("openai", "gpt-6.2-sol"), "lider"),
+            "worker": Pick(Target("openai", "gpt-6-luna"), "işçi"),
+        }
+        session.crew_setup.proposal = Proposal(picks, Target("openai", "gpt-6.2-sol"))
+    slow = "_models_of"
     original = getattr(session, slow)
 
     async def held(*args: Any) -> Any:
@@ -446,7 +453,7 @@ async def test_a_task_sent_during_a_change_starts_with_the_new_crew(
 
     monkeypatch.setattr(session, slow, held)
     if change == "apply":
-        work = window.service.apply_crew(entry.id, False)
+        work = window.service.apply_crew(entry.id)
     else:
         work = window.service.set_role(entry.id, "main", "openai/gpt-6.2-sol")
     changing = asyncio.ensure_future(work)

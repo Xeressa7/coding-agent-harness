@@ -85,6 +85,20 @@ def _number(value: Any) -> float | None:
     return number if math.isfinite(number) and number >= 0 else None
 
 
+def input_kinds(values: Any) -> tuple[str, ...]:
+    """Input types as text, image, video, audio, pdf. A list may name them or give MIME
+    types; a type this code does not know is dropped."""
+    found: dict[str, None] = {}
+    for value in _list(values):
+        text = _text(value).lower()
+        major = text.partition("/")[0]
+        if text in ("application/pdf", "file", "pdf"):
+            found["pdf"] = None
+        elif major in ("text", "image", "video", "audio"):
+            found[major] = None
+    return tuple(found)
+
+
 def _price(cost: dict[str, Any]) -> tuple[float, float, float] | None:
     text = _obj(cost.get("text"))
     entry = _obj(text.get("input"))
@@ -209,7 +223,7 @@ def parse_entry(raw: Any) -> PlanFacts | None:
     context = _number(_obj(entry.get("limit")).get("context"))
     allowance, unlimited = _allowance(go)
     zdr = go.get("zdr")
-    modes = _list(_obj(entry.get("modalities")).get("input") or capabilities.get("input"))
+    modes = input_kinds(_obj(entry.get("modalities")).get("input") or capabilities.get("input"))
     price, long, long_unreadable = _price(cost), None, False
     if price is not None:
         try:
@@ -237,7 +251,7 @@ def parse_entry(raw: Any) -> PlanFacts | None:
         zdr=zdr if isinstance(zdr, bool) else None,
         limited_regions=go.get("limited_regions") is True,
         featured=go.get("featured") is True,
-        inputs=tuple(m for m in modes if isinstance(m, str)) or None,
+        inputs=modes or None,
     )
 
 
