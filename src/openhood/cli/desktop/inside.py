@@ -131,10 +131,11 @@ def context_view(used: int | None, window: int | None) -> dict[str, object] | No
     percent = round(100 * used / window, 1) if window else None
     return {
         "used": used,
+        "short": copy.desktop_context_short(used, window),
         "window": window,
         "percent": percent,
         "tone": tone_of(percent, CONTEXT_WARN_AT, CONTEXT_DANGER_AT),
-        "sentence": copy.desktop_ring_text(round(percent)) if percent is not None else "",
+        "sentence": copy.desktop_ring_text(percent) if percent is not None else "",
     }
 
 

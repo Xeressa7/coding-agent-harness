@@ -7,7 +7,7 @@ import { useApp } from "./ctx";
 import { useConfirm } from "./Dialog";
 import { DiffView } from "./DiffView";
 import { Markdown } from "./markdown";
-import { Meter } from "./Meter";
+import { Ray } from "./Ray";
 import { T, L } from "./texts";
 import type { Message, Session, ToolRow } from "./types";
 import { Icon, IconButton, type IconName } from "./ui";
@@ -29,27 +29,31 @@ type Block = { key: number; message: Message } | { key: number; found: ToolRow[]
 function blocksOf(messages: Message[]): Block[] {
   const out: Block[] = [];
   let run: ToolRow[] = [];
-  const flush = (at: number) => {
-    if (run.length > 1) out.push({ key: at, found: run });
-    else if (run.length === 1) out.push({ key: at, message: { kind: "tool", text: run[0]!.target, tool: run[0] } });
+  let start = 0; // index of the first row of the run: it keys the fold, so a growing fold keeps its state
+  const flush = () => {
+    if (run.length > 1) out.push({ key: start, found: run });
+    else if (run.length === 1) out.push({ key: start, message: { kind: "tool", text: run[0]!.target, tool: run[0] } });
     run = [];
   };
   messages.forEach((message, index) => {
     const tool = message.tool;
     if (tool && (tool.verb === "read" || tool.verb === "search")) {
+      if (run.length === 0) start = index;
       run.push(tool);
       return;
     }
-    flush(index);
+    flush();
     out.push({ key: index, message });
   });
-  flush(messages.length);
+  flush();
   return out;
 }
 
 function seconds(value: number | null): string {
   return value === null ? "" : `${String(value).replace(".", ",")} ${T("DESKTOP_FLOW_SECONDS")}`;
 }
+
+const QUIET_MS = 500; // silence before a letter may answer a permission card
 
 export function WorkView({ session }: { session: Session }) {
   const app = useApp();
@@ -94,7 +98,17 @@ export function WorkView({ session }: { session: Session }) {
       setAnswerFailed(true);
     }
   };
-  const decide = (choice: string) => void post(`/api/sessions/${session.id}/permission`, { choice });
+  // A permission is answered once: a double click or a second key must not reach the next card.
+  const decided = useRef("");
+  const decide = (choice: string) => {
+    if (!session.permission) return;
+    const id = `${session.id}:${session.permission.id}`;
+    if (decided.current === id) return;
+    decided.current = id;
+    post(`/api/sessions/${session.id}/permission`, { choice }).catch(() => {
+      if (decided.current === id) decided.current = ""; // it never arrived: let them try again
+    });
+  };
   const asking = session.question !== null;
   useEffect(() => {
     setAnswerFailed(false);
@@ -102,15 +116,31 @@ export function WorkView({ session }: { session: Session }) {
     setAnsweredKey(null);
   }, [questionKey]);
 
+  // Someone may be typing when the card (or the window) comes to the front: a letter answers the
+  // permission only after a short silence, and every key starts that silence again.
+  const lastKey = useRef(0);
+  useEffect(() => {
+    const restart = () => {
+      lastKey.current = performance.now();
+    };
+    restart();
+    window.addEventListener("focus", restart);
+    return () => window.removeEventListener("focus", restart);
+  }, [session.id, session.permission?.id]);
+
   // E / O / R answer the permission card, 1 2 3 the question, unless you are typing in a field.
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      // A held key repeats: it must never answer the next card the user has not seen yet.
+      if (event.repeat) return;
       const target = event.target as HTMLElement | null;
       if (event.ctrlKey || event.metaKey || event.altKey || target?.closest("input, textarea, select")) return;
       const key = event.key.toLowerCase();
       if (session.permission) {
+        const quiet = performance.now() - lastKey.current >= QUIET_MS;
+        lastKey.current = performance.now();
         const choice = { e: "allow", o: "always", r: "deny" }[key];
-        if (choice) decide(choice);
+        if (choice && quiet) decide(choice);
       } else if (session.question && /^[1-9]$/.test(key)) {
         const option = session.question.options[Number(key) - 1];
         if (option) void answer(option);
@@ -187,13 +217,21 @@ export function WorkView({ session }: { session: Session }) {
               </section>
             )}
             {session.question && (
-              <div className="chips wrap">
-                {session.question.options.map((option) => (
-                  <button key={option} type="button" className="chip" disabled={locked} onClick={() => void answer(option)}>
-                    {option}
-                  </button>
-                ))}
-              </div>
+              <section className="ask-box" aria-label={T("DESKTOP_QUESTION_PLACEHOLDER")}>
+                <h3>
+                  <Icon name="q" size={16} />
+                  {session.question.question}
+                </h3>
+                {session.question.why && <p className="why t2">{session.question.why}</p>}
+                <div className="opts">
+                  {session.question.options.map((option, index) => (
+                    <button key={option} type="button" disabled={locked} onClick={() => void answer(option)}>
+                      <kbd>{index + 1}</kbd>
+                      {option}
+                    </button>
+                  ))}
+                </div>
+              </section>
             )}
             {answerFailed && <p className="note err" role="alert">{T("DESKTOP_SESSION_GONE")}</p>}
             {session.running && !session.permission && !session.question && session.status && (
@@ -224,34 +262,7 @@ export function WorkView({ session }: { session: Session }) {
         </div>
       </div>
 
-      <aside className="ray" aria-label={T("DESKTOP_TERM_HARNESS_DID")}>
-        <div className="ray-head">
-          <h2 className="cap rule">
-            {T("DESKTOP_TERM_HARNESS_DID")}
-            {session.interventions.length > 0 && (
-              <b>
-                {session.interventions.length} {T("DESKTOP_RAY_TIMES")}
-              </b>
-            )}
-          </h2>
-        </div>
-        <ul className="iv plain">
-          {session.interventions.length === 0 && <li className="iv-empty muted">{T("DESKTOP_RAY_EMPTY")}</li>}
-          {[...session.interventions].reverse().map((item, index) => (
-            <li key={`${item.step}-${item.layer}-${index}`} className="ivh">
-              <span className="wd" aria-hidden="true" />
-              <b>{item.title}</b>
-              <span className="iv-text" title={item.summary}>
-                {item.summary}
-              </span>
-              <span className="num muted">{item.step}</span>
-            </li>
-          ))}
-        </ul>
-        <div className="ray-foot">
-          <Meter session={session} />
-        </div>
-      </aside>
+      <Ray key={session.id} session={session} />
     </div>
   );
 }

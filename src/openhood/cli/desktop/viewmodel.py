@@ -12,7 +12,7 @@ text, so it is not shown).
 
 import json
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Literal, cast
 
 from openhood.cli import copy
@@ -20,6 +20,7 @@ from openhood.cli.summary import WorkSummary
 from openhood.cli.tool_rows import call_target
 from openhood.core.crew import CrewState
 from openhood.core.events import (
+    ContextCompacted,
     Event,
     HarnessIntervened,
     ModelReasoningDelta,
@@ -81,12 +82,30 @@ class Message:
 
 
 @dataclass(frozen=True)
+class Compacted:
+    """What a summary replaced: the context before and after, who wrote it, what it cost."""
+
+    trigger: str
+    tokens_before: int
+    tokens_after: int
+    model: str = ""
+    cost: float | None = None
+    seconds: float | None = None
+
+
+@dataclass(frozen=True)
 class Intervention:
-    """One row of the harness list: a layer stepped in at a step, in one phrase."""
+    """One row of the harness list: a layer stepped in at a step, in one phrase.
+
+    `action` is the event's own word for what it did. `compacted` is filled for a compaction row
+    once the summary is written (the event that carries it comes after the row)."""
 
     step: int
     layer: str
     summary: str
+    action: str = ""
+    compacted: Compacted | None = None
+    n: int = 0  # running number in the session: a stable key for the list
 
 
 @dataclass
@@ -196,11 +215,16 @@ class SessionView:
     memory: list[str] = field(default_factory=lambda: [])  # what the memory layer did
     flow: list[FlowItem] = field(default_factory=lambda: [])
     interventions: list[Intervention] = field(default_factory=lambda: [])
+    models: dict[str, int] = field(default_factory=lambda: {})  # "provider · model" -> calls
+    _main: tuple[str | None, str | None] = field(default=(None, None), repr=False)
+    checkpoints: int = 0  # how many times the folder's state was saved before a task
+    _seen: int = field(default=0, repr=False)  # interventions seen so far (numbers the rows)
     calls: list[CallUse] = field(default_factory=lambda: [])
     crew: CrewState = field(default_factory=CrewState)  # leader and delegated parts
     status: str = ""
     running: bool = False
     permission: PermissionAsk | None = None
+    asked: int = 0  # permissions asked so far, never reset: tells one card from the next
     question: QuestionAsk | None = None
     changed: Callable[[], None] = field(default=lambda: None, repr=False)
     _reply: Message | None = field(default=None, repr=False)
@@ -222,6 +246,35 @@ class SessionView:
             self.messages.append(Message("user" if role == copy.ROLE_USER else "agent", text))
         self._notify()
 
+    def _count_model(self, maker: str | None, model: str | None) -> None:
+        """One more call answered by this model. An event names it only when calls are routed: with
+        no name it was the task's main model (an old record has neither: not counted)."""
+        if not model:
+            maker, model = self._main
+        if model:
+            name = f"{maker} · {model}" if maker else model
+            self.models[name] = self.models.get(name, 0) + 1
+
+    def _close_compaction(self, done: ContextCompacted) -> None:
+        """The summary is written: the compaction row that opened it now knows what it did."""
+        for i in range(len(self.interventions) - 1, -1, -1):
+            row = self.interventions[i]
+            # Only the row that opened this very summary: auto and overflow compactions open one
+            # ("start" at the same step), a manual /compact and a failed attempt do not.
+            opened = row.layer == "compaction" and row.action == "start" and row.step == done.step
+            if opened and row.compacted is None:
+                name = f"{done.provider} · {done.model}" if done.provider and done.model else ""
+                facts = Compacted(
+                    done.trigger,
+                    done.tokens_before,
+                    done.tokens_after,
+                    name or (done.model or ""),
+                    done.cost_usd,
+                    done.duration_seconds,
+                )
+                self.interventions[i] = replace(row, compacted=facts)
+                return
+
     def reset(self) -> None:
         self.messages.clear()
         self.stages.clear()
@@ -230,6 +283,10 @@ class SessionView:
         self.memory.clear()
         self.flow.clear()
         self.interventions.clear()
+        self.models.clear()
+        self._main = (None, None)
+        self.checkpoints = 0
+        self._seen = 0
         self.calls.clear()
         self.crew.reset()
         self.permission = None
@@ -243,7 +300,8 @@ class SessionView:
     def apply(self, event: Event) -> None:
         self.crew.apply(event)
         match event:
-            case TaskStarted():
+            case TaskStarted(provider=maker, model=model):
+                self._main = (maker, model)
                 self.stages.clear()
                 self.flow.clear()
                 self.running = True
@@ -259,7 +317,10 @@ class SessionView:
                 self.status = copy.ACTIVITY_WRITING
             case ModelReasoningDelta():
                 self.status = copy.ACTIVITY_THINKING  # the reasoning text itself is not shown
-            case ModelReplied(text=text, usage=usage, cost_usd=cost, side=side):
+            case ModelReplied(
+                text=text, usage=usage, cost_usd=cost, side=side, provider=maker, model=model
+            ):
+                self._count_model(maker, model)
                 tokens = None
                 if usage is not None and (usage.input_tokens is not None or usage.output_tokens):
                     tokens = (usage.input_tokens or 0) + (usage.output_tokens or 0)
@@ -271,6 +332,7 @@ class SessionView:
                     self._reply = None
             case PermissionRequested(call=call, summary=summary):
                 self.permission = PermissionAsk(call, summary)
+                self.asked += 1
                 self.status = copy.ACTIVITY_WAITING_PERMISSION
             case QuestionAsked(question=question, options=options, why=why):
                 self.question = QuestionAsk(question, options, why or "")
@@ -341,13 +403,22 @@ class SessionView:
                         outcome,
                         seconds,
                     )
+            case ContextCompacted() as done:
+                self._count_model(done.provider, done.model)
+                self._close_compaction(done)
             case HarnessIntervened(step=at, layer=layer, summary=summary, action=action):
                 text = copy.intervention_text(layer, summary, event.data)
-                self.interventions.append(Intervention(at, layer, text))
+                if layer == "checkpoint":
+                    self.checkpoints += 1
+                self._seen += 1
+                self.interventions.append(Intervention(at, layer, text, action, n=self._seen))
                 del self.interventions[:-MAX_INTERVENTIONS]
                 if layer in CHAT_LAYERS:
                     note = copy.native_intervention(layer, text)
-                    self.messages.append(Message("note", note, layer=layer))
+                    # A skipped step (a summary that failed) made no cut: it is a plain note.
+                    self.messages.append(
+                        Message("note", note, layer="" if action == "skip" else layer)
+                    )
                 self.flow.append(FlowItem("note", detail=copy.native_intervention(layer, text)))
                 del self.flow[:-MAX_FLOW]
                 if layer == "memory":

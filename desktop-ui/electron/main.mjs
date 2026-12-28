@@ -211,8 +211,13 @@ app.whenReady().then(async () => {
   ipcMain.handle("title-bar", (event, colours) => {
     const win = BrowserWindow.fromWebContents(event.sender);
     const ok = (value) => typeof value === "string" && value.length < 64;
-    if (win && typeof win.setTitleBarOverlay === "function" && colours && ok(colours.color) && ok(colours.symbolColor))
-      win.setTitleBarOverlay({ color: colours.color, symbolColor: colours.symbolColor, height: 44 });
+    if (win && typeof win.setTitleBarOverlay === "function" && colours && ok(colours.color) && ok(colours.symbolColor)) {
+      try {
+        win.setTitleBarOverlay({ color: colours.color, symbolColor: colours.symbolColor, height: 44 });
+      } catch {
+        /* a colour the shell cannot read leaves the controls as they are */
+      }
+    }
   });
   // The folder dialog is the shell's job: the page never touches the file system itself.
   ipcMain.handle("pick-folder", async (_event, title) => {

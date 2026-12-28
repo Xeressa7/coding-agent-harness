@@ -32,10 +32,16 @@ export interface Message {
 }
 
 export interface Intervention {
+  /** Running number in the session: a stable key. */
+  n: number;
   step: number;
   layer: string;
   title: string;
   summary: string;
+  /** The event's own word for what the layer did, when it has one. */
+  does: string;
+  /** What the events carry about it (a summary: context before and after, who wrote it). */
+  facts: { label: string; value: string }[];
 }
 
 export interface Session {
@@ -49,6 +55,8 @@ export interface Session {
   label: string;
   messages: Message[];
   interventions: Intervention[];
+  models: { name: string; calls: number }[];
+  checkpoints: number;
   steps: number;
   duration: string;
   stages: { key: string; label: string; status: "running" | "done" | "failed"; count: number; target: string }[];
@@ -58,8 +66,8 @@ export interface Session {
   touched: { path: string; marks: string }[];
   tokens: string;
   cost: string;
-  permission: { title: string; name: string; summary: string; diff: DiffRow[] | null } | null;
-  question: { question: string; options: string[] } | null;
+  permission: { id: number; title: string; name: string; summary: string; diff: DiffRow[] | null } | null;
+  question: { question: string; options: string[]; why: string } | null;
   changes: number;
   warning: string;
   git: Git | null;
@@ -190,6 +198,7 @@ export interface ContextGauge {
   used: number;
   window: number | null;
   percent: number | null;
+  short: string; // "47 / 200 bin"
   sentence?: string;
   tone: "" | "ok" | "warn" | "err";
 }

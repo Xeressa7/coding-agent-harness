@@ -19,6 +19,7 @@ from openhood.cli.desktop.tab import Tab
 from openhood.cli.desktop.viewmodel import PermissionAsk, QuestionAsk, SessionView
 from openhood.core.anatomy import get_preset
 from openhood.core.events import (
+    ContextCompacted,
     HarnessIntervened,
     ModelReasoningDelta,
     ModelReplied,
@@ -1017,6 +1018,103 @@ def test_only_layers_that_change_the_flow_leave_a_note_in_the_conversation() -> 
         "compaction",
         "output_limit",
     ]
+
+
+def test_a_failed_summary_is_a_plain_note_not_a_cut() -> None:
+    view = SessionView()
+    now = datetime.now(UTC)
+    for action in ("start", "skip"):
+        view.apply(
+            HarnessIntervened(
+                step=1, layer="compaction", action=action, summary="özet", timestamp=now
+            )
+        )
+    assert [m.layer for m in view.messages] == ["compaction", ""]
+
+
+def test_a_summary_fills_in_the_compaction_row_that_opened_it() -> None:
+    view = SessionView()
+    now = datetime.now(UTC)
+    view.apply(
+        HarnessIntervened(
+            step=2, layer="compaction", action="start", summary="~90k token", timestamp=now
+        )
+    )
+    assert view.interventions[0].compacted is None  # the summary is not written yet
+    view.apply(
+        ContextCompacted(
+            step=2,
+            trigger="auto",
+            tokens_before=90_000,
+            tokens_after=12_000,
+            summary="özet",
+            duration_seconds=3.0,
+            cost_usd=0.02,
+            provider="chatgpt",
+            model="luna",
+            timestamp=now,
+        )
+    )
+    facts = view.interventions[0].compacted
+    assert facts is not None
+    assert (facts.tokens_before, facts.tokens_after, facts.model) == (
+        90_000,
+        12_000,
+        "chatgpt · luna",
+    )
+    assert view.models == {
+        "chatgpt · luna": 1
+    }  # the summary writer counts as a model that answered
+
+
+def test_a_manual_summary_does_not_fill_in_an_older_failed_row() -> None:
+    view = SessionView()
+    now = datetime.now(UTC)
+    view.apply(
+        HarnessIntervened(step=3, layer="compaction", action="skip", summary="x", timestamp=now)
+    )
+    view.apply(
+        ContextCompacted(
+            step=0, trigger="manual", tokens_before=9, tokens_after=3, summary="özet", timestamp=now
+        )
+    )
+    assert view.interventions[0].compacted is None
+    assert [i.n for i in view.interventions] == [1]
+
+
+def test_models_and_checkpoints_are_counted_from_the_events() -> None:
+    view = SessionView()
+    now = datetime.now(UTC)
+    for model in ("luna", "luna", "terra"):
+        view.apply(ModelReplied(step=1, text="x", provider="chatgpt", model=model, timestamp=now))
+    view.apply(
+        ModelReplied(step=2, text="x", timestamp=now)
+    )  # an old record: no model, not counted
+    view.apply(
+        HarnessIntervened(step=0, layer="checkpoint", action="start", summary="k", timestamp=now)
+    )
+    assert view.models == {"chatgpt · luna": 2, "chatgpt · terra": 1}
+    assert view.checkpoints == 1
+    view.reset()
+    assert view.models == {} and view.checkpoints == 0
+
+
+def test_an_unnamed_reply_counts_for_the_main_model_of_its_task() -> None:
+    """Without routing the core leaves the model out of each reply: the task's start names it."""
+    view = SessionView()
+    now = datetime.now(UTC)
+    for model, replies in (("glm", 3), ("luna", 1)):  # the model was changed between two tasks
+        view.apply(TaskStarted(task="x", provider="go", model=model, timestamp=now))
+        for step in range(replies):
+            view.apply(ModelReplied(step=step, text="x", timestamp=now))
+    assert view.models == {"go · glm": 3, "go · luna": 1}
+
+
+def test_the_context_gauge_is_short_and_never_says_zero_for_a_little() -> None:
+    assert copy.desktop_context_short(47_200, 200_000) == "47 / 200 bin"
+    assert copy.desktop_context_short(4_341, 1_000_000) == "4,3 / 1.000 bin"
+    assert copy.desktop_context_short(4_000, None) == "4 bin"
+    assert "%1'den az" in copy.desktop_ring_text(0.4) and "%47" in copy.desktop_ring_text(47.2)
 
 
 def test_a_tool_call_is_a_conversation_row_that_closes_with_its_outcome() -> None:

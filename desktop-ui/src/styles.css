@@ -200,8 +200,10 @@ button.tl:hover { background: var(--surface); }
 .ask-box h3 { font-size: var(--f4); font-weight: 650; display: flex; gap: 11px; align-items: center; padding: 14px 16px 10px; }
 .ask-box h3 .i { color: var(--accent); flex: none; }
 .ask-box .acts { display: flex; gap: 8px; padding: 6px 16px 14px; flex-wrap: wrap; align-items: center; }
+.ask-box .why { padding: 0 16px 10px; }
 .ask-box .opts { display: grid; gap: 4px; padding: 0 16px 14px; }
 .ask-box .opts button { display: flex; gap: 13px; align-items: center; padding: 9px 12px; background: var(--surface-2); border: 0; border-radius: 0; cursor: pointer; text-align: left; }
+.ask-box .opts button:disabled { opacity: .55; cursor: default; }
 .ask-box .opts button:hover { background: var(--surface-3); }
 kbd { font-family: var(--font-mono); font-size: var(--f1); padding: 1px 5px; box-shadow: inset 0 0 0 1px var(--line); color: var(--text-2); }
 .btn.primary kbd { color: inherit; box-shadow: inset 0 0 0 1px currentColor; opacity: .7; }
@@ -225,8 +227,24 @@ kbd { font-family: var(--font-mono); font-size: var(--f1); padding: 1px 5px; box
 .ivh b { font-weight: 600; white-space: nowrap; }
 .iv-text { color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .iv-empty { padding: 8px; }
-.ray-foot { padding: 12px 6px 16px; border-top: 1px solid var(--line); min-width: 0; }
-.ray-foot .meter { max-width: 100%; box-sizing: border-box; flex-wrap: wrap; row-gap: 2px; }
+.ray-foot { padding: 12px 6px 16px; border-top: 1px solid var(--line); min-width: 0; position: relative; }
+.gauges { display: grid; grid-template-columns: 3fr 2fr; gap: 4px; }
+.gauge-btn { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 8px 10px; background: var(--surface); border: 0; border-radius: 0; color: var(--text); cursor: pointer; text-align: left; min-width: 0; }
+.gauge-btn:hover, .gauge-btn.on { background: var(--surface-3); }
+.gauge-btn .cap { color: var(--text-2); }
+.gauge-btn .num { font-size: var(--f3); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pop { position: absolute; left: 0; right: 0; bottom: calc(100% - 6px); padding: 12px 14px 14px; background: var(--surface-2); box-shadow: 0 8px 28px color-mix(in srgb, var(--bg) 60%, transparent); z-index: 5; display: grid; gap: 6px; }
+.pop p { margin: 0; }
+.pop-list { display: grid; gap: 4px; }
+.pop-list li { display: flex; justify-content: space-between; gap: 12px; min-width: 0; }
+.iv-row { display: block; }
+.iv-row .ivh { width: 100%; background: none; border: 0; border-radius: 0; color: inherit; text-align: left; cursor: pointer; font: inherit; }
+.iv-row.open .ivh { background: var(--surface); }
+.iv-open { --bk: var(--accent); background-color: var(--surface); margin: 0 0 6px; padding: 10px 14px 12px 34px; display: grid; gap: 6px; font-size: var(--f3); }
+.iv-open p { margin: 0; }
+.iv-open dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 14px; margin: 4px 0 0; }
+.iv-open .fact { display: contents; }
+.iv-open dd { margin: 0; overflow-wrap: anywhere; }
 .session-body.two .ws { grid-template-columns: minmax(0, 1fr); }
 .session-body.two .ray { display: none; }
 .plain.small li { padding: 2px 0; }
@@ -299,9 +317,6 @@ kbd { font-family: var(--font-mono); font-size: var(--f1); padding: 1px 5px; box
 .key-input:focus { border-bottom-color: var(--accent); }
 .dialog.wide { width: min(640px, 94vw); max-height: 86vh; }
 .dialog-body { overflow-y: auto; min-height: 0; padding: 4px 2px; }
-.meter { display: inline-flex; align-items: center; gap: 12px; padding: 5px 12px; border: 0; border-radius: 0; background: var(--surface); cursor: pointer; font-family: var(--font-mono); font-stretch: 85%; font-size: var(--f2); }
-.meter:hover { background: var(--surface-3); }
-.meter-part { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 .gauge { display: inline-flex; width: 54px; }
 .gauge.wide { width: 100%; margin: 6px 0; }
 .gauge-bar { display: block; flex: 1; height: 6px; border-radius: 0; background: var(--border); overflow: hidden; }
