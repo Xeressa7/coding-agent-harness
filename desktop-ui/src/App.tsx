@@ -182,7 +182,7 @@ export default function App() {
         <Rail project={header.project} path={header.path} branch={header.branch} />
         <main className="main">
           {!link && <div className="banner" role="alert">{T("DESKTOP_LINK_LOST")}</div>}
-          {(route.page === "home" || route.page === "tasks") && <TasksView writing={route.page === "home"} />}
+          {(route.page === "home" || route.page === "tasks") && <TasksView writing={route.page === "home" ? route : undefined} />}
           {route.page === "session" && session && <SessionView session={session} view={route.view} />}
           {route.page === "memory" && <MemoryPage />}
           {route.page === "custom" && <CustomPage />}

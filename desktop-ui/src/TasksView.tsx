@@ -4,7 +4,7 @@
 import { useEffect, useRef, useState } from "react";
 import { post } from "./api";
 import { Composer } from "./Composer";
-import { useApp } from "./ctx";
+import { useApp, type Route } from "./ctx";
 import "./tasks.css";
 import { L, T } from "./texts";
 import type { Home, ProjectRow, TaskRow, Tasks } from "./types";
@@ -13,7 +13,8 @@ import { Button, Icon, IconButton, useResource, type IconName } from "./ui";
 const SHOWN = 8; // ended tasks shown before "show all"
 const NOTCHES = 42; // what the step line has room for: a longer task shares notches
 
-export function TasksView({ writing }: { writing: boolean }) {
+/** `writing` is set when a new task was asked for: a new object each time, so every press focuses the box. */
+export function TasksView({ writing }: { writing: Route | undefined }) {
   const app = useApp();
   // An open task's row follows its steps: every new notch reads the list again.
   const steps = Object.values(app.sessions).reduce((sum, s) => sum + s.strip.length, 0);
@@ -28,7 +29,9 @@ export function TasksView({ writing }: { writing: boolean }) {
   const box = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (writing && home) box.current?.querySelector("textarea")?.focus();
+    if (!writing || !home) return;
+    page.current?.scrollTo({ top: 0 });
+    box.current?.querySelector("textarea")?.focus();
   }, [writing, home === null]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!home) return <div className="page" />;
