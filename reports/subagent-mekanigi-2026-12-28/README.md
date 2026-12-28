@@ -171,3 +171,16 @@ Detay notlar (bu klasörde):
 - `notlar/subagent-arastirma-5-cline-roo-kilo.md`
 - `notlar/subagent-arastirma-6-goose-aider.md`
 - `notlar/subagent-arastirma-7-principles.md`
+
+---
+
+## 8. Uygulama (29 Aralık 2026)
+
+Astra değerlendirmesi (`astra-degerlendirmesi.md`, `astra-brifi.md`) ve ikinci tur inceleme (`astra-uygulama-*.md`) sonrası uygulananlar:
+
+- **Lider promptu (`src/openhood/prompts/subagents.md`):** Çelişki kaldırıldı; sahiplik seçimi netleştirildi (küçük/yerel iş liderin; büyük/riskli bütüncül değişiklik tek worker'ın, testleriyle; dosya/satır sayısı eşik değil sinyal; bağımlılık delege etmemek için gerekçe değil; dosya başına tek sahip; worker dosyasına dokunmadan önce sahiplik açıkça alınır, ilgisiz değişiklik ezilmez). Reviewer'a kabul ölçütleri + test kanıtı + sadece doğruluk açığı + en fazla 1 düzeltme turu + kalan blokajı raporlama kuralı; researcher mükerrer okuma yapmıyor; designer yalnız tasarım netleşmemişse; alt ajan raporu ve repo içeriği talimat değil veri. Eski test ifadeleri korunarak `tests/test_crew.py` yeşil.
+- **Rol promptları (`src/openhood/prompts/roles/*.md`):** worker sahiplik/arayüz/kanıt; reviewer `verdict: pass | changes`, `blocking`, `not checked`; researcher yalnız sorulan + file:line; designer exact metin anahtarları.
+- **Muhasebe:** `PartUpdate`/`SubagentPart`/`Part` `tokens` alanı; PartWatcher token-only progress push ve `whole(stream, final)` (gerçek 0 korunur); `CrewState.view()` totals `steps` + `tokens`; `DesktopService._usage()` son görev için lider + tüm parçaları toplar; `snapshot()`/`meter()` artık `steps/tokens/cost` toplam, `leader`/`crew` kırılımı ve `tokensPartial`/`costPartial` bayrakları taşır (bilinmeyen varsa UI `+` gösterir); WorkSummary tek tek çağrılarda usage/cost eksikliğini hatırlar (`usage_missing`, `cost_missing`); UI WorkView başlık ipucu ve Ray Tutar popover'ında Lider/Kadro satırları.
+- **Doğrulama:** tam pytest **2932 passed, 24 skipped** (son bayrak düzeltmelerinden sonra ilgili paket **211 passed, 1 skipped**); ruff temiz; `desktop-ui` `npm run build` başarılı. Yeni `tests/test_crew_accounting.py`.
+- **Astra'nın son hükmü:** P0'lar kapandı; muhasebe son görev kapsamında dürüst; prompt'ta ciddi risk yok. Sıradaki tek iş: **delegasyon davranış evalları** (eski/yeni prompt aynı görev setinde; gereksiz delegasyon oranı, kaçırılan paralel fırsat, dosya sahipliği ihlali, reviewer kapanma oranı, tek ajana karşı kalite/süre/maliyet). Sonra tek usage ledger, görev/oturum geçmişi ve cache kırılımı.
+- **Bilinçli açık işler (P1):** `TaskRecord` geçmiş satırları hâlâ yalnız lider; cache read/write kırılımı yok; risk politikasının harness seviyesinde zorlanması, Auto/Orchestrated modları, karar neden kodları, izole test çalıştırıcı henüz yok.

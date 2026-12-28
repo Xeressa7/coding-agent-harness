@@ -49,6 +49,7 @@ class Part:
     started_at: datetime | None = None
     ended_at: datetime | None = None
     cost_usd: float | None = None
+    tokens: int | None = None
     steps: int = 0
     tool: str = ""
     action: str = ""
@@ -292,6 +293,7 @@ class CrewState:
             started_at=old.started_at or event.timestamp,
             ended_at=None if running else event.timestamp,
             cost_usd=event.cost_usd,
+            tokens=event.tokens,
             steps=event.steps,
             tool=event.tool,
             action=event.action,
@@ -322,6 +324,7 @@ class CrewState:
                 "started_at": p.started_at.isoformat() if p.started_at else None,
                 "elapsed_s": _elapsed(p.started_at, p.ended_at, now),
                 "cost_usd": p.cost_usd,
+                "tokens": p.tokens,
                 "steps": p.steps,
                 "tool": p.tool,
                 "action": p.action,
@@ -334,6 +337,7 @@ class CrewState:
             for p in shown.parts
         ]
         costs = [c for c in (shown.cost, *(p.cost_usd for p in shown.parts)) if c is not None]
+        tokens = [t for t in (p.tokens for p in shown.parts) if t is not None]
         elapsed = _elapsed(shown.started, shown.ended, now)
         counts = {
             state: sum(p.state == state for p in shown.parts)
@@ -365,6 +369,8 @@ class CrewState:
                 "parts": len(parts),
                 **counts,
                 "cost_usd": sum(costs) if costs else None,
+                "steps": sum(p.steps for p in shown.parts),
+                "tokens": sum(tokens) if tokens else None,
                 "elapsed_s": elapsed,
             },
             "not_split": finished and not shown.split,

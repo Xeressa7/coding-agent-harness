@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { get } from "./api";
 import { Gauge, number } from "./Meter";
-import { T } from "./texts";
+import { L, T } from "./texts";
 import type { Intervention, Meter, Session } from "./types";
 
 export function Ray({ session }: { session: Session }) {
@@ -100,7 +100,7 @@ function Gauges({ session }: { session: Session }) {
   const gauges: { id: Which; label: string; value: string }[] = [
     { id: "context", label: T("DESKTOP_GAUGE_CONTEXT"), value: contextText },
     { id: "model", label: T("DESKTOP_GAUGE_MODEL"), value: session.models.length ? String(session.models.length) : none },
-    { id: "cost", label: T("DESKTOP_GAUGE_COST"), value: meter?.cost || none },
+    { id: "cost", label: T("DESKTOP_GAUGE_COST"), value: meter?.cost ? `${meter.cost}${meter.costPartial ? "+" : ""}` : none },
     { id: "undo", label: T("DESKTOP_GAUGE_UNDO"), value: String(session.checkpoints) },
   ];
   const current = gauges.find((g) => g.id === which);
@@ -138,7 +138,7 @@ function Detail({ which, session, meter }: { which: Which; session: Session; met
         {context.sentence && <p className="muted">{context.sentence}</p>}
         {meter?.tokens != null && (
           <p className="muted">
-            {T("DESKTOP_GAUGE_CONTEXT_SPENT")}: {number(meter.tokens)} {T("DESKTOP_TOKEN_UNIT")}
+            {T("DESKTOP_GAUGE_CONTEXT_SPENT")}: {number(meter.tokens)}{meter.tokensPartial ? "+" : ""} {T("DESKTOP_TOKEN_UNIT")}
           </p>
         )}
       </>
@@ -162,10 +162,24 @@ function Detail({ which, session, meter }: { which: Which; session: Session; met
   if (which === "cost") {
     return (
       <>
-        {meter?.cost ? <p className="num">{meter.cost}</p> : <p className="muted">{T("DESKTOP_GAUGE_COST_EMPTY")}</p>}
+        {meter?.cost ? <p className="num">{meter.cost}{meter.costPartial ? "+" : ""}</p> : <p className="muted">{T("DESKTOP_GAUGE_COST_EMPTY")}</p>}
+        {meter && (
+          <ul className="plain pop-list">
+            <li>
+              <span>{L("ROLE_CREW_LABELS", "main")}</span>
+              <span className="num muted">{meter.leader.cost || T("DESKTOP_GAUGE_NONE")}</span>
+            </li>
+            <li>
+              <span>
+                {T("DESKTOP_GAUGE_CREW")} ({meter.crew.parts})
+              </span>
+              <span className="num muted">{meter.crew.cost || T("DESKTOP_GAUGE_NONE")}</span>
+            </li>
+          </ul>
+        )}
         {meter?.tokens != null && (
           <p className="muted">
-            {number(meter.tokens)} {T("DESKTOP_TOKEN_UNIT")}
+            {number(meter.tokens)}{meter.tokensPartial ? "+" : ""} {T("DESKTOP_TOKEN_UNIT")}
           </p>
         )}
         {meter && meter.limits.length > 0 && (

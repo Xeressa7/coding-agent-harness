@@ -171,7 +171,7 @@ export function WorkView({ session }: { session: Session }) {
             {L("DESKTOP_TAB_STATE", session.state)}
           </span>
           {session.steps > 0 && (
-            <span className="t2 num">
+            <span className="t2 num" title={session.stepsTitle}>
               {T("DESKTOP_HEAD_STEP")} {session.steps}
               {session.duration && ` · ${session.duration}`}
             </span>

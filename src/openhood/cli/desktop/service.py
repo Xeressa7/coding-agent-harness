@@ -146,6 +146,35 @@ class Open:
     tab: Tab
 
 
+@dataclass(frozen=True)
+class _Usage:
+    """Steps, tokens and cost of the latest task: leader and crew parts, known values only."""
+
+    leader_steps: int = 0
+    leader_tokens: int | None = None
+    leader_cost: float | None = None
+    crew_parts: int = 0
+    crew_steps: int = 0
+    crew_tokens: int | None = None
+    crew_cost: float | None = None
+    tokens_partial: bool = False
+    cost_partial: bool = False
+
+    @property
+    def steps(self) -> int:
+        return self.leader_steps + self.crew_steps
+
+    @property
+    def tokens(self) -> int | None:
+        known = [v for v in (self.leader_tokens, self.crew_tokens) if v is not None]
+        return sum(known) if known else None
+
+    @property
+    def cost(self) -> float | None:
+        known = [v for v in (self.leader_cost, self.crew_cost) if v is not None]
+        return sum(known) if known else None
+
+
 def _make_room(queue: "asyncio.Queue[JSON]") -> None:
     """A slow subscriber's full queue: drop the stale `session` snapshots first (a newer one
     follows), and the oldest message when nothing else is left to drop."""
@@ -325,9 +354,43 @@ class DesktopService:
 
     # ------------------------------------------------------------------ session snapshots
 
+    @staticmethod
+    def _usage(entry: Open) -> _Usage:
+        """Latest task's use: leader summary plus every crew part, summed where known."""
+        summary = entry.tab.view.summary
+        parts = entry.tab.view.crew.view()["parts"]
+        costs = [p["cost_usd"] for p in parts if p["cost_usd"] is not None]
+        tokens = [p["tokens"] for p in parts if p["tokens"] is not None]
+        return _Usage(
+            leader_steps=summary.model_calls,
+            leader_tokens=(
+                summary.input_tokens + summary.output_tokens if summary.usage_seen else None
+            ),
+            leader_cost=summary.cost,
+            crew_parts=len(parts),
+            crew_steps=sum(p["steps"] for p in parts),
+            crew_tokens=sum(tokens) if tokens else None,
+            crew_cost=sum(costs) if costs else None,
+            tokens_partial=(
+                (
+                    summary.model_calls > 0
+                    and (not summary.usage_seen or getattr(summary, "usage_missing", False))
+                )
+                or any(p["tokens"] is None for p in parts)
+            ),
+            cost_partial=(
+                (
+                    summary.model_calls > 0
+                    and (summary.cost is None or getattr(summary, "cost_missing", False))
+                )
+                or any(p["cost_usd"] is None for p in parts)
+            ),
+        )
+
     def snapshot(self, entry: Open) -> JSON:
         tab, view = entry.tab, entry.tab.view
         summary = view.summary
+        usage = self._usage(entry)
         asking = view.permission
         permission: JSON | None = None
         if asking is not None:
@@ -339,7 +402,6 @@ class DesktopService:
                 "summary": asking.summary,
                 "diff": _rows(diff) if diff else None,
             }
-        total = summary.input_tokens + summary.output_tokens
         warning = ""
         if (
             tab.running
@@ -365,7 +427,7 @@ class DesktopService:
             ],
             "models": [{"name": name, "calls": n} for name, n in view.models.items()],
             "checkpoints": view.checkpoints,
-            "steps": summary.model_calls,
+            "steps": usage.steps,
             "duration": (
                 elapsed(summary.last_duration) if not tab.running and summary.last_duration else ""
             ),
@@ -396,8 +458,28 @@ class DesktopService:
                 {"path": p, "marks": copy.desktop_file_marks(codes)}
                 for p, codes in summary.files.items()
             ],
-            "tokens": copy.desktop_tokens(total) if summary.usage_seen else "",
-            "cost": cost_text(summary.cost) if summary.cost is not None else "",
+            "tokens": copy.desktop_tokens(usage.tokens) if usage.tokens is not None else "",
+            "cost": cost_text(usage.cost) if usage.cost is not None else "",
+            "tokensPartial": usage.tokens_partial,
+            "costPartial": usage.cost_partial,
+            "stepsTitle": copy.desktop_head_breakdown(usage.leader_steps, usage.crew_steps),
+            "leader": {
+                "steps": usage.leader_steps,
+                "tokens": (
+                    copy.desktop_tokens(usage.leader_tokens)
+                    if usage.leader_tokens is not None
+                    else ""
+                ),
+                "cost": cost_text(usage.leader_cost) if usage.leader_cost is not None else "",
+            },
+            "crew": {
+                "parts": usage.crew_parts,
+                "steps": usage.crew_steps,
+                "tokens": (
+                    copy.desktop_tokens(usage.crew_tokens) if usage.crew_tokens is not None else ""
+                ),
+                "cost": cost_text(usage.crew_cost) if usage.crew_cost is not None else "",
+            },
             "permission": permission,
             "question": (
                 {
@@ -1402,12 +1484,26 @@ class DesktopService:
         except Exception:  # a slow or missing limits answer never blocks the bar
             windows = []
         limits = inside_data.limit_rows(windows, datetime.now().astimezone())
+        usage = self._usage(entry)
         return {
             "context": inside_data.context_view(
                 summary.context_used, info.context_window if info is not None else None
             ),
-            "tokens": summary.input_tokens + summary.output_tokens if summary.usage_seen else None,
-            "cost": cost_text(summary.cost) if summary.cost is not None else "",
+            "tokens": usage.tokens,
+            "cost": cost_text(usage.cost) if usage.cost is not None else "",
+            "tokensPartial": usage.tokens_partial,
+            "costPartial": usage.cost_partial,
+            "leader": {
+                "steps": usage.leader_steps,
+                "tokens": usage.leader_tokens,
+                "cost": cost_text(usage.leader_cost) if usage.leader_cost is not None else "",
+            },
+            "crew": {
+                "parts": usage.crew_parts,
+                "steps": usage.crew_steps,
+                "tokens": usage.crew_tokens,
+                "cost": cost_text(usage.crew_cost) if usage.crew_cost is not None else "",
+            },
             "limits": [
                 {
                     "label": r.label,

@@ -337,6 +337,15 @@ async def test_a_running_child_reports_while_it_runs(child: Path) -> None:
     assert record["role"] == "researcher"
 
 
+async def test_a_parts_tokens_follow_its_stream_and_result(child: Path) -> None:
+    events = await asyncio.wait_for(collect(parent(child, script_of(agent_call("ok")))), timeout=30)
+    assert any(p.tokens == 110 for p in parts(events, "progress"))
+    (done,) = parts(events, "done")
+    assert done.tokens == 330
+    view = crew_view(events)
+    assert (view["totals"]["steps"], view["totals"]["tokens"]) == (2, 330)
+
+
 async def test_a_chatty_child_is_coalesced(child: Path) -> None:
     events = await asyncio.wait_for(
         collect(parent(child, script_of(agent_call("many")))), timeout=30

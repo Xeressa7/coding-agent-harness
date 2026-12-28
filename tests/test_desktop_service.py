@@ -637,7 +637,16 @@ async def test_the_meter_gives_tokens_cost_and_never_blocks_on_missing_limits(ap
     session_id = await started(api)
     await api.settled(session_id)
     meter = await api.get(f"/api/sessions/{session_id}/meter")
-    assert set(meter) == {"context", "tokens", "cost", "limits"}
+    assert set(meter) == {
+        "context",
+        "tokens",
+        "cost",
+        "tokensPartial",
+        "costPartial",
+        "leader",
+        "crew",
+        "limits",
+    }
     assert isinstance(meter["limits"], list)  # empty is fine: the plan is unknown
 
 

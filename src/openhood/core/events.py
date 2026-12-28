@@ -284,6 +284,7 @@ class SubagentPart(_Event):
     action: str = ""  # what it is doing, from the child's tool describe
     steps: int = 0
     cost_usd: float | None = None  # so far
+    tokens: int | None = None  # so far
     result: str = ""  # one line, once it ended
     subtype: str = ""  # success | error | step_limit | stopped..., once it ended
     denials: tuple[str, ...] = ()  # tools the child was refused

@@ -3576,6 +3576,7 @@ DESKTOP_GAUGE_CONTEXT_USED = "kullanıldı"
 DESKTOP_GAUGE_CONTEXT_SPENT = "Bu oturumda giden"
 DESKTOP_GAUGE_MODELS_EMPTY = "Henüz model cevabı yok."
 DESKTOP_GAUGE_CALLS = "çağrı"
+DESKTOP_GAUGE_CREW = "Kadro"
 DESKTOP_GAUGE_COST_EMPTY = "Fiyat bilinmiyor ya da henüz model cevabı yok."
 DESKTOP_GAUGE_LIMITS = "Plan limiti"
 DESKTOP_GAUGE_UNDO_COUNT = "Kaydedilen geri alma noktası"
@@ -3950,6 +3951,10 @@ def restore_note(label: str, shown: str) -> str:
 
 def desktop_tokens(count: int) -> str:
     return f"{count:,} token".replace(",", ".")
+
+
+def desktop_head_breakdown(leader: int, crew: int) -> str:
+    return f"Lider {leader} adım · Kadro {crew} adım"
 
 
 def desktop_session_meta(when: str, turns: int) -> str:

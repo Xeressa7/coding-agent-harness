@@ -60,8 +60,15 @@ export interface Session {
   interventions: Intervention[];
   models: { name: string; calls: number }[];
   checkpoints: number;
+  /** Latest task's total steps: leader plus every crew part. */
   steps: number;
+  stepsTitle: string;
   duration: string;
+  leader: { steps: number; tokens: string; cost: string };
+  crew: { parts: number; steps: number; tokens: string; cost: string };
+  /** Some leader or crew usage had no token/cost report; the totals are lower bounds. */
+  tokensPartial: boolean;
+  costPartial: boolean;
   stages: { key: string; label: string; status: "running" | "done" | "failed"; count: number; target: string }[];
   flow: FlowItem[];
   plan: string[];
@@ -213,6 +220,10 @@ export interface Meter {
   context: ContextGauge | null;
   tokens: number | null;
   cost: string;
+  tokensPartial: boolean;
+  costPartial: boolean;
+  leader: { steps: number; tokens: number | null; cost: string };
+  crew: { parts: number; steps: number; tokens: number | null; cost: string };
   limits: { label: string; percent: number | null; detail: string; resets: string; tone: "" | "ok" | "warn" | "err" }[];
 }
 
@@ -301,6 +312,7 @@ export interface CrewPart {
   started_at: string | null;
   elapsed_s: number | null;
   cost_usd: number | null;
+  tokens: number | null;
   action: string;
   result: string;
   subtype: string;
@@ -330,7 +342,7 @@ export interface CrewView {
   /** Which task of the session this is, and all of them in the order they ran. */
   task: number;
   tasks: { index: number; label: string }[];
-  totals: { parts: number; running: number; cost_usd: number | null; elapsed_s: number | null; tally: string };
+  totals: { parts: number; running: number; cost_usd: number | null; steps: number; tokens: number | null; elapsed_s: number | null; tally: string };
   not_split: boolean;
   /** Why the crew did not work as it was set up, one line each. */
   notes: { code: string | null; role: string | null; text: string }[];
