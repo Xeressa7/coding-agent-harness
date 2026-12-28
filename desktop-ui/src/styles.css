@@ -223,8 +223,8 @@ code, pre { font-family: var(--font-mono); font-size: var(--f2); font-stretch: 8
 .to-row:hover span:last-child { color: var(--text); }
 .cabin { min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--bg); position: relative; }
 .cab-head { display: flex; align-items: center; gap: 16px; padding: 18px 32px 12px; }
-.cab-head > * { white-space: nowrap; flex: none; }
-.cab-head h1 { flex: 0 1 auto; min-width: 0; font-size: 16px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
+.cab-head > :not(.grow) { white-space: nowrap; flex: none; }
+.cab-head > h1:not(.grow) { flex: 0 1 auto; min-width: 0; font-size: 16px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
 .btn.sm { padding: 3px 10px; font-size: var(--f3); }
 .tag { display: inline-flex; align-items: center; gap: 7px; font-family: var(--font-mono); font-stretch: 85%; font-size: var(--f1); letter-spacing: .06em; text-transform: uppercase; color: var(--text-2); white-space: nowrap; }
 .tag.run { color: var(--accent); } .tag.wait { color: var(--warn); }
@@ -353,7 +353,54 @@ kbd { font-family: var(--font-mono); font-size: var(--f1); padding: 1px 5px; box
 .pane-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 14px; border-bottom: 1px solid var(--border); position: sticky; top: 0; background: var(--bg); z-index: 1; }
 .list-pane .pane-head { border-bottom: 0; background: transparent; padding: 6px 6px; position: static; }
 .changes { flex: 1; display: flex; flex-direction: column; min-height: 0; }
-.changes.split { display: grid; }
+/* review: the files, their diffs under each other, what was said and done; the foot decides for all */
+.review { container-type: inline-size; }
+.rv-top { display: flex; align-items: center; gap: 16px; padding: 18px 32px 12px; }
+.rv-top > :not(.grow) { white-space: nowrap; flex: none; }
+.rv-top > h1:not(.grow) { flex: 0 1 auto; min-width: 0; font-size: 16px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
+.rv-error { margin: 0; padding: 0 32px 10px; white-space: pre-line; }
+.rv { flex: 1; min-height: 0; display: grid; grid-template-columns: 270px minmax(0, 1fr) 350px; }
+.rv > * { min-height: 0; min-width: 0; overflow-y: auto; }
+.rv-files { padding: 4px 12px 20px 22px; display: grid; gap: 1px; align-content: start; }
+.rv-files h3 { margin: 8px 10px 10px; }
+.rv-files .history { padding: 14px 10px 0; } .rv-files .history h3 { margin: 0 0 6px; }
+.frow { display: grid; grid-template-columns: 9px minmax(0, 1fr) auto; gap: 12px; align-items: center; height: 34px; padding: 0 10px; background-color: transparent; border: 0; border-radius: 0; color: var(--text-2); font: inherit; text-align: left; cursor: pointer; }
+.frow:hover { background-color: var(--surface); }
+.frow[aria-current="true"] { background-color: var(--surface); color: var(--text); }
+.frow .fn { font-family: var(--font-mono); font-stretch: 85%; font-size: var(--f2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pm { display: inline-flex; gap: 6px; font-family: var(--font-mono); font-stretch: 85%; font-size: var(--f1); white-space: nowrap; }
+.fstate { width: 9px; height: 9px; box-shadow: inset 0 0 0 1.5px var(--muted); }
+.fstate.kept { background: var(--okt); box-shadow: none; }
+.rv-diff { padding: 0 14px 0 10px; }
+.rv-diff section { margin-bottom: 26px; }
+.dv-h { display: flex; align-items: center; gap: 14px; padding: 10px 8px; position: sticky; top: 0; background: var(--bg); z-index: 1; }
+.dv-h > :not(.grow) { flex: none; }
+.dv-h > b:not(.grow) { flex: 0 1 auto; min-width: 0; font-family: var(--font-mono); font-stretch: 85%; font-size: 12px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hact { display: flex; gap: 2px; }
+.hact button { display: inline-flex; gap: 7px; align-items: center; height: 26px; padding: 0 10px; background: none; border: 0; border-radius: 0; color: var(--text-2); font: inherit; font-size: 12px; cursor: pointer; }
+.hact button:hover:not(:disabled) { background: var(--surface-3); color: var(--text); }
+.hact button:disabled { opacity: .5; cursor: default; }
+.hact button[aria-pressed="true"] { background: var(--surface-3); color: var(--okt); font-weight: 600; }
+.hunk.diff { margin: 0 0 14px; padding: 6px 0; background: var(--surface); content-visibility: auto; contain-intrinsic-size: auto 200px; }
+.hunk .diff-row { grid-template-columns: 48px 48px 22px minmax(0, 1fr); }
+.rv-wait { height: 160px; }
+.rv-end { height: 30vh; }
+.rv-side { padding: 4px 32px 28px 22px; display: grid; gap: 28px; align-content: start; }
+.rv-side section { min-width: 0; display: grid; gap: 10px; justify-items: start; }
+.rv-side h3, .rv-side .md, .eff { width: 100%; min-width: 0; }
+.rv-side p { margin: 0; }
+.rv-side .btn { margin-left: -10px; }
+.eff-bars { display: flex; align-items: flex-end; flex-wrap: wrap; gap: 2px; }
+.eff-bars i { width: 3px; height: 5px; background: var(--muted); } .eff-bars i.on { height: 14px; background: var(--harness); }
+.eff li { display: flex; gap: 10px; align-items: baseline; padding: 5px 0; color: var(--text-2); }
+.eff b { color: var(--text); font-weight: 600; } .eff .num { margin-left: auto; white-space: nowrap; color: var(--text); }
+.rv-foot { display: flex; align-items: center; gap: 12px; padding: 12px 32px; border-top: 1px solid var(--line); }
+.rv-foot > :not(.grow) { flex: none; white-space: nowrap; } .rv-foot > .t2:not(.grow) { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+@container (max-width: 1450px) { .rv { grid-template-columns: 220px minmax(0, 1fr) 290px; } }
+@container (max-width: 1020px) {
+  .rv { display: block; overflow-y: auto; } .rv > * { overflow: visible; }
+  .rv-side { padding: 0 22px 28px; } .rv-end { display: none; }
+}
 .file, .entry, .cmd { width: 100%; display: flex; align-items: center; gap: 8px; text-align: left; padding: 7px 9px; background: none; border: 0; border-radius: 0; cursor: pointer; }
 .file:hover, .entry:hover, .cmd:hover { background: var(--surface); }
 .file.on, .entry.on, .cmd.on { background: var(--surface); box-shadow: inset 2px 0 0 var(--accent); }

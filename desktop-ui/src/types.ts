@@ -166,6 +166,9 @@ export interface Review {
   message: string;
   items: {
     path: string;
+    /** Content id: another one means the file changed since. */
+    version: string;
+    kept: boolean;
     status: string;
     code: string;
     note: string;
@@ -174,7 +177,12 @@ export interface Review {
     revertable: boolean;
     rejectText: string;
   }[];
-  totals: string;
+  decided: string;
+  rejectRestText: string;
+  /** How the last task's commands ended; "" when it ran none. */
+  commands: string;
+  /** What the harness did in the last task. */
+  harness: { text: string; layers: { layer: string; title: string; count: number; effect: string }[] } | null;
   history: { text: string; verdict: string }[];
   repo: Git | null;
 }

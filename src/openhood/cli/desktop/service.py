@@ -135,6 +135,38 @@ def _strip_json(view: SessionView) -> list[JSON]:
     ]
 
 
+def _commands_text(view: SessionView) -> str:
+    """How the commands of the last task ended, by their exit codes."""
+    ran = [t for step in view.strip for t in step.tools if t.verb == "exec"]
+    return copy.desktop_review_commands(len(ran), sum(t.bad for t in ran)) if ran else ""
+
+
+def _harness_share(view: SessionView) -> JSON | None:
+    """What the harness did in the last task: at how many steps, and each layer's count with the
+    tokens it took out of the context where an event says so."""
+    known = {i.n: i for i in view.interventions}
+    found = [known[n] for step in view.strip for n in step.marks if n in known]
+    if not found:
+        return None
+    layers: dict[str, JSON] = {}
+    saved: dict[str, int] = {}
+    for i in found:
+        title = copy.label_of(copy.LAYER_TITLES, i.layer)
+        row = layers.setdefault(i.layer, {"layer": i.layer, "title": title, "count": 0})
+        row["count"] += 1
+        if i.compacted is not None:
+            saved[i.layer] = (
+                saved.get(i.layer, 0) + i.compacted.tokens_before - i.compacted.tokens_after
+            )
+    for name, row in layers.items():
+        row["effect"] = copy.desktop_tokens_saved(saved[name]) if saved.get(name, 0) > 0 else ""
+    touched = sum(1 for step in view.strip if step.n and step.marks)
+    return {
+        "text": copy.desktop_harness_share(len(view.strip) - 1, touched),
+        "layers": sorted(layers.values(), key=lambda row: -row["count"]),
+    }
+
+
 def _message_json(m: Message, task: int) -> JSON:
     """A conversation row: plain text, or for a tool call the verb, target and how it ended.
     `step` only for rows of the last task, the one the strip shows."""
@@ -881,12 +913,15 @@ class DesktopService:
             await tab.refresh_review()
         review = tab.review
         items: list[JSON] = []
-        for change in review.items:
+        kept = {c.path for c in review.kept}
+        for change in review.all:
             analysis = analyse(change)
             added, removed = analysis.stat
             items.append(
                 {
                     "path": change.path,
+                    "version": change.new_id,
+                    "kept": change.path in kept,
                     "status": copy.label_of(copy.DESKTOP_CHANGE_STATUS, change.status),
                     "code": change.status,
                     "note": copy.label_of(copy.DESKTOP_CHANGE_NOTES, change.note)
@@ -902,9 +937,12 @@ class DesktopService:
             "busy": busy,
             "message": review.message,
             "items": [] if busy else items,
-            "totals": copy.desktop_review_stat(
-                len(items), sum(i["added"] for i in items), sum(i["removed"] for i in items)
+            "decided": copy.desktop_review_decided(len(items), len(kept)),
+            "rejectRestText": copy.desktop_reject_rest_text(
+                sum(c.revertable for c in review.items), len(kept)
             ),
+            "commands": _commands_text(tab.view),
+            "harness": _harness_share(tab.view),
             "history": [
                 {
                     "text": copy.desktop_decision(
@@ -932,14 +970,17 @@ class DesktopService:
             "tooLong": analysis.too_long,
         }
 
-    def accept(self, session_id: str, path: str | None) -> bool:
+    def accept(self, session_id: str, path: str | None, keep: bool = True) -> bool:
+        """Keeps one change (None: all of them); `keep=False` takes that decision back."""
         entry = self._entry(session_id)
         if entry is None:
             return False
         if path is None:
             entry.tab.review.accept_all()
-        else:
+        elif keep:
             entry.tab.review.accept(path)
+        else:
+            entry.tab.review.undecide(path)
         self._touch(entry)
         self.publish({"type": "sidebar"})
         return True
@@ -957,6 +998,20 @@ class DesktopService:
         self._touch(entry)
         self.publish({"type": "sidebar"})
         return error
+
+    async def reject_rest(self, session_id: str) -> str | None:
+        """Puts back every file the user did not keep; the errors, or None when all worked."""
+        entry = self._entry(session_id)
+        if entry is None:
+            return copy.desktop_reject_failed(session_id)
+        errors: list[str] = []
+        for path in [c.path for c in entry.tab.review.items if c.revertable]:
+            error = await self.reject(session_id, path)
+            if error is not None:
+                errors.append(error)
+            if error == copy.DESKTOP_REVIEW_RUNNING:  # a task started: the rest waits
+                break
+        return "\n".join(errors) or None
 
     # ------------------------------------------------------------------ timeline
 

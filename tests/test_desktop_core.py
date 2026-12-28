@@ -512,7 +512,7 @@ def overwrite_script(path: str, content: str) -> list[AssistantMessage]:
 
 
 @pytest.mark.anyio
-async def test_review_lists_what_the_task_changed_and_accept_hides_it(tmp_path: Path) -> None:
+async def test_review_lists_what_the_task_changed_and_keeps_the_decision(tmp_path: Path) -> None:
     (tmp_path / "eski.txt").write_bytes(b"bir\n")
     tab = Tab(chat_session(tmp_path, overwrite_script("eski.txt", "iki\n")))
     await tab.refresh_review()
@@ -530,12 +530,16 @@ async def test_review_lists_what_the_task_changed_and_accept_hides_it(tmp_path: 
     assert tab.review.items[0].old == "bir\n"
 
     tab.review.accept("eski.txt")
-    assert tab.review.items == []
+    assert tab.review.items == [] and [c.path for c in tab.review.kept] == ["eski.txt"]
     await tab.refresh_review()
     assert tab.review.items == []  # still decided after reading again
+    assert tab.review.get("eski.txt") is not None  # and its diff can still be read
+    tab.review.undecide("eski.txt")
+    assert [c.path for c in tab.review.items] == ["eski.txt"] and tab.review.kept == []
+    tab.review.accept("eski.txt")
     (tmp_path / "eski.txt").write_bytes(b"uc\n")  # changed again: it needs a new look
     await tab.refresh_review()
-    assert [c.path for c in tab.review.items] == ["eski.txt"]
+    assert [c.path for c in tab.review.items] == ["eski.txt"] and tab.review.kept == []
 
 
 @pytest.mark.anyio
@@ -1183,6 +1187,16 @@ def test_a_manual_summary_does_not_fill_in_an_older_failed_row() -> None:
     )
     assert view.interventions[0].compacted is None
     assert [i.n for i in view.interventions] == [1]
+
+
+def test_the_review_texts_count_files_commands_and_steps() -> None:
+    assert copy.desktop_review_decided(5, 3) == "5 dosyadan 3 tanesi kalıyor"
+    assert copy.desktop_review_decided(5, 0) == "5 dosya karar bekliyor"
+    assert copy.desktop_review_decided(5, 5) == "5 dosyanın hepsi kalıyor"
+    assert "Kalsın dediklerine" in copy.desktop_reject_rest_text(2, 1)
+    assert "Kalsın dediklerine" not in copy.desktop_reject_rest_text(2, 0)
+    assert copy.desktop_review_commands(3, 1) == "3 komut çalıştı, 1 tanesi hata koduyla bitti"
+    assert copy.desktop_harness_share(26, 9) == "Son görevin 26 adımından 9 tanesinde araya girdi."
 
 
 def test_models_and_checkpoints_are_counted_from_the_events() -> None:

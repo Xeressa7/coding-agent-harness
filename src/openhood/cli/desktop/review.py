@@ -2,9 +2,9 @@
 
 The list comes from the session's checkpoints (`core/checkpoints.py`): the folder as it was before
 the session's first task against the folder now, so a change made by a shell command shows up as
-well as one made by an edit tool. Accepting a change only hides it (the file is already on disk);
-rejecting puts that one file back as it was, and no other file is touched. A hidden change shows
-again if the file changes afterwards.
+well as one made by an edit tool. Keeping a change only marks it (the file is already on disk);
+rejecting puts that one file back as it was, and no other file is touched. A kept change waits for
+a decision again if the file changes afterwards.
 """
 
 import asyncio
@@ -88,7 +88,8 @@ class Decision:
 
 @dataclass
 class Review:
-    items: list[FileChange] = field(default_factory=lambda: [])
+    items: list[FileChange] = field(default_factory=lambda: [])  # those without a decision
+    kept: list[FileChange] = field(default_factory=lambda: [])
     history: list[Decision] = field(default_factory=lambda: [])  # the newest first
     message: str = ""  # why there is no list (checkpoints off, a git error); "" when there is one
     _accepted: dict[str, str] = field(default_factory=lambda: {}, repr=False)
@@ -106,24 +107,34 @@ class Review:
             self.history.clear()
             self._source = points
         if points is None:
-            self.items, self.message = [], copy.DESKTOP_REVIEW_OFF
+            self.items, self.kept, self.message = [], [], copy.DESKTOP_REVIEW_OFF
             return
         try:
             found = await asyncio.to_thread(points.changes)
         except CheckpointUnavailable as exc:
-            self.items, self.message = [], copy.desktop_review_broken(str(exc))
+            self.items, self.kept = [], []
+            self.message = copy.desktop_review_broken(str(exc))
             return
         self.message = ""
-        shown = [c for c in found if self._accepted.get(c.path) != self._key(c)]
-        await asyncio.to_thread(lambda: [analyse(c) for c in shown])  # warm before assigning
-        self.items = shown
+        await asyncio.to_thread(lambda: [analyse(c) for c in found])  # warm before assigning
+        self.items = [c for c in found if self._accepted.get(c.path) != self._key(c)]
+        self.kept = [c for c in found if self._accepted.get(c.path) == self._key(c)]
 
     def accept(self, path: str) -> None:
-        change = self.get(path)
+        change = next((c for c in self.items if c.path == path), None)
         if change is not None:
             self._accepted[path] = self._key(change)
             self.items.remove(change)
+            self.kept.append(change)
             self._decided(path, "accepted")
+
+    def undecide(self, path: str) -> None:
+        """Takes a "keep" back: the change waits for a decision again."""
+        change = next((c for c in self.kept if c.path == path), None)
+        if change is not None:
+            self._accepted.pop(path, None)
+            self.kept.remove(change)
+            self.items.append(change)
 
     def accept_all(self) -> None:
         for change in list(self.items):
@@ -141,6 +152,7 @@ class Review:
         except (CheckpointUnavailable, ValueError, OSError) as exc:
             return copy.desktop_reject_failed(str(exc))
         self.items = [c for c in self.items if c.path != path]
+        self.kept = [c for c in self.kept if c.path != path]
         self._accepted.pop(path, None)
         self._decided(path, "rejected")
         return None
@@ -150,4 +162,9 @@ class Review:
         del self.history[MAX_HISTORY:]
 
     def get(self, path: str) -> FileChange | None:
-        return next((c for c in self.items if c.path == path), None)
+        return next((c for c in self.all if c.path == path), None)
+
+    @property
+    def all(self) -> list[FileChange]:
+        """Every change of the session, decided or not, by path."""
+        return sorted([*self.items, *self.kept], key=lambda c: c.path)

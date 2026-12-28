@@ -3268,14 +3268,19 @@ DESKTOP_TAB_STATE = {
 DESKTOP_REVIEW_TITLE = "Değişiklikler"
 DESKTOP_REVIEW_NONE = "İncelenecek değişiklik yok."
 DESKTOP_REVIEW_EMPTY_TEXT = (
-    "Ajan dosya değiştirince burada listelenir. Kabul ettiklerin ya da geri aldıkların aşağıda."
+    "Ajan dosya değiştirince burada listelenir. Geri aldıkların aşağıda kalır."
 )
 DESKTOP_REVIEW_REFRESH = "Yenile"
 DESKTOP_REVIEW_ASK = "İnceleme görevi ver"
 DESKTOP_REVIEW_PROMPT = (
     "Son değişiklikleri incele: hataları, eksik testleri ve sadeleştirilecek yerleri listele."
 )
-DESKTOP_REVIEW_HISTORY = "Son incelemeler"
+DESKTOP_REVIEW_HISTORY = "Geri alınanlar"
+DESKTOP_REVIEW_STATES = {"kept": "kalıyor", "open": "karar bekliyor"}
+DESKTOP_REVIEW_WHAT = "Ne değişti"
+DESKTOP_REVIEW_SHARE = "Harness'ın payı"
+DESKTOP_REVIEW_COMPARE = "Bu katmanlar kapalı olsaydı"
+DESKTOP_REVIEW_FOOT = "Geri aldığın değişiklik diskte görev öncesi hâline döner."
 DESKTOP_REVIEW_DECISIONS = {"accepted": "Kabul edildi", "rejected": "Geri alındı"}
 DESKTOP_TASKS_FILTERS = {
     "all": "Tümü",
@@ -3288,10 +3293,11 @@ DESKTOP_TASKS_NO_MATCH = "Eşleşen görev yok."
 DESKTOP_REVIEW_OFF = "Bu oturumda değişiklikler izlenmiyor (geri alma noktası kapalı)."
 DESKTOP_REVIEW_RUNNING = "Görev sürerken inceleme yapılmaz. Görev bitince değişiklikler burada."
 DESKTOP_REVIEW_REVERTING = "Bir dosya geri alınıyor. Bitince görevi yeniden başlat."
-DESKTOP_REVIEW_PICK = "Soldan bir dosya seç."
 DESKTOP_ACCEPT = "Kalsın"
 DESKTOP_ACCEPT_ALL = "Hepsi kalsın"
 DESKTOP_REJECT = "Geri al"
+DESKTOP_REJECT_REST = "Hepsini geri al"
+DESKTOP_REJECT_REST_YES = "Dosyaları geri al"
 DESKTOP_REJECT_TITLE = "Değişikliği geri al"
 DESKTOP_REJECT_YES = "Dosyayı geri al"
 DESKTOP_CHANGE_STATUS = {"A": "yeni", "M": "değişti", "D": "silindi"}
@@ -4289,8 +4295,35 @@ def desktop_diff_cut(shown: int, hidden: int) -> str:
     return f"Fark çok uzun: ilk {shown} satır gösteriliyor (+{hidden} satır)."
 
 
-def desktop_review_stat(files: int, added: int, removed: int) -> str:
-    return f"{files} dosya · +{added} −{removed}"
+def desktop_review_decided(files: int, kept: int) -> str:
+    """The foot of the review: how many of the changed files stay."""
+    if kept == files:
+        return f"{files} dosyanın hepsi kalıyor" if files > 1 else "Dosya kalıyor"
+    if not kept:
+        return f"{files} dosya karar bekliyor"
+    return f"{files} dosyadan {kept} tanesi kalıyor"
+
+
+def desktop_reject_rest_text(files: int, kept: int) -> str:
+    safe = " Kalsın dediklerine dokunulmaz." if kept else ""
+    return f"{files} dosya görevden önceki hâline döner.{safe} Bu işlem geri alınamaz."
+
+
+def desktop_review_commands(ran: int, failed: int) -> str:
+    """The commands of the last task by exit code; what they checked is not guessed."""
+    if not failed:
+        return f"{ran} komut çalıştı, hata yok"
+    return f"{ran} komut çalıştı, {failed} tanesi hata koduyla bitti"
+
+
+def desktop_harness_share(steps: int, touched: int) -> str:
+    if not touched:
+        return "Son görevde yalnız başta araya girdi."
+    return f"Son görevin {steps} adımından {touched} tanesinde araya girdi."
+
+
+def desktop_tokens_saved(tokens: int) -> str:
+    return f"−{desktop_context_short(tokens, None)} token"
 
 
 def desktop_custom_count(title: str, count: int) -> str:

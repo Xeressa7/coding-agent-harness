@@ -142,12 +142,20 @@ def create_desktop_app(service: DesktopService, token: str, port: int | None = N
         return found(service.review_file(session_id, path))
 
     @app.post("/api/sessions/{session_id}/review/accept")
-    async def accept(session_id: str, path: Annotated[str | None, Body(embed=True)] = None) -> JSON:
-        return {"ok": service.accept(session_id, path)}
+    async def accept(
+        session_id: str,
+        path: Annotated[str | None, Body()] = None,
+        keep: Annotated[bool, Body()] = True,
+    ) -> JSON:
+        return {"ok": service.accept(session_id, path, keep)}
 
     @app.post("/api/sessions/{session_id}/review/reject")
     async def reject(session_id: str, path: Text) -> JSON:
         return {"error": await service.reject(session_id, path)}
+
+    @app.post("/api/sessions/{session_id}/review/reject-rest")
+    async def reject_rest(session_id: str) -> JSON:
+        return {"error": await service.reject_rest(session_id)}
 
     # ---------------------------------------------------------------- terminal
 

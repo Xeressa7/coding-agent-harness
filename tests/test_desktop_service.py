@@ -8,6 +8,7 @@ import asyncio
 import json
 import sys
 from collections.abc import AsyncIterator, Awaitable, Callable
+from datetime import UTC, datetime
 from pathlib import Path
 
 import httpx
@@ -17,9 +18,15 @@ from fastapi.testclient import TestClient
 from openhood.cli import copy
 from openhood.cli.commands import ChatSession
 from openhood.cli.desktop.api import create_desktop_app
-from openhood.cli.desktop.service import JSON, DesktopService
+from openhood.cli.desktop.service import (
+    JSON,
+    DesktopService,
+    _harness_share,  # pyright: ignore[reportPrivateUsage]
+)
 from openhood.cli.desktop.tab import Tab
+from openhood.cli.desktop.viewmodel import SessionView
 from openhood.core.anatomy import get_preset
+from openhood.core.events import ContextCompacted, HarnessIntervened, ModelStarted, TaskStarted
 from openhood.environments.links import remove_link
 from openhood.llm.base import LLMError, ModelInfo
 from openhood.llm.providers import Provider, get_provider
@@ -263,8 +270,16 @@ async def test_review_lists_the_change_accepts_it_or_puts_the_file_back(writing:
     assert [i["path"] for i in review["items"]] == ["notlar.txt"] and review["items"][0][
         "added"
     ] == 1
+    assert review["commands"] == "" and review["items"][0]["kept"] is False
     detail = await writing.get(f"/api/sessions/{session_id}/review/file", path="notlar.txt")
     assert [r["kind"] for r in detail["rows"]] == ["add"]
+    for keep in (True, False):  # "keep" only marks the file, and can be taken back
+        await writing.post(
+            f"/api/sessions/{session_id}/review/accept", path="notlar.txt", keep=keep
+        )
+        again = await writing.get(f"/api/sessions/{session_id}/review")
+        assert [i["kept"] for i in again["items"]] == [keep]
+        assert writing.service.session(session_id)["changes"] == (0 if keep else 1)  # type: ignore[index]
     rejected = await writing.post(f"/api/sessions/{session_id}/review/reject", path="notlar.txt")
     assert rejected["error"] is None and not (writing.service.active / "notlar.txt").exists()
     again = await writing.get(f"/api/sessions/{session_id}/review")
@@ -695,6 +710,47 @@ async def test_the_timeline_says_in_one_sentence_why_a_resumed_one_is_short(writ
         points.restore_problem = problem
         timeline = await writing.get(f"/api/sessions/{session_id}/timeline")
         assert timeline["note"] == text and text.count(".") == 1
+
+
+@pytest.mark.anyio
+async def test_putting_the_rest_back_leaves_what_the_user_kept(writing: Api) -> None:
+    session_id = await written(writing)
+    folder, base = writing.service.active, f"/api/sessions/{session_id}/review"
+    (folder / "diger.txt").write_text("x", encoding="utf-8")
+    assert len((await writing.get(base))["items"]) == 2
+    await writing.post(f"{base}/accept", path="notlar.txt")
+    assert (await writing.post(f"{base}/reject-rest"))["error"] is None
+    assert (folder / "notlar.txt").exists() and not (folder / "diger.txt").exists()
+    assert [(i["path"], i["kept"]) for i in (await writing.get(base))["items"]] == [
+        ("notlar.txt", True)
+    ]
+
+
+def test_the_harness_share_counts_layers_and_saved_tokens() -> None:
+    view, now = SessionView(), datetime.now(UTC)
+    assert _harness_share(view) is None
+    view.apply(TaskStarted(task="a", timestamp=now))
+    view.apply(ModelStarted(step=1, timestamp=now))
+    for layer in ("loop_guard", "loop_guard", "compaction"):
+        view.apply(
+            HarnessIntervened(step=1, layer=layer, action="start", summary="s", timestamp=now)
+        )
+    view.apply(
+        ContextCompacted(
+            step=1,
+            trigger="auto",
+            tokens_before=90_000,
+            tokens_after=12_000,
+            summary="s",
+            timestamp=now,
+        )
+    )
+    share = _harness_share(view)
+    assert share is not None and "1 adımından 1" in share["text"]
+    assert [(r["layer"], r["count"], r["effect"]) for r in share["layers"]] == [
+        ("loop_guard", 2, ""),
+        ("compaction", 1, "−78 bin token"),
+    ]
 
 
 @pytest.mark.anyio
