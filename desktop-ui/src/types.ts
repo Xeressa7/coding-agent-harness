@@ -29,6 +29,10 @@ export interface Message {
   tool?: ToolRow;
   /** A note a harness layer left in the conversation: which layer. */
   layer?: string;
+  /** The same intervention's number in the harness list. */
+  n?: number;
+  /** The step of the last task it came from. */
+  step?: number;
 }
 
 export interface Intervention {
@@ -44,6 +48,13 @@ export interface Intervention {
   facts: { label: string; value: string }[];
 }
 
+/** One notch of the step strip; step 0 is the task's start. `marks` are intervention numbers. */
+export interface StepMark {
+  n: number;
+  marks: number[];
+  label: string;
+}
+
 export interface Session {
   id: string;
   title: string;
@@ -55,6 +66,7 @@ export interface Session {
   label: string;
   messages: Message[];
   interventions: Intervention[];
+  strip: StepMark[];
   models: { name: string; calls: number }[];
   checkpoints: number;
   steps: number;

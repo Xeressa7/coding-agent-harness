@@ -1110,6 +1110,36 @@ def test_an_unnamed_reply_counts_for_the_main_model_of_its_task() -> None:
     assert view.models == {"go · glm": 3, "go · luna": 1}
 
 
+def test_the_strip_has_a_notch_per_step_of_the_last_task_only() -> None:
+    view = SessionView()
+    now = datetime.now(UTC)
+
+    def stepped_in(step: int, layer: str) -> HarnessIntervened:
+        return HarnessIntervened(step=step, layer=layer, action="warn", summary="x", timestamp=now)
+
+    view.apply(TaskStarted(task="a", timestamp=now))
+    view.apply(stepped_in(0, "checkpoint"))  # not in the harness list, so not on the strip
+    view.apply(stepped_in(0, "agents_md"))
+    for step in (1, 2):
+        view.apply(ModelStarted(step=step, timestamp=now))
+    view.apply(stepped_in(3, "compaction"))  # comes before the model call of its step
+    view.apply(ModelStarted(step=3, timestamp=now))
+    view.apply(ModelReplied(step=3, text="bitti", timestamp=now))
+    assert [(s.n, s.marks) for s in view.strip] == [(0, [2]), (1, []), (2, []), (3, [3])]
+    assert [(m.kind, m.step, m.n) for m in view.messages] == [("note", 3, 3), ("agent", 3, 0)]
+
+    view.apply(TaskStarted(task="b", timestamp=now))
+    view.apply(ModelStarted(step=1, timestamp=now))
+    assert [s.n for s in view.strip] == [0, 1]
+    assert {m.task for m in view.messages} == {1} and view.task == 2  # old rows: another task
+
+
+def test_a_step_of_the_strip_is_named_in_words() -> None:
+    assert copy.desktop_step_label(0, []) == "Görevin başı"
+    text = copy.desktop_step_label(5, ["Döngü koruması", "Döngü koruması"])
+    assert text == "Adım 5, harness 2 kez araya girdi: Döngü koruması"
+
+
 def test_the_context_gauge_is_short_and_never_says_zero_for_a_little() -> None:
     assert copy.desktop_context_short(47_200, 200_000) == "47 / 200 bin"
     assert copy.desktop_context_short(4_341, 1_000_000) == "4,3 / 1.000 bin"

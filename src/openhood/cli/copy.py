@@ -3324,6 +3324,19 @@ DESKTOP_TAB_REVIEW = "İnceleme"
 DESKTOP_TASK_VIEW = "Görev görünümü"
 DESKTOP_RAY_EMPTY = "Harness henüz araya girmedi. Girince burada tek satırla görünür."
 DESKTOP_RAY_TIMES = "kez"
+DESKTOP_RAY_START = "baş"
+DESKTOP_STRIP_LIVE = "Canlıya dön"
+DESKTOP_STRIP_END = "Sona dön"
+
+
+def desktop_step_label(step: int, layers: list[str]) -> str:
+    """One notch of the step strip in words: which step, and which layers stepped in at it."""
+    name = f"Adım {step}" if step else "Görevin başı"
+    if not layers:
+        return name
+    return f"{name}, harness {len(layers)} kez araya girdi: {', '.join(dict.fromkeys(layers))}"
+
+
 # What a harness row says once opened: the event's own word for what it did, and the facts of a
 # summary. Only what the events carry is shown, nothing is guessed.
 DESKTOP_IV_STEP = "Adım"

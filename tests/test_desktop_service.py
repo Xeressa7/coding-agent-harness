@@ -163,7 +163,8 @@ async def test_a_task_waits_for_permission_then_writes_and_shows_its_work(writin
     done = await writing.settled(session_id)
     assert (writing.service.active / "notlar.txt").read_text(encoding="utf-8") == "içerik\n"
     assert done["messages"][0] == {"kind": "user", "text": "not yaz"}
-    assert done["messages"][-1] == {"kind": "agent", "text": "bitti"}
+    assert done["messages"][-1] == {"kind": "agent", "text": "bitti", "step": 2}
+    assert [s["n"] for s in done["strip"]] == [0, 1, 2]
     assert done["permission"] is None and done["state"] == "idle"
     assert any(s["key"] == "write" for s in done["stages"])
     assert done["touched"][0]["path"].endswith("notlar.txt")

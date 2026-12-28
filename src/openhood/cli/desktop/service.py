@@ -51,7 +51,7 @@ from openhood.cli.desktop.tasks import (
     when_text,
 )
 from openhood.cli.desktop.terminal import job_rows, stop_job
-from openhood.cli.desktop.viewmodel import Intervention, Message
+from openhood.cli.desktop.viewmodel import Intervention, Message, SessionView
 from openhood.cli.diff_view import DiffLine, edit_diff
 from openhood.cli.layer_menu import build_menu
 from openhood.cli.summary import cost_text, elapsed
@@ -117,9 +117,27 @@ def _n(value: int) -> str:
     return f"{value:,}".replace(",", ".")
 
 
-def _message_json(m: Message) -> JSON:
-    """A conversation row: plain text, or for a tool call the verb, target and how it ended."""
+def _strip_json(view: SessionView) -> list[JSON]:
+    """The step strip: a notch per step of the last task and the harness rows that came at it."""
+    titles = {i.n: copy.label_of(copy.LAYER_TITLES, i.layer) for i in view.interventions}
+    return [
+        {
+            "n": s.n,
+            "marks": s.marks,
+            "label": copy.desktop_step_label(s.n, [titles[m] for m in s.marks if m in titles]),
+        }
+        for s in view.strip
+    ]
+
+
+def _message_json(m: Message, task: int) -> JSON:
+    """A conversation row: plain text, or for a tool call the verb, target and how it ended.
+    `step` only for rows of the last task, the one the strip shows."""
     row: JSON = {"kind": m.kind, "text": m.text}
+    if m.step is not None and m.task == task:
+        row["step"] = m.step
+    if m.n:
+        row["n"] = m.n
     if m.layer:
         row["layer"] = m.layer
     if m.tool is not None:
@@ -353,7 +371,8 @@ class DesktopService:
             "project": tab.session.root.name,
             "path": str(tab.session.root),
             "label": tab.session.label,
-            "messages": [_message_json(m) for m in view.messages],
+            "messages": [_message_json(m, view.task) for m in view.messages],
+            "strip": _strip_json(view),
             "interventions": [
                 _intervention_json(i) for i in view.interventions if i.layer != "checkpoint"
             ],

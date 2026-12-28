@@ -6,9 +6,13 @@ import { Gauge, number } from "./Meter";
 import { T } from "./texts";
 import type { Intervention, Meter, Session } from "./types";
 
-export function Ray({ session }: { session: Session }) {
-  const [open, setOpen] = useState<string>("");
+/** `open` is the number of the row that is open: the strip and the conversation open rows too. */
+export function Ray({ session, open, onOpen }: { session: Session; open: number | null; onOpen: (n: number | null) => void }) {
+  const rows = useRef<HTMLUListElement>(null);
   const list = [...session.interventions].reverse();
+  useEffect(() => {
+    if (open !== null) rows.current?.querySelector(".iv-row.open")?.scrollIntoView({ block: "nearest" });
+  }, [open]);
   return (
     <aside className="ray" aria-label={T("DESKTOP_TERM_HARNESS_DID")}>
       <div className="ray-head">
@@ -21,12 +25,11 @@ export function Ray({ session }: { session: Session }) {
           )}
         </h2>
       </div>
-      <ul className="iv plain">
+      <ul className="iv plain" ref={rows}>
         {list.length === 0 && <li className="iv-empty muted">{T("DESKTOP_RAY_EMPTY")}</li>}
-        {list.map((item) => {
-          const key = String(item.n);
-          return <Row key={key} item={item} open={open === key} onToggle={() => setOpen(open === key ? "" : key)} />;
-        })}
+        {list.map((item) => (
+          <Row key={item.n} item={item} open={open === item.n} onToggle={() => onOpen(open === item.n ? null : item.n)} />
+        ))}
       </ul>
       <Gauges session={session} />
     </aside>
@@ -42,7 +45,7 @@ function Row({ item, open, onToggle }: { item: Intervention; open: boolean; onTo
         <span className="iv-text" title={item.summary}>
           {item.summary}
         </span>
-        <span className="num muted">{item.step}</span>
+        <span className="num muted">{item.step || T("DESKTOP_RAY_START")}</span>
       </button>
       {open && (
         <div className="iv-open bk">
@@ -50,7 +53,7 @@ function Row({ item, open, onToggle }: { item: Intervention; open: boolean; onTo
           {item.does && <p className="muted">{item.does}</p>}
           <dl>
             <dt className="cap">{T("DESKTOP_IV_STEP")}</dt>
-            <dd className="num">{item.step}</dd>
+            <dd className="num">{item.step || T("DESKTOP_RAY_START")}</dd>
             {item.facts.map((fact) => (
               <div key={fact.label} className="fact">
                 <dt className="cap">{fact.label}</dt>

@@ -79,6 +79,18 @@ class Message:
     text: str
     tool: ToolRun | None = None
     layer: str = ""  # a note a harness layer left: which one
+    n: int = 0  # that intervention's running number: the same row of the harness list
+    task: int = 0  # which task of the session it came from, and at which step of it
+    step: int | None = None  # None: not from a task's events (the user's text, an old transcript)
+
+
+@dataclass
+class StepMark:
+    """One notch of the step strip: a model step (0 is the task's start) and the interventions
+    (their running numbers) that came at it."""
+
+    n: int
+    marks: list[int] = field(default_factory=lambda: [])
 
 
 @dataclass(frozen=True)
@@ -219,6 +231,9 @@ class SessionView:
     _main: tuple[str | None, str | None] = field(default=(None, None), repr=False)
     checkpoints: int = 0  # how many times the folder's state was saved before a task
     _seen: int = field(default=0, repr=False)  # interventions seen so far (numbers the rows)
+    strip: list[StepMark] = field(default_factory=lambda: [])  # steps of the last task, from 0 on
+    task: int = 0  # tasks started so far: step numbers begin again with each one
+    _at: int = field(default=0, repr=False)  # the step the task is at
     calls: list[CallUse] = field(default_factory=lambda: [])
     crew: CrewState = field(default_factory=CrewState)  # leader and delegated parts
     status: str = ""
@@ -284,6 +299,8 @@ class SessionView:
         self.flow.clear()
         self.interventions.clear()
         self.models.clear()
+        self.strip.clear()
+        self._at = 0
         self._main = (None, None)
         self.checkpoints = 0
         self._seen = 0
@@ -299,14 +316,20 @@ class SessionView:
 
     def apply(self, event: Event) -> None:
         self.crew.apply(event)
+        before = len(self.messages)
         match event:
             case TaskStarted(provider=maker, model=model):
                 self._main = (maker, model)
+                self.task += 1
+                self._at = 0
+                self.strip = [StepMark(0)]
                 self.stages.clear()
                 self.flow.clear()
                 self.running = True
                 self._open_stage("analyze")
-            case ModelStarted():
+            case ModelStarted(step=at):
+                self._at = at
+                self._reach(at)
                 self._reply = None
                 self.status = copy.ACTIVITY_THINKING
             case ModelTextDelta(text=text):
@@ -412,13 +435,15 @@ class SessionView:
                     self.checkpoints += 1
                 self._seen += 1
                 self.interventions.append(Intervention(at, layer, text, action, n=self._seen))
+                if self.running and layer != "checkpoint":  # the harness list leaves it out too
+                    self._reach(at)
+                    self.strip[at].marks.append(self._seen)
                 del self.interventions[:-MAX_INTERVENTIONS]
                 if layer in CHAT_LAYERS:
                     note = copy.native_intervention(layer, text)
                     # A skipped step (a summary that failed) made no cut: it is a plain note.
-                    self.messages.append(
-                        Message("note", note, layer="" if action == "skip" else layer)
-                    )
+                    kept = "" if action == "skip" else layer
+                    self.messages.append(Message("note", note, layer=kept, n=self._seen, step=at))
                 self.flow.append(FlowItem("note", detail=copy.native_intervention(layer, text)))
                 del self.flow[:-MAX_FLOW]
                 if layer == "memory":
@@ -427,6 +452,10 @@ class SessionView:
                 self._finish(reason, error)
             case _:
                 pass
+        for message in self.messages[before:]:
+            message.task = self.task
+            if message.step is None:
+                message.step = self._at
         self.summary.update(event)
         self._notify()
 
@@ -434,6 +463,11 @@ class SessionView:
         self.question = None
 
     # ------------------------------------------------------------------ helpers
+
+    def _reach(self, step: int) -> None:
+        """The strip has a notch for every step up to this one (index = step number)."""
+        while len(self.strip) <= step:
+            self.strip.append(StepMark(len(self.strip)))
 
     def _open_stage(self, key: str) -> Stage:
         if self.stages and self.stages[-1].status == "running":

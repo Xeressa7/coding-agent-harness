@@ -8,6 +8,7 @@ import { useConfirm } from "./Dialog";
 import { DiffView } from "./DiffView";
 import { Markdown } from "./markdown";
 import { Ray } from "./Ray";
+import { Strip } from "./Strip";
 import { T, L } from "./texts";
 import type { Message, Session, ToolRow } from "./types";
 import { Icon, IconButton, type IconName } from "./ui";
@@ -24,15 +25,16 @@ const VERB_ICON: Record<string, IconName> = {
 };
 
 /** A tool row, or a fold of several reads and searches in a row. */
-type Block = { key: number; message: Message } | { key: number; found: ToolRow[] };
+type Block = { key: number; step?: number } & ({ message: Message } | { found: ToolRow[] });
 
 function blocksOf(messages: Message[]): Block[] {
   const out: Block[] = [];
   let run: ToolRow[] = [];
   let start = 0; // index of the first row of the run: it keys the fold, so a growing fold keeps its state
   const flush = () => {
-    if (run.length > 1) out.push({ key: start, found: run });
-    else if (run.length === 1) out.push({ key: start, message: { kind: "tool", text: run[0]!.target, tool: run[0] } });
+    const step = messages[start]?.step;
+    if (run.length > 1) out.push({ key: start, step, found: run });
+    else if (run.length === 1) out.push({ key: start, step, message: { kind: "tool", text: run[0]!.target, tool: run[0] } });
     run = [];
   };
   messages.forEach((message, index) => {
@@ -43,10 +45,20 @@ function blocksOf(messages: Message[]): Block[] {
       return;
     }
     flush();
-    out.push({ key: index, message });
+    out.push({ key: index, step: message.step, message });
   });
   flush();
   return out;
+}
+
+/** Where the conversation goes for a step: its first row, else the last row before it. */
+function blockAt(blocks: Block[], step: number, mark: number | null): number | null {
+  const own = mark === null ? undefined : blocks.find((b) => "message" in b && b.message.n === mark);
+  const first = own ?? blocks.find((b) => b.step === step);
+  if (first) return first.key;
+  const known = blocks.filter((b) => b.step !== undefined);
+  const before = known.filter((b) => b.step! < step).pop();
+  return (before ?? known[0])?.key ?? null;
 }
 
 function seconds(value: number | null): string {
@@ -58,6 +70,16 @@ const QUIET_MS = 500; // silence before a letter may answer a permission card
 export function WorkView({ session }: { session: Session }) {
   const app = useApp();
   const end = useRef<HTMLDivElement | null>(null);
+  const chat = useRef<HTMLDivElement | null>(null);
+  const [selected, setSelected] = useState<{ step: number; block: number | null } | null>(null); // null: the live end
+  const [openRow, setOpenRow] = useState<number | null>(null);
+  useEffect(() => {
+    setSelected(null);
+    setOpenRow(null);
+  }, [session.id]);
+  useEffect(() => {
+    if (session.running) setSelected(null); // a new task starts the steps again
+  }, [session.running]);
   const [dialog, confirm] = useConfirm();
   const [answering, setAnswering] = useState(false);
   const [answeredKey, setAnsweredKey] = useState<string | null>(null);
@@ -69,8 +91,11 @@ export function WorkView({ session }: { session: Session }) {
   currentQuestion.current = questionKey;
   const locked = answering || (session.question !== null && answeredKey === questionKey);
   useEffect(() => {
-    end.current?.scrollIntoView({ block: "end" });
-  }, [session.messages, session.permission, session.question]);
+    if (!selected) end.current?.scrollIntoView({ block: "end" }); // looking at a step: leave it in sight
+  }, [session.messages, session.permission, session.question, selected]);
+  useEffect(() => {
+    if (selected) chat.current?.querySelector(".blk.sel")?.scrollIntoView({ block: "center" });
+  }, [selected]);
 
   const send = async (text: string): Promise<boolean> => {
     try {
@@ -158,10 +183,17 @@ export function WorkView({ session }: { session: Session }) {
   const tone = session.state === "waiting" ? "wait" : session.state === "running" ? "run" : "";
   const lastIsAsk = session.question !== null && session.messages[session.messages.length - 1]?.kind === "question";
   const messages = lastIsAsk ? session.messages.slice(0, -1) : session.messages;
+  const blocks = blocksOf(messages);
+  const goTo = (step: number, mark: number | null) => {
+    const live = session.running && step === session.strip.length - 1 && mark === null;
+    setSelected(live ? null : { step, block: blockAt(blocks, step, mark) });
+    if (mark !== null) setOpenRow(mark);
+  };
 
   return (
-    <div className="ws">
+    <div className={session.strip.length > 0 ? "ws ruled" : "ws"}>
       {dialog}
+      {session.strip.length > 0 && <Strip steps={session.strip} running={session.running} selected={selected?.step ?? null} onSelect={goTo} />}
       <div className="cabin">
         <div className="cab-head">
           <h1 title={session.title}>{session.title}</h1>
@@ -176,6 +208,11 @@ export function WorkView({ session }: { session: Session }) {
             </span>
           )}
           <span className="grow" />
+          {selected && (
+            <button type="button" className="btn sm ghost" onClick={() => setSelected(null)}>
+              {T(session.running ? "DESKTOP_STRIP_LIVE" : "DESKTOP_STRIP_END")}
+            </button>
+          )}
           {session.changes > 0 && (
             <button type="button" className="btn sm ghost" onClick={() => app.go({ page: "session", id: session.id, view: "changes" })}>
               {session.changes} {T("DESKTOP_HEAD_FILES_CHANGED")}
@@ -185,7 +222,7 @@ export function WorkView({ session }: { session: Session }) {
           <IconButton icon="close" title={T("DESKTOP_CLOSE_TITLE")} onClick={() => void close()} />
         </div>
 
-        <div className="chat">
+        <div className="chat" ref={chat}>
           <div className="col-read">
             {session.messages.length === 0 && (
               <div className="empty-line">
@@ -193,9 +230,11 @@ export function WorkView({ session }: { session: Session }) {
                 <span className="muted">{T("DESKTOP_SESSION_EMPTY_TEXT")}</span>
               </div>
             )}
-            {blocksOf(messages).map((block) =>
-              "found" in block ? <Discovery key={block.key} rows={block.found} /> : <Row key={block.key} message={block.message} />,
-            )}
+            {blocks.map((block) => (
+              <div key={block.key} className={selected && selected.block === block.key ? "blk sel" : "blk"}>
+                {"found" in block ? <Discovery rows={block.found} /> : <Row message={block.message} onMark={setOpenRow} />}
+              </div>
+            ))}
             {session.permission && (
               <section className="ask-box" aria-label={T("NATIVE_PERMISSION_TITLE")}>
                 <h3>
@@ -262,12 +301,13 @@ export function WorkView({ session }: { session: Session }) {
         </div>
       </div>
 
-      <Ray key={session.id} session={session} />
+      <Ray key={session.id} session={session} open={openRow} onOpen={setOpenRow} />
     </div>
   );
 }
 
-function Row({ message }: { message: Message }) {
+/** `onMark` opens the same row of the harness list, for a note a layer left. */
+function Row({ message, onMark }: { message: Message; onMark: (n: number) => void }) {
   const { kind, text, tool } = message;
   if (kind === "user") return <div className="user">{text}</div>;
   if (kind === "agent") return <Markdown text={text} />;
@@ -275,23 +315,23 @@ function Row({ message }: { message: Message }) {
   if (kind === "note") {
     const [title, ...rest] = text.split(" · ");
     const body = rest.join(" · ");
-    if (message.layer === "compaction")
-      return (
-        <div className="cut">
-          <span>
-            <span className="wd" aria-hidden="true" />
-            <b>{title}</b>
-            {body}
-          </span>
-        </div>
-      );
-    return (
-      <div className="hxin">
+    const line = (
+      <>
         <span className="wd" aria-hidden="true" />
         <b>{title}</b>
         <span>{body}</span>
-      </div>
+      </>
     );
+    const mark = message.n;
+    const inner = mark ? (
+      <button type="button" className="to-row" onClick={() => onMark(mark)}>
+        {line}
+      </button>
+    ) : (
+      line
+    );
+    if (message.layer === "compaction") return <div className="cut">{mark ? inner : <span>{inner}</span>}</div>;
+    return <div className="hxin">{inner}</div>;
   }
   if (kind === "question") return <div className="past"><Markdown text={text} /></div>;
   return <p className="note err">{text}</p>;

@@ -167,6 +167,27 @@ code, pre { font-family: var(--font-mono); font-size: var(--f2); font-stretch: 8
 .tab:hover { color: var(--text); }
 .tab.on { color: var(--text); border-bottom-color: var(--accent); }
 .ws { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) var(--ray); }
+.ws.ruled { grid-template-rows: auto minmax(0, 1fr); }
+/* the step strip is a ruler: base line, a notch per step, a long one every fifth, wedges on top */
+.strip { grid-column: 1 / -1; display: grid; grid-template-columns: 176px minmax(0, 1fr); align-items: center; padding: 0 16px 8px 0; background: var(--bay); }
+@media (max-width: 1700px) { .strip { grid-template-columns: 150px minmax(0, 1fr); } }
+.strip-name { padding-left: 32px; color: var(--text-2); white-space: nowrap; }
+.strip-scroll { overflow-x: auto; scrollbar-width: none; min-width: 0; }
+.strip-scroll::-webkit-scrollbar { display: none; }
+.strip-ruler { display: grid; height: 28px; box-shadow: inset 0 -1px 0 var(--line); min-width: 100%; width: max-content; }
+.notch { position: relative; display: flex; align-items: flex-end; justify-content: center; gap: 2px; min-width: 0; padding: 0 0 1px; background: none; border: 0; border-radius: 0; cursor: pointer; }
+.notch:hover { background: color-mix(in srgb, var(--text) 5%, transparent); }
+.notch[aria-pressed="true"] { background: var(--accent-wash); }
+.notch:focus-visible { outline-offset: -1.5px; }
+.notch i { width: 1px; height: 5px; background: var(--muted); }
+.notch i.five { height: 9px; }
+.notch i.live { width: 2px; height: 12px; background: var(--accent); }
+.notch .no { position: absolute; top: 3px; left: 50%; transform: translateX(-50%); font-family: var(--font-mono); font-stretch: 85%; font-size: 9px; color: var(--muted); }
+.notch.ghost { opacity: .4; pointer-events: none; }
+.blk { position: relative; display: flex; flex-direction: column; min-width: 0; }
+.blk.sel::before { content: ""; position: absolute; left: -14px; top: 2px; bottom: 2px; width: 1.5px; background: var(--accent); }
+.to-row { display: flex; align-items: center; gap: 11px; padding: 0; background: none; border: 0; border-radius: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.to-row:hover span:last-child { color: var(--text); }
 .cabin { min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--bg); position: relative; }
 .cab-head { display: flex; align-items: center; gap: 16px; padding: 18px 32px 12px; }
 .cab-head > * { white-space: nowrap; flex: none; }
