@@ -9,6 +9,7 @@ import { DiffView } from "./DiffView";
 import { Markdown } from "./markdown";
 import { useMode } from "./mode";
 import { Ray } from "./Ray";
+import { StepStrip } from "./StepStrip";
 import { T, L } from "./texts";
 import type { Message, Session, ToolRow } from "./types";
 import { Icon, IconButton, type IconName } from "./ui";
@@ -186,6 +187,8 @@ export function WorkView({ session }: { session: Session }) {
           )}
           <IconButton icon="close" title={T("DESKTOP_CLOSE_TITLE")} onClick={() => void close()} />
         </div>
+
+        <StepStrip session={session} hood={mode === "kaput"} />
 
         <div className="chat">
           <div className="col-read">
