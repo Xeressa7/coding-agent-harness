@@ -65,3 +65,17 @@ Bu koşu eski temiz koşudan daha uzun/pahalı değil maliyet olarak aynı ($1,1
 ## 4. Sıradaki adım
 
 Astra'nın önerdiği gibi **delegasyon davranış evalları**: aynı görev setinde (küçük tek dosya, bütüncül hata, bağımsız çok dosya, geniş arama, UI, riskli değişiklik) yeni prompt/eski prompt ve farklı lider modelleriyle en az 3 tekrar; ölç: gereksiz delegasyon, kaçırılan paralel fırsat, dosya sahipliği ihlali, reviewer bulgu kapanışı, kalite/süre/maliyet. Bu koşu, "prompt değişti → davranış değişti" varsayımının bu modelde doğrulanmadığını gösteriyor.
+
+## 5. Lider neden uygulamayı kendisi yaptı? (log kanıtı)
+
+Liderin step 7 reasoning'inden birebir:
+> "Delegation decision: This is a cohesive, multi-file but focused change (~4 files + lock helpers + tests). I could do it myself — I'm the lead with tools. The instructions say substantial/risky → one worker. **This is moderately substantial. But I have full context already; handing over requires a big brief. Cost-wise: I can implement directly; it's maybe 200 lines. I'll do it myself, then have a reviewer sub-agent review.**"
+
+Yani görevi "küçük" görmedi; "moderately substantial" dedi. Yeni prompt'taki "benefit outweighs hand-over cost" cümlesi liderin kendi takdirine alan açtı; elinde bağlam olduğu ve brif maliyeti yüksek olduğu için kendi yazmayı seçti. Bu, önceki H2 hipotezinin doğrudan kanıtı. Prompt tek başına bu modelde davranışı değiştirmiyor; brif şemasını tool'a koymak (hand-over maliyetini düşürmek) veya Orchestrated modda yazma iznini kısıtlamak gerekebilir.
+
+## 6. Model advise neden bu dağılımı verdi?
+
+- `POST /api/crew/propose` öneriyi **mevcut ana model** glm-5.3'e yaptırıyor; kod model seçmiyor, aday listesini modele veriyor (`core/crew_proposal.py`). ChatGPT bağlı ve aday listesinde **tüm ChatGPT modelleri `main` ve `reviewer` için `suitable: true`**; yani "GPT lider olamaz" gibi bir kod kısıtı yok.
+- ChatGPT modelleri için `tasks_per_month: null` (plan kotası okunamıyor); prompt'ta "subscription, quota not readable, uses Nx of plan" olarak listeleniyor. Plus plan "küçük" olduğu için öneri modeli bu modelleri yüksek yükü olan lider/denetçiye koymuyor; gerekçede GPT 6.3 Astra için "76 kat", GPT 6.2 Sol için "19 kat" tüketim yazıyor.
+- GPT ailesinden **Terra'yı tasarımcı** seçmesinin nedeni görsel girdi/uygunluk tercihi (tasarımcı görüntü alabilmeli; Terra görsel anlamada güçlü bulunmuş). Diğer GPT modelleri de adaydı; sadece bu role uygun görüldü.
+- Denetçi kuralı yalnızca **"işçiden farklı model ailesi"**: aday listesinde `muse-ember-1.1` modelleri `suitable: false` ("İşçiyle aynı model ailesinden, denetçi farklı olmalı."), ama lider GLM-5.3 ile aynı aile olan GLM-5.3 `suitable: true`. Bu yüzden işçi Muse Ember olunca denetçi yine GLM-5.3 seçiliyor; lider de GLM-5.3 olduğunda denetçi **liderle aynı model** oluyor. Bu demo'da kodu lider yazdığı için "bağımsız denetçi" taze bağlam ama aynı model ailesi; gerçek bağımsızlık için kural "işçi ve liderden farklı aile" olmalı (prompt + `fact_against` seviyesinde).
