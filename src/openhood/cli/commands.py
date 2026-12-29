@@ -46,7 +46,7 @@ from openhood.core.advisor import (
     advise,
     candidate_rows,
 )
-from openhood.core.agent import Agent, HandoverOffer, part_event
+from openhood.core.agent import Agent, HandoverBudgetExceeded, HandoverOffer, part_event
 from openhood.core.anatomy import (
     DEFAULT_PRESET,
     LAYERS,
@@ -81,12 +81,14 @@ from openhood.core.pruning import PRUNE_KEEP_STEPS, estimate_tokens, prune
 from openhood.core.roles import (
     CHATGPT_PLANS,
     CREW_ROLES,
+    HANDOVER_OUTPUT_RESERVE,
     SHARED_ROLE,
     RoleConfig,
     RoleRouter,
     RoleStatus,
     Route,
     Target,
+    Unrouted,
     activate_plan_table,
     parse_config,
 )
@@ -429,50 +431,97 @@ class _MainHandover:
 
     def __init__(self, session: "ChatSession") -> None:
         self._session = session
+        self._pending: LLMClient | None = None  # built spare not committed yet
 
-    def prepare(
+    def discard(self) -> None:
+        """Drop a built but uncommitted spare (cancellation before the swap)."""
+        llm, self._pending = self._pending, None
+        if llm is not None:
+            self._session._retire(llm)
+
+    async def prepare(
         self, current: Target, *, context_tokens: int | None, needs: Sequence[str]
     ) -> HandoverOffer:
         session = self._session
-        choice = session.roles.handover_target(current, context_tokens=context_tokens, needs=needs)
-        if choice.target is None:
-            return HandoverOffer(
-                None,
-                reason=choice.reason,
-                skip_summary=copy.handover_skip_summary(choice.reason),
-                context_tokens=context_tokens,
-            )
-        target = choice.target
-        provider = PROVIDERS.get(target.provider)
-        if provider is None:
-            reason = copy.handover_unknown_provider(target.provider)
-            return HandoverOffer(
-                None,
-                reason=reason,
-                skip_summary=copy.handover_skip_summary(reason),
-                context_tokens=context_tokens,
-            )
+        spare = session.roles.config.fallbacks.get("main")
+        policy = session.roles.config.fallback_policy
+        info: ModelInfo | None = None
+        llm: LLMClient | None = None
         try:
-            llm = session._make_llm(provider, target.model, target.effort)
-        except Exception as exc:  # no client, no switch: the original refusal stands
-            reason = copy.handover_build_failed(target.label, exc)
+            if spare is not None and policy.enabled and spare.provider in PROVIDERS:
+                missing_window = session._role_window(spare) is None
+                missing_efforts = bool(spare.effort) and not session._role_efforts(spare)
+                if missing_window or missing_efforts:
+                    with contextlib.suppress(Exception):  # unknown stays a safe refusal
+                        await session._models_of(PROVIDERS[spare.provider])
+                info = session._role_model_info(spare)
+            estimate = context_tokens
+            if estimate is not None and policy.enabled:
+                reserve = (
+                    info.max_output
+                    if info is not None and info.max_output and info.max_output > 0
+                    else HANDOVER_OUTPUT_RESERVE
+                )
+                estimate += reserve
+            choice = session.roles.handover_target(current, context_tokens=estimate, needs=needs)
+            if choice.target is None:
+                return HandoverOffer(
+                    None,
+                    reason=choice.reason,
+                    skip_summary=copy.handover_skip_summary(
+                        choice.reason,
+                        hint=copy.FALLBACK_POLICY_HINT if choice.code == "policy_disabled" else "",
+                    ),
+                    context_tokens=choice.context_tokens,
+                    price_known=choice.price_known,
+                    code=choice.code,
+                    crew_integrity=choice.crew_integrity,
+                    max_cost_usd=policy.max_cost_usd,
+                )
+            target = choice.target
+            provider = PROVIDERS.get(target.provider)
+            if provider is None:
+                reason = copy.handover_unknown_provider(target.provider)
+                return HandoverOffer(
+                    None,
+                    reason=reason,
+                    skip_summary=copy.handover_skip_summary(reason),
+                    context_tokens=choice.context_tokens,
+                    max_cost_usd=policy.max_cost_usd,
+                )
+            try:
+                llm = session._make_llm(provider, target.model, target.effort)
+            except Exception as exc:  # no client, no switch: the original refusal stands
+                reason = copy.handover_build_failed(target.label, exc)
+                return HandoverOffer(
+                    None,
+                    reason=reason,
+                    skip_summary=copy.handover_skip_summary(reason),
+                    context_tokens=choice.context_tokens,
+                    max_cost_usd=policy.max_cost_usd,
+                )
+            self._pending = llm
             return HandoverOffer(
-                None,
-                reason=reason,
-                skip_summary=copy.handover_skip_summary(reason),
-                context_tokens=context_tokens,
+                target,
+                llm=llm,
+                reason=choice.reason,
+                summary=copy.handover_summary(current.label, target.label),
+                price_known=choice.price_known,
+                context_tokens=choice.context_tokens,
+                code=choice.code,
+                crew_integrity=choice.crew_integrity,
+                max_cost_usd=policy.max_cost_usd,
             )
-        return HandoverOffer(
-            target,
-            llm=llm,
-            reason=choice.reason,
-            summary=copy.handover_summary(current.label, target.label),
-            price_known=choice.price_known,
-            context_tokens=choice.context_tokens,
-        )
+        except BaseException:
+            if llm is not None:
+                self._pending = None
+                session._retire(llm)
+            raise
 
     def swapped(self, old_llm: LLMClient, old: Target, new_llm: LLMClient, new: Target) -> None:
         session = self._session
+        if self._pending is new_llm:
+            self._pending = None
         if session.handover_choice is None:
             session.handover_choice = (
                 old.provider,
@@ -586,6 +635,7 @@ class ChatSession:
         self._watch: WatchServer | None = None
         self._closing: set[asyncio.Task[None]] = set()  # replaced clients being closed
         self._models: dict[str, list[ModelInfo]] = {}
+        self._capabilities: capability.Capabilities | None = None
         self.sessions_dir = sessions_dir
         self.log = new_session_log(sessions_dir)
         self._subagent_args = subagent_args
@@ -599,6 +649,8 @@ class ChatSession:
             limits=self._known_limits,
             limits_of=self._known_limits_of,
             window_of=self._role_window,
+            efforts_of=self._role_efforts,
+            capability_of=self._role_capability,
             refresh=self._refresh_limits,
             render=_GateWords(),
             budget_store=budget_store,
@@ -636,9 +688,12 @@ class ChatSession:
             subagent_args=self._subagent_args,
             subagent_launch=self._role_launch if anatomy.model_roles else None,
             subagent_started=self.roles.subagent_started if anatomy.model_roles else None,
-            subagent_done=self.roles.child_done if anatomy.model_roles else None,
+            subagent_done=self._subagent_done,
             subagent_recall=self._recall_part,
         )
+
+    def _subagent_done(self, result: Any, token: Any = None) -> None:
+        self.roles.child_done(result, token)
 
     def _recall_part(self, session_id: str) -> PartIdentity | None:
         """What a crew part of an earlier run started as, from its own log."""
@@ -653,7 +708,19 @@ class ChatSession:
         """The role decision for a freshly launched sub-agent. A model the user pinned in
         `subagent_args` (`-m x`, `--model x`, `--model=x`) is left alone: no decision at all."""
         if harness == "openhood" and self.pinned_model():
-            return self.roles.unrouted(harness, role, "model_pinned")
+            pinned = self.pinned_model().strip()
+            body, _, effort = pinned.partition("#")
+            head, sep, rest = body.partition("/")
+            if sep and head.casefold() in PROVIDERS and rest:
+                provider, model = head.casefold(), rest
+            elif "/" not in body and body and not body.startswith("-"):
+                provider, model = self.provider.name, body
+            else:
+                provider, model = "", ""
+            token = Unrouted(
+                role, harness, "model_pinned", provider or None, model or None
+            )
+            return Launch([], token, provider or None, model or None, effort.strip() or None)
         return self.roles.subagent_launch(harness, role)
 
     def pinned_model(self) -> str:
@@ -666,12 +733,36 @@ class ChatSession:
                 return flag.removeprefix("--model=").removeprefix("-m").removeprefix("=")
         return ""
 
-    def _role_window(self, target: Target) -> int | None:
-        """Context window of a model from the model lists already loaded (no network)."""
-        known = next(
+    def _role_model_info(self, target: Target) -> ModelInfo | None:
+        """Model list entry for a target from lists already loaded (no network)."""
+        return next(
             (m for m in self._models.get(target.provider, ()) if m.slug == target.model), None
         )
-        return known.context_window if known is not None else None
+
+    def _role_window(self, target: Target) -> int | None:
+        """Context window of a model from loaded model lists, else the catalog cache."""
+        known = self._role_model_info(target)
+        if known is not None and known.context_window:
+            return known.context_window
+        return pricing.context_window(target.provider, target.model)
+
+    def _role_efforts(self, target: Target) -> tuple[str, ...] | None:
+        """Model-level effort levels from a loaded model list, if it reports any."""
+        known = self._role_model_info(target)
+        if known is None or not known.efforts:
+            return None
+        return tuple(e.name for e in known.efforts)
+
+    def _role_capability(self, target: Target) -> capability.CapabilityFacts | None:
+        """Verified capability facts from the local caches, loaded once per session."""
+        if self._capabilities is None:
+            with contextlib.suppress(Exception):
+                self._capabilities = capability.load_capabilities()
+        if self._capabilities is None:
+            return None
+        with contextlib.suppress(Exception):
+            return self._capabilities.lookup(target.provider, target.model)
+        return None
 
     def _known_limits(self) -> list[LimitWindow]:
         """The plan windows last reported for the main provider, without a network call: the
@@ -921,6 +1012,7 @@ class ChatSession:
                 self.permissions = self._new_permissions()
                 # Undo covers only the new session's tasks.
                 self.checkpoints = self._new_checkpoints()
+                self.roles.clear_fallback()
                 self.agent = self._build_agent([])
                 text = copy.new_session(self.label)
                 if stopped:
@@ -1299,6 +1391,7 @@ class ChatSession:
         }
         if on_progress is not None:
             on_progress(copy.SCORECARD_FETCHING)
+        self.agent._check_handover_budget()  # no capped fallback call after exhaustion
         done = await scorecard.refresh(
             acquired.llm or self.agent.llm,
             candidates,
@@ -1311,6 +1404,10 @@ class ChatSession:
             await capability.refresh_openrouter()  # best effort; the scorecard still shows
         if done.usage is not None:
             self.roles.record(acquired, done.usage)
+        if done.usage is None or done.usage_missing:
+            # Missing usage on an active fallback must still mark its spend unmeasurable.
+            self.roles.record_call(None, target)
+        self.agent._check_handover_budget()
         if done.card is None:
             return CommandReply(copy.scorecard_failure(done))
         if done.event:
@@ -1337,7 +1434,10 @@ class ChatSession:
         scorecard. Nothing is applied without `apply`."""
         words = [a.casefold() for a in args]
         if words in (["--yenile"], ["--refresh"]):
-            return await self._scorecard(on_progress)
+            try:
+                return await self._scorecard(on_progress)
+            except HandoverBudgetExceeded as exc:
+                return CommandReply(copy.handover_budget_stopped(exc), failed=True)
         rules = words[:1] == ["--rules"]
         if rules:
             words = words[1:]
@@ -1399,9 +1499,11 @@ class ChatSession:
             return copy.CREW_PARTS_RUNNING, [], ""
         switched_note, label = "", None
         before = (self.provider, self.model, self.effort, self.model_chosen, self.effort_chosen)
+        before_fallback = self.roles.fallback_snapshot()
 
         def switch_back() -> None:
             self.provider, self.model, self.effort, self.model_chosen, self.effort_chosen = before
+            self.roles.restore_fallback(before_fallback)
             self._rebuild()
 
         if main is not None:
@@ -1450,6 +1552,8 @@ class ChatSession:
             if ticket == setup.ticket:
                 setup.thinking = False
             raise
+        except HandoverBudgetExceeded as exc:
+            error = copy.crew_proposal_failed("model", copy.error_text(exc))
         except Exception as exc:  # reading lists and quotas: the chat goes on
             error = copy.crew_proposal_failed("model", copy.error_text(exc))
         if ticket != setup.ticket:
@@ -1488,6 +1592,7 @@ class ChatSession:
         plans_now = {row["provider"]: row["plan"] for row in self.plans()}
         llm = None
         try:
+            self.agent._check_handover_budget()
             llm = self._make_llm(PROVIDERS[by.provider], by.model, by.effort)
             picks, usages = await crew_proposal.ask(
                 llm, listed, plans_now, windows, self.roles.now()
@@ -1516,7 +1621,11 @@ class ChatSession:
         cost = pricing.total_cost(
             pricing.cost_usd(provider, by.model, usage, self.roles.now()) for usage in usages
         )
-        self.roles.record_call(cost)
+        self.roles.record_call(cost, by)
+        if any(usage is None for usage in usages):
+            # Partial missing usage means the aggregate undershoots the true spend.
+            self.roles.record_call(None, by)
+        self.agent._check_handover_budget()
         return cost
 
     def _log_proposal(
@@ -1706,7 +1815,8 @@ class ChatSession:
         entries = {**self.roles.config.roles, **parse_config(roles).roles}  # as saved: merged
         if fallbacks is not None:  # a whole crew: roles the proposal left out are removed
             entries = {
-                name: value for name, value in entries.items()
+                name: value
+                for name, value in entries.items()
                 if name not in CREW_ROLES or name in roles
             }
         self.roles.config = replace(self.roles.config, roles=entries)
@@ -1793,6 +1903,7 @@ class ChatSession:
         if (provider.name, picked.slug, effort) != (self.provider.name, self.model, self.effort):
             self.provider, self.model, self.effort = provider, picked.slug, effort
             self._rebuild()
+        self.roles.clear_fallback()  # an explicit model choice ends automatic fallback
         self.model_chosen = True
         self.handover_choice = None  # an explicit model choice can be saved again
         if save:
@@ -2122,6 +2233,7 @@ class ChatSession:
         if main and leader != (self.provider, self.model, self.effort):
             self.provider, self.model, self.effort = leader
             self.model_chosen = source.model_chosen
+            self.roles.clear_fallback()
             self._rebuild()
 
     def _open_layers(self, wanted: tuple[str, ...]) -> list[str]:
@@ -2748,6 +2860,7 @@ class ChatSession:
             ran = any(isinstance(event, TaskStarted) for event in events)
             self.checkpoints.load(expected=ran)
         self.agent = self._build_agent(history_from_events(events))
+        self.roles.clear_fallback()  # /resume starts another session without an active fallback cap
         transcript: list[tuple[str, str]] = []
         anatomies: set[str] = set()
         for event in events:

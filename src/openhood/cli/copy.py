@@ -3229,8 +3229,15 @@ def handover_summary(from_label: str, to_label: str) -> str:
     return f"{from_label} kullanım sınırı doldu · aynı görev lider {to_label} ile sürüyor"
 
 
-def handover_skip_summary(reason: str) -> str:
-    return f"lider devri atlandı · {reason}"
+FALLBACK_POLICY_HINT = (
+    "açmak için settings.json fallback_policy ayarı açık olmalı "
+    "(enabled, allow_metered, allow_cross_provider_data, max_cost_usd)"
+)
+
+
+def handover_skip_summary(reason: str, *, hint: str = "") -> str:
+    text = f"lider devri atlandı · {reason}"
+    return f"{text} · {hint}" if hint else text
 
 
 def handover_build_failed(label: str, error: object) -> str:
@@ -3243,6 +3250,10 @@ def handover_unknown_provider(provider: str) -> str:
 
 def handover_failed_reason(error: object) -> str:
     return f"lider devri başarısız: {error}"
+
+
+def handover_budget_stopped(error: object) -> str:
+    return f"maliyet tavanı: {error}"
 
 
 def native_intervention(layer: str, summary: str) -> str:

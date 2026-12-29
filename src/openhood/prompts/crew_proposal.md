@@ -34,9 +34,23 @@ coverage unless a concrete cost or quota risk (state it) justifies a close lower
 has no fit shown, fall back to the raw bench facts and never invent one.
 
 Crew constraints: the leader must be top-tier and must not be weaker than the worker on the
-listed benchmarks. The reviewer must be capable and independent (see the role note above). If no
-eligible candidate exists for a role, omit that role from the answer; do not fill it with a weak
-model. Do not invent a benchmark, score or capacity fact.
+`shared core score` (when shown) on each line; the leader's shared core must be at least the worker's.
+If a higher role-fit leader has a lower shared core than the worker you need, change the leader
+or the worker — never upgrade the worker just to make a weak leader pass. The reviewer must be
+capable and independent (see the role note above); its `family:` label must differ from both the
+leader's and the worker's when such a candidate exists. Pick the worker before the reviewer:
+the worker's own capability, cost-band and quota rules come first, and never choose a costlier
+worker just to make a reviewer possible. If no candidate for a role satisfies the constraints
+(for example, no reviewer is both capable enough and independent, or a fallback required for an
+unreadable quota cannot be chosen from another provider without violating the rules), omit that
+role from the answer; do not fill it with a weak or conflicting model. For the reviewer, family
+independence comes before a small capability edge: if the only independent candidate is
+unverified, choose it (the result will be marked unverified) rather than a same-family model; a
+missing reviewer is better than a same-family or weak one. Never write a reviewer fallback that breaks the rules just because a fallback is
+required for an unreadable quota — omit the reviewer instead. Prefer keeping the crew complete:
+when two choices are close, take the leader/worker combination that leaves an eligible
+independent reviewer (or a valid fallback for that reviewer) rather than collapsing all critical
+roles into one family. Do not invent a benchmark, score or capacity fact.
 
 Effort: choose one of the model's listed levels or null. Never choose "none". Never invent a
 level; if the model lists no levels, use null. Each line shows
@@ -78,7 +92,9 @@ Fallback: who takes the role when the quota of the chosen provider runs out. It 
 another provider. "main" must have one when another provider has a model for it. For the other
 roles it is optional, and required when the chosen model's provider says "quota cannot be read".
 If only one provider is listed, use null. If no eligible candidate exists for a role, omit that
-role from the answer.
+role from the answer. A missing required fallback is fixed by adding a fallback from another
+provider for the same role; do not change the chosen model or the other roles just to avoid
+writing a fallback.
 
 The user's providers and plans:
 {providers}

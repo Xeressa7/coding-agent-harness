@@ -507,7 +507,10 @@ class AgentTool(Tool[AgentParams]):
                 plan.harness, plan.role, now.provider, now.model, now.effort, launch.token
             )
         if self._on_finished is not None:
-            self._on_finished(result, launch.token)
+            token: Any = launch.token
+            if token is None and (launch.provider or launch.model):
+                token = launch  # a resumed child still carries its actual model
+            self._on_finished(result, token)
 
     def open_parts(self) -> list[Subagent]:
         """Background parts whose result the model has not seen."""

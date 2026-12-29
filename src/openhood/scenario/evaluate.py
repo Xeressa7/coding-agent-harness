@@ -19,13 +19,103 @@ from openhood.scenario.schema import (
     list_scenarios,
     load_scenario,
 )
+from openhood.scenario.snapshot import load_snapshot
 from openhood.scenario.world import World, world
 
 LAB_NOTE = (
     "Lab reference selection only: deterministic ordering for bulk inspection, not the "
     "product selector and not live LLM model advice."
 )
+QUALITY_NOTE = (
+    "not_assessed: deterministic lab reference selection is not an independent quality judgment"
+)
+CORE_ROLES = ("main", "worker")
 _ROLES = crew_proposal.PROPOSAL_ROLES
+
+
+def assess_outcome(
+    listed: Sequence[Listed],
+    picks: Mapping[str, Any],
+    problems: Sequence[str],
+) -> dict[str, Any]:
+    """Honest outcome taxonomy for one proposal: valid, feasible, degraded, outcome, quality.
+
+    `picks` maps role -> Pick (or any object with `.target.label`). `valid` means the real
+    `crew_proposal.check` returned no problems. `feasible` means the core roles main+worker
+    exist. Degraded reasons name missing guarantees; researcher is informational when web=false.
+    """
+    by_id = {row.id: row for row in listed}
+    picked: dict[str, Listed] = {}
+    for role, pick in picks.items():
+        target = getattr(pick, "target", pick)
+        label = getattr(target, "label", None)
+        row = by_id.get(label) if isinstance(label, str) else None
+        if row is not None:
+            picked[role] = row
+    reasons: list[str] = []
+    informational: list[str] = []
+    if "main" not in picked:
+        reasons.append("missing_main")
+    if "worker" not in picked:
+        reasons.append("missing_worker")
+    if "reviewer" not in picked:
+        reasons.append("missing_reviewer")
+    if "designer" not in picked:
+        reasons.append("missing_designer")
+        designer_refusals = {
+            row.refused.get("designer") for row in listed if "designer" in row.refused
+        }
+        if listed and designer_refusals and designer_refusals <= {"needs_image", "image_unknown"}:
+            reasons.append("vision_missing")
+    for role, code in (
+        ("main", "missing_verified_benchmark_leader"),
+        ("worker", "missing_verified_benchmark_worker"),
+        ("reviewer", "missing_verified_benchmark_reviewer"),
+    ):
+        row = picked.get(role)
+        if row is not None and row.core_score is None:
+            reasons.append(code)
+    if any((row := picked.get(role)) is not None and row.core_score is None for role in CORE_ROLES):
+        reasons.append("leader_worker_unverified")
+    critical = [picked[role] for role in ("main", "worker", "reviewer") if role in picked]
+    if len(critical) >= 2 and len({row.model for row in critical}) < len(critical):
+        reasons.append("same_model_critical_roles")
+    reviewer = picked.get("reviewer")
+    if reviewer is not None:
+        reviewer_family = crew_proposal.family(reviewer.model)
+        avoid = {
+            crew_proposal.family(row.model)
+            for row in (picked.get("main"), picked.get("worker"))
+            if row is not None
+        }
+        if reviewer_family in avoid:
+            reviewer_fits = [row for row in listed if "reviewer" not in row.refused]
+            independent = any(crew_proposal.family(row.model) not in avoid for row in reviewer_fits)
+            reasons.append(
+                "reviewer_family_conflict" if independent else "reviewer_not_independent"
+            )
+    if listed and any(row.refused.get("researcher") == "no_web" for row in listed):
+        informational.append("researcher_unavailable_no_web")
+    valid = not problems
+    feasible = all(role in picked for role in CORE_ROLES)
+    if not valid:
+        outcome = "INVALID"
+    elif not feasible:
+        outcome = "INFEASIBLE"
+    elif reasons:
+        outcome = "DEGRADED"
+    else:
+        outcome = "FEASIBLE"
+    return {
+        "valid": valid,
+        "feasible": feasible,
+        "degraded_reasons": list(dict.fromkeys(reasons)),
+        "outcome": outcome,
+        "quality": "not_assessed",
+        "quality_note": QUALITY_NOTE,
+        "informational_reasons": informational,
+        "validation_problems": list(problems),
+    }
 
 
 def _fit(row: Listed, role: str) -> float | None:
@@ -267,6 +357,30 @@ def _row_json(row: Listed) -> dict[str, Any]:
     }
 
 
+def _row_json_with_provenance(row: Listed, model: Any) -> dict[str, Any]:
+    data = _row_json(row)
+    data["bench_source"] = getattr(model, "bench_source", "")
+    data["snapshot_model"] = getattr(model, "snapshot_model", "")
+    data["evidence"] = list(getattr(model, "evidence", ()))
+    data["synthetic"] = bool(getattr(model, "synthetic", False))
+    return data
+
+
+def _fee_text(profile: ProviderProfile) -> str:
+    if profile.kind == "metered":
+        return "metered per token"
+    if profile.kind == "local":
+        return "free (local)"
+    parts: list[str] = []
+    if profile.monthly_usd is not None:
+        parts.append(f"${profile.monthly_usd:g}/month")
+    if profile.pool_usd is not None:
+        parts.append(f"${profile.pool_usd:g} pool")
+    if profile.uncertain:
+        parts.append("uncertain")
+    return ", ".join(parts) or "subscription"
+
+
 def _provider_json(
     scenario: Scenario, profiles: Mapping[str, ProviderProfile], listed: Sequence[Listed]
 ) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
@@ -302,6 +416,7 @@ def _provider_json(
                 "kind": profile.kind,
                 "monthly_usd": profile.monthly_usd,
                 "pool_usd": profile.pool_usd,
+                "fee_text": _fee_text(profile),
                 "usage": profile.usage,
                 "uncertain": profile.uncertain,
                 "entitlement": profile.entitlement,
@@ -326,12 +441,31 @@ def build_report(name: str) -> dict[str, Any]:
         return report_for_world(w)
 
 
+def _evidence_label(row: Mapping[str, Any]) -> str:
+    if row.get("bench_source") == "snapshot":
+        evidence = row.get("evidence") or []
+        sources = sorted({str(item.get("source", "")) for item in evidence if item.get("source")})
+        dates = sorted(
+            {
+                str(item.get("as_of") or item.get("captured_at") or "")[:10]
+                for item in evidence
+                if item.get("as_of") or item.get("captured_at")
+            }
+        )
+        suffix = f" ({', '.join(dates)})" if dates else ""
+        return "snapshot:" + "+".join(sources or ["unknown"]) + suffix
+    if row.get("bench_source") == "synthetic-scenario":
+        return "synthetic-scenario (illustrative)"
+    return "none (not in snapshot)"
+
+
 def report_for_world(w: World) -> dict[str, Any]:
     scenario = w.scenario
     listed = list(w.listed)
     fits = _fits(listed)
     answer = reference_answer(listed)
     picks, problems = w.check(answer)
+    outcome = assess_outcome(listed, picks, problems)
     providers, readability = _provider_json(scenario, w.profiles, listed)
     fallback_sim = w.simulate_fallbacks()
     unavailable = [role for role in _ROLES if not fits[role]]
@@ -375,13 +509,25 @@ def report_for_world(w: World) -> dict[str, Any]:
         "providers_with_unreadable_quota": [
             p for p, info in readability.items() if info["state"] == "unreadable"
         ],
-        "validation_problems": list(problems),
-        "validation_passed": not problems,
         "fallback_targets": fallback_sim["fallback_targets"],
+        "outcome": outcome["outcome"],
     }
+    snapshot_meta = load_snapshot().metadata()
+    listed_rows = [_row_json_with_provenance(row, w.models.get(row.model)) for row in listed]
     return {
         "disclaimer": LAB_NOTE,
         "prompt": w.prompt(),
+        "snapshot": snapshot_meta,
+        "handover_stage": scenario.handover_stage,
+        "router_handover_target": fallback_sim.get("router_handover_target"),
+        "valid": outcome["valid"],
+        "feasible": outcome["feasible"],
+        "degraded_reasons": outcome["degraded_reasons"],
+        "outcome": outcome["outcome"],
+        "quality": outcome["quality"],
+        "quality_note": outcome["quality_note"],
+        "informational_reasons": outcome["informational_reasons"],
+        "validation_problems": outcome["validation_problems"],
         "scenario": {
             "name": scenario.name,
             "description": scenario.description,
@@ -390,20 +536,23 @@ def report_for_world(w: World) -> dict[str, Any]:
             "tier": scenario.tier,
             "held": list(scenario.held),
             "main": scenario.main,
+            "handover_stage": scenario.handover_stage,
+            "mid_task_failure": list(scenario.mid_task_failure),
+            "capability_mode": scenario.capability_mode,
             "tags": list(scenario.tags),
             "notes": scenario.notes,
         },
         "providers": providers,
         "quota_readability": readability,
-        "listed": [_row_json(row) for row in listed],
+        "listed": listed_rows,
         "reference": {
             "label": LAB_NOTE,
             "answer": answer,
             "picks": picks_json,
             "unavailable_roles": unavailable,
-            "validation_problems": list(problems),
-            "validation_passed": not problems,
             "role_availability": role_availability,
+            "outcome": outcome["outcome"],
+            "quality": outcome["quality"],
         },
         "fallbacks": fallback_sim,
         "metrics": metrics,
@@ -425,21 +574,28 @@ def _fmt(value: Any) -> str:
 def format_markdown(report: Mapping[str, Any]) -> str:
     """Compact Markdown/table view of one scenario report."""
     sc = report["scenario"]
+    snap = report.get("snapshot") or {}
     lines = [
         f"# Scenario `{sc['name']}` (lab reference, not live LLM advice)",
         "",
         f"{sc['description']} (now `{sc['now']}`, providers {report['metrics']['provider_count']}, "
-        f"web={sc['web']})",
+        f"web={sc['web']}, handover_stage `{report.get('handover_stage', 'none')}`)",
+        "",
+        "## Capability snapshot",
+        f"captured_at `{snap.get('captured_at', '-')}`; {snap.get('model_count', '-')} models; "
+        "real-named rows read facts only from this snapshot, missing models have no verified "
+        "benchmark score and no role fit.",
         "",
         "## Providers",
-        "| Provider | Plan | Kind | Usage | Quota | Uncertain | Held |",
-        "|---|---|---|---|---|---|---|",
+        "| Provider | Plan | Kind | Fee | Usage | Quota | Uncertain | Held |",
+        "|---|---|---|---|---|---|---|---|",
     ]
     for provider in report["providers"]:
         q = report["quota_readability"][provider["id"]]["state"]
         lines.append(
             f"| `{provider['id']}` | `{provider['plan']}` | {provider['kind']} | "
-            f"{provider['usage']} | {q} | {provider['uncertain']} | {provider['held']} |"
+            f"{provider.get('fee_text', '-')} | {provider['usage']} | {q} | "
+            f"{provider['uncertain']} | {provider['held']} |"
         )
     lines += [
         "",
@@ -458,36 +614,49 @@ def format_markdown(report: Mapping[str, Any]) -> str:
                 f"{_fmt(pick['fallback'])} | {pick['quota_unreadable']} |"
             )
     fb = report["fallbacks"]
+    handover = fb.get("handover") or {}
     lines += [
         "",
-        f"Validation: {'PASS' if report['metrics']['validation_passed'] else 'FAIL'} "
-        f"({len(report['metrics']['validation_problems'])} problem(s))",
+        f"Outcome: **{report['outcome']}** (valid={report['valid']}, "
+        f"feasible={report['feasible']}, quality={report['quality']})",
+        f"Degraded reasons: {', '.join(report['degraded_reasons']) or '-'}",
+        f"Informational: {', '.join(report.get('informational_reasons', [])) or '-'}",
+        f"Validation problems: {len(report['validation_problems'])}"
+        + (
+            " — " + "; ".join(report["validation_problems"])
+            if report["validation_problems"]
+            else ""
+        ),
         "",
         f"Stored fallback targets: {fb['fallback_targets']}",
-        f"Main handover target: {(fb.get('handover') or {}).get('target') or '-'}"
-        f" ({(fb.get('handover') or {}).get('reason') or '-'})",
-        f"Held providers: {fb['held'] or '-'}",
+        f"Handover stage: `{report.get('handover_stage', 'none')}`; router handover target: "
+        f"{handover.get('target') or '-'} ({handover.get('reason') or '-'}; "
+        f"code={handover.get('code') or '-'}; "
+        f"agent_executed={handover.get('agent_executed', False)}; "
+        f"{handover.get('label') or '-'})",
+        f"Held providers: {fb['held'] or '-'}; "
+        f"mid-task failure: {fb.get('mid_task_failure') or '-'}",
         f"Unavailable roles: {', '.join(report['metrics']['roles_unavailable']) or '-'}",
         "",
         "## Listed candidates",
-        "| Model | Cost | Core | Refused | Effort hints |",
-        "|---|---|---|---|---|",
+        "| Model | Cost | Core | Evidence | Refused | Effort hints |",
+        "|---|---|---|---|---|---|",
     ]
     for row in report["listed"]:
         refused = ", ".join(f"{role}={code}" for role, code in row["refused"].items()) or "-"
         hints = ", ".join(f"{role}:{_fmt(level)}" for role, level in row["effort_hints"].items())
         lines.append(
             f"| `{row['id']}` | {row['cost_band']} | {_fmt(row['core_score'])} | "
-            f"{refused} | {hints} |"
+            f"{_evidence_label(row)} | {refused} | {hints} |"
         )
     return "\n".join(lines) + "\n"
 
 
 def format_list_markdown(reports: Sequence[Mapping[str, Any]]) -> str:
     lines = [
-        "| Scenario | Providers | Plans | Held | Validation | Main | Worker | Reviewer |"
-        " Unavailable |",
-        "|---|---|---|---|---|---|---|---|---|",
+        "| Scenario | Providers | Plans | Held | Stage | Outcome | Valid | Feasible | Degraded |"
+        " Main | Worker | Reviewer | Unavailable |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for report in reports:
         sc = report["scenario"]
@@ -497,17 +666,21 @@ def format_list_markdown(reports: Sequence[Mapping[str, Any]]) -> str:
         worker = picks.get("worker", {}).get("model", "-")
         reviewer = picks.get("reviewer", {}).get("model", "-")
         unavailable = ", ".join(report["metrics"]["roles_unavailable"]) or "-"
+        degraded = ", ".join(report["degraded_reasons"]) or "-"
         lines.append(
             f"| `{sc['name']}` | {report['metrics']['provider_count']} | {plans} | "
-            f"{', '.join(sc['held']) or '-'} | "
-            f"{'PASS' if report['metrics']['validation_passed'] else 'FAIL'} | "
+            f"{', '.join(sc['held']) or '-'} | {report.get('handover_stage', 'none')} | "
+            f"{report['outcome']} | {report['valid']} | {report['feasible']} | {degraded} | "
             f"`{main}` | `{worker}` | `{reviewer}` | {unavailable} |"
         )
     return "\n".join(lines) + "\n"
 
 
 __all__ = [
+    "CORE_ROLES",
     "LAB_NOTE",
+    "QUALITY_NOTE",
+    "assess_outcome",
     "build_report",
     "format_list_markdown",
     "format_markdown",

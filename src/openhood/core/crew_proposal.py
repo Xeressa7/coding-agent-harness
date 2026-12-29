@@ -275,11 +275,13 @@ def listing(
             parts = [
                 f"- {target.label}",
                 _one_line(row.name, 60),
+                f"family: {family(row.model)}",
                 _price_words(provider, row.model),
                 _quota_words(row, relative.get(row.model)),
                 cost.text if cost is not None else "cost: unknown (price unknown)",
                 cap.bench_text() if cap is not None else "bench: no verified benchmark score",
                 "role fit (0-100 incl. coverage): " + fit if fit else "",
+                f"shared core score: {core:.0f}" if core is not None else "",
                 f"context {row.context // 1000}k" if row.context else "",
                 "inputs: " + (", ".join(inputs) if inputs else "unknown"),
                 "efforts: " + (", ".join(efforts) or "-"),
@@ -568,6 +570,56 @@ def _capability_problems(
     return problems
 
 
+def _reviewer_row_ok(
+    row: Listed,
+    main_row: Listed | None,
+    worker_row: Listed | None,
+    reviewer_fits: Sequence[Listed],
+) -> bool:
+    avoid = {family(m.model) for m in (main_row, worker_row) if m is not None}
+    if avoid and any(family(m.model) not in avoid for m in reviewer_fits):
+        if family(row.model) in avoid:
+            return False
+    elif worker_row is not None:
+        kind = family(worker_row.model)
+        if any(family(m.model) != kind for m in reviewer_fits) and family(row.model) == kind:
+            return False
+    independent = [m for m in reviewer_fits if family(m.model) not in avoid] if avoid else []
+    usable = independent or reviewer_fits
+    scored = [m for m in usable if m.core_score is not None]
+    if scored and row.core_score is None:
+        return False
+    worker_core = worker_row.core_score if worker_row is not None else None
+    return not (
+        worker_core is not None
+        and row.core_score is not None
+        and row.core_score < worker_core - 12
+    )
+
+
+def _reviewer_possible(
+    fits: Mapping[str, Sequence[Listed]],
+    main_row: Listed | None,
+    worker_row: Listed | None,
+) -> bool:
+    """Whether at least one reviewer candidate (with a valid stand-in when its quota is
+    unreadable) satisfies the family and capability rules; if none, the role may be omitted."""
+    pool = fits["reviewer"]
+    if not pool:
+        return False
+    ok = [m for m in pool if _reviewer_row_ok(m, main_row, worker_row, pool)]
+    for row in ok:
+        others = any(m.provider != row.provider for m in pool)
+        if not others or not row.quota_unreadable:
+            return True
+        if any(
+            m.provider != row.provider and _reviewer_row_ok(m, main_row, worker_row, pool)
+            for m in pool
+        ):
+            return True
+    return False
+
+
 def check(
     answer: Mapping[str, Any] | None, listed: Sequence[Listed]
 ) -> tuple[dict[str, Pick], list[str]]:
@@ -579,9 +631,19 @@ def check(
     chosen: dict[str, Listed] = {}
     stands_in: dict[str, Listed] = {}
     problems: list[str] = []
+    reviewer_needed: bool | None = None
     for role in PROPOSAL_ROLES:
         raw: Any = answer.get(role)
-        if not isinstance(raw, dict) and not fits[role]:
+        if reviewer_needed is None and role == "reviewer":
+            reviewer_needed = _reviewer_possible(
+                fits, chosen.get("main"), chosen.get("worker")
+            )
+        if not isinstance(raw, dict):
+            if not fits[role]:
+                continue
+            if role == "reviewer" and not reviewer_needed:
+                continue  # no capable, independent reviewer exists; omitting is honest
+            problems.append(_entry(raw, role, role, listed)[3])
             continue
         found, target, reason, problem = _entry(raw, role, role, listed)
         if found is None or target is None:
@@ -632,6 +694,15 @@ def check(
             if others and row is not None and family(row.model) == kind:
                 problems.append(f"{where}: must be another model family than the worker's ({kind})")
     problems += _capability_problems(chosen, stands_in, fits)
+    if (
+        not _reviewer_possible(fits, chosen.get("main"), chosen.get("worker"))
+        and any(p.startswith("reviewer") for p in problems)
+    ):
+        problems.append(
+            "reviewer: for your chosen leader and worker no candidate is both capable and "
+            "independent; omit the reviewer role or change the leader/worker so a valid "
+            "independent reviewer exists"
+        )
     return picks, problems
 
 
@@ -643,6 +714,9 @@ class ProposalFailed(Exception):
         self.code, self.detail, self.usages = code, detail, tuple(usages)
 
 
+MAX_ATTEMPTS = 3  # one initial answer plus two corrections naming the broken rules
+
+
 async def ask(
     llm: LLMClient,
     listed: Sequence[Listed],
@@ -650,11 +724,11 @@ async def ask(
     windows: Mapping[str, Sequence[LimitWindow]] | None = None,
     now: datetime | None = None,
 ) -> tuple[dict[str, Pick], tuple[TokenUsage | None, ...]]:
-    """One call, and a second one naming the problem when the answer breaks a rule."""
+    """One call, and up to two corrections naming the problem when a rule is broken."""
     messages: list[Message] = [UserMessage(text=prompt(listed, user_plans, windows, now))]
     usages: list[TokenUsage | None] = []
     problems: list[str] = []
-    for _ in range(2):
+    for _ in range(MAX_ATTEMPTS):
         try:
             reply = await asyncio.wait_for(llm.complete(messages), TIME_LIMIT_SECONDS)
         except TimeoutError as exc:

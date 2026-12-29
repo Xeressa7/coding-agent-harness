@@ -29,6 +29,7 @@ from openhood.core.events import (
 from openhood.core.history import STEP_LIMIT_NOTE
 from openhood.core.permissions import PermissionManager
 from openhood.core.roles import (
+    FallbackPolicy,
     RoleConfig,
     RoleRouter,
     Target,
@@ -54,6 +55,31 @@ pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("classic_world")]
 
 CURRENT = Target("openai", "gpt-5.5", "low")
 FALLBACK = Target("anthropic", "claude-opus-5-5", "high")
+FALLBACK_POLICY = {
+    "enabled": True,
+    "allow_metered": True,
+    "allow_cross_provider_data": True,
+    "max_cost_usd": 5.0,
+}
+KNOWN_POLICY = FallbackPolicy(
+    enabled=True, allow_metered=True, allow_cross_provider_data=True, max_cost_usd=5.0
+)
+
+
+def target_models(provider: Any) -> list[Any]:
+    from openhood.llm.base import Effort, ModelInfo
+
+    if provider.name == "anthropic":
+        return [
+            ModelInfo(
+                slug="claude-opus-5-5",
+                display_name="Opus",
+                context_window=200_000,
+                max_output=16_000,
+                efforts=[Effort(name="low"), Effort(name="high")],
+            )
+        ]
+    return []
 
 
 def quota(provider: str = "openai", code: str = "usage_limit_reached") -> UsageLimitError:
@@ -185,14 +211,17 @@ def make_router(
     window_of: Any = None,
     main: Target = CURRENT,
 ) -> RoleRouter:
-    config = parse_config(fallbacks={"main": fallback} if fallback else {})
+    config = parse_config(
+        fallbacks={"main": fallback} if fallback else {},
+        fallback_policy=FALLBACK_POLICY,
+    )
     assert not config.problems, config.problems
     return RoleRouter(
         config,
         main=lambda: main,
         client=lambda target: Script([]),
         ready=lambda name: (ready and name not in held, "" if ready else "anahtar yok"),
-        window_of=window_of or (lambda target: None),
+        window_of=window_of or (lambda target: 200_000),
         held=lambda: {name: "held" for name in held},
     )
 
@@ -201,56 +230,62 @@ def make_router(
 
 
 def test_handover_target_returns_the_stored_main_spare() -> None:
-    choice = make_router().handover_target(CURRENT)
+    choice = make_router().handover_target(CURRENT, context_tokens=1000)
     assert choice.target == FALLBACK
     assert choice.price_known is True
     assert "claude-opus-5-5" in choice.reason
 
 
 def test_handover_target_rejects_same_target_and_same_provider() -> None:
-    same = make_router(fallback="openai/gpt-5.5").handover_target(CURRENT)
+    same = make_router(fallback="openai/gpt-5.5").handover_target(CURRENT, context_tokens=1000)
     assert same.target is None and "aynı" in same.reason
-    same_provider = make_router(fallback="openai/gpt-6.2-sol").handover_target(CURRENT)
+    same_provider = make_router(fallback="openai/gpt-6.2-sol").handover_target(
+        CURRENT, context_tokens=1000
+    )
     assert same_provider.target is None and "aynı sağlayıcıda" in same_provider.reason
 
 
 def test_handover_target_rejects_missing_held_broken_and_unready_spares() -> None:
-    missing = make_router(fallback=None).handover_target(CURRENT)
+    missing = make_router(fallback=None).handover_target(CURRENT, context_tokens=1000)
     assert missing.target is None and "tanımlı değil" in missing.reason
 
-    held = make_router(held=["anthropic"]).handover_target(CURRENT)
+    held = make_router(held=["anthropic"]).handover_target(CURRENT, context_tokens=1000)
     assert held.target is None and "kullanılamıyor" in held.reason
 
     router = make_router()
     router.mark_broken(FALLBACK, "önceki hata")
-    broken = router.handover_target(CURRENT)
+    broken = router.handover_target(CURRENT, context_tokens=1000)
     assert broken.target is None and "daha önce başarısız" in broken.reason
 
-    unready = make_router(ready=False).handover_target(CURRENT)
+    unready = make_router(ready=False).handover_target(CURRENT, context_tokens=1000)
     assert unready.target is None and "hazır değil" in unready.reason
 
 
 def test_handover_target_rejects_bad_effort_missing_tools_images_and_small_context(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    bad_effort = RoleConfig(fallbacks={"main": Target("anthropic", "claude-opus-5-5", "turbo")})
+    bad_effort = RoleConfig(
+        fallbacks={"main": Target("anthropic", "claude-opus-5-5", "turbo")},
+        fallback_policy=KNOWN_POLICY,
+    )
     router = RoleRouter(
         bad_effort,
         main=lambda: CURRENT,
         client=lambda target: Script([]),
         ready=lambda name: (True, ""),
+        window_of=lambda target: 200_000,
     )
-    bad = router.handover_target(CURRENT)
+    bad = router.handover_target(CURRENT, context_tokens=1000)
     assert bad.target is None and "effort 'turbo'" in bad.reason
 
     no_tools = make_router()
     monkeypatch.setattr(pricing, "tool_call", lambda provider, model: False)
-    tools = no_tools.handover_target(CURRENT)
+    tools = no_tools.handover_target(CURRENT, context_tokens=1000)
     assert tools.target is None and "araç çağıramıyor" in tools.reason
 
     monkeypatch.setattr(pricing, "tool_call", lambda provider, model: None)
     monkeypatch.setattr(pricing, "input_types", lambda provider, model: ("text",))
-    images = make_router().handover_target(CURRENT, needs=("image",))
+    images = make_router().handover_target(CURRENT, context_tokens=1000, needs=("image",))
     assert images.target is None and "image girdisini almıyor" in images.reason
 
     sized = make_router(window_of=lambda target: 1000)
@@ -533,7 +568,7 @@ async def test_chat_session_swaps_in_memory_preserving_settings_grants_and_tools
         raise AssertionError(f"unexpected provider {provider.name}")
 
     async def load_models(provider: Any) -> list:
-        return []
+        return target_models(provider)
 
     usage = TokenUsage(input_tokens=100, output_tokens=10)
     fallback_client = SessionModel(
@@ -556,7 +591,10 @@ async def test_chat_session_swaps_in_memory_preserving_settings_grants_and_tools
         load_prompt=lambda anatomy: "talimat",
         sessions_dir=tmp_path / "logs",
         role_ready=lambda name: (True, ""),
-        role_config=parse_config(fallbacks={"main": "anthropic/claude-opus-5-5#high"}),
+        role_config=parse_config(
+            fallbacks={"main": "anthropic/claude-opus-5-5#high"},
+            fallback_policy=FALLBACK_POLICY,
+        ),
         save_choice=lambda s: saved.append(s),
         save_roles=lambda *args: saved_roles.append(args),
     )
@@ -604,7 +642,7 @@ async def test_chat_session_marks_a_quota_failed_fallback_broken(
         return main_client if provider.name == "openai" else fallback_client
 
     async def load_models(provider: Any) -> list:
-        return []
+        return target_models(provider)
 
     session = ChatSession(
         root=tmp_path,
@@ -617,7 +655,10 @@ async def test_chat_session_marks_a_quota_failed_fallback_broken(
         load_prompt=lambda anatomy: "talimat",
         sessions_dir=tmp_path / "logs",
         role_ready=lambda name: (True, ""),
-        role_config=parse_config(fallbacks={"main": "anthropic/claude-opus-5-5#high"}),
+        role_config=parse_config(
+            fallbacks={"main": "anthropic/claude-opus-5-5#high"},
+            fallback_policy=FALLBACK_POLICY,
+        ),
     )
     with pytest.raises(UsageLimitError) as raised:
         async for _ in session.agent.run("görev"):
@@ -636,13 +677,15 @@ async def test_a_later_save_does_not_persist_the_automatic_fallback(
 ) -> None:
     cli.save_settings(Settings(provider="openai", model="gpt-5.5", effort="low"))
     main_client = SessionModel([quota()])
-    fallback_client = SessionModel([AssistantMessage(text="cevap")])
+    fallback_client = SessionModel(
+        [AssistantMessage(text="cevap", usage=TokenUsage(input_tokens=100, output_tokens=10))]
+    )
 
     def make_llm(provider: Any, model: str, effort: str | None) -> SessionModel:
         return main_client if provider.name == "openai" else fallback_client
 
     async def load_models(provider: Any) -> list:
-        return []
+        return target_models(provider)
 
     session = ChatSession(
         root=tmp_path,
@@ -655,7 +698,10 @@ async def test_a_later_save_does_not_persist_the_automatic_fallback(
         load_prompt=lambda anatomy: "talimat",
         sessions_dir=tmp_path / "logs",
         role_ready=lambda name: (True, ""),
-        role_config=parse_config(fallbacks={"main": "anthropic/claude-opus-5-5#high"}),
+        role_config=parse_config(
+            fallbacks={"main": "anthropic/claude-opus-5-5#high"},
+            fallback_policy=FALLBACK_POLICY,
+        ),
         save_choice=cli.remember,
     )
     session.model_chosen = True  # as if /model had selected the original leader this session
@@ -672,13 +718,15 @@ async def test_changing_effort_after_handover_still_does_not_save_the_fallback_m
 ) -> None:
     cli.save_settings(Settings(provider="openai", model="gpt-5.5", effort="low"))
     main_client = SessionModel([quota()])
-    fallback_client = SessionModel([AssistantMessage(text="cevap")])
+    fallback_client = SessionModel(
+        [AssistantMessage(text="cevap", usage=TokenUsage(input_tokens=100, output_tokens=10))]
+    )
 
     def make_llm(provider: Any, model: str, effort: str | None) -> SessionModel:
         return main_client if provider.name == "openai" else fallback_client
 
     async def load_models(provider: Any) -> list:
-        return []
+        return target_models(provider)
 
     session = ChatSession(
         root=tmp_path,
@@ -691,7 +739,10 @@ async def test_changing_effort_after_handover_still_does_not_save_the_fallback_m
         load_prompt=lambda anatomy: "talimat",
         sessions_dir=tmp_path / "logs",
         role_ready=lambda name: (True, ""),
-        role_config=parse_config(fallbacks={"main": "anthropic/claude-opus-5-5#high"}),
+        role_config=parse_config(
+            fallbacks={"main": "anthropic/claude-opus-5-5#high"},
+            fallback_policy=FALLBACK_POLICY,
+        ),
         save_choice=cli.remember,
     )
     session.model_chosen = True  # /model had selected the original leader earlier in the chat

@@ -27,6 +27,7 @@ from openhood.scenario.schema import (
     ProviderProfile,
     Scenario,
 )
+from openhood.scenario.snapshot import load_snapshot
 
 
 def model_entry(profile: ProviderProfile, model: ModelSpec) -> dict[str, Any]:
@@ -118,11 +119,19 @@ def compile_capabilities(
     scenario: Scenario, profiles: Mapping[str, ProviderProfile], models: Mapping[str, ModelSpec]
 ) -> Capabilities:
     facts: dict[str, CapabilityFacts] = {}
+    snapshot = load_snapshot()
     for provider_id in scenario.providers:
         profile = profiles[provider_id]
         for model_id in profile.models:
             model = models[model_id]
-            if not model.has_bench or model_id in facts:
+            if model_id in facts or not model.has_bench:
+                continue
+            if model.bench_source == "snapshot":
+                snap = snapshot.lookup(model_id)
+                if snap is not None:
+                    facts[model_id] = snap.facts()
+                continue
+            if model.bench_source != "synthetic-scenario" or not model.synthetic:
                 continue
             bench = model.bench
             design = (

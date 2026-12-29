@@ -1,13 +1,14 @@
 [scenario]
 name = "pro200-leader-exhausted-fallback"
-description = "ChatGPT Pro 200 leader Astra quota exhausted (provider held); stored fallback Claude Opus API."
+description = "Start-held: ChatGPT Pro 200 leader provider held before start; stored fallback Claude Opus API."
 now = "2026-12-29T12:00:00Z"
 web = false
 tier = "go"
 main = "lab-chatgpt-pro-200/gpt-6.3-astra#high"
 held = ["lab-chatgpt-pro-200"]
-tags = ["held-provider", "leader-fallback", "stored-fallback"]
-notes = "Shows the stored fallback target and role availability without production leader handover."
+handover_stage = "start_held"
+tags = ["held-provider", "leader-fallback", "stored-fallback", "start-held"]
+notes = "Start-held stored fallback target and role availability; automatic running-leader handover is simulated separately by mid-task focus."
 [scenario.providers."lab-chatgpt-pro-200"]
 windows = []
 [scenario.providers."lab-anthropic-api"]

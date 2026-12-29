@@ -16,11 +16,15 @@ from typing import Any, Literal, cast
 
 from openhood.core.roles import CREW_ROLES
 from openhood.llm import live_plans, providers
+from openhood.scenario.snapshot import Snapshot, SnapshotModel, load_snapshot
 
 DATA_DIR = Path(__file__).parent / "data"
 MODELS_FILE = DATA_DIR / "models.toml"
 PROVIDERS_FILE = DATA_DIR / "providers.toml"
 SCENARIOS_DIR = DATA_DIR / "scenarios"
+SYNTHETIC_PREFIX = "sim-"
+CAPABILITY_MODES = ("hybrid", "synthetic")
+HANDOVER_STAGES = ("none", "start_held", "mid_task_simulated")
 
 # Captured at import time so validating inside an open world cannot accept a real provider id
 # that the world temporarily overlaid.
@@ -121,8 +125,11 @@ class ModelSpec:
     inputs: tuple[str, ...] | None = None
     efforts: tuple[str, ...] = ()
     training: bool = False
-    synthetic: bool = True
+    synthetic: bool = False
     bench: BenchSpec = field(default_factory=BenchSpec)
+    bench_source: str = ""  # "snapshot" | "synthetic-scenario" | ""
+    snapshot_model: str = ""
+    evidence: tuple[dict[str, Any], ...] = ()
 
     @property
     def has_bench(self) -> bool:
@@ -131,6 +138,10 @@ class ModelSpec:
             v is not None
             for v in (b.aa_intelligence, b.aa_coding_agent, b.terminal_bench, b.design_arena_elo)
         )
+
+    @property
+    def has_verified_bench(self) -> bool:
+        return self.bench_source == "snapshot" and self.has_bench
 
 
 @dataclass(frozen=True)
@@ -189,6 +200,11 @@ class Scenario:
     held: tuple[str, ...] = ()
     main: str | None = None
     fallbacks: dict[str, str] = field(default_factory=lambda: {})
+    roles: dict[str, str] = field(default_factory=lambda: {})
+    fallback_policy: dict[str, Any] = field(default_factory=lambda: {})
+    handover_stage: str = "none"
+    mid_task_failure: tuple[str, ...] = ()
+    capability_mode: str = "hybrid"
     tags: tuple[str, ...] = ()
     notes: str = ""
 
@@ -204,7 +220,73 @@ def add_duration(now: datetime, text: str) -> datetime:
     return now + timedelta(seconds=amount * _UNITS[unit])
 
 
-def _parse_model(model_id: str, raw: dict[str, Any]) -> ModelSpec:
+def _parse_sim_price(raw: dict[str, Any], where: str) -> tuple[float, float, float] | None:
+    price_raw = raw.get("price")
+    if price_raw is None:
+        return None
+    entry = _obj(price_raw, f"{where}.price")
+    _only(entry, {"input", "cached", "output"}, f"{where}.price")
+    fresh = _number(entry, "input", f"{where}.price")
+    out = _number(entry, "output", f"{where}.price")
+    cached = _number(entry, "cached", f"{where}.price", fresh)
+    if fresh is None or out is None or cached is None:
+        raise ScenarioError(f"{where}.price: input and output are required")
+    if min(fresh, cached, out) < 0:
+        raise ScenarioError(f"{where}.price: prices must not be negative")
+    return (fresh, cached, out)
+
+
+def _parse_sim_bench(raw: dict[str, Any], where: str) -> BenchSpec:
+    bench_raw = raw.get("bench")
+    if bench_raw is None:
+        return BenchSpec()
+    entry = _obj(bench_raw, f"{where}.bench")
+    _only(
+        entry,
+        {
+            "aa_intelligence",
+            "aa_coding_agent",
+            "terminal_bench",
+            "terminal_bench_agent",
+            "terminal_bench_as_of",
+            "terminal_bench_benchmark",
+            "design_arena_elo",
+            "design_arena_categories",
+        },
+        f"{where}.bench",
+    )
+    categories = _number(entry, "design_arena_categories", f"{where}.bench", 0.0) or 0.0
+    if categories < 0 or categories != int(categories):
+        raise ScenarioError(f"{where}.bench.design_arena_categories: expected a whole number")
+    return BenchSpec(
+        aa_intelligence=_number(entry, "aa_intelligence", f"{where}.bench"),
+        aa_coding_agent=_number(entry, "aa_coding_agent", f"{where}.bench"),
+        terminal_bench=_number(entry, "terminal_bench", f"{where}.bench"),
+        terminal_bench_agent=_optional_text(entry, "terminal_bench_agent", f"{where}.bench")
+        or "synthetic-lab",
+        terminal_bench_as_of=_optional_text(entry, "terminal_bench_as_of", f"{where}.bench")
+        or "2026-12-29",
+        terminal_bench_benchmark=_optional_text(entry, "terminal_bench_benchmark", f"{where}.bench")
+        or "Terminal-Bench 4.1 (lab)",
+        design_arena_elo=_number(entry, "design_arena_elo", f"{where}.bench"),
+        design_arena_categories=int(categories),
+    )
+
+
+def _bench_from_snapshot(snap: SnapshotModel) -> BenchSpec:
+    return BenchSpec(
+        aa_intelligence=snap.aa_intelligence,
+        aa_coding_agent=snap.aa_coding_agent,
+        terminal_bench=snap.terminal_bench,
+        terminal_bench_agent=snap.terminal_bench_agent,
+        terminal_bench_as_of=snap.terminal_bench_as_of,
+        terminal_bench_benchmark=snap.terminal_bench_benchmark,
+        design_arena_elo=snap.design_arena_elo,
+        design_arena_categories=snap.design_arena_categories,
+    )
+
+
+def _parse_model(model_id: str, raw: dict[str, Any], snapshot: Snapshot | None = None) -> ModelSpec:
     where = f"models.{model_id}"
     _only(
         raw,
@@ -223,67 +305,64 @@ def _parse_model(model_id: str, raw: dict[str, Any]) -> ModelSpec:
         },
         where,
     )
-    price_raw = raw.get("price")
-    price: tuple[float, float, float] | None = None
-    if price_raw is not None:
-        entry = _obj(price_raw, f"{where}.price")
-        _only(entry, {"input", "cached", "output"}, f"{where}.price")
-        fresh = _number(entry, "input", f"{where}.price")
-        out = _number(entry, "output", f"{where}.price")
-        cached = _number(entry, "cached", f"{where}.price", fresh)
-        if fresh is None or out is None or cached is None:
-            raise ScenarioError(f"{where}.price: input and output are required")
-        if min(fresh, cached, out) < 0:
-            raise ScenarioError(f"{where}.price: prices must not be negative")
-        price = (fresh, cached, out)
-    context = _number(raw, "context", where)
-    if context is not None and (context <= 0 or context != int(context)):
-        raise ScenarioError(f"{where}.context: expected a positive whole number")
-    inputs_raw = raw.get("inputs")
-    inputs: tuple[str, ...] | None = None
-    if inputs_raw is not None:
-        input_items = cast(list[Any], inputs_raw) if isinstance(inputs_raw, list) else []
-        if not isinstance(inputs_raw, list) or any(
-            not isinstance(v, str) or not v for v in input_items
-        ):
-            raise ScenarioError(f"{where}.inputs: expected a list of input kinds")
-        inputs = tuple(v.strip().lower() for v in cast(list[str], inputs_raw))
-    bench_raw = raw.get("bench")
-    bench = BenchSpec()
-    if bench_raw is not None:
-        entry = _obj(bench_raw, f"{where}.bench")
-        _only(
-            entry,
-            {
-                "aa_intelligence",
-                "aa_coding_agent",
-                "terminal_bench",
-                "terminal_bench_agent",
-                "terminal_bench_as_of",
-                "terminal_bench_benchmark",
-                "design_arena_elo",
-                "design_arena_categories",
-            },
-            f"{where}.bench",
-        )
-        categories = _number(entry, "design_arena_categories", f"{where}.bench", 0.0) or 0.0
-        if categories < 0 or categories != int(categories):
-            raise ScenarioError(f"{where}.bench.design_arena_categories: expected a whole number")
-        bench = BenchSpec(
-            aa_intelligence=_number(entry, "aa_intelligence", f"{where}.bench"),
-            aa_coding_agent=_number(entry, "aa_coding_agent", f"{where}.bench"),
-            terminal_bench=_number(entry, "terminal_bench", f"{where}.bench"),
-            terminal_bench_agent=_optional_text(entry, "terminal_bench_agent", f"{where}.bench")
-            or "synthetic-lab",
-            terminal_bench_as_of=_optional_text(entry, "terminal_bench_as_of", f"{where}.bench")
-            or "2026-12-29",
-            terminal_bench_benchmark=_optional_text(
-                entry, "terminal_bench_benchmark", f"{where}.bench"
+    is_sim = model_id.startswith(SYNTHETIC_PREFIX)
+    if not is_sim:
+        forbidden = sorted(set(raw) & {"price", "context", "inputs", "bench"})
+        if forbidden:
+            raise ScenarioError(
+                f"{where}: real-named models load facts from the capability snapshot; "
+                f"remove {', '.join(forbidden)}"
             )
-            or "Terminal-Bench 4.1 (lab)",
-            design_arena_elo=_number(entry, "design_arena_elo", f"{where}.bench"),
-            design_arena_categories=int(categories),
-        )
+    price: tuple[float, float, float] | None = None
+    context: int | None = None
+    inputs: tuple[str, ...] | None = None
+    bench = BenchSpec()
+    bench_source = ""
+    snapshot_model = ""
+    evidence: tuple[dict[str, Any], ...] = ()
+    if is_sim:
+        price = _parse_sim_price(raw, where)
+        context_num = _number(raw, "context", where)
+        if context_num is not None and (context_num <= 0 or context_num != int(context_num)):
+            raise ScenarioError(f"{where}.context: expected a positive whole number")
+        context = int(context_num) if context_num is not None else None
+        inputs_raw = raw.get("inputs")
+        if inputs_raw is not None:
+            input_items = cast(list[Any], inputs_raw) if isinstance(inputs_raw, list) else []
+            if not isinstance(inputs_raw, list) or any(
+                not isinstance(v, str) or not v for v in input_items
+            ):
+                raise ScenarioError(f"{where}.inputs: expected a list of input kinds")
+            inputs = tuple(v.strip().lower() for v in cast(list[str], inputs_raw))
+        bench = _parse_sim_bench(raw, where)
+        if any(
+            v is not None
+            for v in (
+                bench.aa_intelligence,
+                bench.aa_coding_agent,
+                bench.terminal_bench,
+                bench.design_arena_elo,
+            )
+        ):
+            bench_source = "synthetic-scenario"
+            evidence = (
+                {
+                    "source": "synthetic-scenario",
+                    "note": "illustrative lab profile; not verified third-party data",
+                },
+            )
+    else:
+        docs = snapshot if snapshot is not None else load_snapshot()
+        snap = docs.lookup(model_id)
+        if snap is not None:
+            price = snap.price
+            context = snap.context
+            inputs = snap.inputs or None
+            bench = _bench_from_snapshot(snap)
+            snapshot_model = snap.source_model
+            evidence = snap.evidence
+            if snap.has_bench:
+                bench_source = "snapshot"
     return ModelSpec(
         id=model_id,
         name=_text(raw, "name", where, model_id),
@@ -291,16 +370,19 @@ def _parse_model(model_id: str, raw: dict[str, Any]) -> ModelSpec:
         release_date=_optional_text(raw, "release_date", where),
         description=_optional_text(raw, "description", where),
         price=price,
-        context=int(context) if context is not None else None,
+        context=context,
         inputs=inputs,
         efforts=_strings(raw, "efforts", where),
         training=_bool(raw, "training", where),
-        synthetic=_bool(raw, "synthetic", where, True),
+        synthetic=is_sim,
         bench=bench,
+        bench_source=bench_source,
+        snapshot_model=snapshot_model,
+        evidence=evidence,
     )
 
 
-def load_models(path: Path | None = None) -> dict[str, ModelSpec]:
+def load_models(path: Path | None = None, snapshot: Snapshot | None = None) -> dict[str, ModelSpec]:
     source = path or MODELS_FILE
     try:
         raw = tomllib.loads(source.read_text(encoding="utf-8"))
@@ -308,10 +390,17 @@ def load_models(path: Path | None = None) -> dict[str, ModelSpec]:
         raise ScenarioError(f"{source.name}: {exc}") from exc
     _only(raw, {"models"}, source.name)
     models = _obj(raw.get("models"), "models")
-    return {
-        model_id: _parse_model(model_id, _obj(entry, f"models.{model_id}"))
+    docs = snapshot if snapshot is not None else load_snapshot()
+    out = {
+        model_id: _parse_model(model_id, _obj(entry, f"models.{model_id}"), docs)
         for model_id, entry in models.items()
     }
+    for model_id, model in out.items():
+        if not model_id.startswith(SYNTHETIC_PREFIX) and model.bench_source == "synthetic-scenario":
+            raise ScenarioError(
+                f"models.{model_id}: synthetic bench is only allowed for {SYNTHETIC_PREFIX}* models"
+            )
+    return out
 
 
 def _parse_profile(
@@ -471,6 +560,32 @@ def _split_target(label: str) -> tuple[str, str, str | None]:
     return provider, model, effort.strip() or None
 
 
+def _parse_fallback_policy(raw: Any, where: str) -> dict[str, Any]:
+    if raw is None:
+        return {}
+    entry = _obj(raw, f"{where}.fallback_policy")
+    _only(
+        entry,
+        {"enabled", "allow_metered", "allow_cross_provider_data", "max_cost_usd"},
+        f"{where}.fallback_policy",
+    )
+    out: dict[str, Any] = {}
+    for key in ("enabled", "allow_metered", "allow_cross_provider_data"):
+        if key in entry:
+            out[key] = _bool(entry, key, f"{where}.fallback_policy")
+    if "max_cost_usd" in entry:
+        value = entry["max_cost_usd"]
+        if value is not None:
+            if isinstance(value, bool) or not isinstance(value, int | float):
+                raise ScenarioError(f"{where}.fallback_policy.max_cost_usd: expected a number")
+            if value <= 0:
+                raise ScenarioError(
+                    f"{where}.fallback_policy.max_cost_usd: expected a positive number"
+                )
+            out["max_cost_usd"] = float(value)
+    return out
+
+
 def _parse_scenario(
     raw: dict[str, Any],
     profiles: dict[str, ProviderProfile],
@@ -490,11 +605,24 @@ def _parse_scenario(
             "held",
             "main",
             "fallbacks",
+            "roles",
+            "fallback_policy",
+            "handover_stage",
+            "mid_task_failure",
+            "capability_mode",
             "tags",
             "notes",
         },
         where,
     )
+    capability_mode = _text(raw, "capability_mode", where, "hybrid")
+    if capability_mode not in CAPABILITY_MODES:
+        raise ScenarioError(
+            f"{where}.capability_mode: expected one of {', '.join(CAPABILITY_MODES)}"
+        )
+    handover_stage = _text(raw, "handover_stage", where, "none")
+    if handover_stage not in HANDOVER_STAGES:
+        raise ScenarioError(f"{where}.handover_stage: expected one of {', '.join(HANDOVER_STAGES)}")
     providers_raw = _obj(raw.get("providers"), f"{where}.providers")
     if not 1 <= len(providers_raw) <= _MAX_PROVIDERS:
         raise ScenarioError(f"{where}.providers: expected 1..{_MAX_PROVIDERS} providers")
@@ -539,6 +667,30 @@ def _parse_scenario(
         if provider_id not in providers_out:
             raise ScenarioError(f"{where}.held: '{provider_id}' is not a scenario provider")
 
+    mid_task_failure = _strings(raw, "mid_task_failure", where)
+    for provider_id in mid_task_failure:
+        if provider_id not in providers_out:
+            raise ScenarioError(
+                f"{where}.mid_task_failure: '{provider_id}' is not a scenario provider"
+            )
+    if mid_task_failure and handover_stage != "mid_task_simulated":
+        raise ScenarioError(
+            f"{where}.mid_task_failure: only allowed with handover_stage = 'mid_task_simulated'"
+        )
+    if handover_stage == "mid_task_simulated" and not mid_task_failure:
+        raise ScenarioError(
+            f"{where}.mid_task_failure: required for handover_stage = 'mid_task_simulated'"
+        )
+
+    if capability_mode != "synthetic":
+        for provider_id in providers_out:
+            for model_id in profiles[provider_id].models:
+                if model_id.startswith(SYNTHETIC_PREFIX):
+                    raise ScenarioError(
+                        f"{where}.providers.{provider_id}: synthetic model '{model_id}' is only "
+                        'allowed with capability_mode = "synthetic"'
+                    )
+
     main_label = raw.get("main")
     if main_label is not None:
         if not isinstance(main_label, str):
@@ -571,9 +723,33 @@ def _parse_scenario(
         )
         fallbacks[role] = label.strip()
 
+    roles_raw = raw.get("roles", {})
+    if not isinstance(roles_raw, dict):
+        raise ScenarioError(f"{where}.roles: expected a table")
+    role_targets: dict[str, str] = {}
+    for role, label in cast(dict[str, Any], roles_raw).items():
+        if role not in CREW_ROLES:
+            raise ScenarioError(
+                f"{where}.roles.{role}: unknown role (known: {', '.join(CREW_ROLES)})"
+            )
+        if not isinstance(label, str):
+            raise ScenarioError(f"{where}.roles.{role}: expected provider/model#effort")
+        provider_id, model_id, effort = _split_target(label)
+        _check_target(
+            providers_out,
+            profiles,
+            provider_id,
+            model_id,
+            effort,
+            f"{where}.roles.{role}",
+            models,
+        )
+        role_targets[role] = label.strip()
+
     tier = _text(raw, "tier", where, "go")
     if tier not in live_plans.TIERS:
         raise ScenarioError(f"{where}.tier: expected one of {', '.join(live_plans.TIERS)}")
+    fallback_policy = _parse_fallback_policy(raw.get("fallback_policy"), where)
     return Scenario(
         name=_text(raw, "name", where, name),
         description=_text(raw, "description", where, ""),
@@ -584,6 +760,11 @@ def _parse_scenario(
         held=held,
         main=main_label.strip() if isinstance(main_label, str) else None,
         fallbacks=fallbacks,
+        roles=role_targets,
+        fallback_policy=fallback_policy,
+        handover_stage=handover_stage,
+        mid_task_failure=mid_task_failure,
+        capability_mode=capability_mode,
         tags=_strings(raw, "tags", where),
         notes=_optional_text(raw, "notes", where),
     )

@@ -255,10 +255,43 @@ async def test_a_broken_answer_is_asked_again_once_naming_the_problem() -> None:
     assert set(picks) == set(ROLE_NAMES) and len(usages) == 2
     assert "not a JSON object" in model.asked[1][-1].text  # type: ignore[union-attr]
 
-    model = Model(["yok", "yine yok"])
+    model = Model(["yok", "yine yok", "hala yok"])
     with pytest.raises(crew_proposal.ProposalFailed) as failed:
         await crew_proposal.ask(model, plain_listing())
-    assert failed.value.code == "invalid" and len(model.asked) == 2
+    assert failed.value.code == "invalid" and len(model.asked) == 3
+
+
+def test_a_capable_independent_reviewer_may_be_omitted_when_none_exists() -> None:
+    listed = _cap_list(("alpha-lead", 60), ("beta-worker", 60), ("gamma-review", 40))
+    given = {
+        "main": {"model": "openai/alpha-lead", "reason": "listelenen skor yüksek"},
+        "worker": {"model": "openai/beta-worker", "reason": "listelenen skor yüksek"},
+        "researcher": {"model": "openai/beta-worker", "reason": "listelenen skor yüksek"},
+        "designer": {"model": "openai/beta-worker", "reason": "görsel alır"},
+    }
+    picks, problems = crew_proposal.check(given, listed)
+    assert problems == [] and "reviewer" not in picks
+
+
+def test_omitting_a_reviewer_is_rejected_when_an_eligible_one_exists() -> None:
+    listed = _cap_list(("alpha-lead", 60), ("beta-worker", 55), ("gamma-review", 55))
+    given = {
+        "main": {"model": "openai/alpha-lead", "reason": "listelenen skor yüksek"},
+        "worker": {"model": "openai/beta-worker", "reason": "listelenen skor yüksek"},
+        "researcher": {"model": "openai/beta-worker", "reason": "listelenen skor yüksek"},
+        "designer": {"model": "openai/beta-worker", "reason": "görsel alır"},
+    }
+    _, problems = crew_proposal.check(given, listed)
+    assert any("reviewer" in problem and "missing" in problem for problem in problems)
+
+
+async def test_a_third_answer_can_fix_the_last_rule_violation() -> None:
+    good = {r: {"model": "openai/b", "reason": "x"} for r in ROLE_NAMES}
+    good["reviewer"] = {"model": "openai/c", "reason": "x"}
+    model = Model(["yok", "yok", json.dumps(good)])
+    picks, usages = await crew_proposal.ask(model, plain_listing())
+    assert set(picks) == set(ROLE_NAMES) and len(usages) == 3
+    assert len(model.asked) == 3
 
 
 async def test_a_silent_model_is_given_up_on(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -354,7 +387,7 @@ async def test_an_answer_that_arrives_after_a_dismiss_is_dropped(window: Window)
 
 
 async def test_a_failure_is_said_and_no_crew_replaces_it(window: Window) -> None:
-    window.model.replies[:] = ["yok", "yok"]
+    window.model.replies[:] = ["yok", "yok", "yok"]
     await window.post("/api/crew/propose")
     data = await settled(window)
     assert (data["status"], data["roles"]) == ("none", [])
@@ -802,7 +835,7 @@ async def test_zen_is_left_out_when_go_is_connected(
 ) -> None:
     monkeypatch.setenv("OPENCODE_API_KEY", "test-key-not-used")
     for main in ("openai", "opencode"):
-        model = Model(["yok", "yok"])
+        model = Model(["yok", "yok", "yok"])
         session = session_for(tmp_path / main, model, [], [], ("openai", "opencode", "opencode-go"))
         session.provider = get_provider(main)
         await session.run("/model advise")
@@ -1181,20 +1214,24 @@ def test_cost_bands_are_only_compared_within_one_provider() -> None:
 
 def test_the_reviewer_must_not_fall_much_below_the_worker_on_shared_evidence() -> None:
     listed = _cap_list(("alpha-lead", 60), ("beta-worker", 60), ("gamma-review", 45))
-    (problem,) = crew_proposal.check(
+    problems = crew_proposal.check(
         _cap_answer("alpha-lead", "beta-worker", "gamma-review"), listed
     )[1]
-    assert problem.startswith("reviewer:") and "much weaker than worker" in problem
+    assert any(
+        p.startswith("reviewer:") and "much weaker than worker" in p for p in problems
+    )
 
     fine = _cap_list(("alpha-lead", 60), ("beta-worker", 60), ("gamma-review", 48))
     assert crew_proposal.check(
         _cap_answer("alpha-lead", "beta-worker", "gamma-review"), fine
     )[1] == []
     below = _cap_list(("alpha-lead", 60), ("beta-worker", 60), ("gamma-review", 47))
-    (problem,) = crew_proposal.check(
+    problems = crew_proposal.check(
         _cap_answer("alpha-lead", "beta-worker", "gamma-review"), below
     )[1]
-    assert problem.startswith("reviewer:") and "much weaker than worker" in problem
+    assert any(
+        p.startswith("reviewer:") and "much weaker than worker" in p for p in problems
+    )
 
 
 def test_an_unverified_reviewer_is_rejected_when_a_scored_candidate_exists() -> None:

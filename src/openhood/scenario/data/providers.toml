@@ -133,4 +133,75 @@ local = true
 usage = "none"
 models = ["local-qwen3-coder"]
 efforts = ["low", "medium", "high"]
-notes = "Local/free provider: no cost, no quota; partial benchmark coverage."
+notes = "Local/free provider: no cost, no quota; model absent from snapshot (no verified benchmark)."
+
+# Text-only variants used by the vision-gap scenario: every offered model is text-only in the
+# snapshot, so the designer role has no image-capable model on either provider.
+[providers."lab-goat-textonly"]
+label = "CommandCode GOAT text-only subset (scenario)"
+plan = "goat"
+kind = "subscription"
+monthly_usd = 10.0
+pool_usd = 100.0
+usage = "learned"
+uncertain = true
+windows = []
+models = ["glm-5.3"]
+efforts = []
+tiers = { strong = "glm-5.3", balanced = "glm-5.3", cheap = "glm-5.3" }
+notes = "Text-only subset of the GOAT pool: same plan archetype, only a text-only model offered."
+
+[providers."lab-goat-textonly".allowances]
+"glm-5.3" = 60.0
+
+# Single-provider readable-allowance subset (two model families) for the one-provider edge case.
+[providers."lab-go-single"]
+label = "OpenCode Go single-provider subset (scenario)"
+plan = "go"
+kind = "subscription"
+monthly_usd = 10.0
+usage = "endpoint"
+windows = [
+  { label = "5 saat", span = "5h", share = 0.20 },
+  { label = "hafta", span = "7d", share = 0.50 },
+  { label = "ay", span = "30d", share = 1.00 },
+]
+models = ["glm-5.3", "muse-ember-1.1"]
+efforts = []
+tiers = { strong = "glm-5.3", balanced = "glm-5.3", cheap = "muse-ember-1.1" }
+notes = "Single-provider readable subset: two different model families, per-model allowances."
+
+[providers."lab-go-single".allowances]
+"glm-5.3" = 200.0
+"muse-ember-1.1" = 60.0
+
+[providers."lab-go-textonly"]
+label = "OpenCode Go text-only subset (scenario)"
+plan = "go"
+kind = "subscription"
+monthly_usd = 10.0
+usage = "endpoint"
+windows = [
+  { label = "5 saat", span = "5h", share = 0.20 },
+  { label = "hafta", span = "7d", share = 0.50 },
+  { label = "ay", span = "30d", share = 1.00 },
+]
+models = ["glm-5.3"]
+efforts = []
+tiers = { strong = "glm-5.3", balanced = "glm-5.3", cheap = "glm-5.3" }
+notes = "Text-only subset of OpenCode Go: readable usage endpoint, only a text-only model offered."
+
+[providers."lab-go-textonly".allowances]
+"glm-5.3" = 200.0
+
+# Synthetic-only stress profile; models use clearly non-real `sim-*` ids and synthetic bench
+# facts. The scenario schema rejects these models unless capability_mode = "synthetic".
+[providers."lab-sim-lab"]
+label = "Synthetic lab provider (scenario)"
+plan = "sim"
+kind = "metered"
+usage = "metered"
+models = ["sim-alpha", "sim-beta", "sim-gamma"]
+efforts = ["low", "medium", "high"]
+tiers = { strong = "sim-alpha", balanced = "sim-beta", cheap = "sim-gamma" }
+notes = "Synthetic-mode only: illustrative capability models, not real measurements."

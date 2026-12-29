@@ -113,6 +113,9 @@ class Settings(BaseModel):
     # Who stands in when a role's provider runs out: role -> "provider/model#effort" (also
     # `main`, the leader). Written when a crew proposal is accepted.
     role_fallbacks: Any = {}
+    # Explicit consent for automatic running-leader handover (`FallbackPolicy`): off by
+    # default. Keys: enabled, allow_metered, allow_cross_provider_data, max_cost_usd.
+    fallback_policy: Any = {}
     # `/model advise` (core/advisor.py): {"leader_order": [...], "local_side": bool}. Checked by
     # `parse_advisor_config`; typed `Any` so a wrong entry cannot make the file unreadable.
     advisor: Any = {}

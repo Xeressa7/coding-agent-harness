@@ -2,12 +2,19 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+from pathlib import Path
 from typing import Annotated, Any
 
 import typer
 
 from openhood.scenario.evaluate import build_report, format_list_markdown, format_markdown
+from openhood.scenario.probe import (
+    ProbeError,
+    format_probe_table,
+    run_probes,
+)
 from openhood.scenario.schema import list_scenarios, load_providers
 
 app = typer.Typer(
@@ -87,3 +94,59 @@ def run_command(
         typer.echo(json.dumps(reports, ensure_ascii=False, indent=2))
     else:
         typer.echo(format_list_markdown(reports))
+
+
+@app.command("probe")
+def probe_command(
+    names: Annotated[list[str] | None, typer.Argument(help="Senaryo adları; boşsa tümü")] = None,
+    llm: Annotated[
+        str,
+        typer.Option(
+            "--llm", help="Gerçek model: provider/model"
+        ),
+    ] = ...,
+    effort: Annotated[
+        str | None, typer.Option("--effort", help="Effort seviyesi (sağlayıcının listesinden)")
+    ] = None,
+    runs: Annotated[int, typer.Option("--runs", help="Senaryo başına tekrar sayısı")] = 1,
+    max_usd: Annotated[
+        float | None,
+        typer.Option(
+            "--max-usd", help="Sert harcama tavanı (USD); zorunlu, 0 ağ çağrısını reddeder"
+        ),
+    ] = None,
+    out: Annotated[
+        Path | None,
+        typer.Option("--out", help="JSON çıktı dosyası; verilmezse dosyaya yazılmaz"),
+    ] = None,
+    json_output: Annotated[bool, typer.Option("--json", help="JSON çıktısı")] = False,
+) -> None:
+    """Gerçek LLM probe'u: üretim prompt/listesiyle gerçek sağlayıcı adaptörünü sorar."""
+    if max_usd is None or max_usd <= 0:
+        typer.echo(
+            "--max-usd pozitif bir sayı olmalı; açık bütçe olmadan gerçek LLM çağrısı yapılmaz "
+            "(0 = ağ reddi).",
+            err=True,
+        )
+        raise typer.Exit(2)
+    scenario_names = names or list_scenarios()
+    try:
+        payload = asyncio.run(
+            run_probes(
+                scenario_names,
+                llm_spec=llm,
+                effort=effort,
+                runs=runs,
+                max_usd=max_usd,
+                out=out,
+            )
+        )
+    except ProbeError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(2) from exc
+    if json_output:
+        typer.echo(json.dumps(payload, ensure_ascii=False, indent=2))
+    else:
+        typer.echo(format_probe_table(payload))
+    if payload.get("stop_message"):
+        typer.echo(payload["stop_message"], err=True)

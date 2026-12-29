@@ -695,6 +695,7 @@ class Refresh:
     event: Mapping[str, Any] = field(default_factory=lambda: {})
     usage: TokenUsage | None = None
     cost_usd: float | None = None
+    usage_missing: bool = False  # at least one contributing model call omitted usage
 
 
 async def refresh(
@@ -752,6 +753,7 @@ async def refresh(
     by_name = {c.model: c for c in wanted}
 
     usage: TokenUsage | None = None
+    usage_missing = False
     answers: list[Any] = []
     if parts:
         say("extract")
@@ -765,16 +767,37 @@ async def refresh(
                 reply = await asyncio.wait_for(llm.complete(request), CALL_TIMEOUT)
             except TimeoutError:
                 return _model_failed(
-                    path, f"{CALL_TIMEOUT} sn'de cevap gelmedi", usage, price_of, moment
+                    path,
+                    f"{CALL_TIMEOUT} sn'de cevap gelmedi",
+                    usage,
+                    price_of,
+                    moment,
+                    usage_missing=usage_missing,
                 )
             except Exception as exc:
-                return _model_failed(path, str(exc) or type(exc).__name__, usage, price_of, moment)
+                return _model_failed(
+                    path,
+                    str(exc) or type(exc).__name__,
+                    usage,
+                    price_of,
+                    moment,
+                    usage_missing=usage_missing,
+                )
+            if reply.usage is None:
+                usage_missing = True
             usage = _add_usage(usage, reply.usage)
             parsed = parse_rows(reply.text)
             if parsed is not None:
                 break
         if parsed is None:
-            return _model_failed(path, "cevap JSON dizisi değil", usage, price_of, moment)
+            return _model_failed(
+                path,
+                "cevap JSON dizisi değil",
+                usage,
+                price_of,
+                moment,
+                usage_missing=usage_missing,
+            )
         answers = parsed
 
     say("verify")
@@ -815,6 +838,7 @@ async def refresh(
             error=f"önbellek yazılamadı: {exc}",
             usage=usage,
             cost_usd=_cost(price_of, usage, moment),
+            usage_missing=usage_missing,
         )
     cost = _cost(price_of, usage, moment)
     event = {
@@ -831,7 +855,9 @@ async def refresh(
         "output_tokens": usage.output_tokens if usage else None,
         "cost_usd": cost,
     }
-    return Refresh(card, event=event, usage=usage, cost_usd=cost)
+    return Refresh(
+        card, event=event, usage=usage, cost_usd=cost, usage_missing=usage_missing
+    )
 
 
 def _model_failed(
@@ -840,6 +866,8 @@ def _model_failed(
     usage: TokenUsage | None,
     price_of: tuple[str, str] | None,
     at: datetime,
+    *,
+    usage_missing: bool = False,
 ) -> Refresh:
     """The pages were read but the model gave nothing usable: the stored card stays."""
     stored = load_cache(path)
@@ -850,6 +878,7 @@ def _model_failed(
         error=error,
         usage=usage,
         cost_usd=_cost(price_of, usage, at),
+        usage_missing=usage_missing,
     )
 
 

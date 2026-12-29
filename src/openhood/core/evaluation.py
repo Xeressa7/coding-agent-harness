@@ -137,7 +137,7 @@ async def run_task(
             work,
             subagent_launch=roles.subagent_launch if roles and anatomy.model_roles else None,
             subagent_started=roles.subagent_started if roles and anatomy.model_roles else None,
-            subagent_done=roles.child_done if roles and anatomy.model_roles else None,
+            subagent_done=roles.child_done if roles else None,
         )
         permissions = PermissionManager(work, tools)
         for spec in tools.specs():

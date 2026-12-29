@@ -4,9 +4,9 @@ description = "Edge: one provider only (OpenCode Go readable). No cross-provider
 now = "2026-12-29T12:00:00Z"
 web = false
 tier = "go"
-main = "lab-opencode-go/glm-5.3"
+main = "lab-go-single/glm-5.3"
 tags = ["one-provider", "quota-readable"]
-[scenario.providers."lab-opencode-go"]
+[scenario.providers."lab-go-single"]
 windows = [
   { label = "5 saat", used_pct = 20.0, resets_in = "4h" },
   { label = "hafta", used_pct = 30.0, resets_in = "3d" },

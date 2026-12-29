@@ -448,7 +448,11 @@ def chat_session(
     settings = load_settings()
     use_catalog_cache(CATALOG_FILE)  # last fetched prices, no network at startup
     role_config = parse_config(
-        settings.roles, settings.role_budgets, settings.plan, settings.role_fallbacks
+        settings.roles,
+        settings.role_budgets,
+        settings.plan,
+        settings.role_fallbacks,
+        settings.fallback_policy,
     )
     live_plans.load_cache(LIVE_PLANS_FILE)
     live_plans.set_tier(role_config.plan.opencode_go)
@@ -544,8 +548,7 @@ def remember_roles(
     merged = {**(saved.roles if isinstance(saved.roles, dict) else {}), **roles}
     if fallbacks is not None:  # a whole crew: roles the proposal left out are removed
         merged = {
-            name: value for name, value in merged.items()
-            if name not in CREW_ROLES or name in roles
+            name: value for name, value in merged.items() if name not in CREW_ROLES or name in roles
         }
     update: dict[str, Any] = {"roles": merged}
     if fallbacks is not None:

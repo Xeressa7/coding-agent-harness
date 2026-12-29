@@ -1,0 +1,32 @@
+[scenario]
+name = "pro200-mid-task-handover"
+description = "Mid-task (simulated): Pro 200 leader fails after initial assignment; explicit fallback policy; router_handover_target only, Agent not executed."
+now = "2026-12-29T12:00:00Z"
+web = false
+tier = "go"
+main = "lab-chatgpt-pro-200/gpt-6.3-astra#high"
+handover_stage = "mid_task_simulated"
+mid_task_failure = ["lab-chatgpt-pro-200"]
+tags = ["mid-task-handover", "router-simulation", "fallback-policy", "stored-fallback"]
+notes = "The initial crew is built while both providers are connected; then the Pro 200 provider is marked failed and the real RoleRouter.handover_target is asked for the running-leader target. This is a router_handover_target simulation; the Agent is not executed."
+
+[scenario.providers."lab-chatgpt-pro-200"]
+windows = []
+[scenario.providers."lab-anthropic-api"]
+
+[scenario.roles]
+worker = "lab-anthropic-api/claude-sonnet-5-5"
+designer = "lab-anthropic-api/claude-sonnet-5-5"
+reviewer = "lab-chatgpt-pro-200/gpt-6.2-sol"
+
+[scenario.fallbacks]
+main = "lab-anthropic-api/claude-opus-5-5#high"
+worker = "lab-anthropic-api/claude-sonnet-5-5"
+designer = "lab-anthropic-api/claude-sonnet-5-5"
+reviewer = "lab-chatgpt-pro-200/gpt-6.2-sol"
+
+[scenario.fallback_policy]
+enabled = true
+allow_metered = true
+allow_cross_provider_data = true
+max_cost_usd = 2.0

@@ -193,6 +193,16 @@ class RoleBudget:
 
 
 @dataclass(frozen=True)
+class FallbackPolicy:
+    """Explicit consent for automatic running-leader handover; off unless configured."""
+
+    enabled: bool = False
+    allow_metered: bool = False
+    allow_cross_provider_data: bool = False
+    max_cost_usd: float | None = None
+
+
+@dataclass(frozen=True)
 class RoleConfig:
     roles: Mapping[str, str | Target] = field(default_factory=lambda: {})
     budgets: Mapping[str, RoleBudget] = field(default_factory=lambda: {})
@@ -200,6 +210,7 @@ class RoleConfig:
     # who stands in when a role's provider runs out (`main`: the leader)
     fallbacks: Mapping[str, Target] = field(default_factory=lambda: {})
     problems: tuple[str, ...] = ()  # rejected entries; they are ignored, never half-applied
+    fallback_policy: FallbackPolicy = field(default_factory=FallbackPolicy)
 
 
 def _number(value: Any) -> float | None:
@@ -228,10 +239,44 @@ def _check_effort(target: Target) -> str | None:
     return None
 
 
+def _parse_fallback_policy(raw: Any, problems: list[str]) -> FallbackPolicy:
+    if raw is None:
+        return FallbackPolicy()
+    start = len(problems)
+    fields = _mapping(raw, "fallback_policy", problems)
+    if len(problems) > start:
+        return FallbackPolicy()
+    kept: dict[str, Any] = {}
+    for key, value in fields.items():
+        if key in ("enabled", "allow_metered", "allow_cross_provider_data"):
+            if not isinstance(value, bool):
+                problems.append(f"fallback_policy.{key}: expected true or false")
+            else:
+                kept[key] = value
+        elif key == "max_cost_usd":
+            if value is None:
+                kept[key] = None
+            else:
+                number = _number(value)
+                if number is None or number <= 0:
+                    problems.append("fallback_policy.max_cost_usd: expected a positive number")
+                else:
+                    kept[key] = number
+        else:
+            problems.append(f"fallback_policy.{key}: unknown field")
+    if len(problems) > start:
+        return FallbackPolicy()
+    return FallbackPolicy(**kept)
+
+
 def parse_config(
-    roles: Any = None, budgets: Any = None, plan: Any = None, fallbacks: Any = None
+    roles: Any = None,
+    budgets: Any = None,
+    plan: Any = None,
+    fallbacks: Any = None,
+    fallback_policy: Any = None,
 ) -> RoleConfig:
-    """Validates the three settings; never raises. A bad entry is dropped and listed in
+    """Validates the settings; never raises. A bad entry is dropped and listed in
     `problems`, the rest of the settings stay in force."""
     problems: list[str] = []
     parsed_roles: dict[str, str | Target] = {}
@@ -285,12 +330,14 @@ def parse_config(
             problems.append(f"role_fallbacks.{role}: not a role or not a level of the provider")
         else:
             spares[role] = target
+    policy = _parse_fallback_policy(fallback_policy, problems)
     return RoleConfig(
-        parsed_roles,
-        parsed_budgets,
-        _parse_plan(_mapping(plan, "plan", problems), problems),
-        spares,
-        tuple(problems),
+        roles=parsed_roles,
+        budgets=parsed_budgets,
+        plan=_parse_plan(_mapping(plan, "plan", problems), problems),
+        fallbacks=spares,
+        problems=tuple(problems),
+        fallback_policy=policy,
     )
 
 
@@ -370,6 +417,7 @@ REFRESH_TIMEOUT = 2.0  # seconds a turn may wait for a quota refresh
 REFRESH_EVERY = 60.0  # seconds between refresh attempts, also after a failure
 CHILD_FAILURES = 2  # sub-agent failures on a model before it is dropped for the session
 OVERSIZE = 0.9  # a context above this share of the role model's window is not sent to it
+HANDOVER_OUTPUT_RESERVE = 8192  # tokens kept free for the reply when the target max is unknown
 
 
 @dataclass(frozen=True)
@@ -402,6 +450,9 @@ class Handover:
     reason: str
     price_known: bool = True
     context_tokens: int | None = None
+    code: str = ""
+    crew_integrity: str = ""
+    max_cost_usd: float | None = None
 
 
 @dataclass(frozen=True)
@@ -411,6 +462,8 @@ class Unrouted:
     role: str
     harness: str
     code: str  # outside_harness | model_pinned | no_provider
+    provider: str | None = None  # the actually pinned model, when known
+    model: str | None = None
 
 
 @dataclass(frozen=True)
@@ -460,6 +513,8 @@ class RoleRouter:
         budget_store: BudgetStore | None = None,
         plan_of: Callable[[str], str] = lambda provider: "",
         held: Callable[[], Mapping[str, object]] = lambda: {},
+        efforts_of: Callable[[Target], Sequence[str] | None] = lambda target: None,
+        capability_of: Callable[[Target], Any | None] = lambda target: None,
     ) -> None:
         self.config = config
         self._held = held  # providers that refused for a used-up allowance
@@ -472,6 +527,8 @@ class RoleRouter:
         self._limits = limits
         self._limits_of = limits_of
         self._window_of = window_of
+        self._efforts_of = efforts_of  # served model-level effort lists, if known
+        self._capability_of = capability_of  # verified capability facts, if known
         self._refresh = refresh
         self._refresh_after = 0.0
         self._clock = clock
@@ -488,6 +545,12 @@ class RoleRouter:
         self._reset_of: dict[tuple[str, str], datetime | None] = {}  # last `resets_at` seen
         self.spent: dict[str, Spend] = {}
         self.session_cost = 0.0
+        # An automatic leader fallback outlives one Agent (layer/style/effort rebuilds) and one
+        # task; its cumulative spend lives on the session router, not on the disposable Agent.
+        self._fallback_active: Target | None = None
+        self._fallback_limit: float | None = None
+        self._fallback_spent: float = 0.0
+        self._fallback_unpriced: bool = False
         self.pending: list[HarnessIntervened] = []  # decisions the agent has yet to publish
         self.step = 0
         self._refreshing: asyncio.Task[None] | None = None
@@ -542,7 +605,76 @@ class RoleRouter:
             return Quota(100 * used / plan.budget_usd, "ledger", f"{plan.window_hours:g} saat")
         return Quota(None, "unknown")
 
+    def begin_fallback(self, target: Target, limit: float | None) -> None:
+        """A leader handover switched the session to this model; start its cumulative cap."""
+        self._fallback_active = target
+        self._fallback_limit = limit
+        self._fallback_spent = 0.0
+        self._fallback_unpriced = False
+
+    def clear_fallback(self) -> None:
+        """An explicit model choice ended the automatic fallback (and its cap)."""
+        self._fallback_active = None
+        self._fallback_limit = None
+        self._fallback_spent = 0.0
+        self._fallback_unpriced = False
+
+    def fallback_snapshot(self) -> tuple[Target | None, float | None, float, bool]:
+        """State to restore after a rolled-back model switch (failed advise apply)."""
+        return (
+            self._fallback_active,
+            self._fallback_limit,
+            self._fallback_spent,
+            self._fallback_unpriced,
+        )
+
+    def restore_fallback(
+        self, snapshot: tuple[Target | None, float | None, float, bool]
+    ) -> None:
+        (
+            self._fallback_active,
+            self._fallback_limit,
+            self._fallback_spent,
+            self._fallback_unpriced,
+        ) = snapshot
+
+    def is_active_fallback(self, target: Target) -> bool:
+        return (
+            self._fallback_active is not None
+            and target[:2] == self._fallback_active[:2]
+        )
+
+    def fallback_budget_message(self, current: Target) -> str | None:
+        """Why the active cost-capped fallback cannot spend more, or None if it can."""
+        if (
+            not self.is_active_fallback(current)
+            or self._fallback_limit is None
+        ):
+            return None
+        limit = self._fallback_limit
+        if self._fallback_unpriced:
+            return (
+                f"yedek lider {current.label} maliyeti ölçülemedi; "
+                f"${limit:g} maliyet tavanı denetlenemiyor, görev durduruldu"
+            )
+        if self._fallback_spent >= limit:
+            return (
+                f"yedek lider {current.label} maliyet tavanı aşıldı: "
+                f"${self._fallback_spent:.4f} >= ${limit:g}"
+            )
+        return None
+
+    def _track_fallback(self, target: Target, cost: float | None) -> None:
+        if not self.is_active_fallback(target) or self._fallback_limit is None:
+            return
+        if cost is None:
+            self._fallback_unpriced = True
+        else:
+            self._fallback_spent += cost
+
     def _book(self, cost: float | None, target: Target | None = None, kind: str = "side") -> None:
+        if target is not None:
+            self._track_fallback(target, cost)
         if cost:
             self._ledger.append((self._clock(), cost))
             self.session_cost += cost
@@ -555,9 +687,11 @@ class RoleRouter:
                 if kind == "main":
                     self._observe(target.provider)
 
-    def record_call(self, cost: float | None) -> None:
+    def record_call(
+        self, cost: float | None, target: Target | None = None
+    ) -> None:
         """A side call outside the roles: it counts in the session cost, not as a task sample."""
-        self._book(cost)
+        self._book(cost, target)
 
     def now(self) -> datetime:
         return datetime.fromtimestamp(self._clock(), UTC)
@@ -640,6 +774,10 @@ class RoleRouter:
             learned=self.learned_rates(target.provider),
         )
 
+    def task_spend(self, target: Target, kind: str = "main") -> float:
+        """Spend booked on a model in the open task; cleared by `close_task`."""
+        return self._running.get((kind, gate.history_key(target.provider, target.model)), 0.0)
+
     def record_main(self, target: Target, usage: TokenUsage | None) -> None:
         """A main-model call; it counts against the plan like any other (the ChatGPT plan at
         the OpenAI list price, an estimate)."""
@@ -683,14 +821,33 @@ class RoleRouter:
         not tried again when the provider refused it, or after a second failure of any kind."""
         if result.harness != "openhood":
             return
-        target = token.target if isinstance(token, Route) else None
-        if result.total_cost_usd:
+        target: Target | None = None
+        if isinstance(token, Route):
+            target = token.target
+        elif isinstance(token, Unrouted):
+            if token.provider and token.model:
+                target = Target(token.provider, token.model)
+        elif token is not None:
+            provider = getattr(token, "provider", None)
+            model = getattr(token, "model", None)
+            if provider and model:
+                target = Target(provider, model)
+        if target is not None:
+            # A child on the active main fallback (inherit/failed/pinned route) must hit the
+            # same fallback ledger; None cost is unmeasurable, not silently skipped.
             self._book(result.total_cost_usd, target)
-            if isinstance(token, Route) and target is not None:
-                self.spent.setdefault(token.role, Spend()).cost_usd += result.total_cost_usd
+        else:
+            if result.total_cost_usd:
+                self._book(result.total_cost_usd, None)
+            if self._fallback_active is not None and self._fallback_limit is not None:
+                # Unknown child target while a capped fallback is active: do not let it bypass.
+                self._fallback_unpriced = True
+        if result.total_cost_usd and isinstance(token, Route) and target is not None:
+            self.spent.setdefault(token.role, Spend()).cost_usd += result.total_cost_usd
         if target is None:
             return
-        self.spent.setdefault(token.role, Spend()).tokens += result.tokens_used
+        if isinstance(token, Route):
+            self.spent.setdefault(token.role, Spend()).tokens += result.tokens_used
         if not (result.is_error and result.subtype == "error"):
             if result.subtype == "success":
                 self._child_failures.pop(target, None)
@@ -733,6 +890,62 @@ class RoleRouter:
             return None
         return spare
 
+    def _supported_efforts(self, target: Target) -> tuple[str, ...]:
+        """Effort levels one target really serves: provider ladder plus model-level lists."""
+        from openhood.core import effort_policy
+
+        facts = pricing.live_facts(target.provider, target.model)
+        live = list(facts.efforts) if facts is not None and facts.efforts else None
+        served = self._efforts_of(target)
+        return effort_policy.supported_efforts(target.provider, live, served)
+
+    def _crew_target(self, role: str) -> Target | None:
+        """Only a role explicitly present in the crew config counts; an unset role must not
+        inherit a default/shared route and masquerade as a configured reviewer/worker."""
+        raw = self.config.roles.get(role)
+        if raw is None:
+            return None
+        if isinstance(raw, Target):
+            return raw
+        try:
+            return self.resolve(role).model
+        except Exception:
+            return None
+
+    def _crew_integrity(self, leader: Target) -> tuple[str, str]:
+        """(status, conflict reason) for the new leader against the current crew config."""
+        try:
+            from openhood.core.crew_proposal import family
+
+            reviewer = self._crew_target("reviewer")
+            if reviewer is not None and family(leader.model) == family(reviewer.model):
+                kind = family(leader.model)
+                return (
+                    "conflict",
+                    f"kadro bütünlüğü bozulur: yeni lider {leader.label} denetçiyle aynı "
+                    f"model ailesinde ({kind})",
+                )
+            worker = self._crew_target("worker")
+            if worker is None:
+                return "unverified", ""
+            leader_facts = self._capability_of(leader)
+            worker_facts = self._capability_of(worker)
+            if leader_facts is None or worker_facts is None:
+                return "unverified", ""
+            leader_core, worker_core = leader_facts.core_score(), worker_facts.core_score()
+            if leader_core is None or worker_core is None:
+                return "unverified", ""
+            if leader_core < worker_core:
+                return (
+                    "conflict",
+                    f"kadro bütünlüğü bozulur: yeni lider {leader.label} işçi "
+                    f"{worker.label} kadar güçlü değil "
+                    f"(çekirdek {leader_core:.0f} < {worker_core:.0f})",
+                )
+            return "verified", ""
+        except Exception:
+            return "unverified", ""
+
     def handover_target(
         self,
         current: Target,
@@ -741,64 +954,176 @@ class RoleRouter:
         needs: str | Iterable[str] | None = None,
         supports_tools: bool | None = None,
     ) -> Handover:
-        """The stored `main` spare when it can safely take over the running leader, else why
-        not. Same provider, held/broken/unready providers, unknown effort, missing image or
-        tool support and too-small known context windows all refuse the handover."""
+        """The stored `main` spare when policy and safety gates allow it, else why not.
+
+        The stored spare alone never authorizes a handover: the explicit policy must be
+        enabled, cross-provider data and metered spend each need consent, metered targets
+        need a positive bounded cost, and the target's effort, context window, input and
+        tool support and crew integrity must be verified.
+        """
         spare = self.config.fallbacks.get("main")
         if spare is None:
-            return Handover(None, "yedek lider tanımlı değil", context_tokens=context_tokens)
+            return Handover(
+                None, "yedek lider tanımlı değil", context_tokens=context_tokens, code="no_spare"
+            )
         if spare[:2] == current[:2]:
             return Handover(
-                None, f"yedek lider ana modelle aynı: {spare.label}", context_tokens=context_tokens
+                None,
+                f"yedek lider ana modelle aynı: {spare.label}",
+                context_tokens=context_tokens,
+                code="same_target",
             )
         if spare.provider == current.provider:
             return Handover(
                 None,
                 f"yedek lider ana modelle aynı sağlayıcıda: {spare.label}",
                 context_tokens=context_tokens,
+                code="same_provider",
             )
         if spare.provider not in PROVIDERS:
             return Handover(
-                None, f"bilinmeyen sağlayıcı: {spare.provider}", context_tokens=context_tokens
+                None,
+                f"bilinmeyen sağlayıcı: {spare.provider}",
+                context_tokens=context_tokens,
+                code="unknown_provider",
             )
         if spare.provider in self._held():
             return Handover(
                 None,
                 f"{spare.provider} şu an kullanılamıyor: kotası doldu",
                 context_tokens=context_tokens,
+                code="held",
             )
         if spare in self._broken:
             return Handover(
                 None,
                 f"{spare.label} daha önce başarısız: {self._broken[spare]}",
                 context_tokens=context_tokens,
+                code="broken",
             )
         ok, missing = self._ready(spare.provider)
         if not ok:
             why = f"{spare.provider} hazır değil" + (f": {missing}" if missing else "")
-            return Handover(None, why, context_tokens=context_tokens)
+            return Handover(None, why, context_tokens=context_tokens, code="unready")
+        policy = self.config.fallback_policy
+        if not policy.enabled:
+            return Handover(
+                None,
+                "otomatik lider devri politikası kapalı",
+                context_tokens=context_tokens,
+                code="policy_disabled",
+            )
+        if spare.provider != current.provider and not policy.allow_cross_provider_data:
+            return Handover(
+                None,
+                "sağlayıcılar arası veri aktarımına izin verilmemiş",
+                context_tokens=context_tokens,
+                code="data_transfer_not_allowed",
+            )
+        billing = plan_table.active().table.kind_of(spare.provider)
+        metered = billing not in ("subscription", "local")
+        if metered and not policy.allow_metered:
+            return Handover(
+                None,
+                "ölçümlü yedek model için harcama izni verilmemiş",
+                context_tokens=context_tokens,
+                code="metered_not_allowed",
+            )
+        if metered and (policy.max_cost_usd is None or policy.max_cost_usd <= 0):
+            return Handover(
+                None,
+                "ölçümlü yedek için pozitif görev maliyet tavanı gerekli",
+                context_tokens=context_tokens,
+                code="cost_limit_missing",
+            )
+        priced = _rank(spare) is not None
+        if (metered or policy.max_cost_usd is not None) and not priced:
+            return Handover(
+                None,
+                f"{spare.label} fiyatı bilinmiyor; maliyet tavanı uygulanamaz",
+                price_known=False,
+                context_tokens=context_tokens,
+                code="price_unknown",
+            )
         if (bad := _check_effort(spare)) is not None:
-            return Handover(None, f"{spare.label}: {bad}", context_tokens=context_tokens)
+            return Handover(
+                None,
+                f"{spare.label}: {bad}",
+                context_tokens=context_tokens,
+                code="unsupported_effort",
+            )
+        if spare.effort:
+            levels = self._supported_efforts(spare)
+            if not levels:
+                return Handover(
+                    None,
+                    f"{spare.label}: desteklenen effort seviyeleri bilinmiyor",
+                    context_tokens=context_tokens,
+                    code="unsupported_effort",
+                )
+            if spare.effort.strip().casefold() not in {e.casefold() for e in levels}:
+                return Handover(
+                    None,
+                    f"{spare.label}: effort '{spare.effort}' desteklenmiyor "
+                    f"(desteklenen: {', '.join(levels)})",
+                    context_tokens=context_tokens,
+                    code="unsupported_effort",
+                )
         if supports_tools is False or pricing.tool_call(spare.provider, spare.model) is False:
-            return Handover(None, f"{spare.label} araç çağıramıyor", context_tokens=context_tokens)
+            return Handover(
+                None,
+                f"{spare.label} araç çağıramıyor",
+                context_tokens=context_tokens,
+                code="no_tools",
+            )
         required = {needs} if isinstance(needs, str) else set(needs or ())
         for kind in sorted(required):
             if _takes(spare, kind) is False:
                 return Handover(
-                    None, f"{spare.label} {kind} girdisini almıyor", context_tokens=context_tokens
+                    None,
+                    f"{spare.label} {kind} girdisini almıyor",
+                    context_tokens=context_tokens,
+                    code="needs_input",
                 )
         window = self._window_of(spare)
-        if context_tokens and window and context_tokens > window * OVERSIZE:
+        if not window or window <= 0:
+            return Handover(
+                None,
+                f"bağlam penceresi bilinmiyor: {spare.label}",
+                context_tokens=context_tokens,
+                code="unknown_context",
+            )
+        if context_tokens is None or context_tokens <= 0:
+            return Handover(
+                None,
+                "bağlam boyutu tahmin edilemedi",
+                context_tokens=context_tokens,
+                code="unknown_context",
+            )
+        if context_tokens > window * OVERSIZE:
             return Handover(
                 None,
                 f"bağlam {spare.label} penceresine sığmaz",
                 context_tokens=context_tokens,
+                code="context_too_small",
+            )
+        crew_status, crew_reason = self._crew_integrity(spare)
+        if crew_status == "conflict":
+            return Handover(
+                None,
+                crew_reason,
+                context_tokens=context_tokens,
+                code="crew_conflict",
+                crew_integrity=crew_status,
             )
         return Handover(
             spare,
             f"{spare.label} yedek lider",
-            price_known=_rank(spare) is not None,
+            price_known=priced,
             context_tokens=context_tokens,
+            code="handover",
+            crew_integrity=crew_status,
+            max_cost_usd=policy.max_cost_usd,
         )
 
     def mark_broken(self, target: Target, reason: str) -> None:

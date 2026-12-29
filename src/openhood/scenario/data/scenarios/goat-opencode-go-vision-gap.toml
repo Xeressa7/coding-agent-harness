@@ -1,18 +1,18 @@
 [scenario]
 name = "goat-opencode-go-vision-gap"
-description = "CommandCode GOAT (learned usage) + OpenCode Go low quota; no image-capable models for designer."
+description = "CommandCode GOAT + OpenCode Go text-only subsets; no image-capable models for designer."
 now = "2026-12-29T12:00:00Z"
 web = false
 tier = "go"
-main = "lab-commandcode-goat/glm-5.3"
+main = "lab-goat-textonly/glm-5.3"
 tags = ["vision-gap", "quota-unreadable", "quota-tight"]
-[scenario.providers."lab-commandcode-goat"]
+[scenario.providers."lab-goat-textonly"]
 windows = []
-[scenario.providers."lab-opencode-go"]
+[scenario.providers."lab-go-textonly"]
 windows = [
   { label = "5 saat", used_pct = 85.0, resets_in = "2h" },
   { label = "hafta", used_pct = 70.0, resets_in = "3d" },
   { label = "ay", used_pct = 60.0, resets_in = "15d" },
 ]
 [scenario.fallbacks]
-main = "lab-opencode-go/deepseek-v4.1-flash#high"
+main = "lab-go-textonly/glm-5.3#high"

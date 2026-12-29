@@ -149,8 +149,14 @@ def world(scenario: Scenario) -> Generator[World, None, None]:
 def simulate_fallbacks(world_: World) -> dict[str, Any]:
     """Run the real RoleRouter/fallback_for over the scenario's held state and stored spares."""
     scenario = world_.scenario
-    held = {provider_id: "held" for provider_id in scenario.held}
-    config = roles.parse_config(fallbacks=dict(scenario.fallbacks))
+    stage = scenario.handover_stage
+    failed = [*scenario.held, *scenario.mid_task_failure]
+    held = {provider_id: "held" for provider_id in failed}
+    config = roles.parse_config(
+        roles=dict(scenario.roles),
+        fallbacks=dict(scenario.fallbacks),
+        fallback_policy=dict(scenario.fallback_policy),
+    )
     main = builder.parse_main(scenario, world_.profiles)
 
     def limits_of(provider: str) -> tuple[LimitWindow, ...]:
@@ -161,6 +167,24 @@ def simulate_fallbacks(world_: World) -> dict[str, Any]:
             return False, "held (quota exhausted / provider failure)"
         return True, ""
 
+    def model_info(target: roles.Target) -> Any:
+        return next(
+            (m for m in world_.built.model_info.get(target.provider, ()) if m.slug == target.model),
+            None,
+        )
+
+    def window_of(target: roles.Target) -> int | None:
+        info = model_info(target)
+        if info is not None and info.context_window:
+            return info.context_window
+        return pricing.context_window(target.provider, target.model)
+
+    def efforts_of(target: roles.Target) -> tuple[str, ...] | None:
+        info = model_info(target)
+        if info is None or not info.efforts:
+            return None
+        return tuple(e.name for e in info.efforts)
+
     router = roles.RoleRouter(
         config,
         main=lambda: main,
@@ -168,6 +192,9 @@ def simulate_fallbacks(world_: World) -> dict[str, Any]:
         ready=ready,
         limits=lambda: limits_of(main.provider),
         limits_of=limits_of,
+        window_of=window_of,
+        efforts_of=efforts_of,
+        capability_of=lambda target: world_.capabilities.lookup(target.provider, target.model),
         clock=lambda: scenario.now.timestamp(),
         held=lambda: held,
         plan_of=lambda provider: (
@@ -176,18 +203,41 @@ def simulate_fallbacks(world_: World) -> dict[str, Any]:
     )
     report: dict[str, Any] = {
         "held": list(scenario.held),
+        "mid_task_failure": list(scenario.mid_task_failure),
+        "handover_stage": stage,
         "stored_fallbacks": dict(scenario.fallbacks),
+        "roles": dict(scenario.roles),
         "fallback_targets": {},
         "routes": {},
         "unavailable_roles": [],
         "parse_problems": list(config.problems),
+        "policy": {
+            "enabled": config.fallback_policy.enabled,
+            "allow_metered": config.fallback_policy.allow_metered,
+            "allow_cross_provider_data": config.fallback_policy.allow_cross_provider_data,
+            "max_cost_usd": config.fallback_policy.max_cost_usd,
+        },
     }
-    main_choice = router.handover_target(main)
+    main_choice = router.handover_target(main, context_tokens=1)
+    simulated = stage == "mid_task_simulated"
     report["handover"] = {
         "target": main_choice.target.label if main_choice.target is not None else None,
         "reason": main_choice.reason,
+        "code": main_choice.code,
         "price_known": main_choice.price_known,
+        "crew_integrity": main_choice.crew_integrity,
+        "stage": stage,
+        "simulated": simulated,
+        "agent_executed": False,
+        "label": (
+            "router_handover_target simulation; Agent was not executed"
+            if simulated
+            else (
+                "start-held stored-fallback simulation" if stage == "start_held" else "router check"
+            )
+        ),
     }
+    report["router_handover_target"] = report["handover"] if simulated else None
     for role in ("main", *roles.CREW_ROLES):
         spare = router.fallback_for(role)
         report["fallback_targets"][role] = spare.label if spare is not None else None

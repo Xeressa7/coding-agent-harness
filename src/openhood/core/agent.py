@@ -20,6 +20,7 @@ from contextlib import aclosing, suppress
 from dataclasses import dataclass, field, fields
 from datetime import UTC, datetime
 from functools import partial
+from inspect import isawaitable
 from pathlib import Path
 from time import perf_counter
 from typing import Any, Literal, Protocol
@@ -162,6 +163,13 @@ class HandoverOffer:
     skip_summary: str = ""
     price_known: bool = True
     context_tokens: int | None = None
+    code: str = ""
+    crew_integrity: str = ""
+    max_cost_usd: float | None = None
+
+
+class HandoverBudgetExceeded(RuntimeError):
+    """Fallback spend reached the policy's per-task ceiling."""
 
 
 class MainHandover(Protocol):
@@ -169,7 +177,7 @@ class MainHandover(Protocol):
 
     def prepare(
         self, current: Target, *, context_tokens: int | None, needs: Sequence[str]
-    ) -> HandoverOffer: ...
+    ) -> HandoverOffer | Awaitable[HandoverOffer]: ...
 
     def swapped(self, old_llm: LLMClient, old: Target, new_llm: LLMClient, new: Target) -> None: ...
 
@@ -249,12 +257,20 @@ class Agent:
         self.side_costs: list[tuple[str, float]] = []  # (provider/model, USD) of refine calls
         # Roles apply only with the layer on; the limit handover does not depend on the layer.
         self._roles = roles if anatomy is not None and anatomy.model_roles else None
+        self._router = roles  # the session router: also books fallback spend when the layer is off
         self._handover = handover
         self._visible_text = False  # a text delta for the call being made now was shown
         self._handover_used = False  # this task already switched leaders
         self._handed_over = False  # a leader swap happened in this agent's lifetime
         self._handover_origin: Target | None = None
         self._handover_target: Target | None = None
+        self._handover_cost_limit: float | None = None  # per-task ceiling of the active handover
+        # The active automatic fallback outlives a single task (the session keeps running on it
+        # until the user picks another model); its budget must be enforced across tasks too.
+        self._active_fallback: Target | None = None
+        self._active_fallback_limit: float | None = None
+        self._active_fallback_spent: float = 0.0
+        self._active_fallback_unpriced: bool = False
         self._provider = provider
         self._anatomy = anatomy
         self._root = root
@@ -525,6 +541,7 @@ class Agent:
 
         async def one(job: Job) -> tuple[Job, JobResult, list[tuple[bool, JobResult]]]:
             async with gate:
+                self._check_handover_budget()
                 OUTSIDE_ROOT_ALLOWED.set(self.permissions.bypass)  # this task's own context
                 runs: list[tuple[bool, JobResult]] = []
                 side = state["side"]
@@ -558,6 +575,9 @@ class Agent:
                         roles.record(state["main"], spent)  # main again, as `failed` said
                     else:
                         self._book_main(spent)
+                # Book every run of this job before checking, so no incurred run cost is lost
+                # when an earlier run already crossed the cap.
+                self._check_handover_budget()
                 for item in await guide.job_finished(job, result):
                     yield self._guide_event(step, item)
         finally:
@@ -862,7 +882,7 @@ class Agent:
         wrapped.__cause__ = exc
         return wrapped
 
-    def _handover_boundary(
+    async def _handover_boundary(
         self, step: int, exc: UsageLimitError, specs: tuple[ToolSpec, ...]
     ) -> "_HandoverOutcome":
         """One main-model handover after a quota refusal at a clean call boundary.
@@ -882,8 +902,17 @@ class Agent:
             return _HandoverOutcome(error=exc)
         tokens = context_tokens(self.history, specs)
         try:
-            offer = callback.prepare(current, context_tokens=tokens, needs=self._history_needs())
+            prepared = callback.prepare(current, context_tokens=tokens, needs=self._history_needs())
+            offer = await prepared if isawaitable(prepared) else prepared
+        except asyncio.CancelledError:
+            discard = getattr(callback, "discard", None)
+            if discard is not None:
+                discard()
+            raise
         except Exception as build_error:  # building the spare must never hide the refusal
+            discard = getattr(callback, "discard", None)
+            if discard is not None:
+                discard()
             offer = HandoverOffer(
                 None, reason=f"yedek istemci kurulamadı: {build_error}", context_tokens=tokens
             )
@@ -901,10 +930,14 @@ class Agent:
                     "from_effort": current.effort,
                     "reason": reason,
                     "skipped_reason": reason,
+                    "code": offer.code or "handover_skip",
+                    "crew_integrity": offer.crew_integrity,
+                    "unverified": offer.crew_integrity == "unverified",
                     "context_tokens": offer.context_tokens
                     if offer.context_tokens is not None
                     else tokens,
                     "price_known": offer.price_known,
+                    "max_cost_usd": offer.max_cost_usd,
                 },
                 timestamp=datetime.now(UTC),
             )
@@ -923,6 +956,14 @@ class Agent:
         self._handover_used = True
         self._handover_origin = current
         self._handover_target = new_target
+        self._handover_cost_limit = offer.max_cost_usd
+        if self._router is not None:
+            self._router.begin_fallback(new_target, offer.max_cost_usd)
+        else:
+            self._active_fallback = new_target
+            self._active_fallback_limit = offer.max_cost_usd
+            self._active_fallback_spent = 0.0
+            self._active_fallback_unpriced = False
         callback.swapped(old_llm, current, new_llm, new_target)
         reason = _limit_reason(exc)
         event = HarnessIntervened(
@@ -940,14 +981,18 @@ class Agent:
                 "model": new_target.model,
                 "effort": new_target.effort,
                 "reason": reason,
+                "code": offer.code or "handover",
                 "limit_kind": exc.kind,
                 "limit_code": exc.code,
                 "resets_at": exc.resets_at.isoformat(timespec="seconds") if exc.resets_at else None,
                 "quota_source": "provider",
+                "crew_integrity": offer.crew_integrity,
+                "unverified": offer.crew_integrity == "unverified",
                 "context_tokens": offer.context_tokens
                 if offer.context_tokens is not None
                 else tokens,
                 "price_known": offer.price_known,
+                "max_cost_usd": offer.max_cost_usd,
                 "handover_count": 1,
             },
             timestamp=datetime.now(UTC),
@@ -965,9 +1010,12 @@ class Agent:
         return await self._compact(trigger, "", step=step, tokens_before=tokens_before, specs=specs)
 
     async def _call_refine(self, task: str, emit: Emit) -> Refinement:
+        self._check_handover_budget()
         roles = self._roles
         if roles is None:
             done = await refine(self._llm, task, self.history[1:])
+            self._book_main(done.usage)
+            self._check_handover_budget()
             self._note_side_cost(done.usage, self._provider, self._model_label)
             return done
         acquired = roles.acquire("refine")
@@ -979,11 +1027,13 @@ class Agent:
                 acquired = roles.failed(acquired, exc)
             else:
                 roles.record(acquired, done.usage)
+                self._check_handover_budget()
                 target = acquired.route.model
                 self._note_side_cost(done.usage, target.provider, target.model)
                 return done
         done = await refine(self._llm, task, self.history[1:])
         roles.record(acquired, done.usage)
+        self._check_handover_budget()
         self._note_side_cost(done.usage, self._provider, self._model_label)
         return done
 
@@ -995,10 +1045,84 @@ class Agent:
         if cost:
             self.side_costs.append((f"{provider}/{model}", cost))
 
+    def _note_fallback_charge(self, target: Target, cost: float | None) -> None:
+        """Any charge on the active fallback target counts, whichever router path booked it
+        (main reply, side role, guide job, subagent). Missing cost stops the next check."""
+        if (
+            self._active_fallback is None
+            or target[:2] != self._active_fallback[:2]
+            or self._active_fallback_limit is None
+        ):
+            return
+        if cost is None:
+            self._active_fallback_unpriced = True
+        else:
+            self._active_fallback_spent += cost
+
     def _book_main(self, usage: TokenUsage | None) -> None:
-        """A main-model call counts against the plan ledger (layer on only)."""
-        if self._roles is not None and self._provider and self._model_label:
-            self._roles.record_main(Target(self._provider, self._model_label), usage)
+        """A main-model call counts against the plan ledger; after a handover, layer or not."""
+        target = (
+            Target(self._provider, self._model_label)
+            if self._provider and self._model_label
+            else None
+        )
+        router = self._router
+        if (
+            router is not None
+            and target is not None
+            and (
+                self._roles is not None
+                or self._handed_over
+                or router.is_active_fallback(target)
+            )
+        ):
+            router.record_main(target, usage)  # router books main + fallback budget centrally
+            return
+        if target is None or self._active_fallback is None:
+            return
+        cost = (
+            pricing.cost_usd(
+                pricing.price_provider(target.provider),
+                target.model,
+                usage,
+                datetime.now(UTC),
+            )
+            if usage is not None
+            else None
+        )
+        self._note_fallback_charge(target, cost)
+
+    def _check_handover_budget(self) -> None:
+        """Refuse another fallback model call once the active fallback's spend hit its ceiling.
+
+        The active fallback can outlive the task and the Agent (a layer/style/effort rebuild);
+        the router keeps the cumulative spend until an explicit model choice clears it.
+        Missing usage on a cost-capped fallback stops the task instead of bypassing the
+        ceiling silently."""
+        target = self._current_target()
+        router = self._router
+        if router is not None:
+            message = router.fallback_budget_message(target)
+            if message is not None:
+                raise HandoverBudgetExceeded(message)
+            return
+        if (
+            self._active_fallback is None
+            or target[:2] != self._active_fallback[:2]
+            or self._active_fallback_limit is None
+        ):
+            return
+        limit = self._active_fallback_limit
+        if self._active_fallback_unpriced:
+            raise HandoverBudgetExceeded(
+                f"yedek lider {target.label} maliyeti ölçülemedi; "
+                f"${limit:g} maliyet tavanı denetlenemiyor, görev durduruldu"
+            )
+        if self._active_fallback_spent >= limit:
+            raise HandoverBudgetExceeded(
+                f"yedek lider {target.label} maliyet tavanı aşıldı: "
+                f"${self._active_fallback_spent:.4f} >= ${limit:g}"
+            )
 
     def _drain_parts(self, step: int) -> list[SubagentPart]:
         if self._parts is None:
@@ -1111,6 +1235,7 @@ class Agent:
         tokens_before: int | None = None,
         specs: Sequence[ToolSpec] | None = None,
     ) -> ContextCompacted | HarnessIntervened:
+        self._check_handover_budget()
         specs = tuple(self._tools.specs()) if specs is None else specs
         before = tokens_before if tokens_before is not None else context_tokens(self.history, specs)
         window = self._context_window
@@ -1151,6 +1276,9 @@ class Agent:
             )
         if roles is not None and acquired is not None:
             roles.record(acquired, done.reply.usage)
+        else:
+            self._book_main(done.reply.usage)
+        self._check_handover_budget()
         self.history[:] = done.history
         return ContextCompacted(
             step=step,
@@ -1254,6 +1382,7 @@ class Agent:
             self._handover_used = False
             self._handover_origin = None
             self._handover_target = None
+            self._handover_cost_limit = None
             ended, late = self._late_results()
             if late:
                 self.notes.append(
@@ -1465,6 +1594,7 @@ class Agent:
                         )
                 overflow_retried = False
                 while True:
+                    self._check_handover_budget()
                     messages = tuple(self.history)
                     specs = tuple(self._tools.specs())
                     yield ContextAssembled(
@@ -1478,7 +1608,7 @@ class Agent:
                             async for event in stream:
                                 yield event
                     except UsageLimitError as exc:
-                        outcome = self._handover_boundary(step, exc, specs)
+                        outcome = await self._handover_boundary(step, exc, specs)
                         if outcome.event is not None:
                             yield outcome.event
                         if outcome.retry:
@@ -1574,6 +1704,7 @@ class Agent:
                     timestamp=datetime.now(UTC),
                 )
                 self._book_main(reply.usage)
+                self._check_handover_budget()
                 if guide is not None:
                     guide.add_usage(reply.usage)
                 if recovered:
@@ -1800,6 +1931,7 @@ class Agent:
             )
             overflow_retried = False
             while True:
+                self._check_handover_budget()
                 messages = tuple(self.history)
                 # Geçmiş araç çağrısı taşıdığı için şemalar yine gider (Anthropic `tools` ister,
                 # önbellek öneki bozulmaz); adaptör `tool_choice: none` ekler.
@@ -1815,7 +1947,7 @@ class Agent:
                         async for event in stream:
                             yield event
                 except UsageLimitError as exc:
-                    outcome = self._handover_boundary(step, exc, specs)
+                    outcome = await self._handover_boundary(step, exc, specs)
                     if outcome.event is not None:
                         yield outcome.event
                     if outcome.retry:
@@ -1878,6 +2010,7 @@ class Agent:
                 timestamp=datetime.now(UTC),
             )
             self._book_main(final.usage)
+            self._check_handover_budget()
         except asyncio.CancelledError:
             # Sonuçsuz kalan araç çağrıları "iptal edildi" olur: oturum aynı geçmişle sürebilsin.
             for call in open_calls(self.history):
@@ -1918,14 +2051,16 @@ class Agent:
             raise
         finally:
             self._running = False
-            if self._roles is not None:
-                self._roles.close_task(
+            router = self._router
+            if router is not None and (self._roles is not None or self._handed_over):
+                router.close_task(
                     self._task_ok
                 )  # what the task cost per model feeds the capacity gate
             self._guide = None
             self._handover_used = False
             self._handover_origin = None
             self._handover_target = None
+            self._handover_cost_limit = None
             # Tura sığmayan araya girişler burada kalmaz: onları sıradaki tur yapar ön yüz.
             self._steering.clear()
 
@@ -2004,6 +2139,7 @@ class Agent:
             else:
                 async for event in self._finish_call(ticket, step, tests, finish, guard):
                     yield event
+        self._check_handover_budget()  # e.g. a sub-agent child ran on the active fallback
 
     def _precheck(self, call: ToolCall) -> str | None:
         """Invalid arguments or a failed pre-condition, known before the user is asked."""
