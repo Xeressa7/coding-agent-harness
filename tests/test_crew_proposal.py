@@ -20,7 +20,7 @@ from openhood.cli.desktop.api import create_desktop_app
 from openhood.cli.desktop.service import DesktopService
 from openhood.core import capacity as gate
 from openhood.core import crew_proposal
-from openhood.core.advisor import candidate_rows
+from openhood.core.advisor import Candidate, candidate_rows
 from openhood.core.anatomy import get_preset
 from openhood.core.config import Settings
 from openhood.core.permissions import PermissionMode
@@ -237,7 +237,7 @@ def test_each_broken_rule_is_named(role: str, entry: Any, word: str) -> None:
         "worker": {"model": "openai/a", "effort": "low", "reason": "x"},
         "researcher": {"model": "openai/b", "reason": "x"},
         "designer": {"model": "openai/b", "reason": "x"},
-        "reviewer": {"model": "openai/b", "reason": "x"},
+        "reviewer": {"model": "openai/c", "reason": "x"},
     }
     assert crew_proposal.check(good, plain_listing())[1] == []
     good[role] = entry
@@ -429,6 +429,230 @@ def test_the_prompt_says_the_plan_or_that_it_is_unknown() -> None:
     text = crew_proposal.prompt(two_providers(), {"chatgpt": None, GO: "go"})
     assert "- chatgpt: plan unknown" in text and f"- {GO}: plan go" in text
     assert "ChatGPT üyeliğin" in text and "havuz" in text  # the examples and the ban
+
+
+def test_the_prompt_states_the_effort_quota_family_and_not_for_rules() -> None:
+    text = " ".join(crew_proposal.prompt(two_providers(), {"chatgpt": None, GO: "go"}).split())
+    assert 'only "NOT FOR" forbids' not in text
+    assert 'the "NOT FOR" line plus the mandatory role, effort and quota rules' in text
+    assert "another model family than both the worker's and the leader's" in text
+    assert "Effort: choose one of the model's listed levels or null." in text
+    assert "Never invent a level" in text and "if the model lists no levels, use null" in text
+    assert "never promise that it will last" in text
+    assert "say that the quota cannot be read or that it is a risk" in text
+    assert '"en yetenekli" or "üstün"' in text
+    assert "For the researcher, a larger context window alone is not research quality." in text
+
+
+def test_effort_errors_name_no_levels_and_a_wrong_level() -> None:
+    listed = plain_listing()
+    base = {
+        "main": {"model": "openai/b", "reason": "x"},
+        "worker": {"model": "openai/b", "effort": "low", "reason": "x"},
+        "researcher": {"model": "openai/b", "reason": "x"},
+        "designer": {"model": "openai/b", "reason": "x"},
+        "reviewer": {"model": "openai/c", "reason": "x"},
+    }
+    (problem,) = crew_proposal.check(base, listed)[1]
+    assert problem == "worker: effort of openai/b must be null only (the model lists no levels)"
+    wrong = {**base, "worker": {"model": "openai/a", "effort": "max", "reason": "x"}}
+    (problem,) = crew_proposal.check(wrong, listed)[1]
+    assert problem == "worker: effort of openai/a must be one of: low or null"
+
+
+@pytest.mark.parametrize(
+    "phrase",
+    [
+        "yetecek",
+        "yetecektir",
+        "yeter",
+        "rahat yeter",
+        "bol bol yeter",
+        "yeterli olacak",
+        "dayanır",
+        "dayanacak",
+        "dayanacaktır",
+        "YETECEK",
+    ],
+)
+def test_a_quota_guarantee_is_rejected_when_quota_cannot_be_read(phrase: str) -> None:
+    given = two_provider_answer()
+    given["main"]["reason"] = f"ChatGPT sınırı {phrase}"
+    (problem,) = crew_proposal.check(given, two_providers())[1]
+    assert problem == (
+        "main: quota of chatgpt/gpt-6.2-sol cannot be read, do not promise it will last"
+    )
+
+
+@pytest.mark.parametrize("reason", ["sınır yetmez", "yeterli değil", "kota okunamıyor, riskli"])
+def test_a_quota_risk_or_denial_is_accepted_when_quota_cannot_be_read(reason: str) -> None:
+    given = two_provider_answer()
+    given["main"]["reason"] = reason
+    assert crew_proposal.check(given, two_providers())[1] == []
+
+
+def test_a_quota_guarantee_in_a_fallback_reason_is_rejected() -> None:
+    listed = two_providers()
+    given: dict[str, Any] = {
+        "main": {
+            "model": f"{GO}/glm-5.3",
+            "reason": "güçlü",
+            "fallback": {"model": "chatgpt/gpt-6.2-sol", "reason": "sınır yeter"},
+        },
+        "worker": {"model": f"{GO}/glm-5.3", "reason": "kod"},
+        "researcher": {"model": f"{GO}/glm-5.3", "reason": "okur"},
+        "designer": {"model": f"{GO}/glm-5.3", "reason": "görsel"},
+        "reviewer": {"model": f"{GO}/deepseek-v4.1-flash", "reason": "başka aile"},
+    }
+    (problem,) = crew_proposal.check(given, listed)[1]
+    assert problem == (
+        "main fallback: quota of chatgpt/gpt-6.2-sol cannot be read, "
+        "do not promise it will last"
+    )
+    given["main"]["fallback"]["reason"] = "kota okunamıyor, riskli"
+    assert crew_proposal.check(given, listed)[1] == []
+
+
+def test_reviewer_must_differ_from_the_leader_family_when_another_exists() -> None:
+    listed = plain_listing()
+    given = {
+        "main": {"model": "openai/b", "reason": "x"},
+        "worker": {"model": "openai/a", "reason": "x"},
+        "researcher": {"model": "openai/b", "reason": "x"},
+        "designer": {"model": "openai/b", "reason": "x"},
+        "reviewer": {"model": "openai/b", "reason": "x"},
+    }
+    (problem,) = crew_proposal.check(given, listed)[1]
+    assert problem.startswith("reviewer:") and "family" in problem
+    given["reviewer"]["model"] = "openai/c"
+    assert crew_proposal.check(given, listed)[1] == []
+
+
+def test_reviewer_fallback_must_differ_from_the_leader_family() -> None:
+    given = two_provider_answer()
+    given["reviewer"] = {
+        "model": f"{GO}/glm-5.3",
+        "reason": "başka aile",
+        "fallback": {"model": "chatgpt/gpt-6.2-sol", "reason": "kota biterse"},
+    }
+    (problem,) = crew_proposal.check(given, two_providers())[1]
+    assert problem.startswith("reviewer fallback:") and "family" in problem
+
+
+def test_reviewer_may_match_the_leader_when_no_third_family_exists() -> None:
+    listed = [
+        crew_proposal.Listed("openai", "alpha", "a", (), {}),
+        crew_proposal.Listed("openai", "beta", "b", (), {}),
+    ]
+    given = {
+        "main": {"model": "openai/alpha", "reason": "x"},
+        "worker": {"model": "openai/beta", "reason": "x"},
+        "researcher": {"model": "openai/alpha", "reason": "x"},
+        "designer": {"model": "openai/alpha", "reason": "x"},
+        "reviewer": {"model": "openai/alpha", "reason": "x"},
+    }
+    assert crew_proposal.check(given, listed)[1] == []
+    given["reviewer"]["model"] = "openai/beta"
+    (problem,) = crew_proposal.check(given, listed)[1]
+    assert problem.startswith("reviewer:") and "worker" in problem
+
+
+def test_reviewer_may_share_the_only_family() -> None:
+    listed = [crew_proposal.Listed("openai", "alpha", "a", (), {})]
+    given = {role: {"model": "openai/alpha", "reason": "x"} for role in ROLE_NAMES}
+    assert crew_proposal.check(given, listed)[1] == []
+
+
+def _candidate(provider: str, model: str, efforts: tuple[str, ...] = ()) -> Candidate:
+    return Candidate(
+        provider=provider,
+        model=model,
+        name=model,
+        family="",
+        release_date="",
+        description="",
+        context=None,
+        efforts=efforts,
+        task_usd=None,
+        month_pct=None,
+        unlimited=False,
+        training=False,
+        zdr=None,
+        limited_regions=False,
+        featured=False,
+    )
+
+
+def test_row_efforts_uses_model_levels_when_the_provider_has_no_fixed_ones() -> None:
+    loose = _candidate("chatgpt", "gpt-6.2-sol", ("low", "medium", "high"))
+    assert drawer._row_efforts(loose) == ["low", "medium", "high"]  # pyright: ignore
+    fixed = _candidate("openai", "gpt-6.2-sol", ("low", "max"))
+    assert drawer._row_efforts(fixed) == ["low"]  # pyright: ignore
+    fallback = _candidate("openai", "gpt-6.2-sol")
+    assert drawer._row_efforts(fallback) == ["minimal", "low", "medium", "high"]  # pyright: ignore
+
+
+class _PlainRoles:
+    def verdict(self, target: Target) -> gate.Verdict:
+        return gate.Verdict(target.provider, target.model, None)
+
+    def windows(self, provider: str | None = None) -> list[LimitWindow]:
+        return []
+
+
+class _PlainSession:
+    roles = _PlainRoles()
+
+    def limited_providers(self) -> dict[str, Any]:
+        return {}
+
+
+def test_drawer_reviewer_reason_names_which_family_is_shared() -> None:
+    session: Any = _PlainSession()
+    gpt = _candidate("openai", "gpt-test")
+    deepseek = _candidate("openai", "deepseek-test")
+    glm = _candidate("openai", "glm-test")
+    why = drawer._why_not  # pyright: ignore
+    assert why(session, "reviewer", gpt, "gpt", "gpt") == copy.CREW_SAME_AS_BOTH
+    assert why(session, "reviewer", gpt, "deepseek", "gpt") == copy.CREW_SAME_AS_LEADER
+    assert why(session, "reviewer", deepseek, "deepseek", "gpt") == copy.CREW_SAME_AS_WORKER
+    assert why(session, "reviewer", glm, "deepseek", "gpt") == ""
+    assert why(session, "reviewer", gpt, "", "") == ""
+
+
+async def test_reviewer_candidates_mark_leader_and_worker_families(
+    window: Window, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session = window.service._spare  # pyright: ignore
+    worker = Target(GO, "deepseek-v4.1-flash")
+
+    def target_of(s: ChatSession, role: str) -> Target:
+        return worker if role == "worker" else Target("openai", "gpt-5.5")
+
+    class Advice:
+        inputs = {"connected": ["openai"]}
+
+    async def noop() -> None:
+        return None
+
+    async def advice() -> Advice:
+        return Advice()
+
+    rows = (
+        _candidate("openai", "gpt-test"),
+        _candidate("openai", "deepseek-test"),
+        _candidate("openai", "glm-test"),
+    )
+    monkeypatch.setattr(drawer, "_target_of", target_of)
+    monkeypatch.setattr(drawer, "candidate_rows", lambda provider, served: rows)
+    monkeypatch.setattr(session, "advice", advice)
+    monkeypatch.setattr(session.roles, "refresh_quota", noop)
+    data = await drawer.candidates(session, "reviewer")
+    found = {row["model"]: row for row in data["candidates"]}
+    assert found["gpt-test"]["reason"] == copy.CREW_SAME_AS_LEADER
+    assert found["deepseek-test"]["reason"] == copy.CREW_SAME_AS_WORKER
+    assert found["glm-test"]["reason"] == "" and found["glm-test"]["suitable"] is True
+    assert not found["gpt-test"]["suitable"] and not found["deepseek-test"]["suitable"]
 
 
 async def test_fallbacks_are_shown_and_accepted_with_the_roles(

@@ -36,6 +36,11 @@ _UNFIT_WORDS = {
     "needs_image": "no image input",
     "image_unknown": "image input unknown",
 }
+_QUOTA_PROMISE = re.compile(
+    r"\b(?:rahat\s+yeter|bol\s+bol\s+yeter|yeterli\s+olacak|yetecek(?:tir)?|yeter|"
+    r"dayan[ıi]r|dayanacak(?:t[ıi]r)?)\b",
+    re.IGNORECASE,
+)
 
 
 def tasks_left(capacity: gate.Capacity | None, windows: Sequence[LimitWindow]) -> dict[str, int]:
@@ -348,11 +353,21 @@ def _entry(
     level: Any = entry.get("effort")
     effort = None if level in (None, "", "null", "none") else str(level)
     if effort is not None and effort not in found.efforts:
-        allowed = ", ".join(found.efforts) or "null only"
-        return None, None, "", f"{where}: effort of {found.id} must be one of: {allowed}"
+        if not found.efforts:
+            why = "must be null only (the model lists no levels)"
+        else:
+            why = f"must be one of: {', '.join(found.efforts)} or null"
+        return None, None, "", f"{where}: effort of {found.id} {why}"
     reason = _one_line(str(entry.get("reason") or ""), _REASON_CHARS)
     if not reason:
         return None, None, "", f"{where}: reason is missing"
+    if found.quota_unreadable and _QUOTA_PROMISE.search(reason):
+        return (
+            None,
+            None,
+            "",
+            f"{where}: quota of {found.id} cannot be read, do not promise it will last",
+        )
     return found, Target(found.provider, found.model, effort), reason, ""
 
 
@@ -398,12 +413,25 @@ def check(
         else:
             stands_in[role] = row
             picks[role] = Pick(target, reason, other, why)
-    worker = chosen.get("worker")
-    if worker is not None:
+    main, worker = chosen.get("main"), chosen.get("worker")
+    reviewer_fits = fits["reviewer"]
+    rows = (("reviewer", chosen.get("reviewer")),
+            ("reviewer fallback", stands_in.get("reviewer")))  # fmt: skip
+    avoid = {family(row.model) for row in (main, worker) if row is not None}
+    if avoid and any(family(m.model) not in avoid for m in reviewer_fits):
+        who = " and ".join(
+            name for name, row in (("leader", main), ("worker", worker)) if row is not None
+        )
+        for where, row in rows:
+            if row is not None and family(row.model) in avoid:
+                problems.append(
+                    f"{where}: must be another model family than the {who}'s "
+                    f"({', '.join(sorted(avoid))})"
+                )
+    elif worker is not None:
         kind = family(worker.model)
-        others = any(family(m.model) != kind for m in fits["reviewer"])
-        for where, row in (("reviewer", chosen.get("reviewer")),
-                           ("reviewer fallback", stands_in.get("reviewer"))):  # fmt: skip
+        others = any(family(m.model) != kind for m in reviewer_fits)
+        for where, row in rows:
             if others and row is not None and family(row.model) == kind:
                 problems.append(f"{where}: must be another model family than the worker's ({kind})")
     return picks, problems

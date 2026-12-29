@@ -185,9 +185,15 @@ async def current(session: ChatSession) -> JSON:
     return data
 
 
-def _why_not(session: ChatSession, role: str, row: Candidate, worker_family: str) -> str:
+def _why_not(
+    session: ChatSession,
+    role: str,
+    row: Candidate,
+    worker_family: str,
+    leader_family: str = "",
+) -> str:
     """The one sentence against a candidate; empty when it can take the role. The same facts
-    the proposal is checked against; `worker_family` is empty when no other family fits."""
+    the proposal is checked against; empty families mean that constraint does not apply."""
     held = session.limited_providers().get(row.provider)
     if held is not None and not row.training:
         return copy.limit_held_line(held)
@@ -204,8 +210,16 @@ def _why_not(session: ChatSession, role: str, row: Candidate, worker_family: str
         case "needs_image":
             return copy.CREW_NEEDS_IMAGE
         case _:
-            same = role == "reviewer" and family(row.model) == worker_family
-            return copy.CREW_SAME_AS_WORKER if same else ""
+            if role != "reviewer":
+                return ""
+            kind = family(row.model)
+            if worker_family and leader_family and kind == worker_family == leader_family:
+                return copy.CREW_SAME_AS_BOTH
+            if leader_family and kind == leader_family:
+                return copy.CREW_SAME_AS_LEADER
+            if worker_family and kind == worker_family:
+                return copy.CREW_SAME_AS_WORKER
+            return ""
 
 
 def _target_of(session: ChatSession, role: str) -> Target:
@@ -232,14 +246,20 @@ async def candidates(session: ChatSession, role: str) -> JSON | None:
         for provider in advice.inputs["connected"]
         for row in candidate_rows(provider, session.served(provider))
     ]
-    kind = family(worker.model)
-    if not any(family(r.model) != kind and not _why_not(session, role, r, "") for r in rows):
-        kind = ""  # one family only: the reviewer shares it
+    main = _main_target(session)
+    worker_family = leader_family = ""
+    if role == "reviewer":
+        worker_family, leader_family = family(worker.model), family(main.model)
+        fit = [r for r in rows if not _why_not(session, role, r, "")]
+        avoid = {worker_family, leader_family}
+        if not any(family(r.model) not in avoid for r in fit):
+            leader_family = ""
+            if not any(family(r.model) != worker_family for r in fit):
+                worker_family = ""  # one family only: the reviewer shares it
     # A provider with no fixed levels (ChatGPT) names them per model: known for the leader's.
     levels = await _main_levels(session) if role == "main" else []
-    main = _main_target(session)
     for row in rows:
-        reason = _why_not(session, role, row, kind)
+        reason = _why_not(session, role, row, worker_family, leader_family)
         out.append(
             {
                 "value": f"{row.provider}/{row.model}",
@@ -267,6 +287,8 @@ async def candidates(session: ChatSession, role: str) -> JSON | None:
 def _row_efforts(row: Candidate) -> list[str]:
     """Levels `set_role` accepts for this model; the provider's when the model names none."""
     offered = PROVIDERS[row.provider].efforts
+    if not offered:
+        return list(row.efforts)
     return [e for e in row.efforts if e in offered] or list(offered)
 
 

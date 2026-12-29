@@ -90,3 +90,22 @@ Brif ve cevap: `astra-rol-efor-brifi.md`, `astra-rol-efor-cevabi.md`. Özet:
 - **P0:** Effort doğrulaması; kota okunamazken kapasite garantisi veren gerekçeyi engelle; reviewer hem lider hem işçi ailesinden farklı olsun (kod seviyesinde, aday yoksa açık uyarılı istisna); "only NOT FOR forbids" çelişkisini gider.
 - **P1:** Aynı model/plan havuzunun ortak kota hesabı; relative cost'u mutlak kapasiteye çevirme; yapılandırılmış gerekçe (destekleyen aday verisi, rol bağlantısı, en güçlü alternatif, somut dezavantaj, belirsizlikler); self-selection'ı görünür kıl.
 - **Puanlar:** Gerekçe doğruluğu 4/10, model-rol uyumu 6/10, bağımsızlık 4/10, kota muhakemesi 4/10, effort güvenilirliği 2/10.
+
+## 8. Astra P0 uygulaması ve yeni model advise önerisi (29 Aralık 2026)
+
+Uygulananlar:
+- `core/crew_proposal.py`: kota okunamayan sağlayıcıda `yetecek/yeter/rahat yeter/bol bol yeter/yeterli olacak/dayanır/dayanacak` gibi kapasite garantisi veren gerekçe reddediliyor (fallback dahil; "yetmez/yeterli değil" kabul); desteklenmeyen effort mesajı "null only (the model lists no levels)" ile ayrıştırıldı; reviewer ve reviewer fallback, hem **lider** hem **işçi** ailesinden farklı olmaya zorlanıyor (üçüncü aile yoksa işçi kuralına düşüyor; hiç alternatif yoksa açık istisna).
+- `cli/desktop/crew.py`: reviewer adaylarında `CREW_SAME_AS_LEADER`, `CREW_SAME_AS_WORKER`, `CREW_SAME_AS_BOTH` nedenleri; `_row_efforts` sabit seviyesi olmayan sağlayıcılarda modelin kendi seviyelerini gösteriyor.
+- `prompts/crew_proposal.md`: "NOT FOR + zorunlu rol/effort/kota kuralları" çelişkisi giderildi; reviewer "hem işçiden hem liderden farklı aile"; effort politikası (null varsayılan; lider/worker/reviewer medium, karmaşıkta high; researcher low, karmaşıkta medium; designer medium; uydurma seviye yok); kota okunamıyorsa garanti yok; "en yetenekli/üstün" gibi kanıtsız üstünlük yasağı; researcher için context'in tek başına kalite olmadığı notu.
+- Testler: yeni prompt/effort/kota/reviewer-aile/aday testleri; tam pytest **2956 passed, 24 skipped**; ruff temiz.
+
+Yeni öneri (`model-advise-p0-sonrasi.json`): öneren glm-5.3, 20 sn, $0,0196.
+| Rol | Model | Effort | Aylık ~iş | Gerekçe (özet) |
+|---|---|---|---:|---|
+| Lider | chatgpt/gpt-6-luna | medium | ? (okunamıyor; risk açıkça yazılmış) | En yavaş tüketenlerden; "ne kadar kaldığını okuyamıyoruz, sınırın yetip yetmeyeceğini öngöremem"; Astra alternatifi kat kat hızlı |
+| İşçi | opencode-go/muse-ember-1.1 | medium | 450 | Kodlama alt görevleri; bu ay 130 görev hakkı; DeepSeek'in hakkı biraz daha az |
+| Araştırmacı | opencode-go/subq-savant-1.5 | low | 295 | Uzun metin okuma + araç çağıran akıl yürütme; Hy4.1 flash'ın okuyabildiği metin daha kısa |
+| Tasarımcı | opencode-go/minimax-m3.1-flash | medium | 74 | Görsel+video, ayarlanabilir düşünme; Hy4.1'de orta seviye yok |
+| Denetçi | opencode-go/claude-haiku-5-5 | medium | 73 | İşçi ve lider ailesinden farklı; hızlı/hafif; DeepSeek'te orta seviye yok |
+
+- Gözlem: reviewer artık liderle aynı değil (GPT lider, Muse işçi, Claude Haiku denetçi); GPT lider olabiliyor; kota okunamazken garanti verilmiyor. Researcher hâlâ SubQ seçildi ama gerekçe artık yalnız context değil, araç çağıran akıl yürütme ve büyük metin okumaya bağlanmış; yine de "4M context = daha iyi araştırma" varsayımı performans verisiyle kanıtlanmış değil. Tasarımcı/denetçide "orta seviye yok" gerekçeleri aday effort listelerinden geliyor; model seçim kalitesi hâlâ sezgisel, gerçek benchmark/ölçüm yok.
