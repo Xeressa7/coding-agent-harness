@@ -1,0 +1,10 @@
+[scenario]
+name = "single-chatgpt-plus"
+description = "Edge: one provider only (ChatGPT Plus unreadable); risk accepted without a fallback."
+now = "2026-12-29T12:00:00Z"
+web = false
+tier = "go"
+main = "lab-chatgpt-plus/gpt-6.3-astra"
+tags = ["one-provider", "quota-unreadable"]
+[scenario.providers."lab-chatgpt-plus"]
+windows = []

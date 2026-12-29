@@ -1,0 +1,12 @@
+[scenario]
+name = "both-held-no-fallback"
+description = "Edge: both providers held (quota exhausted/failure) and no stored fallback; no role is available."
+now = "2026-12-29T12:00:00Z"
+web = false
+tier = "go"
+main = "lab-chatgpt-plus/gpt-6.3-astra"
+held = ["lab-chatgpt-plus", "lab-anthropic-api"]
+tags = ["held-provider", "no-fallback", "unavailable"]
+[scenario.providers."lab-chatgpt-plus"]
+windows = []
+[scenario.providers."lab-anthropic-api"]

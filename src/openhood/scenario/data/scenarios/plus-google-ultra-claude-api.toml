@@ -1,0 +1,15 @@
+[scenario]
+name = "plus-google-ultra-claude-api"
+description = "Three providers: ChatGPT Plus + Google AI Ultra 20x + Claude API."
+now = "2026-12-29T12:00:00Z"
+web = false
+tier = "go"
+main = "lab-chatgpt-plus/gpt-6.3-astra"
+tags = ["three-providers", "quota-unreadable", "metered"]
+[scenario.providers."lab-chatgpt-plus"]
+windows = []
+[scenario.providers."lab-google-ultra"]
+windows = []
+[scenario.providers."lab-anthropic-api"]
+[scenario.fallbacks]
+main = "lab-anthropic-api/claude-opus-5-5#high"

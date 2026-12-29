@@ -1,0 +1,136 @@
+# Provider/plan profiles for the scenario laboratory.
+#
+# These are synthetic provider ids (lab-*) that compile into the real plan_table,
+# live_plans and PROVIDERS overlay while a scenario world is open. Plan labels are what the
+# prompt shows the user (`plan plus`, `plan pro_200`, ...). Prices/limits are illustrative
+# archetypes from the 2026-12-29 research notes, marked uncertain where the real provider
+# does not publish a usage API or quota amount.
+
+[providers."lab-chatgpt-plus"]
+label = "ChatGPT Plus (scenario)"
+plan = "plus"
+kind = "subscription"
+monthly_usd = 20.0
+usage = "headers"
+windows = [
+  { label = "5 saat", span = "5h", share = 0.20 },
+  { label = "hafta", span = "7d", share = 0.50 },
+]
+models = ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6-luna"]
+efforts = []
+tiers = { strong = "gpt-6.3-astra", balanced = "gpt-6.2-sol", cheap = "gpt-6-luna" }
+notes = "Learned/unreadable quota archetype: 5-hour + weekly windows, no documented USD allowance."
+
+[providers."lab-chatgpt-pro-200"]
+label = "ChatGPT Pro 200 (scenario)"
+plan = "pro_200"
+kind = "subscription"
+monthly_usd = 200.0
+usage = "headers"
+windows = [
+  { label = "hafta", span = "7d", share = 1.00 },
+]
+models = ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6-luna"]
+efforts = []
+tiers = { strong = "gpt-6.3-astra", balanced = "gpt-6.2-sol", cheap = "gpt-6-luna" }
+notes = "Weekly-only subscription: no 5-hour window; quota unreadable/learned."
+
+[providers."lab-anthropic-api"]
+label = "Anthropic Claude API (scenario)"
+plan = "api"
+kind = "metered"
+usage = "metered"
+models = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]
+efforts = ["low", "medium", "high", "xhigh", "max"]
+tiers = { strong = "claude-opus-5-5", balanced = "claude-sonnet-5-5", cheap = "claude-haiku-5-5" }
+notes = "Metered API: billed per token; no subscription windows."
+
+[providers."lab-google-ultra"]
+label = "Google AI Ultra 20x (scenario, pilot entitlement)"
+plan = "ultra_20x"
+kind = "subscription"
+monthly_usd = 199.99
+usage = "learned"
+uncertain = true
+entitlement = "pilot coding-agent access until 2027-01-09 (personal Gmail Ultra)"
+windows = []
+models = ["gemini-4-argon", "gemini-4-vega", "gemini-4-lumen"]
+efforts = ["low", "medium", "high"]
+tiers = { strong = "gemini-4-argon", balanced = "gemini-4-vega", cheap = "gemini-4-lumen" }
+notes = "Synthetic subscription learned archetype; pilot quota is not published, so quota stays unreadable."
+
+[providers."lab-opencode-go"]
+label = "OpenCode Go (scenario)"
+plan = "go"
+kind = "subscription"
+monthly_usd = 10.0
+usage = "endpoint"
+windows = [
+  { label = "5 saat", span = "5h", share = 0.20 },
+  { label = "hafta", span = "7d", share = 0.50 },
+  { label = "ay", span = "30d", share = 1.00 },
+]
+models = [
+  "glm-5.3",
+  "deepseek-v4.1-flash",
+  "kimi-k3.1-pro",
+  "glm-5.3-flash",
+  "qwen4-max",
+  "muse-ember-1.1",
+  "beam-contributor",
+]
+efforts = []
+tiers = { strong = "glm-5.3", balanced = "deepseek-v4.1-flash", cheap = "deepseek-v4.1-flash" }
+unlimited_models = ["beam-contributor"]
+notes = "Subscription with per-model monthly allowances; readable usage endpoint."
+
+[providers."lab-opencode-go".allowances]
+"glm-5.3" = 200.0
+"deepseek-v4.1-flash" = 100.0
+"kimi-k3.1-pro" = 60.0
+"glm-5.3-flash" = 60.0
+"qwen4-max" = 60.0
+"muse-ember-1.1" = 60.0
+
+[providers."lab-commandcode-goat"]
+label = "CommandCode GOAT (scenario)"
+plan = "goat"
+kind = "subscription"
+monthly_usd = 10.0
+pool_usd = 100.0
+usage = "learned"
+uncertain = true
+windows = [
+  { label = "5 saat", span = "5h", share = 0.20 },
+  { label = "hafta", span = "7d", share = 0.50 },
+  { label = "ay", span = "30d", share = 1.00 },
+]
+models = [
+  "glm-5.3",
+  "deepseek-v4.1-flash",
+  "glm-5.3-flash",
+  "qwen4-max",
+  "muse-ember-1.1",
+  "beam-contributor",
+]
+efforts = []
+tiers = { strong = "glm-5.3", balanced = "deepseek-v4.1-flash", cheap = "glm-5.3-flash" }
+unlimited_models = ["beam-contributor"]
+notes = "Pool + per-model caps: $100/month pool, $20/5h and $50/week caps; usage endpoint is unverified/learned."
+
+[providers."lab-commandcode-goat".allowances]
+"glm-5.3" = 60.0
+"deepseek-v4.1-flash" = 100.0
+"glm-5.3-flash" = 100.0
+"qwen4-max" = 10.0
+"muse-ember-1.1" = 10.0
+
+[providers."lab-ollama-local"]
+label = "Ollama local (scenario)"
+plan = "local"
+kind = "local"
+local = true
+usage = "none"
+models = ["local-qwen3-coder"]
+efforts = ["low", "medium", "high"]
+notes = "Local/free provider: no cost, no quota; partial benchmark coverage."

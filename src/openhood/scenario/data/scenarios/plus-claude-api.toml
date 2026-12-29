@@ -1,0 +1,13 @@
+[scenario]
+name = "plus-claude-api"
+description = "ChatGPT Plus (unreadable subscription quota) + Claude API (metered, no windows)."
+now = "2026-12-29T12:00:00Z"
+web = false
+tier = "go"
+main = "lab-chatgpt-plus/gpt-6.3-astra"
+tags = ["subscription+metered", "quota-unreadable"]
+[scenario.providers."lab-chatgpt-plus"]
+windows = []
+[scenario.providers."lab-anthropic-api"]
+[scenario.fallbacks]
+main = "lab-anthropic-api/claude-opus-5-5#high"

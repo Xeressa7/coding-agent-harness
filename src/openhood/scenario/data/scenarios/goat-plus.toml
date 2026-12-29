@@ -1,0 +1,14 @@
+[scenario]
+name = "goat-plus"
+description = "CommandCode GOAT (pool + model caps, learned usage) + ChatGPT Plus."
+now = "2026-12-29T12:00:00Z"
+web = false
+tier = "go"
+main = "lab-chatgpt-plus/gpt-6.3-astra"
+tags = ["pool-caps", "uncertain", "quota-unreadable"]
+[scenario.providers."lab-commandcode-goat"]
+windows = []
+[scenario.providers."lab-chatgpt-plus"]
+windows = []
+[scenario.fallbacks]
+main = "lab-commandcode-goat/glm-5.3#high"

@@ -22,7 +22,7 @@ from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 from time import perf_counter
-from typing import Any, Literal
+from typing import Any, Literal, Protocol
 from uuid import uuid4
 
 from pydantic import ValidationError
@@ -110,7 +110,9 @@ from openhood.llm.base import (
     ContextOverflowError,
     LLMClient,
     LLMError,
+    ReplyCutOff,
     StreamingLLMClient,
+    UsageLimitError,
     is_context_overflow,
 )
 from openhood.llm.retry import RetryingLLM, Waited
@@ -149,6 +151,38 @@ Emit = Callable[[Event], Awaitable[None]]
 BatchKind = Literal["read", "agent", "none"]
 
 
+@dataclass(frozen=True)
+class HandoverOffer:
+    """A prepared main-model spare: a built client, or why the handover is skipped."""
+
+    target: Target | None
+    llm: LLMClient | None = None
+    reason: str = ""
+    summary: str = ""
+    skip_summary: str = ""
+    price_known: bool = True
+    context_tokens: int | None = None
+
+
+class MainHandover(Protocol):
+    """The session's side of a running-leader handover; core stays independent of cli."""
+
+    def prepare(
+        self, current: Target, *, context_tokens: int | None, needs: Sequence[str]
+    ) -> HandoverOffer: ...
+
+    def swapped(self, old_llm: LLMClient, old: Target, new_llm: LLMClient, new: Target) -> None: ...
+
+    def failed(self, target: Target, error: BaseException) -> None: ...
+
+
+@dataclass
+class _HandoverOutcome:
+    event: HarnessIntervened | None = None
+    error: BaseException | None = None
+    retry: bool = False
+
+
 class Agent:
     """Modele sorar, istediği araçları çalıştırır, model "bitti" diyene kadar tekrarlar.
 
@@ -179,6 +213,7 @@ class Agent:
         window_loader: Callable[[], Awaitable[ContextBudget | int | None]] | None = None,
         environment: str | None = None,
         roles: RoleRouter | None = None,
+        handover: MainHandover | None = None,
         design_texts: GuideTexts | None = None,
         agent_role: str | None = None,
     ) -> None:
@@ -212,8 +247,14 @@ class Agent:
             raise ValueError("Kod bloklarını kaydeden anatomi bir çalışma dizini (root) ister.")
         self._model_label = model_label
         self.side_costs: list[tuple[str, float]] = []  # (provider/model, USD) of refine calls
-        # Roles apply only with the layer on.
+        # Roles apply only with the layer on; the limit handover does not depend on the layer.
         self._roles = roles if anatomy is not None and anatomy.model_roles else None
+        self._handover = handover
+        self._visible_text = False  # a text delta for the call being made now was shown
+        self._handover_used = False  # this task already switched leaders
+        self._handed_over = False  # a leader swap happened in this agent's lifetime
+        self._handover_origin: Target | None = None
+        self._handover_target: Target | None = None
         self._provider = provider
         self._anatomy = anatomy
         self._root = root
@@ -296,8 +337,9 @@ class Agent:
 
     @property
     def _routed(self) -> bool:
-        """Events name the answering model only when more than one model can answer."""
-        return self._roles is not None
+        """Events name the answering model when more than one model can answer, or after a
+        limit handover (even with the model_roles layer off)."""
+        return self._roles is not None or self._handed_over
 
     @property
     def running(self) -> bool:
@@ -752,6 +794,7 @@ class Agent:
         specs: tuple[ToolSpec, ...],
         emit: Emit,
     ) -> AssistantMessage:
+        self._visible_text = False
         if not isinstance(self._llm, StreamingLLMClient):
             return await self._llm.complete(messages, specs)
         reply: AssistantMessage | None = None
@@ -765,6 +808,7 @@ class Agent:
                     if isinstance(part, ReasoningDelta):
                         await emit(ModelReasoningDelta(step=step, text=part.text, timestamp=now))
                     else:
+                        self._visible_text = True
                         await emit(ModelTextDelta(step=step, text=part.text, timestamp=now))
         if reply is None:
             raise RuntimeError("Model akışı tamamlanmış yanıt vermeden bitti.")
@@ -777,11 +821,138 @@ class Agent:
         emit: Emit,
     ) -> AssistantMessage:
         """The closing call at the step limit: no streaming, tools offered but not allowed."""
+        self._visible_text = False
         no_tools = NO_TOOL_CALLS.set(True)
         try:
             return await self._llm.complete(messages, specs)
         finally:
             NO_TOOL_CALLS.reset(no_tools)
+
+    def _current_target(self) -> Target:
+        return Target(self._provider or "", self._model_label or "", self._effort)
+
+    def _on_handover_target(self) -> bool:
+        if self._handover_target is None:
+            return False
+        return self._current_target()[:2] == self._handover_target[:2]
+
+    def _history_needs(self) -> tuple[str, ...]:
+        """Input kinds the history requires: user images must be accepted by the spare."""
+        has_images = any(isinstance(m, UserMessage) and bool(m.images) for m in self.history)
+        return ("image",) if has_images else ()
+
+    def _handover_failure(self, exc: BaseException) -> BaseException:
+        """A call on the fallback failed: name both leaders, keep the original class if any."""
+        origin, target = self._handover_origin, self._handover_target
+        if origin is None or target is None:
+            return exc
+        if isinstance(exc, UsageLimitError):
+            return _combined_limit(exc, origin, target)
+        detail = str(exc)
+        message = f"asıl lider {origin.label} yerine geçen yedek {target.label} başarısız: {detail}"
+        wrapped: BaseException
+        if isinstance(exc, ReplyCutOff):
+            wrapped = ReplyCutOff(exc.reason, message)  # keep the cut-off classification
+        elif isinstance(exc, LLMError):
+            wrapped = LLMError(
+                message, status=exc.status, transient=exc.transient, retry_after=exc.retry_after
+            )
+        else:
+            wrapped = RuntimeError(message)
+        wrapped.__cause__ = exc
+        return wrapped
+
+    def _handover_boundary(
+        self, step: int, exc: UsageLimitError, specs: tuple[ToolSpec, ...]
+    ) -> "_HandoverOutcome":
+        """One main-model handover after a quota refusal at a clean call boundary.
+
+        The callback validates and builds the spare before any state changes. On success the
+        swap is in memory only: history, tools, permissions, guards and step stay untouched and
+        the same call is retried once. On refusal the original error is kept.
+        """
+        current = self._current_target()
+        callback = self._handover
+        on_fallback = self._handover_used or self._on_handover_target()
+        if on_fallback and callback is not None:
+            callback.failed(current, exc)
+            origin = self._handover_origin or current
+            return _HandoverOutcome(error=_combined_limit(exc, origin, current))
+        if callback is None or self._visible_text or self._handover_used:
+            return _HandoverOutcome(error=exc)
+        tokens = context_tokens(self.history, specs)
+        try:
+            offer = callback.prepare(current, context_tokens=tokens, needs=self._history_needs())
+        except Exception as build_error:  # building the spare must never hide the refusal
+            offer = HandoverOffer(
+                None, reason=f"yedek istemci kurulamadı: {build_error}", context_tokens=tokens
+            )
+        if offer.target is None or offer.llm is None:
+            reason = offer.reason or "uygun yedek yok"
+            event = HarnessIntervened(
+                step=step,
+                layer="model_roles",
+                action="handover_skip",
+                summary=offer.skip_summary or f"lider devri atlandı: {reason}",
+                data={
+                    "role": "main",
+                    "from_provider": current.provider,
+                    "from_model": current.model,
+                    "from_effort": current.effort,
+                    "reason": reason,
+                    "skipped_reason": reason,
+                    "context_tokens": offer.context_tokens
+                    if offer.context_tokens is not None
+                    else tokens,
+                    "price_known": offer.price_known,
+                },
+                timestamp=datetime.now(UTC),
+            )
+            return _HandoverOutcome(event=event, error=exc)
+        old_llm = self._llm
+        new_llm, new_target = offer.llm, offer.target
+        self._llm = new_llm
+        self._provider = new_target.provider
+        self._model_label = new_target.model
+        self._effort = new_target.effort
+        self._context_window = None
+        self._max_output = None
+        self._window_asked = False
+        self._last_context_tokens = 0
+        self._handed_over = True
+        self._handover_used = True
+        self._handover_origin = current
+        self._handover_target = new_target
+        callback.swapped(old_llm, current, new_llm, new_target)
+        reason = _limit_reason(exc)
+        event = HarnessIntervened(
+            step=step,
+            layer="model_roles",
+            action="handover",
+            summary=offer.summary
+            or f"{current.label} kotası doldu · lider {new_target.label} ile devam ediliyor",
+            data={
+                "role": "main",
+                "from_provider": current.provider,
+                "from_model": current.model,
+                "from_effort": current.effort,
+                "provider": new_target.provider,
+                "model": new_target.model,
+                "effort": new_target.effort,
+                "reason": reason,
+                "limit_kind": exc.kind,
+                "limit_code": exc.code,
+                "resets_at": exc.resets_at.isoformat(timespec="seconds") if exc.resets_at else None,
+                "quota_source": "provider",
+                "context_tokens": offer.context_tokens
+                if offer.context_tokens is not None
+                else tokens,
+                "price_known": offer.price_known,
+                "handover_count": 1,
+            },
+            timestamp=datetime.now(UTC),
+        )
+        return _HandoverOutcome(event=event, retry=True)
 
     async def _call_compact(
         self,
@@ -1080,6 +1251,9 @@ class Agent:
             chosen = task  # harness notları eklenmeden önce: kullanıcının (seçtiği) metni
             self._step = 0
             self._write_refused = False
+            self._handover_used = False
+            self._handover_origin = None
+            self._handover_target = None
             ended, late = self._late_results()
             if late:
                 self.notes.append(
@@ -1303,8 +1477,22 @@ class Agent:
                         async with aclosing(self._pump(step, model_call, called)) as stream:
                             async for event in stream:
                                 yield event
+                    except UsageLimitError as exc:
+                        outcome = self._handover_boundary(step, exc, specs)
+                        if outcome.event is not None:
+                            yield outcome.event
+                        if outcome.retry:
+                            continue
+                        assert outcome.error is not None
+                        if outcome.error is exc:
+                            raise
+                        raise outcome.error from exc
                     except LLMError as exc:
                         if isinstance(exc, ContextOverflowError) or not is_context_overflow(exc):
+                            if self._on_handover_target() and not isinstance(
+                                exc, ContextOverflowError
+                            ):
+                                raise self._handover_failure(exc) from exc
                             raise
                         # Bağlam pencereye sığmadı: bir kez önce özetlenip, olmazsa (katman açıksa)
                         # budanıp yeniden denenir.
@@ -1626,8 +1814,20 @@ class Agent:
                     async with aclosing(self._pump(step, closing, closed)) as stream:
                         async for event in stream:
                             yield event
+                except UsageLimitError as exc:
+                    outcome = self._handover_boundary(step, exc, specs)
+                    if outcome.event is not None:
+                        yield outcome.event
+                    if outcome.retry:
+                        continue
+                    assert outcome.error is not None
+                    if outcome.error is exc:
+                        raise
+                    raise outcome.error from exc
                 except LLMError as exc:
                     if isinstance(exc, ContextOverflowError) or not is_context_overflow(exc):
+                        if self._on_handover_target() and not isinstance(exc, ContextOverflowError):
+                            raise self._handover_failure(exc) from exc
                         raise
                     if overflow_retried or not self._layers.compaction:
                         raise ContextOverflowError(exc) from exc
@@ -1723,6 +1923,9 @@ class Agent:
                     self._task_ok
                 )  # what the task cost per model feeds the capacity gate
             self._guide = None
+            self._handover_used = False
+            self._handover_origin = None
+            self._handover_target = None
             # Tura sığmayan araya girişler burada kalmaz: onları sıradaki tur yapar ön yüz.
             self._steering.clear()
 
@@ -2016,6 +2219,30 @@ def _usage_note(usage: TokenUsage | None) -> str:
     if usage is None or usage.input_tokens is None:
         return ""
     return f" · {usage.input_tokens} girdi / {usage.output_tokens or 0} çıktı token"
+
+
+def _limit_reason(error: UsageLimitError) -> str:
+    reset = f" resets={error.resets_at.isoformat(timespec='seconds')}" if error.resets_at else ""
+    return f"{error.kind}/{error.code}{reset}"
+
+
+def _combined_limit(error: UsageLimitError, origin: Target, fallback: Target) -> UsageLimitError:
+    """Quota refusal on the fallback: one structured error naming both leaders."""
+    detail = (
+        f"{error.detail} · devir: asıl lider {origin.label} yerine geçen yedek "
+        f"{fallback.label} de kotayı doldurdu"
+    )
+    combined = UsageLimitError(
+        error.kind,
+        error.code,
+        detail,
+        provider=error.provider or fallback.provider,
+        plan=error.plan,
+        resets_at=error.resets_at,
+        status=error.status,
+    )
+    combined.__cause__ = error
+    return combined
 
 
 def harness_fingerprint(system_prompt: str, tools: ToolRegistry) -> str:

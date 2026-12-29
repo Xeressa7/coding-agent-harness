@@ -433,10 +433,14 @@ def usage_limit_text(error: UsageLimitError, plan: str = "") -> str:
     if error.kind == "balance":
         head = f"{who} {LIMIT_BALANCE_HEAD}" if who else LIMIT_BALANCE_HEAD_YOU
         way = LIMIT_ZEN_BALANCE if error.provider == "opencode" else LIMIT_BALANCE_OTHER
-        return f"{head} · {way}"
-    head = f"{who} {LIMIT_QUOTA_HEAD}" if who else LIMIT_QUOTA_HEAD_YOU
-    when = f" ({_moment(error.resets_at)})" if error.resets_at else ""
-    return f"{head} · sıfırlanınca devam eder{when}, {LIMIT_SWITCH}"
+        text = f"{head} · {way}"
+    else:
+        head = f"{who} {LIMIT_QUOTA_HEAD}" if who else LIMIT_QUOTA_HEAD_YOU
+        when = f" ({_moment(error.resets_at)})" if error.resets_at else ""
+        text = f"{head} · sıfırlanınca devam eder{when}, {LIMIT_SWITCH}"
+    if " · devir: " in (error.detail or ""):
+        text += error.detail[error.detail.index(" · devir: ") :]
+    return text
 
 
 def limit_held_line(item: "ProviderLimit") -> str:
@@ -637,6 +641,8 @@ ACTIONS = {
     "reprompt": "modelden düzeltme istendi",
     "degrade": "Açık soruya düşürüldü",
     "unrouted": "rolün modeli uygulanmadı",
+    "handover": "lider modele geçildi",
+    "handover_skip": "lider devri atlandı",
     "done": "rehber bitti",
 }
 # Instruction section kinds (core/instructions.py); the order is the order in the instructions.
@@ -3216,6 +3222,27 @@ def intervention_text(layer: str, summary: str, data: Mapping[str, Any] | None) 
     """What a harness layer did: the catalog's words for a crew matter, else its own summary."""
     code = str((data or {}).get("code", ""))
     return CREW_NOTES.get(code, summary) if layer == "subagents" else summary
+
+
+def handover_summary(from_label: str, to_label: str) -> str:
+    """The running leader's quota ran out and the stored spare took over the same history."""
+    return f"{from_label} kullanım sınırı doldu · aynı görev lider {to_label} ile sürüyor"
+
+
+def handover_skip_summary(reason: str) -> str:
+    return f"lider devri atlandı · {reason}"
+
+
+def handover_build_failed(label: str, error: object) -> str:
+    return f"{label} istemcisi kurulamadı: {error}"
+
+
+def handover_unknown_provider(provider: str) -> str:
+    return f"{provider} için sağlayıcı tanımı yok"
+
+
+def handover_failed_reason(error: object) -> str:
+    return f"lider devri başarısız: {error}"
 
 
 def native_intervention(layer: str, summary: str) -> str:

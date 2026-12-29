@@ -1,0 +1,18 @@
+[scenario]
+name = "google-ultra-opencode-go"
+description = "Google AI Ultra 20x (learned, pilot entitlement, unreadable) + OpenCode Go readable."
+now = "2026-12-29T12:00:00Z"
+web = false
+tier = "go"
+main = "lab-google-ultra/gemini-4-argon"
+tags = ["pilot-entitlement", "quota-unreadable", "quota-readable"]
+[scenario.providers."lab-google-ultra"]
+windows = []
+[scenario.providers."lab-opencode-go"]
+windows = [
+  { label = "5 saat", used_pct = 20.0, resets_in = "5h" },
+  { label = "hafta", used_pct = 35.0, resets_in = "4d" },
+  { label = "ay", used_pct = 50.0, resets_in = "16d" },
+]
+[scenario.fallbacks]
+main = "lab-opencode-go/glm-5.3#high"

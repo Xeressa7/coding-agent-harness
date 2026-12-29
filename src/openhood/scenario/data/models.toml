@@ -1,0 +1,271 @@
+# Shared model profiles for the scenario laboratory.
+#
+# ALL benchmark scores and prices here are illustrative/synthetic lab profiles: they are
+# approximate relative signals for exercising the real crew/model-advice code paths, NOT
+# verified third-party measurements. Every model is marked `synthetic = true` in the report.
+# Model ids reuse the names already known to the repo where possible so tier/family parsing
+# exercises the same rules; provider ids are synthetic (lab-*) and never collide with PROVIDERS.
+
+[models."gpt-6.3-astra"]
+name = "GPT-6.3 Astra"
+family = "gpt-astra"
+release_date = "2026-12-11"
+description = "Synthetic lab profile: frontier leader model."
+price = { input = 8.0, cached = 0.4, output = 40.0 }
+context = 400000
+inputs = ["text", "image"]
+efforts = ["low", "medium", "high", "xhigh"]
+[models."gpt-6.3-astra".bench]
+aa_intelligence = 83.0
+aa_coding_agent = 74.0
+terminal_bench = 72.0
+design_arena_elo = 1470.0
+design_arena_categories = 5
+
+[models."gpt-6.2-sol"]
+name = "GPT-6.2 Sol"
+family = "gpt-sol"
+release_date = "2026-11-17"
+description = "Synthetic lab profile: balanced coding model."
+price = { input = 2.0, cached = 0.1, output = 10.0 }
+context = 400000
+inputs = ["text", "image"]
+efforts = ["low", "medium", "high"]
+[models."gpt-6.2-sol".bench]
+aa_intelligence = 74.0
+aa_coding_agent = 66.0
+terminal_bench = 64.0
+design_arena_elo = 1400.0
+design_arena_categories = 5
+
+[models."gpt-6-luna"]
+name = "GPT-6 Luna"
+family = "gpt-luna"
+release_date = "2026-09-22"
+description = "Synthetic lab profile: cheap text-only model."
+price = { input = 0.1, cached = 0.01, output = 0.5 }
+context = 256000
+inputs = ["text"]
+efforts = ["low", "medium", "high"]
+[models."gpt-6-luna".bench]
+aa_intelligence = 52.0
+aa_coding_agent = 45.0
+terminal_bench = 48.0
+design_arena_elo = 1250.0
+design_arena_categories = 4
+
+[models."claude-opus-5-5"]
+name = "Claude Opus 5.5"
+family = "claude-opus"
+release_date = "2026-09-22"
+description = "Synthetic lab profile: frontier Claude model."
+price = { input = 4.0, cached = 0.2, output = 20.0 }
+context = 200000
+inputs = ["text", "image"]
+efforts = ["low", "medium", "high", "xhigh"]
+[models."claude-opus-5-5".bench]
+aa_intelligence = 81.0
+aa_coding_agent = 73.0
+terminal_bench = 70.0
+design_arena_elo = 1460.0
+design_arena_categories = 5
+
+[models."claude-sonnet-5-5"]
+name = "Claude Sonnet 5.5"
+family = "claude-sonnet"
+release_date = "2026-09-28"
+description = "Synthetic lab profile: balanced Claude model."
+price = { input = 2.0, cached = 0.1, output = 10.0 }
+context = 200000
+inputs = ["text", "image"]
+efforts = ["low", "medium", "high"]
+[models."claude-sonnet-5-5".bench]
+aa_intelligence = 72.0
+aa_coding_agent = 64.0
+terminal_bench = 62.0
+design_arena_elo = 1380.0
+design_arena_categories = 5
+
+[models."claude-haiku-5-5"]
+name = "Claude Haiku 5.5"
+family = "claude-haiku"
+release_date = "2026-10-07"
+description = "Synthetic lab profile: cheap Claude model."
+price = { input = 0.1, cached = 0.01, output = 0.5 }
+context = 200000
+inputs = ["text", "image"]
+efforts = ["low", "medium", "high"]
+[models."claude-haiku-5-5".bench]
+aa_intelligence = 55.0
+aa_coding_agent = 48.0
+terminal_bench = 51.0
+design_arena_elo = 1280.0
+design_arena_categories = 4
+
+[models."deepseek-v4.1-flash"]
+name = "DeepSeek V4.1 Flash"
+family = "deepseek-flash"
+release_date = "2026-12-14"
+description = "Synthetic lab profile: cheap text-only coding workhorse."
+price = { input = 0.15, cached = 0.003, output = 0.6 }
+context = 1000000
+inputs = ["text"]
+efforts = ["low", "high", "max"]
+[models."deepseek-v4.1-flash".bench]
+aa_intelligence = 68.0
+aa_coding_agent = 64.0
+terminal_bench = 66.0
+design_arena_elo = 1320.0
+design_arena_categories = 4
+
+[models."glm-5.3"]
+name = "GLM-5.3"
+family = "glm"
+release_date = "2026-08-14"
+description = "Synthetic lab profile: subscription flagship text model."
+price = { input = 1.4, cached = 0.26, output = 4.4 }
+context = 1000000
+inputs = ["text"]
+efforts = ["low", "high", "max"]
+[models."glm-5.3".bench]
+aa_intelligence = 70.0
+aa_coding_agent = 65.0
+terminal_bench = 62.0
+design_arena_elo = 1300.0
+design_arena_categories = 4
+
+[models."glm-5.3-flash"]
+name = "GLM-5.3-Flash"
+family = "glm-flash"
+release_date = "2026-08-26"
+description = "Synthetic lab profile: cheap subscription workhorse."
+price = { input = 0.15, cached = 0.03, output = 0.5 }
+context = 1000000
+inputs = ["text"]
+efforts = ["low", "high", "max"]
+[models."glm-5.3-flash".bench]
+aa_intelligence = 58.0
+aa_coding_agent = 55.0
+terminal_bench = 56.0
+design_arena_elo = 1260.0
+design_arena_categories = 4
+
+[models."kimi-k3.1-pro"]
+name = "Kimi K3.1 Pro"
+family = "kimi-pro"
+release_date = "2026-10-23"
+description = "Synthetic lab profile: text-only subscription model."
+price = { input = 2.0, cached = 0.2, output = 10.0 }
+context = 1000000
+inputs = ["text"]
+efforts = ["low", "high", "max"]
+[models."kimi-k3.1-pro".bench]
+aa_intelligence = 69.0
+aa_coding_agent = 64.0
+terminal_bench = 63.0
+design_arena_elo = 1310.0
+design_arena_categories = 4
+
+[models."qwen4-max"]
+name = "Qwen4 Max"
+family = "qwen"
+release_date = "2026-11-16"
+description = "Synthetic lab profile: text-only subscription model."
+price = { input = 1.5, cached = 0.075, output = 4.5 }
+context = 256000
+inputs = ["text"]
+efforts = ["low", "high", "max"]
+[models."qwen4-max".bench]
+aa_intelligence = 67.0
+aa_coding_agent = 62.0
+terminal_bench = 61.0
+design_arena_elo = 1280.0
+design_arena_categories = 4
+
+[models."muse-ember-1.1"]
+name = "Muse Ember 1.1"
+family = "muse-ember"
+release_date = "2026-12-16"
+description = "Synthetic lab profile: cheapest text-only subscription model."
+price = { input = 0.07, cached = 0.002, output = 0.35 }
+context = 1000000
+inputs = ["text"]
+efforts = ["minimal", "low", "medium", "high", "xhigh", "max"]
+[models."muse-ember-1.1".bench]
+aa_intelligence = 55.0
+aa_coding_agent = 52.0
+terminal_bench = 55.0
+design_arena_elo = 1260.0
+design_arena_categories = 4
+
+[models."gemini-4-argon"]
+name = "Gemini 4 Argon"
+family = "gemini-argon"
+release_date = "2026-10-13"
+description = "Synthetic lab profile: frontier Gemini model."
+price = { input = 4.0, cached = 0.2, output = 20.0 }
+context = 1000000
+inputs = ["text", "image"]
+efforts = ["low", "medium", "high"]
+[models."gemini-4-argon".bench]
+aa_intelligence = 82.0
+aa_coding_agent = 72.0
+terminal_bench = 68.0
+design_arena_elo = 1440.0
+design_arena_categories = 5
+
+[models."gemini-4-vega"]
+name = "Gemini 4 Vega"
+family = "gemini-vega"
+release_date = "2026-11-20"
+description = "Synthetic lab profile: balanced Gemini model."
+price = { input = 1.5, cached = 0.075, output = 4.5 }
+context = 1000000
+inputs = ["text", "image"]
+efforts = ["low", "medium", "high"]
+[models."gemini-4-vega".bench]
+aa_intelligence = 74.0
+aa_coding_agent = 66.0
+terminal_bench = 63.0
+design_arena_elo = 1390.0
+design_arena_categories = 5
+
+[models."gemini-4-lumen"]
+name = "Gemini 4 Lumen"
+family = "gemini-lumen"
+release_date = "2026-12-01"
+description = "Synthetic lab profile: cheap Gemini model."
+price = { input = 0.1, cached = 0.01, output = 0.5 }
+context = 256000
+inputs = ["text", "image"]
+efforts = ["low", "medium", "high"]
+[models."gemini-4-lumen".bench]
+aa_intelligence = 56.0
+aa_coding_agent = 50.0
+terminal_bench = 50.0
+design_arena_elo = 1240.0
+design_arena_categories = 4
+
+[models."beam-contributor"]
+name = "Beam Contributor"
+family = "beam"
+release_date = "2026-12-01"
+description = "Synthetic lab profile: free training-on-prompts contributor model."
+price = { input = 0.0, cached = 0.0, output = 0.0 }
+context = 1000000
+inputs = ["text"]
+efforts = ["low", "medium", "high", "xhigh", "max"]
+training = true
+
+[models."local-qwen3-coder"]
+name = "Qwen3 Coder (local)"
+family = "qwen3-coder"
+release_date = "2026-09-01"
+description = "Synthetic lab profile: local model with partial benchmark coverage."
+price = { input = 0.0, cached = 0.0, output = 0.0 }
+context = 128000
+inputs = ["text"]
+efforts = ["low", "medium", "high"]
+[models."local-qwen3-coder".bench]
+aa_intelligence = 35.0
+terminal_bench = 22.0

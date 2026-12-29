@@ -1,0 +1,17 @@
+[scenario]
+name = "claude-api-opencode-go"
+description = "Claude API (metered) + OpenCode Go (readable subscription allowances)."
+now = "2026-12-29T12:00:00Z"
+web = false
+tier = "go"
+main = "lab-anthropic-api/claude-opus-5-5"
+tags = ["metered+allowances", "quota-readable"]
+[scenario.providers."lab-anthropic-api"]
+[scenario.providers."lab-opencode-go"]
+windows = [
+  { label = "5 saat", used_pct = 30.0, resets_in = "4h" },
+  { label = "hafta", used_pct = 45.0, resets_in = "2d" },
+  { label = "ay", used_pct = 60.0, resets_in = "14d" },
+]
+[scenario.fallbacks]
+main = "lab-opencode-go/glm-5.3#high"

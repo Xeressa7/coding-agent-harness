@@ -195,11 +195,13 @@ from openhood.llm.providers import (
 from openhood.llm.retry import RetryingLLM
 from openhood.llm.scripted import ScriptedLLM
 from openhood.messages import AssistantMessage, ImageAttachment, ToolCall
+from openhood.scenario.cli import app as scenario_app
 from openhood.tools.ask_user import pick_answer
 from openhood.tools.base import short
 from openhood.tools.subagent import AGENT_ROLE_ENV, CREW, agent_depth
 
 app = typer.Typer(help=copy.HELP_APP, no_args_is_help=False)
+app.add_typer(scenario_app, name="scenario")
 localize.install()
 console = Console(theme=rich_theme(palette_for(None)))
 errors = Console(stderr=True, theme=rich_theme(palette_for(None)))
@@ -595,7 +597,16 @@ def remember(session: ChatSession) -> None:
     # Only a deliberate difference is stored: the product default follows releases. An
     # anatomy, model or effort that came from a flag stays this run's: the saved one is kept.
     provider, model, effort = saved.provider, saved.model, saved.effort
-    if session.model_chosen:
+    choice = getattr(session, "handover_choice", None)
+    if choice is not None:
+        # An automatic leader handover is not a user preference: save what the user had before it
+        # until they pick a model/effort again.
+        old_provider, old_model, old_effort, was_model, was_effort = choice
+        if was_model:
+            provider, model, effort = old_provider, old_model, old_effort
+        elif was_effort and (provider, model) == (old_provider, old_model):
+            effort = old_effort
+    elif session.model_chosen:
         provider, model, effort = session.provider.name, session.model, session.effort
     elif session.effort_chosen and (session.provider.name, session.model) == (provider, model):
         effort = session.effort  # the effort of the saved model, picked in the chat

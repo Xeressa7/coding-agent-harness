@@ -1,8 +1,10 @@
 """Model roles (anatomy layer `model_roles`): each well-separated job can run on its own model.
 
-This is a role map, not a router. The harness never picks a model from the prompt and never
-switches the main model: a switch point is only where a fresh context starts anyway (a
-compaction summary, a prompt refinement, a sub-agent launch). The routing is plain code, no
+This is a role map, not a router. The harness never picks a model from the prompt: a side
+role switch point is only where a fresh context starts anyway (a compaction summary, a prompt
+refinement, a sub-agent launch). The main model is constant for a conversation, except for one
+explicit in-place handover to the stored `main` fallback at a clean call boundary when its
+provider reports a used-up allowance (`handover_target`). The routing is plain code, no
 instruction text is involved.
 
 A role maps to a tier (`strong`, `balanced`, `cheap`) or to an explicit `provider/model#effort`.
@@ -20,7 +22,7 @@ import asyncio
 import contextlib
 import math
 import time
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any, Literal, NamedTuple, cast
@@ -44,7 +46,8 @@ class RoleSpec:
     """One role, defined once: the internal id, whether it runs in the background (a side job
     the router may remap), the tier it uses without user config, whether it is a crew member (a
     delegated part) and the input type its model must take. The name shown to the user is in
-    cli/copy.py. `main` is the conversation model: never remapped."""
+    cli/copy.py. `main` is the conversation model: not routed by side-role policy; only an
+    explicit limit handover may replace it."""
 
     id: str
     background: bool
@@ -392,6 +395,16 @@ class Route:
 
 
 @dataclass(frozen=True)
+class Handover:
+    """Decision for one running-leader handover: a usable target, or the reason it is skipped."""
+
+    target: Target | None
+    reason: str
+    price_known: bool = True
+    context_tokens: int | None = None
+
+
+@dataclass(frozen=True)
 class Unrouted:
     """A child that does not run on its role's model, and why. Recorded: never silent."""
 
@@ -706,8 +719,8 @@ class RoleRouter:
         )  # fmt: skip
 
     def fallback_for(self, role: str, *, needs: str | None = None) -> Target | None:
-        """The stored stand-in of a role (`main`: the leader) that can run now. The handover of
-        a running leader is to be built on this."""
+        """The stored stand-in of a role that can run now. A running leader handover uses
+        `handover_target` below."""
         spare = self.config.fallbacks.get(role)
         needs = needs or _NEEDS.get(role)
         if (
@@ -719,6 +732,79 @@ class RoleRouter:
         ):
             return None
         return spare
+
+    def handover_target(
+        self,
+        current: Target,
+        *,
+        context_tokens: int | None = None,
+        needs: str | Iterable[str] | None = None,
+        supports_tools: bool | None = None,
+    ) -> Handover:
+        """The stored `main` spare when it can safely take over the running leader, else why
+        not. Same provider, held/broken/unready providers, unknown effort, missing image or
+        tool support and too-small known context windows all refuse the handover."""
+        spare = self.config.fallbacks.get("main")
+        if spare is None:
+            return Handover(None, "yedek lider tanımlı değil", context_tokens=context_tokens)
+        if spare[:2] == current[:2]:
+            return Handover(
+                None, f"yedek lider ana modelle aynı: {spare.label}", context_tokens=context_tokens
+            )
+        if spare.provider == current.provider:
+            return Handover(
+                None,
+                f"yedek lider ana modelle aynı sağlayıcıda: {spare.label}",
+                context_tokens=context_tokens,
+            )
+        if spare.provider not in PROVIDERS:
+            return Handover(
+                None, f"bilinmeyen sağlayıcı: {spare.provider}", context_tokens=context_tokens
+            )
+        if spare.provider in self._held():
+            return Handover(
+                None,
+                f"{spare.provider} şu an kullanılamıyor: kotası doldu",
+                context_tokens=context_tokens,
+            )
+        if spare in self._broken:
+            return Handover(
+                None,
+                f"{spare.label} daha önce başarısız: {self._broken[spare]}",
+                context_tokens=context_tokens,
+            )
+        ok, missing = self._ready(spare.provider)
+        if not ok:
+            why = f"{spare.provider} hazır değil" + (f": {missing}" if missing else "")
+            return Handover(None, why, context_tokens=context_tokens)
+        if (bad := _check_effort(spare)) is not None:
+            return Handover(None, f"{spare.label}: {bad}", context_tokens=context_tokens)
+        if supports_tools is False or pricing.tool_call(spare.provider, spare.model) is False:
+            return Handover(None, f"{spare.label} araç çağıramıyor", context_tokens=context_tokens)
+        required = {needs} if isinstance(needs, str) else set(needs or ())
+        for kind in sorted(required):
+            if _takes(spare, kind) is False:
+                return Handover(
+                    None, f"{spare.label} {kind} girdisini almıyor", context_tokens=context_tokens
+                )
+        window = self._window_of(spare)
+        if context_tokens and window and context_tokens > window * OVERSIZE:
+            return Handover(
+                None,
+                f"bağlam {spare.label} penceresine sığmaz",
+                context_tokens=context_tokens,
+            )
+        return Handover(
+            spare,
+            f"{spare.label} yedek lider",
+            price_known=_rank(spare) is not None,
+            context_tokens=context_tokens,
+        )
+
+    def mark_broken(self, target: Target, reason: str) -> None:
+        """A model failed: the router does not route to it again this session."""
+        text = " ".join(str(reason).split())[:160]
+        self._broken[target] = text or "başarısız"
 
     def _route(self, role: str, context_tokens: int | None) -> Route:
         if role not in ROLES:

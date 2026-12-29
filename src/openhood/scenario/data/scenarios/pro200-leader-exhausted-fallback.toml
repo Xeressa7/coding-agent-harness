@@ -1,0 +1,18 @@
+[scenario]
+name = "pro200-leader-exhausted-fallback"
+description = "ChatGPT Pro 200 leader Astra quota exhausted (provider held); stored fallback Claude Opus API."
+now = "2026-12-29T12:00:00Z"
+web = false
+tier = "go"
+main = "lab-chatgpt-pro-200/gpt-6.3-astra#high"
+held = ["lab-chatgpt-pro-200"]
+tags = ["held-provider", "leader-fallback", "stored-fallback"]
+notes = "Shows the stored fallback target and role availability without production leader handover."
+[scenario.providers."lab-chatgpt-pro-200"]
+windows = []
+[scenario.providers."lab-anthropic-api"]
+[scenario.fallbacks]
+main = "lab-anthropic-api/claude-opus-5-5#high"
+worker = "lab-anthropic-api/claude-sonnet-5-5"
+designer = "lab-anthropic-api/claude-sonnet-5-5"
+reviewer = "lab-anthropic-api/claude-opus-5-5"

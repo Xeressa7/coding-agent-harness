@@ -1,0 +1,18 @@
+[scenario]
+name = "plus-opencode-go-tight-quota"
+description = "ChatGPT Plus unreadable + OpenCode Go tight 5-hour window; expensive model refusal."
+now = "2026-12-29T12:00:00Z"
+web = false
+tier = "go"
+main = "lab-chatgpt-plus/gpt-6.3-astra"
+tags = ["quota-unreadable", "quota-tight"]
+[scenario.providers."lab-chatgpt-plus"]
+windows = []
+[scenario.providers."lab-opencode-go"]
+windows = [
+  { label = "5 saat", used_pct = 88.0, resets_in = "1h" },
+  { label = "hafta", used_pct = 80.0, resets_in = "2d" },
+  { label = "ay", used_pct = 75.0, resets_in = "9d" },
+]
+[scenario.fallbacks]
+main = "lab-opencode-go/deepseek-v4.1-flash#high"

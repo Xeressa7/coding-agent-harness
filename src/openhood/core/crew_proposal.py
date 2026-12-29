@@ -16,13 +16,12 @@ from openhood.core.advisor import Candidate
 from openhood.core.capability import CapabilityFacts
 from openhood.core.instructions import prompt_text
 from openhood.core.roles import CREW_ROLES, Target
-from openhood.llm import plans, pricing
+from openhood.llm import plan_table, plans, pricing
 from openhood.llm.base import LLMClient, ModelInfo
 from openhood.llm.limits import LimitWindow
 from openhood.messages import AssistantMessage, Message, TokenUsage, UserMessage
 
 PROPOSAL_ROLES = ("main", *CREW_ROLES)
-PLAN_PROVIDERS = ("chatgpt", "opencode-go")  # subscriptions with a quota window
 MAX_MODELS = 40  # per provider; a gateway serves hundreds
 MIN_TASKS_LEFT = 5  # fewer before a window resets: the model cannot be picked
 TIME_LIMIT_SECONDS = 180
@@ -144,13 +143,21 @@ def _price_words(provider: str, model: str) -> str:
     return f"in ${price.input:g} cached ${price.cached:g} out ${price.output:g} per 1M"
 
 
+def _subscription(provider: str) -> bool:
+    """A flat-fee plan: its quota may be unreadable rather than billed per token."""
+    return plan_table.active().table.kind_of(provider) == "subscription"
+
+
 def _relative_costs(rows: Sequence[Candidate]) -> dict[str, float]:
-    """What a task costs on each ChatGPT model, as a multiple of the cheapest one (list price):
-    the plan gives no quota, so this is what tells how fast a model reaches its limit."""
+    """What a task costs on each model of an allowance-less subscription, as a multiple of the
+    cheapest one (list price): the plan gives no quota, so this is what tells how fast a model
+    reaches its limit."""
     costs = {
         r.model: cost
         for r in rows
-        if r.provider == "chatgpt" and (cost := plans.reference_cost(r.provider, r.model))
+        if _subscription(r.provider)
+        and not plans.has_allowances(r.provider)
+        and (cost := plans.reference_cost(r.provider, r.model))
     }
     cheapest = min(costs.values(), default=0.0)
     return {model: cost / cheapest for model, cost in costs.items()}
@@ -159,7 +166,7 @@ def _relative_costs(rows: Sequence[Candidate]) -> dict[str, float]:
 def _quota_words(row: Candidate, relative: float | None = None) -> str:
     if row.unlimited:
         return "no quota limit"
-    if row.provider == "chatgpt":
+    if _subscription(row.provider) and not plans.has_allowances(row.provider):
         cost = f", uses {relative:.0f}x of the plan" if relative else ""
         return f"subscription, quota not readable{cost}"
     allowance = plans.allowance(row.provider, row.model)
@@ -288,7 +295,7 @@ def listing(
                 _not_for(refused),
             ]
             line = " | ".join(p for p in parts if p)
-            unreadable = provider in PLAN_PROVIDERS and not any(w.percent is not None for w in read)
+            unreadable = _subscription(provider) and not any(w.percent is not None for w in read)
             out.append(
                 Listed(
                     provider,
@@ -352,7 +359,7 @@ def _provider_line(
     read = [_window_words(w, now) for w in windows if w.percent is not None]
     if read:
         parts += read
-    elif provider in PLAN_PROVIDERS:
+    elif _subscription(provider):
         parts.append("quota cannot be read")
     return f"- {provider}: " + "; ".join(parts) if parts else f"- {provider}"
 

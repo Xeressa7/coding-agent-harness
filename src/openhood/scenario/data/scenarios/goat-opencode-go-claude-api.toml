@@ -1,0 +1,23 @@
+[scenario]
+name = "goat-opencode-go-claude-api"
+description = "Three providers: CommandCode GOAT + OpenCode Go + Claude API."
+now = "2026-12-29T12:00:00Z"
+web = false
+tier = "go"
+main = "lab-anthropic-api/claude-opus-5-5"
+tags = ["three-providers", "pool-caps", "allowances", "metered"]
+[scenario.providers."lab-commandcode-goat"]
+windows = [
+  { label = "5 saat", used_pct = 40.0, resets_in = "3h" },
+  { label = "hafta", used_pct = 35.0, resets_in = "5d" },
+  { label = "ay", used_pct = 30.0, resets_in = "20d" },
+]
+[scenario.providers."lab-opencode-go"]
+windows = [
+  { label = "5 saat", used_pct = 15.0, resets_in = "4h" },
+  { label = "hafta", used_pct = 25.0, resets_in = "3d" },
+  { label = "ay", used_pct = 35.0, resets_in = "18d" },
+]
+[scenario.providers."lab-anthropic-api"]
+[scenario.fallbacks]
+main = "lab-opencode-go/glm-5.3#high"

@@ -1,0 +1,89 @@
+"""Developer CLI for the scenario laboratory: `openhood scenario list|run`."""
+
+from __future__ import annotations
+
+import json
+from typing import Annotated, Any
+
+import typer
+
+from openhood.scenario.evaluate import build_report, format_list_markdown, format_markdown
+from openhood.scenario.schema import list_scenarios, load_providers
+
+app = typer.Typer(
+    add_completion=False,
+    no_args_is_help=True,
+    help="Senaryo laboratuvarı: sahte sağlayıcı/plan arkları (lab referansı, canlı LLM değil).",
+)
+
+
+def _list_payload() -> list[dict[str, Any]]:
+    profiles = load_providers()
+    rows: list[dict[str, Any]] = []
+    for name in list_scenarios():
+        from openhood.scenario.schema import load_scenario
+
+        scenario = load_scenario(name)
+        rows.append(
+            {
+                "name": name,
+                "description": scenario.description,
+                "provider_count": len(scenario.providers),
+                "providers": [
+                    {
+                        "id": provider_id,
+                        "plan": profiles[provider_id].plan,
+                        "label": profiles[provider_id].label,
+                        "kind": profiles[provider_id].kind,
+                        "usage": profiles[provider_id].usage,
+                        "uncertain": profiles[provider_id].uncertain,
+                    }
+                    for provider_id in scenario.providers
+                ],
+                "held": list(scenario.held),
+                "tags": list(scenario.tags),
+            }
+        )
+    return rows
+
+
+@app.command("list")
+def list_command(
+    json_output: Annotated[bool, typer.Option("--json", help="JSON çıktısı")] = False,
+) -> None:
+    """Liste: senaryo adları, sağlayıcı sayısı, plan etiketleri."""
+    payload = _list_payload()
+    if json_output:
+        typer.echo(json.dumps(payload, ensure_ascii=False, indent=2))
+        return
+    for row in payload:
+        plans = ", ".join(
+            f"{provider['id']} ({provider['plan']}/{provider['kind']})"
+            for provider in row["providers"]
+        )
+        typer.echo(f"{row['name']} [{row['provider_count']}] {plans}")
+        typer.echo(f"  {row['description']}")
+
+
+@app.command("run")
+def run_command(
+    name: Annotated[str | None, typer.Argument(help="Senaryo adı; boşsa tümü")] = None,
+    json_output: Annotated[bool, typer.Option("--json", help="JSON çıktısı")] = False,
+) -> None:
+    """Bir senaryoyu (ya da tümünü) deterministik lab referansıyla koştur ve raporla."""
+    names = [name] if name else list_scenarios()
+    if name and name not in list_scenarios():
+        typer.echo(f"bilinmeyen senaryo: {name}", err=True)
+        raise typer.Exit(2)
+    if len(names) == 1:
+        report = build_report(names[0])
+        if json_output:
+            typer.echo(json.dumps(report, ensure_ascii=False, indent=2))
+        else:
+            typer.echo(format_markdown(report))
+        return
+    reports = [build_report(item) for item in names]
+    if json_output:
+        typer.echo(json.dumps(reports, ensure_ascii=False, indent=2))
+    else:
+        typer.echo(format_list_markdown(reports))

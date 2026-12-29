@@ -46,7 +46,7 @@ from openhood.core.advisor import (
     advise,
     candidate_rows,
 )
-from openhood.core.agent import Agent, part_event
+from openhood.core.agent import Agent, HandoverOffer, part_event
 from openhood.core.anatomy import (
     DEFAULT_PRESET,
     LAYERS,
@@ -420,6 +420,80 @@ def _role_numbers(route: Route) -> str:
     return f"{copy.capacity_numbers(cap)} · {copy.GATE_PASSED}" if cap else ""
 
 
+class _MainHandover:
+    """The ChatSession side of a running-leader handover: validate, build, swap in memory.
+
+    Only the live session's provider/model/effort and the agent's client change; saved
+    settings, tools, permissions, checkpoints and the log stay as they are.
+    """
+
+    def __init__(self, session: "ChatSession") -> None:
+        self._session = session
+
+    def prepare(
+        self, current: Target, *, context_tokens: int | None, needs: Sequence[str]
+    ) -> HandoverOffer:
+        session = self._session
+        choice = session.roles.handover_target(current, context_tokens=context_tokens, needs=needs)
+        if choice.target is None:
+            return HandoverOffer(
+                None,
+                reason=choice.reason,
+                skip_summary=copy.handover_skip_summary(choice.reason),
+                context_tokens=context_tokens,
+            )
+        target = choice.target
+        provider = PROVIDERS.get(target.provider)
+        if provider is None:
+            reason = copy.handover_unknown_provider(target.provider)
+            return HandoverOffer(
+                None,
+                reason=reason,
+                skip_summary=copy.handover_skip_summary(reason),
+                context_tokens=context_tokens,
+            )
+        try:
+            llm = session._make_llm(provider, target.model, target.effort)
+        except Exception as exc:  # no client, no switch: the original refusal stands
+            reason = copy.handover_build_failed(target.label, exc)
+            return HandoverOffer(
+                None,
+                reason=reason,
+                skip_summary=copy.handover_skip_summary(reason),
+                context_tokens=context_tokens,
+            )
+        return HandoverOffer(
+            target,
+            llm=llm,
+            reason=choice.reason,
+            summary=copy.handover_summary(current.label, target.label),
+            price_known=choice.price_known,
+            context_tokens=choice.context_tokens,
+        )
+
+    def swapped(self, old_llm: LLMClient, old: Target, new_llm: LLMClient, new: Target) -> None:
+        session = self._session
+        if session.handover_choice is None:
+            session.handover_choice = (
+                old.provider,
+                old.model,
+                old.effort,
+                session.model_chosen,
+                session.effort_chosen,
+            )
+        # The pre-handover choices are captured above; the live session now runs the spare, so an
+        # unrelated later save (or an effort tweak) must not save it as the user's choice.
+        session.model_chosen = False
+        session.effort_chosen = False
+        session.provider = PROVIDERS[new.provider]
+        session.model = new.model
+        session.effort = new.effort
+        session._retire(old_llm)
+
+    def failed(self, target: Target, error: BaseException) -> None:
+        self._session.roles.mark_broken(target, copy.handover_failed_reason(error))
+
+
 class ChatSession:
     """The chat's current provider, model, effort, layers, agent and log file.
 
@@ -482,6 +556,10 @@ class ChatSession:
         # Same for the model (`--model`, `--effort` are one-run flags): set by `/model`, `/effort`.
         self.model_chosen = False
         self.effort_chosen = False
+        # Set by an automatic leader handover: what would have been saved before it, so a later
+        # `/theme`-like save never writes the fallback as the user's preference. A manual
+        # `/model` or `/effort` clears it.
+        self.handover_choice: tuple[str, str, str | None, bool, bool] | None = None
         self.provider: Provider = provider
         self.model: str = model
         self.effort: str | None = effort
@@ -528,6 +606,7 @@ class ChatSession:
             held=self._limited,
         )
         live_plans.set_tier(self.roles.config.plan.opencode_go)
+        self._main_handover = _MainHandover(self)
         self._limit_store = limit_store
         self._advisor_config = advisor_config or AdvisorConfig()
         self._plans_file = plans_file
@@ -663,6 +742,7 @@ class ChatSession:
         return Agent(
             llm=self._make_llm(self.provider, self.model, self.effort),
             roles=self.roles,
+            handover=self._main_handover,
             tools=self.tools,
             system_prompt=self.instructions,
             permissions=self.permissions,
@@ -1714,6 +1794,7 @@ class ChatSession:
             self.provider, self.model, self.effort = provider, picked.slug, effort
             self._rebuild()
         self.model_chosen = True
+        self.handover_choice = None  # an explicit model choice can be saved again
         if save:
             self._save()
         text = copy.model_set(self.label)
@@ -1758,6 +1839,7 @@ class ChatSession:
                 self.effort = None
                 self._rebuild()
             self.effort_chosen = True
+            self.handover_choice = None
             self._save()
             return CommandReply(copy.effort_set(None))
         info = await self._current_info()
@@ -1772,6 +1854,7 @@ class ChatSession:
             self.effort = picked.name
             self._rebuild()
         self.effort_chosen = True
+        self.handover_choice = None
         self._save()
         return CommandReply(copy.effort_set(picked.name))
 
