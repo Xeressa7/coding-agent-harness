@@ -9,9 +9,11 @@ from openhood.scenario.evaluate import (
     build_report,
     format_list_markdown,
     format_markdown,
+    format_tradeoff_markdown,
     reference_answer,
     report_for_world,
     run_all_reports,
+    tradeoff_report,
 )
 from openhood.scenario.schema import (
     ModelSpec,
@@ -37,6 +39,7 @@ __all__ = [
     "build_report",
     "format_list_markdown",
     "format_markdown",
+    "format_tradeoff_markdown",
     "list_scenarios",
     "load_all_scenarios",
     "load_models",
@@ -46,5 +49,6 @@ __all__ = [
     "reference_answer",
     "report_for_world",
     "run_all_reports",
+    "tradeoff_report",
     "world",
 ]

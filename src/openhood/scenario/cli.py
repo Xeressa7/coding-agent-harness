@@ -9,7 +9,13 @@ from typing import Annotated, Any
 
 import typer
 
-from openhood.scenario.evaluate import build_report, format_list_markdown, format_markdown
+from openhood.scenario.evaluate import (
+    build_report,
+    format_list_markdown,
+    format_markdown,
+    format_tradeoff_markdown,
+    tradeoff_report,
+)
 from openhood.scenario.probe import (
     ProbeError,
     format_probe_table,
@@ -96,15 +102,25 @@ def run_command(
         typer.echo(format_list_markdown(reports))
 
 
+@app.command("tradeoff")
+def tradeoff_command(
+    json_output: Annotated[bool, typer.Option("--json", help="JSON çıktısı")] = False,
+) -> None:
+    """PR-2 lab-only worker-fit guardrail ve objective trade-off raporu (açık opt-in)."""
+    report = tradeoff_report()
+    if json_output:
+        typer.echo(json.dumps(report, ensure_ascii=False, indent=2))
+    else:
+        typer.echo(format_tradeoff_markdown(report))
+
+
 @app.command("probe")
 def probe_command(
     names: Annotated[list[str] | None, typer.Argument(help="Senaryo adları; boşsa tümü")] = None,
     llm: Annotated[
         str,
-        typer.Option(
-            "--llm", help="Gerçek model: provider/model"
-        ),
-    ] = ...,
+        typer.Option("--llm", help="Gerçek model: provider/model"),
+    ] = ...,  # pyright: ignore[reportArgumentType]
     effort: Annotated[
         str | None, typer.Option("--effort", help="Effort seviyesi (sağlayıcının listesinden)")
     ] = None,

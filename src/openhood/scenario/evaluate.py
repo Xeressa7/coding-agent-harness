@@ -921,6 +921,20 @@ def run_all_reports() -> list[dict[str, Any]]:
     return [build_report(name) for name in list_scenarios()]
 
 
+def tradeoff_report() -> dict[str, Any]:
+    """Explicit-opt-in PR-2 lab trade-off report; default reports are unchanged."""
+    from openhood.scenario.tradeoff_report import tradeoff_report as _impl
+
+    return _impl()
+
+
+def format_tradeoff_markdown(report: Mapping[str, Any]) -> str:
+    """Render the explicit PR-2 lab trade-off report as Markdown."""
+    from openhood.scenario.tradeoff_report import format_tradeoff_markdown as _impl
+
+    return _impl(report)
+
+
 def _fmt(value: Any) -> str:
     if value is None:
         return "-"
@@ -1103,8 +1117,10 @@ __all__ = [
     "build_report",
     "format_list_markdown",
     "format_markdown",
+    "format_tradeoff_markdown",
     "legacy_degradation_avoidable",
     "reference_answer",
     "report_for_world",
     "run_all_reports",
+    "tradeoff_report",
 ]
