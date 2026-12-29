@@ -16,7 +16,12 @@ from typer.testing import CliRunner
 from openhood.cli import app as cli
 from openhood.core import project_context
 from openhood.core.agent import Agent
-from openhood.core.anatomy import Anatomy, crew_anatomy, get_preset
+from openhood.core.anatomy import (
+    Anatomy,
+    crew_anatomy,
+    get_preset,
+    researcher_has_web,
+)
 from openhood.core.checkpoints import Checkpoints
 from openhood.core.events import Event, HarnessIntervened, SubagentPart, TaskStarted, ToolFinished
 from openhood.core.hooks import HookCommand, HookRule, Hooks
@@ -179,6 +184,13 @@ def test_a_parts_tools_come_from_its_role(tmp_path: Path, saved: str, role: str)
     assert {"read_file", "search"} <= names
     assert not names & {"bash", "job_output", "job_stop", "fetch_url", "agent"}
     assert get_preset(part.name).model_dump(exclude={"tools"}) == part.model_dump(exclude={"tools"})
+
+
+@pytest.mark.parametrize(
+    "saved", ["raw", "files", "bash", "full", "full+hooks+design_guide+skills", CREW_ON]
+)
+def test_the_researcher_part_has_no_web_tool_in_any_preset(saved: str) -> None:
+    assert researcher_has_web(get_preset(saved)) is False
 
 
 # ---------------------------------------------------------------- the leader's limits

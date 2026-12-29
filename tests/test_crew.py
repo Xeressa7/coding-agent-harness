@@ -551,7 +551,11 @@ async def test_the_crew_view_is_pushed_and_follows_a_child_after_the_turn(
             message = queue.get_nowait()
             if message["type"] == "crew":
                 pushed.append(message["data"])
-        return bool(pushed) and pushed[-1]["parts"][0]["state"] == "done"
+        return (
+            bool(pushed)
+            and bool(pushed[-1]["parts"])
+            and pushed[-1]["parts"][0]["state"] == "done"
+        )
 
     await until(done)
     assert pushed[-1]["totals"]["done"] == 1

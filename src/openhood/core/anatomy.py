@@ -358,6 +358,30 @@ def crew_anatomy(anatomy: Anatomy, policy: RolePolicy) -> Anatomy:
     return part.model_copy(update={"tools": tools, "save_code_blocks": False})
 
 
+_WEB_TOOLS = ("fetch_url", "web_search")
+
+
+def researcher_has_web(anatomy: Anatomy) -> bool:
+    """Whether the researcher crew part really has a web tool and the network permission.
+
+    Derived from the crew part anatomy built for the researcher role and its RolePolicy, never
+    from the leader session's own tools or preset.
+    """
+    policy = RolePolicy("researcher")
+    part = crew_anatomy(anatomy, policy)
+    names = [name for name in _WEB_TOOLS if name in part.tools]
+    if not names:
+        return False
+    registry = part.tool_registry(Path("."))
+    try:
+        return any(
+            (tool := registry.get(name)) is not None and policy.may_use(tool)
+            for name in names
+        )
+    finally:
+        registry.shutdown()
+
+
 def normalize_anatomy(name: str | None, revision: int = 0) -> str | None:
     """Saved anatomy name -> None when it is a former product default, else unchanged.
 

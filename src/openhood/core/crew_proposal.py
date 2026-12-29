@@ -6,18 +6,19 @@ import json
 import math
 import re
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any, cast
 
 from openhood.core import capacity as gate
+from openhood.core import effort_policy
 from openhood.core.advisor import Candidate
+from openhood.core.capability import CapabilityFacts
 from openhood.core.instructions import prompt_text
 from openhood.core.roles import CREW_ROLES, Target
 from openhood.llm import plans, pricing
 from openhood.llm.base import LLMClient, ModelInfo
 from openhood.llm.limits import LimitWindow
-from openhood.llm.providers import PROVIDERS
 from openhood.messages import AssistantMessage, Message, TokenUsage, UserMessage
 
 PROPOSAL_ROLES = ("main", *CREW_ROLES)
@@ -35,12 +36,38 @@ _UNFIT_WORDS = {
     "training": "trains on prompts",
     "needs_image": "no image input",
     "image_unknown": "image input unknown",
+    "no_web": "no web search/fetch tools configured",
 }
 _QUOTA_PROMISE = re.compile(
-    r"\b(?:rahat\s+yeter|bol\s+bol\s+yeter|yeterli\s+olacak|yetecek(?:tir)?|yeter|"
-    r"dayan[ıi]r|dayanacak(?:t[ıi]r)?)\b",
-    re.IGNORECASE,
+    r"\b(?:rahat\s+yeter|bol\s+bol\s+yeter|yeterli\s+(?:olacak|olur)|yeterlidir|"
+    r"yetecek(?:tir)?|yetece(?:k|ğini)|yeter(?!\s+ki)|yetiyor|"
+    r"dayan[ıi]r|dayanacak(?:t[ıi]r)?|bitmez|"
+    r"uzun\s+süre\s+gider|sorun\s+ol(?:maz|mayacak))\b"
 )
+_QUOTA_CONTEXT_PROMISE = re.compile(r"\b(?:idare\s+eder|kald[ıi]r[ıi]r)\b")
+_QUOTA_CONTEXT = re.compile(
+    r"(?:kota|s[ıi]n[ıi]r|limit|kalan|pencere|plan|\bhak(?:k[ıi]n?[ıi]?)?\b)"
+)
+_SUPERLATIVE = re.compile(
+    r"\b(?:en\s+(?:yetenekli(?:si)?|zeki(?:si)?|iyisi|üstünü?)|üstün)\b"
+    r"(?!\s+(?:de[ğg]il|olmayan|sayılmaz))"
+)
+
+
+def _fold_turkish(text: str) -> str:
+    """Case-fold for Turkish patterns, mapping dotted/dotless uppercase I to `i`."""
+    return text.replace("İ", "i").replace("I", "i").casefold()
+
+
+def _is_superlative(text: str) -> bool:
+    return bool(_SUPERLATIVE.search(_fold_turkish(text)))
+
+
+def _is_quota_promise(text: str) -> bool:
+    folded = _fold_turkish(text)
+    if _QUOTA_PROMISE.search(folded):
+        return True
+    return bool(_QUOTA_CONTEXT.search(folded) and _QUOTA_CONTEXT_PROMISE.search(folded))
 
 
 def tasks_left(capacity: gate.Capacity | None, windows: Sequence[LimitWindow]) -> dict[str, int]:
@@ -80,6 +107,12 @@ class Listed:
     efforts: tuple[str, ...]
     refused: Mapping[str, str]  # role -> code of `fact_against`
     quota_unreadable: bool = False  # a subscription whose window could not be read
+    capability: CapabilityFacts | None = None
+    role_scores: Mapping[str, float | None] = field(default_factory=dict)
+    core_score: float | None = None
+    cost_band: str = ""
+    cost_text: str = ""
+    effort_hints: Mapping[str, str | None] = field(default_factory=dict)
 
     @property
     def id(self) -> str:
@@ -154,21 +187,52 @@ def _retirement(reasons: Sequence[gate.Reason]) -> str:
     return ""
 
 
+def _capability_for(
+    capabilities: Mapping[str, CapabilityFacts] | Any | None, provider: str, model: str
+) -> CapabilityFacts | None:
+    if capabilities is None:
+        return None
+    lookup = getattr(capabilities, "lookup", None)
+    if callable(lookup):
+        return cast(CapabilityFacts | None, lookup(provider, model))
+    getter = getattr(capabilities, "get", None)
+    if callable(getter):
+        for key in (f"{provider}/{model}", model, model.lower()):
+            found = getter(key)
+            if found is not None:
+                return cast(CapabilityFacts, found)
+    return None
+
+
+def _hint_words(hints: Mapping[str, str | None]) -> str:
+    if not hints:
+        return ""
+    if all(level is None for level in hints.values()):
+        return "effort hints: null (no levels listed)"
+    return "effort hints: " + ", ".join(
+        f"{role} {level or 'null'}" for role, level in hints.items()
+    )
+
+
 def listing(
     rows: Mapping[str, Sequence[Candidate]],
     models: Mapping[str, Sequence[ModelInfo]],
     verdict: Callable[[Target, bool], gate.Verdict],
     windows: Mapping[str, Sequence[LimitWindow]],
     keep: Target,
+    capabilities: Mapping[str, CapabilityFacts] | Any | None = None,
+    web: bool | None = None,
 ) -> list[Listed]:
     """The list for the prompt. rows: candidate rows per connected provider; models: the served
     model lists; verdict: the capacity numbers of a model (its gate is not applied here);
-    windows: each provider's plan windows as last read."""
+    windows: each provider's plan windows as last read. `web=False` closes the researcher role:
+    that role is external research and needs web tools."""
     out: list[Listed] = []
     for provider, found in rows.items():
         served = {m.slug: m for m in models.get(provider, ())}
         kept = keep.model if keep.provider == provider else ""
         relative = _relative_costs(found)
+        bands = effort_policy.cost_band(provider, found)
         for row in _newest(found, kept):
             info = served.get(row.model)
             inputs = _inputs(row, info)
@@ -177,20 +241,42 @@ def listing(
             read = windows.get(provider, ())
             judged = verdict(target, False)
             left = tasks_left(judged.capacity, read)
-            refused = {r: code for r in PROPOSAL_ROLES if (code := fact_against(r, row, left))}
-            efforts = row.efforts or tuple(e.name for e in (info.efforts if info else []))
-            levels = PROVIDERS[provider].efforts
-            if levels:  # a level the settings would drop is not offered
-                efforts = tuple(e for e in efforts if e in levels)
+            refused: dict[str, str] = {}
+            for role in PROPOSAL_ROLES:
+                code = fact_against(role, row, left)
+                if not code and role == "researcher" and web is False:
+                    code = "no_web"
+                if code:
+                    refused[role] = code
+            info_efforts = [e.name for e in info.efforts] if info else None
+            efforts = effort_policy.supported_efforts(provider, row.efforts, info_efforts)
+            cap = _capability_for(capabilities, provider, row.model)
+            role_scores = {
+                role: (cap.role_score(role) if cap is not None else None)
+                for role in PROPOSAL_ROLES
+            }
+            core = cap.core_score() if cap is not None else None
+            cost = bands.get(row.model)
+            band = cost.band if cost is not None else "unknown"
+            hints = {role: effort_policy.hint(role, efforts, band) for role in PROPOSAL_ROLES}
+            fit = ", ".join(
+                f"{role} {score:.0f} ({cap.role_coverage(role) * 100:.0f}%)"
+                for role in PROPOSAL_ROLES
+                if (score := role_scores.get(role)) is not None
+            )
             description = row.description or (info.description if info else "")
             parts = [
                 f"- {target.label}",
                 _one_line(row.name, 60),
                 _price_words(provider, row.model),
                 _quota_words(row, relative.get(row.model)),
+                cost.text if cost is not None else "cost: unknown (price unknown)",
+                cap.bench_text() if cap is not None else "bench: no verified benchmark score",
+                "role fit (0-100 incl. coverage): " + fit if fit else "",
                 f"context {row.context // 1000}k" if row.context else "",
                 "inputs: " + (", ".join(inputs) if inputs else "unknown"),
                 "efforts: " + (", ".join(efforts) or "-"),
+                _hint_words(hints),
                 f"released {row.release_date or 'unknown'}",
                 "tasks left before reset: "
                 + ", ".join(f"{_WINDOW_WORDS.get(k, k)} {n}" for k, n in left.items())
@@ -203,7 +289,22 @@ def listing(
             ]
             line = " | ".join(p for p in parts if p)
             unreadable = provider in PLAN_PROVIDERS and not any(w.percent is not None for w in read)
-            out.append(Listed(provider, row.model, line, efforts, refused, unreadable))
+            out.append(
+                Listed(
+                    provider,
+                    row.model,
+                    line,
+                    efforts,
+                    refused,
+                    unreadable,
+                    capability=cap,
+                    role_scores=role_scores,
+                    core_score=core,
+                    cost_band=band,
+                    cost_text=cost.text if cost is not None else "",
+                    effort_hints=hints,
+                )
+            )
     return out
 
 
@@ -361,7 +462,14 @@ def _entry(
     reason = _one_line(str(entry.get("reason") or ""), _REASON_CHARS)
     if not reason:
         return None, None, "", f"{where}: reason is missing"
-    if found.quota_unreadable and _QUOTA_PROMISE.search(reason):
+    if _is_superlative(reason):
+        return (
+            None,
+            None,
+            "",
+            f"{where}: reason claims unsupported superiority; cite the listed benchmark facts",
+        )
+    if found.quota_unreadable and _is_quota_promise(reason):
         return (
             None,
             None,
@@ -369,6 +477,88 @@ def _entry(
             f"{where}: quota of {found.id} cannot be read, do not promise it will last",
         )
     return found, Target(found.provider, found.model, effort), reason, ""
+
+
+def _capability_problems(
+    chosen: Mapping[str, Listed],
+    stands_in: Mapping[str, Listed],
+    fits: Mapping[str, Sequence[Listed]],
+) -> list[str]:
+    problems: list[str] = []
+    main, worker = chosen.get("main"), chosen.get("worker")
+    if main is not None:
+        main_core = main.core_score
+        worker_core = worker.core_score if worker is not None else None
+        scored = [m.core_score for m in fits["main"] if m.core_score is not None]
+        best = max(scored) if scored else None
+        if main_core is not None and worker_core is not None and main_core < worker_core:
+            problems.append("main: leader is weaker than worker on shared coding/agentic evidence")
+        elif main_core is not None and best is not None and main_core < 0.75 * best:
+            problems.append(
+                "main: leader is too far below the best scored candidate on shared "
+                "coding/agentic evidence"
+            )
+        elif main_core is None and best is not None:
+            problems.append(
+                "main: leader has no verified benchmark score while scored candidates exist"
+            )
+    worker_core = worker.core_score if worker is not None else None
+    if worker is not None:
+        fit = worker.role_scores.get("worker")
+        if fit is not None:
+            same_band = [
+                m for m in fits["worker"]
+                if m is not worker and m.provider == worker.provider
+                and worker.cost_band not in ("", "unknown")
+                and m.cost_band == worker.cost_band
+                and m.role_scores.get("worker") is not None
+                and (m.role_scores["worker"] or 0) > fit + 3
+            ]
+            if same_band:
+                problems.append(
+                    "worker: a same-cost candidate has higher verified worker fit "
+                    f"({same_band[0].id})"
+                )
+            if worker.cost_band in ("mid", "expensive") or worker.quota_unreadable:
+                cheap = [
+                    m for m in fits["worker"]
+                    if m is not worker and m.cost_band in ("free", "cheap")
+                    and not m.quota_unreadable
+                    and m.role_scores.get("worker") is not None
+                    and (m.role_scores["worker"] or 0) >= fit - 10
+                ]
+                if cheap and worker.cost_band not in ("free", "cheap"):
+                    problems.append(
+                        "worker: takes half the work; a cheaper candidate with close "
+                        f"verified worker fit is available ({cheap[0].id})"
+                    )
+    rows = (
+        ("reviewer", chosen.get("reviewer")),
+        ("reviewer fallback", stands_in.get("reviewer")),
+    )
+    main_row, worker_row = chosen.get("main"), chosen.get("worker")
+    avoid = {family(row.model) for row in (main_row, worker_row) if row is not None}
+    independent = (
+        [m for m in fits["reviewer"] if family(m.model) not in avoid] if avoid else []
+    )
+    # The family rule only applies when an independent reviewer fit exists.
+    usable = independent or fits["reviewer"]
+    scored_reviewers = [m for m in usable if m.core_score is not None]
+    for where, row in rows:
+        if row is None:
+            continue
+        if row.core_score is None:
+            if scored_reviewers:
+                problems.append(
+                    f"{where}: has no verified benchmark score while scored candidates exist"
+                )
+        elif worker_core is not None and row.core_score < worker_core - 12:
+            # 12-point tolerance: a CAI-only reviewer (55% coverage) keeps 0.82x its raw
+            # score, so a strong single-benchmark reviewer is not rejected outright.
+            problems.append(
+                f"{where}: reviewer is much weaker than worker on shared coding/agentic evidence"
+            )
+    return problems
 
 
 def check(
@@ -434,6 +624,7 @@ def check(
         for where, row in rows:
             if others and row is not None and family(row.model) == kind:
                 problems.append(f"{where}: must be another model family than the worker's ({kind})")
+    problems += _capability_problems(chosen, stands_in, fits)
     return picks, problems
 
 

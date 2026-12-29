@@ -1619,7 +1619,7 @@ CREW_LAYER_OFF = "model rolleri katmanı kapalı, parça kayıtlı ana modelle �
 DESKTOP_CREW_DUTIES = {
     "main": "işi böler, sırayı verir",
     "worker": "kodu yazar",
-    "researcher": "okur ve arar",
+    "researcher": "dış kaynakları araştırır",
     "designer": "arayüze bakar",
     "reviewer": "sonucu denetler",
 }
@@ -1721,6 +1721,7 @@ DESKTOP_CREW_LEADER_BUSY = "Lider çalışıyor"
 CREW_MAIN_REASON = "ana modeli sen seçtin"
 CREW_NEEDS_IMAGE = "Görsel girdi almıyor."
 CREW_IMAGE_UNKNOWN = "Görsel girdi alıp almadığı bilinmiyor."
+CREW_NO_WEB = "Web arama/çekme araçları yapılandırılmamış."
 CREW_SAME_AS_WORKER = "İşçiyle aynı model ailesinden, denetçi farklı olmalı."
 CREW_SAME_AS_LEADER = "Liderle aynı model ailesinden, denetçi farklı olmalı."
 CREW_SAME_AS_BOTH = "Liderle ve işçiyle aynı model ailesinden, denetçi farklı olmalı."

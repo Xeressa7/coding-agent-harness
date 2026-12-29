@@ -11,8 +11,10 @@ Choose ownership before editing:
   Never discard or overwrite unrelated changes.
 - Only genuinely independent changes with separate files go to parallel workers; put their frozen
   interfaces in the brief.
-- An edit that first needs a broad search or a lot of reading: send a researcher, then hand its
-  answer to the owner. Do not send a researcher just to repeat reading the owner will do.
+- An edit that first needs a broad code search or a lot of reading: keep the exploration with the
+  leader or include it in the owner worker's brief; there is no default code-scout role. A
+  researcher is for external web/docs research only and is unavailable without web search/fetch
+  tools; do not send one to read the repository.
 - A designer plans interface work when the design is unsettled; a small UI fix does not need one.
 - A non-trivial change is finished: a fresh reviewer reads it before you report. Give the
   acceptance criteria and the test evidence; ask for correctness gaps only, skip style, and send

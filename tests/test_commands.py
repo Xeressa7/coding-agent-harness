@@ -968,6 +968,12 @@ async def test_model_advise_refresh_rebuilds_the_scorecard_and_logs_it(
     monkeypatch.setattr(ms, "refresh", fake_refresh)
     monkeypatch.setattr(ms, "candidates_for", lambda advice: [cand])
     steps: list[str] = []
+    from openhood.core import capability
+
+    async def fake_openrouter(**kwargs: Any) -> bool:
+        return True
+
+    monkeypatch.setattr(capability, "refresh_openrouter", fake_openrouter)
     reply = await session.run("/model advise --yenile", on_progress=steps.append)
 
     assert calls == [[cand]] and copy.SCORECARD_EXTRACTING in steps
@@ -975,6 +981,41 @@ async def test_model_advise_refresh_rebuilds_the_scorecard_and_logs_it(
     assert "2 satır doğrulanamadı" in reply.text and reply.title == copy.SCORECARD_TITLE
     logged = [e for e in read_session(session.log.path) if getattr(e, "action", "") == "scorecard"]
     assert logged and logged[0].data == {"rows_verified": 1, "rows_dropped": 2}
+
+
+def test_scorecard_refresh_runs_openrouter_refresh_best_effort(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from datetime import UTC, datetime
+
+    from openhood.core import capability
+    from openhood.core import model_scorecard as ms
+
+    calls: list[str] = []
+
+    async def fake_openrouter(**kwargs: Any) -> bool:
+        calls.append("openrouter")
+        raise RuntimeError("offline")
+
+    async def fake_refresh(llm: object, candidates: object, **kwargs: Any) -> ms.Refresh:
+        calls.append("refresh")
+        card = ms.Scorecard(datetime.now(UTC), ("openai/gpt-test",), (), ())
+        return ms.Refresh(card)
+
+    async def fake_list_models(provider: object, http: object) -> list[Any]:
+        return []
+
+    monkeypatch.setattr(capability, "refresh_openrouter", fake_openrouter)
+    monkeypatch.setattr(ms, "refresh", fake_refresh)
+    monkeypatch.setattr(
+        ms, "candidates_from", lambda connected, served=None: [ms.Candidate("openai", "gpt-test")]
+    )
+    monkeypatch.setattr(cli, "readiness", lambda provider: (True, ""))
+    monkeypatch.setattr(cli, "list_models", fake_list_models)
+    monkeypatch.setattr(cli, "make_llm", lambda *args, **kwargs: object())
+    result = CliRunner().invoke(cli.app, ["scorecard", "--refresh"])
+    assert result.exit_code == 0, result.output
+    assert calls == ["refresh", "openrouter"]
 
 
 async def test_model_advise_refresh_without_candidates(

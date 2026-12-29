@@ -7,11 +7,14 @@ from typing import Any
 from openhood.cli import copy
 from openhood.cli.commands import ChatSession, CommandReply
 from openhood.cli.desktop.settings import plain
+from openhood.core import effort_policy
 from openhood.core.advisor import Candidate, candidate_rows
+from openhood.core.anatomy import researcher_has_web
 from openhood.core.crew import CrewState
 from openhood.core.crew_proposal import Proposal, fact_against, family, tasks_left
 from openhood.core.roles import CREW_ROLES, SHARED_ROLE, Target, parse_target
 from openhood.llm import plans, pricing
+from openhood.llm.base import ModelInfo
 from openhood.llm.providers import PROVIDERS
 from openhood.tools.subagent_progress import one_line
 
@@ -210,6 +213,10 @@ def _why_not(
         case "needs_image":
             return copy.CREW_NEEDS_IMAGE
         case _:
+            if role == "researcher":
+                anatomy = getattr(session, "anatomy", None)
+                allowed = anatomy is not None and researcher_has_web(anatomy)
+                return "" if allowed else copy.CREW_NO_WEB
             if role != "reviewer":
                 return ""
             kind = family(row.model)
@@ -258,8 +265,14 @@ async def candidates(session: ChatSession, role: str) -> JSON | None:
                 worker_family = ""  # one family only: the reviewer shares it
     # A provider with no fixed levels (ChatGPT) names them per model: known for the leader's.
     levels = await _main_levels(session) if role == "main" else []
+    known = getattr(session, "_models", {})
+    served = {
+        provider: {m.slug: m for m in known.get(provider, ())}
+        for provider in advice.inputs["connected"]
+    }
     for row in rows:
         reason = _why_not(session, role, row, worker_family, leader_family)
+        info = served.get(row.provider, {}).get(row.model)
         out.append(
             {
                 "value": f"{row.provider}/{row.model}",
@@ -268,7 +281,7 @@ async def candidates(session: ChatSession, role: str) -> JSON | None:
                 "model": row.model,
                 "name": row.name,
                 "description": row.description,
-                "efforts": _row_efforts(row)
+                "efforts": _row_efforts(row, info)
                 or (levels if (row.provider, row.model) == (main.provider, main.model) else []),
                 "context": row.context,
                 "inputs": inputs_of(row.provider, row.model),
@@ -284,12 +297,10 @@ async def candidates(session: ChatSession, role: str) -> JSON | None:
     return {"role": role, "label": copy.ROLE_CREW_LABELS[role], "candidates": out}
 
 
-def _row_efforts(row: Candidate) -> list[str]:
-    """Levels `set_role` accepts for this model; the provider's when the model names none."""
-    offered = PROVIDERS[row.provider].efforts
-    if not offered:
-        return list(row.efforts)
-    return [e for e in row.efforts if e in offered] or list(offered)
+def _row_efforts(row: Candidate, info: ModelInfo | None = None) -> list[str]:
+    """Levels `set_role` accepts for this model, from the shared effort policy."""
+    info_efforts = [e.name for e in info.efforts] if info is not None else None
+    return list(effort_policy.supported_efforts(row.provider, row.efforts, info_efforts))
 
 
 async def _main_levels(session: ChatSession) -> list[str]:
@@ -326,6 +337,8 @@ async def set_role(session: ChatSession, role: str, value: str) -> JSON:
     kinds = pricing.input_types(target.provider, target.model)
     if role == "designer" and kinds is not None and "image" not in kinds:
         return _refused(copy.CREW_NEEDS_IMAGE)
+    if role == "researcher" and not researcher_has_web(session.anatomy):
+        return _refused(copy.CREW_NO_WEB)
     if session.crew_setup.proposal is not None:
         session.edit_proposal(role, target)
         return {"ok": True, "text": plain(copy.crew_proposal_edited(role, target.label))}

@@ -88,7 +88,7 @@ from openhood.cli.safe_text import safe_display
 from openhood.cli.themes import palette_for, rich_theme
 from openhood.cli.tool_rows import call_target
 from openhood.cli.watch import WatchServer
-from openhood.core import model_scorecard
+from openhood.core import capability, model_scorecard
 from openhood.core.advisor import parse_advisor_config
 from openhood.core.agent import Agent
 from openhood.core.anatomy import (
@@ -157,7 +157,14 @@ from openhood.core.instructions import (
 from openhood.core.permissions import PermissionMode, RolePolicy
 from openhood.core.private_files import private_dir
 from openhood.core.provider_limits import LimitStore
-from openhood.core.roles import RoleRouter, Target, activate_plan_table, parse_config, parse_target
+from openhood.core.roles import (
+    CREW_ROLES,
+    RoleRouter,
+    Target,
+    activate_plan_table,
+    parse_config,
+    parse_target,
+)
 from openhood.core.session_log import SessionLogger, list_sessions, part_identity, read_session
 from openhood.environments.hardening import make_undumpable
 from openhood.environments.live_client import (
@@ -533,6 +540,11 @@ def remember_roles(
     need become saved settings, in one write."""
     saved = load_settings()
     merged = {**(saved.roles if isinstance(saved.roles, dict) else {}), **roles}
+    if fallbacks is not None:  # a whole crew: roles the proposal left out are removed
+        merged = {
+            name: value for name, value in merged.items()
+            if name not in CREW_ROLES or name in roles
+        }
     update: dict[str, Any] = {"roles": merged}
     if fallbacks is not None:
         update["role_fallbacks"] = fallbacks
@@ -1541,13 +1553,16 @@ def scorecard(
                     "extract": copy.SCORECARD_EXTRACTING,
                     "verify": copy.SCORECARD_VERIFYING,
                 }
-                return await model_scorecard.refresh(
+                done = await model_scorecard.refresh(
                     llm,
                     candidates,
                     extractor=target.label,
                     price_of=(target.provider, target.model),
                     on_progress=lambda code: busy.update(Text(f"{steps[code]}…")),
                 )
+                with contextlib.suppress(Exception):
+                    await capability.refresh_openrouter()  # best effort; the card still shows
+                return done
 
     done = run_async(build)
     if done is None:

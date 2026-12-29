@@ -36,8 +36,8 @@ from openhood.cli.safe_text import safe_display
 from openhood.cli.themes import THEME_FILE, available, palette_for, theme_name
 from openhood.cli.tool_rows import is_blocked
 from openhood.cli.watch import WatchServer
+from openhood.core import capability, crew_proposal
 from openhood.core import capacity as gate
-from openhood.core import crew_proposal
 from openhood.core import model_scorecard as scorecard
 from openhood.core.advisor import (
     Advice,
@@ -55,6 +55,7 @@ from openhood.core.anatomy import (
     compose,
     get_preset,
     is_product_default,
+    researcher_has_web,
 )
 from openhood.core.budget_store import BudgetStore
 from openhood.core.checkpoints import Checkpoints, CheckpointUnavailable
@@ -1226,6 +1227,8 @@ class ChatSession:
             now=datetime.now(UTC),
             on_progress=(lambda code: on_progress(steps[code])) if on_progress else None,
         )
+        with contextlib.suppress(Exception):
+            await capability.refresh_openrouter()  # best effort; the scorecard still shows
         if done.usage is not None:
             self.roles.record(acquired, done.usage)
         if done.card is None:
@@ -1385,12 +1388,16 @@ class ChatSession:
             connected = [p for p in connected if p != "opencode"]
         main = Target(self.provider.name, self.model, self.effort)
         windows = {name: self.roles.windows(name) for name in connected}
+        capabilities = capability.load_capabilities()
+        web = researcher_has_web(self.anatomy)
         listed = crew_proposal.listing(
             {name: candidate_rows(name, self.served(name)) for name in connected},
             {name: self._models.get(name, []) for name in connected},
             lambda target, leader: self.roles.verdict(target, leader=leader),
             windows,
             main,
+            capabilities=capabilities,
+            web=web,
         )
         if not any("main" not in m.refused for m in listed):
             return None, copy.CREW_NO_ELIGIBLE
@@ -1617,6 +1624,11 @@ class ChatSession:
         # The layers are in the saved choice now; a later save must not add this run's others.
         self.anatomy_chosen = layers[1]
         entries = {**self.roles.config.roles, **parse_config(roles).roles}  # as saved: merged
+        if fallbacks is not None:  # a whole crew: roles the proposal left out are removed
+            entries = {
+                name: value for name, value in entries.items()
+                if name not in CREW_ROLES or name in roles
+            }
         self.roles.config = replace(self.roles.config, roles=entries)
         if fallbacks is not None:
             spares = parse_config(fallbacks=fallbacks).fallbacks
@@ -2325,6 +2337,8 @@ class ChatSession:
         """Sets one role's model (`provider/model`), opening the layers it needs to run."""
         if self.children_running:
             return CommandReply(copy.CREW_PARTS_RUNNING, failed=True)
+        if role == "researcher" and not researcher_has_web(self.anatomy):
+            return CommandReply(copy.CREW_NO_WEB, failed=True)
         opened, problem = self._write_roles({role: model}, None)
         if problem:
             return CommandReply(problem, failed=True)
