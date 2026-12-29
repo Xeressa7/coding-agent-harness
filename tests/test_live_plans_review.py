@@ -120,7 +120,7 @@ async def test_a_failed_apply_main_writes_nothing(
 
     name = "_save_roles" if failing == "save" else "_build_tools"
     monkeypatch.setattr(session, name, broken)
-    reply = await session.run("/model advise apply main")
+    reply = await session.run("/model advise --rules apply main")
     assert "disk full" in reply.text
     assert store.writes == 0 and store.saved.model == "deepseek-v4.1-flash"
     assert session.model == "deepseek-v4.1-flash" and not session.model_chosen
@@ -131,7 +131,7 @@ async def test_apply_main_saves_everything_in_one_write(
 ) -> None:
     store = Store(monkeypatch, provider=GO, model="deepseek-v4.1-flash")
     session = saving_session(tmp_path)
-    await session.run("/model advise apply main")
+    await session.run("/model advise --rules apply main")
     assert store.writes == 1 and store.saved.model == session.model == "glm-5.3"
     assert set(store.saved.roles) == {"compact", "refine", "worker", "researcher", "reviewer"}
 
@@ -153,7 +153,7 @@ async def test_apply_adds_the_layers_to_the_saved_choice_not_the_running_one(
 ) -> None:
     store = Store(monkeypatch, anatomy=saved)
     session = saving_session(tmp_path, running)  # as started with --anatomy
-    await session.run("/model advise apply")
+    await session.run("/model advise --rules apply")
     await session.run("/theme dark")  # a later save must not bring the flag's layers in
     assert store.saved.anatomy is not None
     assert get_preset(store.saved.anatomy).model_dump(exclude={"name"}) == get_preset(
@@ -184,7 +184,7 @@ async def test_apply_main_without_a_leader_says_so(tmp_path: Path) -> None:
         return [LimitWindow("ay", 90)]
 
     session = session_for(tmp_path, [], load_limits=nearly_full)
-    reply = await session.run("/model advise apply main")
+    reply = await session.run("/model advise --rules apply main")
     assert copy.ADVISE_MAIN_NO_LEADER in reply.text
     assert session.model == "glm-5.3"
 

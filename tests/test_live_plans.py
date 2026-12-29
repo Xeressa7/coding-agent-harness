@@ -1,5 +1,5 @@
 """The provider's own plan fields (OpenCode Go model list) as the first source for the advisor,
-and `/model advise apply` opening the layers its roles need. No network."""
+and `/model advise --rules apply` opening the layers its roles need. No network."""
 
 import copy as _copy
 import json
@@ -269,7 +269,7 @@ async def test_apply_opens_the_layers_keeps_the_others_and_says_so(tmp_path: Pat
     saved: list[Any] = []
     session = session_for(tmp_path, saved, "bash+loop_guard")
     before = set(session.anatomy_layers())
-    reply = await session.run("/model advise apply")
+    reply = await session.run("/model advise --rules apply")
     assert set(session.anatomy_layers()) == before | {"model_roles", "subagents"}
     assert "agent" in [spec.name for spec in session.tools.specs()]
     assert session.agent._anatomy == session.anatomy  # type: ignore[reportPrivateUsage]
@@ -285,7 +285,7 @@ async def test_apply_says_nothing_about_layers_that_were_open(tmp_path: Path) ->
     saved: list[Any] = []
     session = session_for(tmp_path, saved, "bash+model_roles+subagents")
     tools = session.tools
-    reply = await session.run("/model advise apply")
+    reply = await session.run("/model advise --rules apply")
     assert session.tools is tools
     assert "Katman" not in reply.text
 
@@ -298,7 +298,7 @@ async def test_apply_opens_nothing_when_saving_fails(tmp_path: Path) -> None:
 
     session._save_roles = broken  # type: ignore[reportPrivateUsage]
     anatomy, tools, permissions = session.anatomy, session.tools, session.permissions
-    reply = await session.run("/model advise apply")
+    reply = await session.run("/model advise --rules apply")
     assert copy.ADVISE_SAVE_FAILED in reply.text
     assert (session.anatomy, session.tools, session.permissions) == (anatomy, tools, permissions)
     assert session.agent._anatomy == anatomy  # type: ignore[reportPrivateUsage]
@@ -317,7 +317,7 @@ async def test_apply_writes_nothing_when_the_layers_cannot_be_opened(
         raise OSError("no tools")
 
     monkeypatch.setattr(session, "_build_tools", broken)
-    reply = await session.run("/model advise apply")
+    reply = await session.run("/model advise --rules apply")
     assert copy.ADVISE_LAYERS_FAILED in reply.text
     assert saved == [] and session.anatomy == anatomy and session.tools is tools
     assert session.roles.config.roles == {}
@@ -337,6 +337,29 @@ def test_saved_settings_get_roles_and_layers_in_one_write(monkeypatch: pytest.Mo
 async def test_an_applied_explicit_role_is_routed(tmp_path: Path) -> None:
     live()
     session = session_for(tmp_path, [])
-    await session.run("/model advise apply")
+    await session.run("/model advise --rules apply")
     route = session.roles.resolve("worker")
     assert route.action == "route" and route.target == Target(GO, "hy4-flash")
+
+
+def test_input_types_given_as_mime_types_are_named_by_kind() -> None:
+    entry = {
+        **ENTRIES[0],
+        "id": "mime-model",
+        "modalities": {
+            "input": [
+                "text/plain",
+                "image/jpeg",
+                "image/png",
+                "video/mp4",
+                "audio/wav",
+                "application/pdf",
+                "application/x-unknown",
+            ]
+        },
+    }
+    live([*ENTRIES, entry])
+    assert pricing.input_types(GO, "mime-model") == ("text", "image", "video", "audio", "pdf")
+    plain = {**entry, "id": "plain-model", "modalities": {"input": ["text", "image", "file"]}}
+    live([plain])
+    assert pricing.input_types(GO, "plain-model") == ("text", "image", "pdf")

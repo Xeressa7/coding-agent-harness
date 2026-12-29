@@ -36,6 +36,7 @@ from openhood.llm.base import (
 
 if TYPE_CHECKING:  # advisor pulls in the provider registry; only the annotations need it
     from openhood.core.advisor import Advice, RoleAdvice, StaleNote, Unplanned
+    from openhood.core.crew_proposal import Proposal
     from openhood.core.model_scorecard import Refresh, Score, Scorecard
     from openhood.core.provider_limits import ProviderLimit
 
@@ -1532,8 +1533,41 @@ LEADER_STATE_LABELS = {
 }
 
 
+def crew_headline(state: str, parts: int, running: int, failed: int) -> str:
+    """What the leader is doing, above its note."""
+    if state == "waiting":
+        return "Senden yanıt bekliyor"
+    if state == "working":
+        return f"İşi {parts} parçaya böldü, sırayı veriyor" if parts else "İşi kendisi yapıyor"
+    if running:
+        return f"Kendi turunu bitirdi, {running} parça arka planda sürüyor"
+    if state == "failed":
+        return "Görev takıldı"
+    if state == "stopped":
+        return "Görev durduruldu"
+    if failed:
+        return f"{parts} parçadan {failed} tanesi takıldı"
+    return f"İş {parts} parçada bitti" if parts else DESKTOP_CREW_NOT_SPLIT
+
+
+def crew_tally(counts: Mapping[str, int]) -> str:
+    """The count of parts per state, as one line."""
+    return " · ".join(
+        f"{counts[state]} {PART_STATE_LABELS[state].lower()}"
+        for state in ("done", "running", "failed", "waiting", "stopped")
+        if counts.get(state)
+    )
+
+
 def role_name(role: str) -> str:
     return label_of(_ROLE_NAMES, role)
+
+
+def crew_looked(steps: int, acted: bool) -> str:
+    """The leader's line before a hand-out when it wrote nothing."""
+    if not steps:
+        return "Parçaları dağıttı"
+    return f"{'Kendisi çalıştı' if acted else 'Projeye kendisi baktı'} · {steps} adım"
 
 
 def part_step(steps: int) -> str:
@@ -1574,17 +1608,126 @@ def role_note(code: str, label: str) -> str:
         "outside_harness": f"{label} kendi modeliyle çalışır, ekip için seçilen model uygulanmadı",
         "model_pinned": "`subagent_args` ayarındaki model kullanıldı, rolün modeli uygulanmadı",
         "no_provider": "lider modeli alt ajana verilemiyor, kayıtlı ana model kullanıldı",
+        "quota_fallback": f"{label} kotası doldu, bu parça yedek modelle çalışıyor",
     }
     return notes.get(code, code)
 
 
 CREW_LAYER_OFF = "model rolleri katmanı kapalı, parça kayıtlı ana modelle çalışır"
+
+# Desktop crew screens (docs/tasarim/roller).
+DESKTOP_CREW_DUTIES = {
+    "main": "işi böler, sırayı verir",
+    "worker": "kodu yazar",
+    "researcher": "dış kaynakları araştırır",
+    "designer": "arayüze bakar",
+    "reviewer": "sonucu denetler",
+}
+DESKTOP_CREW_ANIMALS = {
+    "main": "karga",
+    "worker": "karınca",
+    "researcher": "rakun",
+    "designer": "bukalemun",
+    "reviewer": "baykuş",
+}
+DESKTOP_CREW_EFFORTS = {
+    "": "varsayılan",
+    "none": "kapalı",
+    "minimal": "en az",
+    "low": "düşük",
+    "medium": "orta",
+    "high": "yüksek",
+    "xhigh": "çok yüksek",
+    "max": "en yüksek",
+}
+DESKTOP_CREW_THINKING = "düşünme"
+DESKTOP_CREW_THINKING_LABEL = "Düşünme"
+DESKTOP_CREW_PER_MONTH = "ayda ~{n} iş"
+DESKTOP_CREW_UNLIMITED = "sınırsız"
+DESKTOP_CREW_NO_QUOTA = "kota okunamıyor"
+DESKTOP_CREW_TRAINING_TAG = "yazdıkların eğitimde kullanılır"
+DESKTOP_CREW_INTRO = (
+    "Kadroda lider büyük işleri her role uygun modellere dağıtır. Kadro yoksa her işi tek model "
+    "yapar."
+)
+DESKTOP_CREW_PROPOSE = "Kadro öner"
+DESKTOP_CREW_COMPARING = "Modeller karşılaştırılıyor"
+DESKTOP_CREW_PROPOSAL = (
+    "Bu bir öneri. Kabul edersen lider büyük işleri bu modellere dağıtır, yoksa her işi tek model "
+    "yapar."
+)
+DESKTOP_CREW_PROPOSED_BY = "Bu kadroyu {model} önerdi"
+DESKTOP_CREW_FALLBACK = "Kota biterse: {model}"
+DESKTOP_CREW_PLAN_QUESTION = "{provider} planın hangisi?"
+DESKTOP_CREW_PLAN_UNKNOWN = "Bilmiyorum"
+DESKTOP_CREW_ACCEPT = "Kadroyu kabul et"
+DESKTOP_CREW_AGAIN = "Yeniden öner"
+DESKTOP_CREW_ON = "Kadro açık, sonraki görevden itibaren geçerli"
+DESKTOP_CREW_TURN_OFF = "Kadroyu kapat"
+DESKTOP_CREW_CHANGE = "Değiştir"
+DESKTOP_CREW_CHANGE_ROLE = "modelini değiştir"
+DESKTOP_CREW_LOADING = "Kadro okunuyor…"
+DESKTOP_CREW_FAILED = "Kadro okunamadı."
+DESKTOP_CREW_RETRY = "Yeniden oku"
+
+DESKTOP_CREW_DRAWER_TITLES = {
+    "main": "Lider için model",
+    "worker": "İşçi için model",
+    "researcher": "Araştırmacı için model",
+    "designer": "Tasarımcı için model",
+    "reviewer": "Denetçi için model",
+}
+DESKTOP_CREW_NOW = "Şu an"
+DESKTOP_CREW_CURRENT = "şu anki"
+DESKTOP_CREW_COL_MODEL = "Model"
+DESKTOP_CREW_COL_INPUTS = "Ne alır"
+DESKTOP_CREW_COL_QUOTA = "Kota"
+DESKTOP_CREW_INPUT_KINDS = {"image": "görsel", "video": "video", "audio": "ses"}
+DESKTOP_CREW_INPUT_YES = "alıyor"
+DESKTOP_CREW_INPUT_NO = "almıyor"
+DESKTOP_CREW_INPUT_UNKNOWN = "bilinmiyor"
+DESKTOP_CREW_FITS = "Uygun"
+DESKTOP_CREW_UNFIT = "Uygun değil"
+DESKTOP_CREW_CONTRIBUTORS = "Katkı modelleri"
+DESKTOP_CREW_NONE = "Bağlı bir sağlayıcıda model yok."
+DESKTOP_CREW_CANCEL = "Vazgeç"
+DESKTOP_CREW_PICK = "Bu modeli seç"
+DESKTOP_CREW_UNCHANGED = "Değişiklik yok"
+DESKTOP_CREW_CLOSE = "Kapat"
+
+DESKTOP_CREW_PARTS = "Parçalar"
+DESKTOP_CREW_NOT_SPLIT = "Bu görev bölünmedi"
+DESKTOP_CREW_NOT_SPLIT_TEXT = "Lider işi parçalara ayırmadan kendisi yaptı."
+DESKTOP_CREW_EMPTY_TITLE = "Henüz iş başında kimse yok."
+DESKTOP_CREW_EMPTY_TEXT = "Bir görev yazınca lider ve parçalar burada görünür."
+DESKTOP_CREW_SESSION_OFF = "Kadro kapalı, bu yüzden görev parçalara bölünmüyor."
+DESKTOP_CREW_TURN_ON = "Kadroyu aç"
+DESKTOP_CREW_UNCALLED = "Çağrılmadı"
+DESKTOP_CREW_SO_FAR = "Şu ana kadar"
+DESKTOP_CREW_TOTAL = "Toplam"
+DESKTOP_CREW_MINUTES = "dk"
+DESKTOP_CREW_BACKGROUND = "arka planda"
+DESKTOP_CREW_DENIED = "İzin verilmedi"
+DESKTOP_CREW_ANSWER = "Yanıtla"
+DESKTOP_CREW_PICK_TASK = "Görev seç"
+DESKTOP_CREW_FLOW = "İşin akışı"
+DESKTOP_CREW_ASKED = "İstenen"
+DESKTOP_CREW_REPLY = "Cevap"
+DESKTOP_CREW_NO_REPLY = "Henüz cevap yok."
+DESKTOP_CREW_CONCLUSION = "Sonuç"
+DESKTOP_CREW_MORE = "Tamamını göster"
+DESKTOP_CREW_LESS = "Kısalt"
+DESKTOP_CREW_LEADER_BUSY = "Lider çalışıyor"
 CREW_MAIN_REASON = "ana modeli sen seçtin"
 CREW_NEEDS_IMAGE = "Görsel girdi almıyor."
 CREW_IMAGE_UNKNOWN = "Görsel girdi alıp almadığı bilinmiyor."
-CREW_SAME_AS_WORKER = "İşçiyle aynı model, denetçi ayrı olmalı."
+CREW_NO_WEB = "Web arama/çekme araçları yapılandırılmamış."
+CREW_SAME_AS_WORKER = "İşçiyle aynı model ailesinden, denetçi farklı olmalı."
+CREW_SAME_AS_LEADER = "Liderle aynı model ailesinden, denetçi farklı olmalı."
+CREW_SAME_AS_BOTH = "Liderle ve işçiyle aynı model ailesinden, denetçi farklı olmalı."
 CREW_TRAINING = "Yazdıkların model eğitiminde kullanılır."
-CREW_QUOTA_UNKNOWN = "Kota payı bilinmiyor."
+CREW_NOT_IN_PLAN = "Plan kademene dahil değil."
+CREW_EXHAUSTED = "Kotası yenilenmeden 5 görevlik hakkı kalmadı."
 CREW_UNKNOWN_ROLE = "Böyle bir rol yok."
 CREW_BUSY = "Bu oturumda görev sürüyor. Bitince ya da durdurunca değiştirebilirsin."
 CREW_PARTS_RUNNING = (
@@ -1594,6 +1737,96 @@ CREW_CHANGING = "Ekip ayarı yazılıyor, görev hemen ardından başlayacak"
 CREW_PINNED = "`subagent_args` ayarındaki model kullanılıyor"
 CREW_PARTS_STOPPED = "Ekip parçaları durduruldu"
 CREW_NO_DESIGNER = "Görsel girdi alan uygun model yok."
+CREW_PICKED = "sen seçtin"
+CREW_THINKING = "Model kadroyu seçiyor"
+CREW_STARTED = "Kadro önerisi hazırlanıyor."
+CREW_ALREADY_THINKING = "Kadro önerisi zaten hazırlanıyor."
+CREW_NO_PROPOSAL = "Bekleyen bir kadro önerisi yok. Önce `/model advise` ile öneri iste."
+CREW_DISMISSED = "Kadro önerisi bırakıldı, hiçbir ayar değişmedi."
+CREW_OFF_DONE = "Kadro kapatıldı: model rolleri ve alt ajan katmanları artık kapalı."
+CREW_NO_ELIGIBLE = "Bağlı modellerin hiçbiri lider olamıyor, bu yüzden öneri istenmedi."
+CREW_PROPOSAL_TITLE = "Kadro önerisi"
+CREW_PROPOSAL_HOW = (
+    "Kabul et: `/model advise apply` · Kurala göre hesaplanan panel: `/model advise --rules`."
+)
+
+
+def crew_proposal_failed(code: str, detail: str = "") -> str:
+    head = "Kadro önerisi alınamadı"
+    if code == "timeout":
+        return f"{head}: model süresi içinde cevap vermedi."
+    if code == "invalid":
+        return f"{head}: model iki denemede de kurallara uyan bir kadro vermedi."
+    return f"{head}: model çağrısı başarısız ({detail})."
+
+
+def crew_proposal_edited(role: str, model: str) -> str:
+    return (
+        f"Öneride {ROLE_CREW_LABELS[role]} {g.CURRENT} `{model}` oldu. "
+        "Kabul edene kadar hiçbir ayar yazılmaz."
+    )
+
+
+def crew_quota(provider: str, month_pct: float | None, unlimited: bool, allowances: bool) -> str:
+    if unlimited:
+        return ADVISE_UNLIMITED
+    if month_pct:
+        return f"ayda ~{int(100 / month_pct)} görev"
+    if provider == "chatgpt":
+        return "kota okunamıyor"
+    return "kota payı bilinmiyor" if allowances else "kullandıkça ödenir"
+
+
+def crew_proposal_cost(proposal: "Proposal") -> str:
+    cost = pricing.format_cost(proposal.cost_usd)
+    provider = proposal.by.provider
+    if proposal.cost_usd is None and plan_table.active().table.kind_of(provider) == "subscription":
+        cost = SUBSCRIPTION_NOTE
+    return f"Maliyet: {cost} ({proposal.input_tokens} girdi, {proposal.output_tokens} çıktı token)"
+
+
+def crew_plan_unknown(providers: Sequence[str]) -> str:
+    names = ", ".join(providers)
+    return f"{names} plan kademen bilinmiyor; settings.json'daki `plan` ayarıyla belirtebilirsin."
+
+
+def crew_plan_set(provider: str, plan: str | None) -> str:
+    if plan is None:
+        return f"{provider} plan bilgisi silindi."
+    return f"{provider} planın `{plan}` olarak kaydedildi."
+
+
+def crew_bad_plan(provider: str, plan: str) -> str:
+    return f"Böyle bir plan yok: {provider} {plan}"
+
+
+def crew_proposal_panel(
+    proposal: "Proposal", quotas: Mapping[str, str], unknown: Sequence[str] = ()
+) -> str:
+    lines = [f"Öneren: `{proposal.by.label}`", ""]
+    for role, label in ROLE_CREW_LABELS.items():
+        pick = proposal.picks.get(role)
+        if pick is None:
+            lines.append(f"- {label}: {CREW_NO_DESIGNER}")
+            continue
+        effort = f" ({pick.target.effort})" if pick.target.effort else ""
+        lines.append(f"- {label} {g.CURRENT} `{pick.target.label}`{effort} · {quotas[role]}")
+        lines.append(f"  {pick.reason or CREW_PICKED}")
+        if pick.fallback is not None:
+            why = f" · {pick.fallback_reason}" if pick.fallback_reason else ""
+            lines.append(f"  Yedek {g.CURRENT} `{pick.fallback.label}`{why}")
+    lines.append("")
+    if unknown:
+        lines.append(crew_plan_unknown(unknown))
+    lines += [crew_proposal_cost(proposal), CREW_PROPOSAL_HOW]
+    return "\n".join(lines)
+
+
+def crew_proposal_summary(by: str, roles: Mapping[str, str]) -> str:
+    picked = ", ".join(f"{r} {m}" for r, m in roles.items())
+    return f"kadro önerisi · {by} · " + (picked or "sonuç yok")
+
+
 CREW_FLAGS_BROKEN = (
     "Ekip parçasının rolü eksik ya da tutarsız, parça başlatılmadı. "
     "Ayarlardaki `subagent_args` değerini denetle."
@@ -1604,8 +1837,8 @@ def crew_not_a_part(session_id: str) -> str:
     return f"{session_id} bu rolde çalışmış bir ekip parçası değil, devam ettirilmedi"
 
 
-def crew_over_plan(why: str) -> str:
-    return f"Plan kaldırmaz: {why}"
+def crew_over_plan(tasks: int | None) -> str:
+    return f"Plan kaldırmaz: ayda ~{tasks} iş." if tasks is not None else "Plan kaldırmaz."
 
 
 def crew_bad_model(value: str) -> str:
@@ -3069,7 +3302,6 @@ DESKTOP_PROJECT_ACTIVE = "Etkin"
 DESKTOP_PROJECT_MISSING = "Klasör bulunamadı"
 DESKTOP_PROJECT_FAILED_TITLE = "Klasör açılamadı"
 DESKTOP_PROJECT_FAILED = "Bu klasör açılamadı. Var olan bir klasör seçtiğinden emin ol."
-DESKTOP_STAT_PROJECTS = "Klasör"
 DESKTOP_ALL_PROJECTS = "Tüm klasörler"
 DESKTOP_SECTION_WORK = "Çalışma"
 DESKTOP_SECTION_DEV = "Geliştirme"
@@ -3090,10 +3322,6 @@ DESKTOP_GIT_DETACHED = "dal yok"
 DESKTOP_READY = "Hazır"
 DESKTOP_HOME_ASK = "Bugün ne geliştirmek istiyorsun?"
 DESKTOP_MODEL_TIP = "Modeli Ayarlar'dan değiştirebilirsin"
-DESKTOP_STAT_OPEN = "Açık oturum"
-DESKTOP_STAT_RUNNING = "Çalışan görev"
-DESKTOP_STAT_DONE = "Biten görev"
-DESKTOP_STAT_PROBLEMS = "Sorunlu görev"
 DESKTOP_PROJECT_TITLE = "Çalışma klasörü"
 DESKTOP_CHANGED_FILES = "Değişen dosyalar"
 DESKTOP_ACTIVITY_TITLE = "Son aktivite"
@@ -3168,7 +3396,7 @@ DESKTOP_TERMINAL_DELETE_ALL_TIP = "Biten komutların hepsi çıktılarıyla sili
 DESKTOP_TERMINAL_STATE = {"running": "çalışıyor", "ok": "bitti"}
 DESKTOP_SETTINGS_TITLE = "Ayarlar"
 DESKTOP_SETTINGS_CATEGORIES = {
-    "model": "Model",
+    "crew": "Kadro",
     "look": "Görünüm",
     "permission": "İzinler",
     "layers": "Katmanlar",
@@ -3177,10 +3405,8 @@ DESKTOP_SETTINGS_CATEGORIES = {
 DESKTOP_SETTINGS_SCOPE = "Seçimler öndeki oturum için geçerli. Yeni oturumlar da bunları kullanır."
 DESKTOP_SETTINGS_BUSY = "Görev sürerken ayar değişmez. Görev bitince burada."
 DESKTOP_SETTINGS_LOADING = "Yükleniyor…"
-DESKTOP_SETTINGS_MODEL = "Model"
 DESKTOP_SETTINGS_THEME = "Görünüm"
 DESKTOP_SETTINGS_THEME_NOTE = "Masaüstünün renk teması. Terminaldeki temayı etkilemez."
-DESKTOP_SETTINGS_EFFORT = "Düşünme düzeyi"
 DESKTOP_SETTINGS_APPLY = "Uygula"
 DESKTOP_SETTINGS_NO_CHANGE = "Değişen bir şey yok."
 DESKTOP_SETTINGS_PERMISSION = "İzinler"
@@ -3353,6 +3579,7 @@ DESKTOP_GAUGE_CONTEXT_USED = "kullanıldı"
 DESKTOP_GAUGE_CONTEXT_SPENT = "Bu oturumda giden"
 DESKTOP_GAUGE_MODELS_EMPTY = "Henüz model cevabı yok."
 DESKTOP_GAUGE_CALLS = "çağrı"
+DESKTOP_GAUGE_CREW = "Kadro"
 DESKTOP_GAUGE_COST_EMPTY = "Fiyat bilinmiyor ya da henüz model cevabı yok."
 DESKTOP_GAUGE_LIMITS = "Plan limiti"
 DESKTOP_GAUGE_UNDO_COUNT = "Kaydedilen geri alma noktası"
@@ -3438,6 +3665,7 @@ DESKTOP_CLOSE_YES = "Kapat ve durdur"
 DESKTOP_CLOSE_NO = "Vazgeç"
 DESKTOP_TAB_NEW = "Yeni oturum aç"
 DESKTOP_VIEW_WORK = "Çalışma"
+DESKTOP_VIEW_CREW = "İş başında"
 DESKTOP_VIEW_INSIDE = "Kaput"
 DESKTOP_COMPARE_TITLE = "Katman denemesi"
 DESKTOP_COMPARE_NOTE = (
@@ -3728,6 +3956,10 @@ def desktop_tokens(count: int) -> str:
     return f"{count:,} token".replace(",", ".")
 
 
+def desktop_head_breakdown(leader: int, crew: int) -> str:
+    return f"Lider {leader} adım · Kadro {crew} adım"
+
+
 def desktop_session_meta(when: str, turns: int) -> str:
     return f"{when} · {turns} görev"
 
@@ -3780,7 +4012,8 @@ WATCH_NOT_FOUND = "Bulunamadı"
 # --- /model advise ----------------------------------------
 ADVISE_TITLE = "Model önerisi"
 ADVISE_USAGE = (
-    "Kullanım: `/model advise` önerir, `/model advise apply` rolleri yazıp katmanları açar, "
+    "Kullanım: `/model advise` modelden kadro önerisi ister, `/model advise apply` öneriyi "
+    "kabul eder, `/model advise --rules` kurala göre hesaplanan paneli gösterir, "
     "`/model advise --yenile` benchmark karnesini tazeler."
 )
 ADVISE_NOTHING = "Bağlı sağlayıcı yok. `/connect` ile bir plan ya da anahtar ekle."
@@ -3790,12 +4023,12 @@ ADVISE_HEAD_ROLES = "Öneri"
 ADVISE_HEAD_HARD = "Zor iş için elle seç"
 ADVISE_HEAD_EXCLUDED = "Önerilmedi"
 ADVISE_HOW = (
-    "Uygula: `/model advise apply` (roller ve katmanları) · "
-    "`/model advise apply main` (ana model dahil)."
+    "Uygula: `/model advise --rules apply` (roller ve katmanları) · "
+    "`/model advise --rules apply main` (ana model dahil)."
 )
 ADVISE_LAYER_OFF = (
     "Model rolleri ya da alt ajan katmanı kapalı, roller çalışmaz. "
-    "`/model advise apply` ikisini de açar."
+    "`/model advise --rules apply` ikisini de açar."
 )
 ADVISE_LAYERS_FAILED = "Katmanlar açılamadı, hiçbir ayar yazılmadı"
 ADVISE_HEAD_TRAINING = "İstemleri eğitimde kullanır, önerilmedi"

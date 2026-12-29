@@ -29,6 +29,7 @@ from openhood.core.events import (
     ModelTextDelta,
     PermissionRequested,
     QuestionAsked,
+    SubagentPart,
     TaskFinished,
     TaskStarted,
     ToolFinished,
@@ -36,7 +37,7 @@ from openhood.core.events import (
 )
 from openhood.messages import ToolCall
 
-MessageKind = Literal["user", "agent", "note", "error", "question", "tool"]
+MessageKind = Literal["user", "agent", "note", "error", "question", "tool", "part"]
 StageStatus = Literal["running", "done", "failed"]
 
 # Harness layers whose intervention leaves a trace in the conversation: the ones that change the
@@ -79,6 +80,8 @@ class Message:
     text: str
     tool: ToolRun | None = None
     layer: str = ""  # a note a harness layer left: which one
+    role: str = ""  # a part that started or ended: whose, and which of the two
+    phase: str = ""
 
 
 @dataclass(frozen=True)
@@ -423,6 +426,9 @@ class SessionView:
                 del self.flow[:-MAX_FLOW]
                 if layer == "memory":
                     self.memory.append(copy.desktop_memory_line(action, text))
+            case SubagentPart(phase=phase) if phase != "progress":
+                line = copy.part_line(event.role, event.title, phase, "", event.denials)
+                self.messages.append(Message("part", line, role=event.role, phase=phase))
             case TaskFinished(reason=reason, error=error):
                 self._finish(reason, error)
             case _:

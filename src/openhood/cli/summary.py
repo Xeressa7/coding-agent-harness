@@ -87,6 +87,8 @@ class WorkSummary:
     input_tokens: int = 0
     output_tokens: int = 0
     usage_seen: bool = False
+    usage_missing: bool = False  # a model reply did not report its token counts
+    cost_missing: bool = False  # a model reply did not carry a price
     cost: float | None = None  # sum of the replies' cost; None while no price is known
     last_context: int | None = None  # son model çağrısının girdi token'ı ≈ bağlam boyutu
     last_output: int | None = None  # son çağrının çıktısı: bir sonraki isteğin girdisine eklenir
@@ -106,6 +108,8 @@ class WorkSummary:
                 self.model_calls += 1
                 if cost is not None:
                     self.cost = (self.cost or 0.0) + cost
+                else:
+                    self.cost_missing = True
                 if usage is not None:
                     self.usage_seen = True
                     self.input_tokens += usage.input_tokens or 0
@@ -113,6 +117,8 @@ class WorkSummary:
                     if usage.input_tokens is not None and not side:  # a job's own small context
                         self.last_context = usage.input_tokens
                         self.last_output = usage.output_tokens
+                else:
+                    self.usage_missing = True
             case ContextCompacted(tokens_after=after, cost_usd=cost):
                 if cost is not None:
                     self.cost = (self.cost or 0.0) + cost

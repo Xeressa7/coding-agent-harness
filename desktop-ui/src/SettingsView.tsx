@@ -1,4 +1,4 @@
-// Settings: model, thinking level, layers, theme and connections. The choices apply to the open
+// Settings: the crew (who does which job), layers, theme and connections. The choices apply to the open
 // session (new sessions use them too) and are locked while a task runs. A key is never shown: a
 // provider is only "connected" or not.
 import { useState } from "react";
@@ -7,6 +7,7 @@ import { useApp } from "./ctx";
 import { T, table } from "./texts";
 import type { Settings } from "./types";
 import { ConnectionsView } from "./ConnectionsView";
+import { CrewSetupView } from "./CrewSetup";
 import { canNotify, notifyOn, setNotify } from "./notify";
 import { Button, Card, Chips, Page, useResource } from "./ui";
 
@@ -14,7 +15,7 @@ export function SettingsView() {
   const app = useApp();
   const session = app.front && app.sessions[app.front] ? app.front : undefined; // the session in front
   const { data, reload } = useResource<Settings>("/api/settings", { session });
-  const [category, setCategory] = useState("model");
+  const [category, setCategory] = useState("crew");
   const [notices, setNotices] = useState(notifyOn());
   const [status, setStatus] = useState("");
   const [on, setOn] = useState<string[] | null>(null);
@@ -33,30 +34,10 @@ export function SettingsView() {
   const groups = [...new Set(data.layers.map((l) => l.group))];
 
   return (
-    <Page title={T("DESKTOP_SETTINGS_TITLE")} note={data.busy ? T("DESKTOP_SETTINGS_BUSY") : T("DESKTOP_SETTINGS_SCOPE")}>
+    <Page title={T("DESKTOP_SETTINGS_TITLE")} note={data.busy ? T("DESKTOP_SETTINGS_BUSY") : category === "crew" ? undefined : T("DESKTOP_SETTINGS_SCOPE")}>
       <Chips value={category} onPick={setCategory} options={categories} />
       {status && <p className="note small">{status}</p>}
-      {category === "model" && (
-        <div className="cards">
-          <Card title={T("DESKTOP_SETTINGS_MODEL")}>
-            <p className="muted small">{data.model}</p>
-            {data.models.length === 0 ? (
-              <p className="muted small">{data.modelsNote}</p>
-            ) : (
-              <select className="select" disabled={data.busy} value={data.models.find((m) => m.current)?.value ?? ""} onChange={(e) => void change("/api/settings/model", { value: e.target.value })} aria-label={T("DESKTOP_SETTINGS_MODEL")}>
-                {data.models.map((m) => <option key={m.value} value={m.value}>{m.label}</option>)}
-              </select>
-            )}
-          </Card>
-          <Card title={T("DESKTOP_SETTINGS_EFFORT")}>
-            {data.efforts.length === 0 ? (
-              <p className="muted small">{data.effortsNote}</p>
-            ) : (
-              <Chips value={data.efforts.find((e) => e.current)?.value ?? ""} onPick={(value) => !data.busy && void change("/api/settings/effort", { value })} options={data.efforts.map((e) => ({ value: e.value, label: e.label }))} />
-            )}
-          </Card>
-        </div>
-      )}
+      {category === "crew" && <CrewSetupView session={session} />}
       {category === "look" && canNotify() && (
         <Card title={T("DESKTOP_NOTIFY_TITLE")}>
           <p className="muted small">{T("DESKTOP_NOTIFY_NOTE")}</p>

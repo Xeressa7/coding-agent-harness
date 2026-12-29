@@ -195,6 +195,16 @@ def packages_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 @pytest.fixture(autouse=True)
+def scorecard_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Capability caches read the real home unless redirected; tests never depend on them."""
+    from openhood.core import capability, model_scorecard
+
+    monkeypatch.setattr(model_scorecard, "CACHE_FILE", tmp_path / "scorecard.json")
+    monkeypatch.setattr(capability, "CACHE_FILE", tmp_path / "openrouter.json")
+    return tmp_path / "openrouter.json"
+
+
+@pytest.fixture(autouse=True)
 def run_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Live-session registry in a temp folder; the real ~/.openhood/run is never written."""
     from openhood.environments import live_client

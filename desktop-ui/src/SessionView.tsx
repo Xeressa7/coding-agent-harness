@@ -2,6 +2,7 @@
 // session's name and its tabs live in the title bar, its state and numbers in the work view.
 import { ChangesView } from "./ChangesView";
 import { CompareView } from "./CompareView";
+import { CrewView } from "./CrewView";
 import type { View } from "./ctx";
 import { FilesView } from "./FilesView";
 import { InsideView } from "./InsideView";
@@ -17,6 +18,7 @@ export function SessionView({ session, view }: { session: Session; view: View })
   const pane = (which: View) => (
     <>
       {which === "work" && <WorkView session={session} />}
+      {which === "crew" && <CrewView session={session} />}
       {which === "changes" && <ChangesView session={session} />}
       {which === "terminal" && <TerminalView session={session} />}
       {which === "files" && <FilesView />}

@@ -236,9 +236,10 @@ class AgentParams(StrictParams):
     )
     role: str = Field(
         default="worker",
-        description="Who does this part: worker changes files, researcher reads and searches, "
-        "designer plans interface work, reviewer checks a finished change. Only worker writes; "
-        "none runs commands or uses the network",
+        description="Who does this part: worker changes files, researcher does external "
+        "web/docs research when web tools are configured, designer plans interface work, "
+        "reviewer checks a finished change. Only worker writes; none runs commands or uses "
+        "the network",
         json_schema_extra={"enum": list(CREW)},
     )
     title: str = Field(default="", description="A few words naming this part")

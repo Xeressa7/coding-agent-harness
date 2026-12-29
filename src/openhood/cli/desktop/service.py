@@ -122,6 +122,8 @@ def _message_json(m: Message) -> JSON:
     row: JSON = {"kind": m.kind, "text": m.text}
     if m.layer:
         row["layer"] = m.layer
+    if m.role:
+        row["role"], row["phase"] = m.role, m.phase
     if m.tool is not None:
         t = m.tool
         row["tool"] = {
@@ -142,6 +144,35 @@ class Open:
 
     id: str
     tab: Tab
+
+
+@dataclass(frozen=True)
+class _Usage:
+    """Steps, tokens and cost of the latest task: leader and crew parts, known values only."""
+
+    leader_steps: int = 0
+    leader_tokens: int | None = None
+    leader_cost: float | None = None
+    crew_parts: int = 0
+    crew_steps: int = 0
+    crew_tokens: int | None = None
+    crew_cost: float | None = None
+    tokens_partial: bool = False
+    cost_partial: bool = False
+
+    @property
+    def steps(self) -> int:
+        return self.leader_steps + self.crew_steps
+
+    @property
+    def tokens(self) -> int | None:
+        known = [v for v in (self.leader_tokens, self.crew_tokens) if v is not None]
+        return sum(known) if known else None
+
+    @property
+    def cost(self) -> float | None:
+        known = [v for v in (self.leader_cost, self.crew_cost) if v is not None]
+        return sum(known) if known else None
 
 
 def _make_room(queue: "asyncio.Queue[JSON]") -> None:
@@ -173,6 +204,7 @@ class DesktopService:
         self._projects_file = projects_file  # None: kept in memory, never written
         self._pins_file = pins_file
         self._spare: ChatSession | None = first  # the session the next tab will use
+        self._crew_setup = first.crew_setup  # one proposal for the whole app session
         self._first = first.root
         self._first_dir = first.sessions_dir
         self._home_dir = first.sessions_dir.parent
@@ -259,8 +291,11 @@ class DesktopService:
 
     def _build_session(self, root: Path) -> ChatSession:
         if same_folder(root, self._first) or self._make_session_in is None:
-            return self._make_session()
-        return self._make_session_in(root)
+            session = self._make_session()
+        else:
+            session = self._make_session_in(root)
+        session.crew_setup = self._crew_setup
+        return session
 
     def _ensure_spare(self) -> ChatSession:
         """The session kept ready for the next tab: always one of the active project."""
@@ -319,9 +354,43 @@ class DesktopService:
 
     # ------------------------------------------------------------------ session snapshots
 
+    @staticmethod
+    def _usage(entry: Open) -> _Usage:
+        """Latest task's use: leader summary plus every crew part, summed where known."""
+        summary = entry.tab.view.summary
+        parts = entry.tab.view.crew.view()["parts"]
+        costs = [p["cost_usd"] for p in parts if p["cost_usd"] is not None]
+        tokens = [p["tokens"] for p in parts if p["tokens"] is not None]
+        return _Usage(
+            leader_steps=summary.model_calls,
+            leader_tokens=(
+                summary.input_tokens + summary.output_tokens if summary.usage_seen else None
+            ),
+            leader_cost=summary.cost,
+            crew_parts=len(parts),
+            crew_steps=sum(p["steps"] for p in parts),
+            crew_tokens=sum(tokens) if tokens else None,
+            crew_cost=sum(costs) if costs else None,
+            tokens_partial=(
+                (
+                    summary.model_calls > 0
+                    and (not summary.usage_seen or getattr(summary, "usage_missing", False))
+                )
+                or any(p["tokens"] is None for p in parts)
+            ),
+            cost_partial=(
+                (
+                    summary.model_calls > 0
+                    and (summary.cost is None or getattr(summary, "cost_missing", False))
+                )
+                or any(p["cost_usd"] is None for p in parts)
+            ),
+        )
+
     def snapshot(self, entry: Open) -> JSON:
         tab, view = entry.tab, entry.tab.view
         summary = view.summary
+        usage = self._usage(entry)
         asking = view.permission
         permission: JSON | None = None
         if asking is not None:
@@ -333,7 +402,6 @@ class DesktopService:
                 "summary": asking.summary,
                 "diff": _rows(diff) if diff else None,
             }
-        total = summary.input_tokens + summary.output_tokens
         warning = ""
         if (
             tab.running
@@ -359,7 +427,7 @@ class DesktopService:
             ],
             "models": [{"name": name, "calls": n} for name, n in view.models.items()],
             "checkpoints": view.checkpoints,
-            "steps": summary.model_calls,
+            "steps": usage.steps,
             "duration": (
                 elapsed(summary.last_duration) if not tab.running and summary.last_duration else ""
             ),
@@ -390,8 +458,28 @@ class DesktopService:
                 {"path": p, "marks": copy.desktop_file_marks(codes)}
                 for p, codes in summary.files.items()
             ],
-            "tokens": copy.desktop_tokens(total) if summary.usage_seen else "",
-            "cost": cost_text(summary.cost) if summary.cost is not None else "",
+            "tokens": copy.desktop_tokens(usage.tokens) if usage.tokens is not None else "",
+            "cost": cost_text(usage.cost) if usage.cost is not None else "",
+            "tokensPartial": usage.tokens_partial,
+            "costPartial": usage.cost_partial,
+            "stepsTitle": copy.desktop_head_breakdown(usage.leader_steps, usage.crew_steps),
+            "leader": {
+                "steps": usage.leader_steps,
+                "tokens": (
+                    copy.desktop_tokens(usage.leader_tokens)
+                    if usage.leader_tokens is not None
+                    else ""
+                ),
+                "cost": cost_text(usage.leader_cost) if usage.leader_cost is not None else "",
+            },
+            "crew": {
+                "parts": usage.crew_parts,
+                "steps": usage.crew_steps,
+                "tokens": (
+                    copy.desktop_tokens(usage.crew_tokens) if usage.crew_tokens is not None else ""
+                ),
+                "cost": cost_text(usage.crew_cost) if usage.crew_cost is not None else "",
+            },
             "permission": permission,
             "question": (
                 {
@@ -427,14 +515,14 @@ class DesktopService:
 
     # ------------------------------------------------------------------ crew
 
-    def crew_view(self, session_id: str) -> JSON | None:
+    def crew_view(self, session_id: str, task: int | None = None) -> JSON | None:
         entry = self._entry(session_id)
-        return self._crew_json(entry) if entry is not None else None
+        return self._crew_json(entry, task) if entry is not None else None
 
     @staticmethod
-    def _crew_json(entry: Open) -> JSON:
+    def _crew_json(entry: Open, task: int | None = None) -> JSON:
         return {
-            **crew_data.view(entry.tab.view.crew),
+            **crew_data.view(entry.tab.view.crew, task),
             "layers_on": crew_data.is_on(entry.tab.session),
         }
 
@@ -451,23 +539,64 @@ class DesktopService:
         return await crew_data.candidates(self._crew_session(session_id), role)
 
     async def set_role(self, session_id: str | None, role: str, value: str) -> JSON | None:
+        editing = self._crew_setup.proposal is not None
         return await self._change_crew(
             session_id,
             lambda session: crew_data.set_role(session, role, value),
-            main=role == "main",
+            main=role == "main" and not editing,
+            share=not editing,
         )
 
-    async def apply_crew(self, session_id: str | None, main: bool) -> JSON | None:
-        return await self._change_crew(
-            session_id, lambda session: crew_data.apply(session, main), main=main
-        )
+    async def apply_crew(self, session_id: str | None) -> JSON | None:
+        return await self._change_crew(session_id, crew_data.apply, main=True)
+
+    async def propose_crew(self, session_id: str | None) -> JSON | None:
+        """Starts the proposal and answers at once: a model may take minutes, and a task must
+        not wait for it."""
+
+        async def start(session: ChatSession) -> JSON:
+            ticket = session.begin_proposal()
+            if ticket is None:
+                return {"ok": False, "text": copy.CREW_ALREADY_THINKING}
+            self._later(self._run_proposal(session, ticket))
+            return {"ok": True, "text": copy.CREW_STARTED}
+
+        return await self._change_crew(session_id, start, share=False)
+
+    async def _run_proposal(self, session: ChatSession, ticket: int) -> None:
+        try:
+            await session.run_proposal(ticket)
+        finally:
+            self.publish({"type": "crew_setup"})
+
+    async def dismiss_crew(self, session_id: str | None) -> JSON | None:
+        async def change(session: ChatSession) -> JSON:
+            return crew_data.dismiss(session)
+
+        return await self._change_crew(session_id, change, share=False)
+
+    async def set_plan(
+        self, session_id: str | None, provider: str, plan: str | None
+    ) -> JSON | None:
+        async def change(session: ChatSession) -> JSON:
+            return crew_data.set_plan(session, provider, plan)
+
+        return await self._change_crew(session_id, change)
+
+    async def crew_off(self, session_id: str | None) -> JSON | None:
+        async def change(session: ChatSession) -> JSON:
+            return crew_data.off(session)
+
+        return await self._change_crew(session_id, change, off=True)
 
     async def _change_crew(
         self,
         session_id: str | None,
         change: Callable[[ChatSession], Awaitable[JSON]],
         *,
-        main: bool,
+        main: bool = False,
+        share: bool = True,
+        off: bool = False,
     ) -> JSON | None:
         """Runs one change of the crew; None for a session that is closed. A change waits on the
         network and rebuilds the agent: a task sent meanwhile starts after it (`setup`)."""
@@ -480,8 +609,8 @@ class DesktopService:
             if self._in_use(session):  # it waited behind another change
                 return {"ok": False, "text": copy.CREW_BUSY}
             reply = await change(session)
-            if reply["ok"]:
-                self._share_crew(session, main)
+            if reply["ok"] and share:
+                self._share_crew(session, main, off=off)
         self.publish({"type": "crew_setup"})
         return reply
 
@@ -490,17 +619,17 @@ class DesktopService:
         entry = next((e for e in self.opened if e.tab.session is session), None)
         return session.children_running or (entry is not None and entry.tab.running)
 
-    def _share_crew(self, source: ChatSession, main: bool) -> None:
+    def _share_crew(self, source: ChatSession, main: bool, *, off: bool = False) -> None:
         """Every session that has not started yet works with the crew just saved, so the page
         never says "on" for a task that would run without it."""
         for entry in self.opened:
             session = entry.tab.session
             if entry.tab.blank and session is not source and not session.setup.locked():
-                session.adopt_crew(source, main=main)
+                session.adopt_crew(source, main=main, off=off)
             if entry.tab.blank or session is source:
                 self._touch(entry)  # its label and layers may have changed
         if self._spare is not None and not self._spare.setup.locked():
-            self._spare.adopt_crew(source, main=main)
+            self._spare.adopt_crew(source, main=main, off=off)
 
     # ------------------------------------------------------------------ sessions (open, run)
 
@@ -1355,12 +1484,26 @@ class DesktopService:
         except Exception:  # a slow or missing limits answer never blocks the bar
             windows = []
         limits = inside_data.limit_rows(windows, datetime.now().astimezone())
+        usage = self._usage(entry)
         return {
             "context": inside_data.context_view(
                 summary.context_used, info.context_window if info is not None else None
             ),
-            "tokens": summary.input_tokens + summary.output_tokens if summary.usage_seen else None,
-            "cost": cost_text(summary.cost) if summary.cost is not None else "",
+            "tokens": usage.tokens,
+            "cost": cost_text(usage.cost) if usage.cost is not None else "",
+            "tokensPartial": usage.tokens_partial,
+            "costPartial": usage.cost_partial,
+            "leader": {
+                "steps": usage.leader_steps,
+                "tokens": usage.leader_tokens,
+                "cost": cost_text(usage.leader_cost) if usage.leader_cost is not None else "",
+            },
+            "crew": {
+                "parts": usage.crew_parts,
+                "steps": usage.crew_steps,
+                "tokens": usage.crew_tokens,
+                "cost": cost_text(usage.crew_cost) if usage.crew_cost is not None else "",
+            },
             "limits": [
                 {
                     "label": r.label,

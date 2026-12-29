@@ -33,6 +33,7 @@ class PartUpdate:
     action: str = ""  # what it is doing, from the tool's own describe
     steps: int = 0
     cost_usd: float | None = None
+    tokens: int | None = None
     result: str = ""  # one line, once it ended
     subtype: str = ""  # how it ended, once it ended
     denials: tuple[str, ...] = ()
@@ -164,7 +165,9 @@ class PartWatcher:
             if used is not None:
                 self.tokens = (self.tokens or 0) + used
             cost = _number(event.get("cost_usd"))
-            return now if cost is None else replace(now, cost_usd=(now.cost_usd or 0.0) + cost)
+            if cost is not None:
+                return replace(now, tokens=self.tokens, cost_usd=(now.cost_usd or 0.0) + cost)
+            return now if self.tokens is None else replace(now, tokens=self.tokens)
         if kind == "tool_started" and isinstance(call := event.get("call"), dict):
             name = str(cast(dict[str, Any], call).get("name") or "")
             summary = event.get("summary")
@@ -186,7 +189,14 @@ class PartWatcher:
             phase = "done"
         # A failure says why; a refused permission still carries the child's answer.
         why = result.error if phase == "failed" and not result.permission_denials else None
-        self._now = now = replace(now, cost_usd=whole(now.cost_usd, result.total_cost_usd))
+        self._now = now = replace(
+            now,
+            cost_usd=whole(now.cost_usd, result.total_cost_usd),
+            tokens=whole(
+                self.tokens,
+                result.tokens if result.tokens is not None else tokens_of(result.usage),
+            ),
+        )
         self._feed.push(
             replace(
                 now,

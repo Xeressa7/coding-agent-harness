@@ -442,7 +442,7 @@ def test_advice_panel_shows_numbers_reasons_sources_and_the_apply_hint() -> None
     assert "deepseek-v4-pro" in panel and "aynı hatta" not in panel  # v4-pro: gate, not recency
     assert "OpenCode Go belgeleri, models.dev, DeepSeek fiyat sayfası, 2026-12-15" in panel
     assert "(UTC 12:00)" in panel
-    assert "/model advise apply" in panel and copy.ADVISE_LAYER_OFF in panel
+    assert "/model advise --rules apply" in panel and copy.ADVISE_LAYER_OFF in panel
     # The layer warning leads the window, the title is the window's own, decimals use commas.
     assert panel.startswith(f"{g.WARN} {copy.ADVISE_LAYER_OFF}\n")
     assert panel.index(copy.ADVISE_LAYER_OFF) < panel.index(f"**{copy.ADVISE_HEAD_ROLES}**")
@@ -638,7 +638,7 @@ def advise_session(
 async def test_model_advise_shows_the_panel_and_logs_the_event(tmp_path: Path) -> None:
     saved: list[Any] = []
     session = advise_session(tmp_path, saved)
-    reply = await session.run("/model advise")
+    reply = await session.run("/model advise --rules")
     assert "chatgpt/gpt-6.2-sol" in reply.text and "deepseek-v4.1-flash" in reply.text
     assert "kimi-k3.1-pro" in reply.text
     assert saved == []  # showing never writes
@@ -653,7 +653,7 @@ async def test_model_advise_apply_writes_the_roles_and_keeps_the_main_model(
 ) -> None:
     saved: list[Any] = []
     session = advise_session(tmp_path, saved)
-    reply = await session.run("/model advise apply")
+    reply = await session.run("/model advise --rules apply")
     roles, main = saved[0]
     assert main is None
     cheap = f"{GO}/deepseek-v4.1-flash"
@@ -671,13 +671,13 @@ async def test_apply_main_switches_first_and_saves_nothing_when_the_switch_fails
 ) -> None:
     saved: list[Any] = []
     session = advise_session(tmp_path, saved, main=("chatgpt", "gpt-6-luna"), models=_models())
-    reply = await session.run("/model advise apply main")
+    reply = await session.run("/model advise --rules apply main")
     assert saved == [] and session.model == "gpt-6-luna"
     assert session.roles.config.roles == {} and copy.ADVISE_SWITCH_FAILED in reply.text
     ok = advise_session(
         tmp_path, saved, main=("chatgpt", "gpt-6-luna"), models=_models("gpt-6.2-sol")
     )
-    await ok.run("/model advise apply main")
+    await ok.run("/model advise --rules apply main")
     assert ok.model == "gpt-6.2-sol"
     (roles, main) = saved[0]
     assert main == "chatgpt/gpt-6.2-sol" and "compact" in roles
@@ -717,7 +717,7 @@ async def test_apply_main_rolls_the_main_model_back_when_saving_fails(tmp_path: 
         raise OSError("disk full")
 
     session._save_roles = broken  # type: ignore[reportPrivateUsage]
-    reply = await session.run("/model advise apply main")
+    reply = await session.run("/model advise --rules apply main")
     assert copy.ADVISE_SAVE_FAILED in reply.text
     assert session.model == "gpt-6-luna" and session.roles.config.roles == {}
 
@@ -772,7 +772,7 @@ async def test_a_local_provider_that_is_neither_set_up_nor_answering_is_invisibl
     session._probe_local = silent  # pyright: ignore[reportPrivateUsage]
     advice = await session._advice()  # pyright: ignore[reportPrivateUsage]
     assert local_unplanned(advice) == [] and sorted(probed) == ["lmstudio", "ollama"]
-    assert "yerel" not in (await session.run("/model advise")).text
+    assert "yerel" not in (await session.run("/model advise --rules")).text
 
 
 async def test_a_local_provider_that_answers_on_loopback_is_listed(tmp_path: Path) -> None:

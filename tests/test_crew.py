@@ -22,7 +22,7 @@ from openhood.cli.desktop.service import DesktopService
 from openhood.core.advisor import AdvisorInputs, advise, candidate_rows
 from openhood.core.agent import Agent
 from openhood.core.anatomy import get_preset
-from openhood.core.crew import crew_view
+from openhood.core.crew import CrewState, crew_view
 from openhood.core.events import (
     Event,
     ModelReplied,
@@ -337,6 +337,15 @@ async def test_a_running_child_reports_while_it_runs(child: Path) -> None:
     assert record["role"] == "researcher"
 
 
+async def test_a_parts_tokens_follow_its_stream_and_result(child: Path) -> None:
+    events = await asyncio.wait_for(collect(parent(child, script_of(agent_call("ok")))), timeout=30)
+    assert any(p.tokens == 110 for p in parts(events, "progress"))
+    (done,) = parts(events, "done")
+    assert done.tokens == 330
+    view = crew_view(events)
+    assert (view["totals"]["steps"], view["totals"]["tokens"]) == (2, 330)
+
+
 async def test_a_chatty_child_is_coalesced(child: Path) -> None:
     events = await asyncio.wait_for(
         collect(parent(child, script_of(agent_call("many")))), timeout=30
@@ -476,7 +485,7 @@ def crew_session(
         load_prompt=lambda anatomy: "talimat",
         sessions_dir=root.with_name(root.name + "-logs"),
         role_ready=lambda name: (name == "openai", "anahtar yok"),
-        save_roles=lambda roles, main, layers: saved.append((roles, main, tuple(layers))),
+        save_roles=lambda roles, main, layers, *_: saved.append((roles, main, tuple(layers))),
         permission_mode=PermissionMode.BYPASS,
         **more,
     )
@@ -542,7 +551,11 @@ async def test_the_crew_view_is_pushed_and_follows_a_child_after_the_turn(
             message = queue.get_nowait()
             if message["type"] == "crew":
                 pushed.append(message["data"])
-        return bool(pushed) and pushed[-1]["parts"][0]["state"] == "done"
+        return (
+            bool(pushed)
+            and bool(pushed[-1]["parts"])
+            and pushed[-1]["parts"][0]["state"] == "done"
+        )
 
     await until(done)
     assert pushed[-1]["totals"]["done"] == 1
@@ -571,17 +584,9 @@ async def test_a_left_conversation_forgets_its_parts(child: Path) -> None:
     assert feed.drain() == [] and not feed.busy
 
 
-async def test_the_current_crew_and_its_proposal(desk: Desk) -> None:
+async def test_saved_roles_with_the_layers_closed_are_not_a_crew(desk: Desk) -> None:
     data = await desk.get("/api/crew")
-    roles = {row["role"]: row for row in data["roles"]}
-    assert list(roles) == ["main", "worker", "researcher", "designer", "reviewer"]
-    assert roles["worker"]["label"] == "İşçi"
-    assert roles["main"]["model"] == "gpt-5.5"
-    assert roles["worker"]["reason"] == copy.CREW_LAYER_OFF
-    assert set(roles["main"]["inputs"]) == {"image", "video", "audio"}
-    assert roles["main"]["tasks_per_month"] is None
-    assert data["proposal"]["designer"]["model"] == "gpt-6.2-sol"
-    assert data["layers_on"] is False
+    assert (data["status"], data["roles"], data["layers_on"]) == ("none", [], False)
 
 
 async def test_candidates_say_why_one_does_not_fit(desk: Desk) -> None:
@@ -598,7 +603,7 @@ async def test_setting_one_role_saves_it_and_opens_the_layers(desk: Desk) -> Non
     assert reply["ok"] is True
     assert desk.saved == [({"worker": "openai/gpt-6-luna"}, None, ("model_roles", "subagents"))]
     data = await desk.get("/api/crew")
-    assert data["layers_on"] is True
+    assert data["layers_on"] is True and data["status"] == "on"
     worker = next(r for r in data["roles"] if r["role"] == "worker")
     assert worker["model"] == "gpt-6-luna"
 
@@ -615,12 +620,10 @@ async def test_an_unusable_choice_is_refused(desk: Desk) -> None:
     assert desk.saved == []
 
 
-async def test_accepting_the_proposal_writes_every_role(desk: Desk) -> None:
-    reply = await desk.post("/api/crew/apply", main=False)
-    assert reply["ok"] is True
-    ((roles, main, layers),) = desk.saved
-    assert set(roles) == set(ROLES) and main is None
-    assert layers == ("model_roles", "subagents")
+async def test_there_is_nothing_to_accept_before_a_proposal(desk: Desk) -> None:
+    reply = await desk.post("/api/crew/apply")
+    assert reply == {"ok": False, "text": copy.CREW_NO_PROPOSAL.replace("`", "")}
+    assert desk.saved == []
 
 
 # ---------------------------------------------------------------- terminal
@@ -654,3 +657,141 @@ async def test_the_running_tool_row_says_what_the_child_is_doing(child: Path) ->
         (child / "gate").write_text("go", encoding="utf-8")
         await wait_for(lambda: not app.busy)
         assert not any("README.md" in row for row in rows())  # the finished row replaces it
+
+
+# ---------------------------------------------------------------- the desktop's words
+
+
+def test_the_leader_says_what_it_is_doing() -> None:
+    assert copy.crew_headline("working", 4, 2, 0) == "İşi 4 parçaya böldü, sırayı veriyor"
+    assert copy.crew_headline("working", 0, 0, 0) == "İşi kendisi yapıyor"
+    assert copy.crew_headline("done", 0, 0, 0) == copy.DESKTOP_CREW_NOT_SPLIT
+    assert "arka planda" in copy.crew_headline("done", 2, 1, 0)
+    assert copy.crew_headline("done", 3, 0, 1) == "3 parçadan 1 tanesi takıldı"
+
+
+def test_the_tally_names_only_the_states_in_use() -> None:
+    counts = {"waiting": 1, "running": 2, "done": 1, "failed": 0, "stopped": 0}
+    assert copy.crew_tally(counts) == "1 bitti · 2 çalışıyor · 1 bekliyor"
+
+
+async def test_a_part_leaves_a_line_in_the_conversation(desk: Desk, child: Path) -> None:
+    session_id = (await desk.post("/api/sessions", text="iş"))["id"]
+    await until(lambda: not desk.service.session(session_id)["running"])  # type: ignore[index]
+
+    def lines() -> list[Any]:
+        snapshot = desk.service.session(session_id)
+        assert snapshot is not None
+        return [m for m in snapshot["messages"] if m["kind"] == "part"]
+
+    assert [(m["role"], m["phase"]) for m in lines()] == [("worker", "started")]
+    (child / "gate").write_text("go", encoding="utf-8")
+    await until(lambda: len(lines()) == 2)
+    assert lines()[-1]["phase"] == "done" and "Arka" in lines()[-1]["text"]
+    view = await desk.get(f"/api/sessions/{session_id}/crew")
+    assert view["totals"]["tally"] == "1 bitti" and view["leader"]["headline"]
+
+
+async def test_the_role_rows_name_the_provider_shortly(desk: Desk) -> None:
+    await desk.post("/api/crew/role", role="worker", value="openai/gpt-6-luna")
+    data = await desk.get("/api/crew")
+    worker = next(r for r in data["roles"] if r["role"] == "worker")
+    assert worker["provider_label"] == copy.provider_label("openai")
+    assert worker["training"] is False
+
+
+def test_a_model_the_plan_cannot_carry_is_refused_in_a_few_words() -> None:
+    assert copy.crew_over_plan(2) == "Plan kaldırmaz: ayda ~2 iş."
+    assert copy.crew_over_plan(None) == "Plan kaldırmaz."
+
+
+# ---------------------------------------------------------------- how the work unfolded
+
+
+def reply(second: int, *calls: ToolCall, text: str = "") -> ModelReplied:
+    return ModelReplied(step=1, text=text, tool_calls=calls, timestamp=at(second))
+
+
+def hand(call_id: str, role: str, prompt: str) -> ToolCall:
+    arguments = json.dumps({"role": role, "title": prompt, "prompt": prompt})
+    return ToolCall(id=call_id, name="agent", arguments=arguments)
+
+
+def told(call: ToolCall, text: str) -> ToolFinished:
+    content = f"openhood · success\n--- result ---\n{text}"
+    result = {"tool_call_id": call.id, "content": content}
+    return ToolFinished.model_validate(
+        {"kind": "tool_finished", "call": call, "result": result, "timestamp": at(9)}
+    )
+
+
+def story() -> list[Event]:
+    """The leader looks, sends a researcher, then two workers, then the reviewer."""
+    looks = ToolCall(id="r1", name="read_file", arguments="{}")
+    a = hand("a", "researcher", "Bul")
+    b, c = hand("b", "worker", "Düzelt bir"), hand("c", "worker", "Düzelt iki")
+    d = hand("d", "reviewer", "Denetle")
+    events: list[Event] = [
+        TaskStarted(task="iş", provider="openai", model="gpt-6-luna", timestamp=at(0)),
+        reply(1, looks),
+        ToolStarted(call=looks, category="read"),
+        reply(2, a),
+    ]
+    events += [part("started", part_id="pa", call_id="a", role="researcher")]
+    events += [part("done", part_id="pa", call_id="a", role="researcher"), told(a, "3 yer var")]
+    events += [reply(3, b, c, text="3 yeri düzelttiriyorum")]
+    for call, key in ((b, "pb"), (c, "pc")):
+        events += [part("started", part_id=key, call_id=call.id)]
+        events += [part("done", part_id=key, call_id=call.id), told(call, "tamam")]
+    events += [reply(4, d), part("started", part_id="pd", call_id="d", role="reviewer")]
+    events += [part("done", part_id="pd", call_id="d", role="reviewer"), told(d, "sorun yok")]
+    events += [reply(5, text="Bitti, testler geçti."), TaskFinished(reason="done", steps=5)]
+    return events
+
+
+def test_the_flow_keeps_the_order_the_work_happened_in() -> None:
+    view = crew_view(story())
+    assert [e["kind"] for e in view["flow"]] == ["leader", "round"] * 3 + ["leader"]
+    first, one, second, two, _, _, last = view["flow"]
+    assert (first["text"], first["steps"], one["parts"]) == ("", 1, ["a"])
+    assert (second["text"], two["parts"]) == ("3 yeri düzelttiriyorum", ["b", "c"])
+    assert last["final"] and last["text"] == "Bitti, testler geçti."
+    researcher = view["parts"][0]
+    assert (researcher["asked"], researcher["answer"]) == ("Bul", "3 yer var")
+
+
+def test_every_task_of_a_session_stays_readable() -> None:
+    state = CrewState()
+    again = [TaskStarted(task="ikinci", timestamp=at(20)), reply(21, text="Tamam.")]
+    for event in [*story(), *again, TaskFinished(reason="done", steps=1, timestamp=at(22))]:
+        state.apply(event)
+    latest = state.view()
+    assert (latest["task"], latest["parts"], latest["flow"]) == (1, [], [])
+    assert latest["not_split"] and [t["parts"] for t in latest["tasks"]] == [4, 0]
+    earlier = state.view(task=0)
+    assert earlier["totals"]["done"] == 4 and len(earlier["flow"]) == 7
+    assert state.view(task=9)["task"] == 1
+
+
+def test_a_refused_hand_out_leaves_nothing_in_the_flow() -> None:
+    call = hand("x", "worker", "Yaz")
+    events: list[Event] = [TaskStarted(task="iş", timestamp=at(0)), reply(1, call)]
+    events.append(told(call, "olmadı"))
+    assert crew_view(events)["flow"] == []
+
+
+def test_the_leader_line_is_never_invented() -> None:
+    assert copy.crew_looked(6, False) == "Projeye kendisi baktı · 6 adım"
+    assert copy.crew_looked(2, True) == "Kendisi çalıştı · 2 adım"
+    assert copy.crew_looked(0, False) == "Parçaları dağıttı"
+
+
+def test_a_saved_log_tells_the_same_story_again(tmp_path: Path) -> None:
+    log = SessionLogger(tmp_path / "s.jsonl")
+    for event in story():
+        log.write(event)
+    state = CrewState()
+    for event in read_session(log.path):
+        state.apply(event)
+    state.settle()
+    assert state.view()["flow"] == crew_view(story())["flow"]
