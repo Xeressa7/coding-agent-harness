@@ -7,12 +7,16 @@ the real `crew_proposal.check`. Production advice still asks the proposing model
 
 from __future__ import annotations
 
+import copy
+import hashlib
+import json
+import time
 from collections import Counter
 from collections.abc import Mapping, Sequence
-from typing import Any
+from typing import Any, cast
 
-from openhood.core import crew_proposal
-from openhood.core.crew_proposal import Listed
+from openhood.core import crew_optimizer, crew_proposal
+from openhood.core.crew_proposal import Listed, Pick
 from openhood.scenario.schema import (
     ProviderProfile,
     Scenario,
@@ -29,8 +33,49 @@ LAB_NOTE = (
 QUALITY_NOTE = (
     "not_assessed: deterministic lab reference selection is not an independent quality judgment"
 )
+OPTIMIZER_LABEL = (
+    "Lab-only deterministic exact CrewOptimizer reference within the declared legacy search "
+    "domain; validates with the unchanged crew_proposal.check and is not product advice"
+)
+LEGACY_DEGRADATION_AVOIDABLE_SEMANTICS = (
+    "true = optimizer found a validator-accepted FEASIBLE assignment against valid legacy "
+    "DEGRADED (positive witness allowed even if search is truncated); false = complete "
+    "declared-domain search found no FEASIBLE assignment; null = legacy outcome is not "
+    "DEGRADED or truncated search found no witness. Measures avoidability of legacy "
+    "degradation under the frozen policy, not operational crew quality."
+)
 CORE_ROLES = ("main", "worker")
 _ROLES = crew_proposal.PROPOSAL_ROLES
+LEGACY_LLM_PROBE_LABEL = "Historical documented LLM probe; not rerun for PR-1"
+LEGACY_LLM_PROBE_ARTIFACT_DATE = "2026-12-29"
+LEGACY_LLM_PROBE_SOURCE = "reports/senaryo-lab-2026-12-29/README.md"
+LEGACY_LLM_PROBE_PROPOSER = "opencode-go/deepseek-v4.1-flash#high"
+LEGACY_LLM_PROBE_TOTALS = {
+    "FEASIBLE": 4,
+    "DEGRADED": 12,
+    "INFEASIBLE": 1,
+    "INVALID": 0,
+}
+LEGACY_LLM_PROBE_OUTCOMES = {
+    "plus-claude-api": "FEASIBLE",
+    "pro200-claude-api": "FEASIBLE",
+    "plus-google-ultra-claude-api": "FEASIBLE",
+    "pro200-mid-task-handover": "FEASIBLE",
+    "plus-opencode-go-cold": "DEGRADED",
+    "google-ultra-opencode-go": "DEGRADED",
+    "goat-plus": "DEGRADED",
+    "pro200-opencode-go": "DEGRADED",
+    "goat-opencode-go-claude-api": "DEGRADED",
+    "claude-api-opencode-go": "DEGRADED",
+    "claude-api-local-ollama": "DEGRADED",
+    "single-opencode-go": "DEGRADED",
+    "single-chatgpt-plus": "DEGRADED",
+    "plus-opencode-go-tight-quota": "DEGRADED",
+    "pro200-leader-exhausted-fallback": "DEGRADED",
+    "goat-opencode-go-vision-gap": "DEGRADED",
+    "both-held-no-fallback": "INFEASIBLE",
+}
+_COMPARISON_CACHE: dict[str, dict[str, Any]] = {}
 
 
 def assess_outcome(
@@ -443,7 +488,7 @@ def build_report(name: str) -> dict[str, Any]:
 
 def _evidence_label(row: Mapping[str, Any]) -> str:
     if row.get("bench_source") == "snapshot":
-        evidence = row.get("evidence") or []
+        evidence = cast(list[Mapping[str, Any]], row.get("evidence") or [])
         sources = sorted({str(item.get("source", "")) for item in evidence if item.get("source")})
         dates = sorted(
             {
@@ -459,17 +504,7 @@ def _evidence_label(row: Mapping[str, Any]) -> str:
     return "none (not in snapshot)"
 
 
-def report_for_world(w: World) -> dict[str, Any]:
-    scenario = w.scenario
-    listed = list(w.listed)
-    fits = _fits(listed)
-    answer = reference_answer(listed)
-    picks, problems = w.check(answer)
-    outcome = assess_outcome(listed, picks, problems)
-    providers, readability = _provider_json(scenario, w.profiles, listed)
-    fallback_sim = w.simulate_fallbacks()
-    unavailable = [role for role in _ROLES if not fits[role]]
-    refusals = Counter(code for row in listed for code in row.refused.values() if code)
+def _picks_to_json(picks: Mapping[str, Any], listed: Sequence[Listed]) -> dict[str, Any]:
     picks_json: dict[str, Any] = {}
     for role, pick in picks.items():
         row = next((m for m in listed if m.id == pick.target.label), None)
@@ -486,6 +521,309 @@ def report_for_world(w: World) -> dict[str, Any]:
             else None,
             "quota_unreadable": row.quota_unreadable if row is not None else None,
         }
+    return picks_json
+
+
+def _objective_json(score: crew_optimizer.ObjectiveScore | None) -> dict[str, Any] | None:
+    return None if score is None else score.as_dict()
+
+
+def _candidate_json(
+    candidate: crew_optimizer.CrewCandidate, listed: Sequence[Listed]
+) -> dict[str, Any]:
+    return {
+        "outcome": candidate.outcome,
+        "degraded_reasons": list(candidate.assessment.degraded_reasons),
+        "picks": _picks_to_json(candidate.picks, listed),
+        "objective": _objective_json(candidate.objective),
+    }
+
+
+def legacy_degradation_avoidable(
+    outcome: str, result: crew_optimizer.OptimizationResult
+) -> bool | None:
+    """Whether a valid legacy DEGRADED outcome has a FEASIBLE witness in declared domain.
+
+    A positive witness is reported even if the search was truncated; a negative answer requires
+    a complete search (`false` only when search_complete is true).
+    """
+    if outcome != "DEGRADED":
+        return None
+    if (
+        result.status == "FEASIBLE"
+        and result.best is not None
+        and result.best.outcome == "FEASIBLE"
+    ):
+        return True
+    if not result.search_complete:
+        return None
+    return False
+
+
+def _role_row(listed: Sequence[Listed], picks: Mapping[str, Pick], role: str) -> Listed | None:
+    pick = picks.get(role)
+    if pick is None:
+        return None
+    return next((row for row in listed if row.id == pick.target.label), None)
+
+
+def _assurance_gap_codes(score: crew_optimizer.ObjectiveScore) -> list[str]:
+    return [
+        code
+        for code, flag in zip(
+            crew_optimizer.ASSURANCE_GAP_ORDER, score.assurance_gaps, strict=False
+        )
+        if flag
+    ]
+
+
+def _outcome_transition(
+    listed: Sequence[Listed],
+    legacy_outcome: str,
+    legacy_eval: crew_optimizer.CrewEvaluation,
+    result: crew_optimizer.OptimizationResult,
+) -> dict[str, Any] | None:
+    if legacy_outcome != "DEGRADED" or result.status != "FEASIBLE" or result.best is None:
+        return None
+    legacy_worker = _role_row(listed, legacy_eval.picks, "worker")
+    optimizer_worker = _role_row(listed, result.best.picks, "worker")
+    legacy_fit = None if legacy_worker is None else legacy_worker.role_scores.get("worker")
+    optimizer_fit = None if optimizer_worker is None else optimizer_worker.role_scores.get("worker")
+    regression = None if legacy_fit is None or optimizer_fit is None else optimizer_fit < legacy_fit
+    legacy_objective = legacy_eval.objective
+    optimizer_objective = result.best.objective
+    role_fit_change: dict[str, Any] | None = None
+    assurance_change: dict[str, Any] | None = None
+    if legacy_objective is not None:
+        delta = optimizer_objective.role_fit_sum_centi - legacy_objective.role_fit_sum_centi
+        role_fit_change = {
+            "legacy_role_fit_sum_centi": legacy_objective.role_fit_sum_centi,
+            "optimizer_role_fit_sum_centi": optimizer_objective.role_fit_sum_centi,
+            "delta": delta,
+            "direction": ("improved" if delta > 0 else ("regressed" if delta < 0 else "equal")),
+        }
+        legacy_codes = _assurance_gap_codes(legacy_objective)
+        optimizer_codes = _assurance_gap_codes(optimizer_objective)
+        assurance_change = {
+            "legacy_codes": legacy_codes,
+            "optimizer_codes": optimizer_codes,
+            "resolved_codes": [
+                code
+                for code in crew_optimizer.ASSURANCE_GAP_ORDER
+                if code in legacy_codes and code not in optimizer_codes
+            ],
+            "added_codes": [
+                code
+                for code in crew_optimizer.ASSURANCE_GAP_ORDER
+                if code in optimizer_codes and code not in legacy_codes
+            ],
+        }
+    return {
+        "legacy": legacy_outcome,
+        "optimizer": result.status,
+        "legacy_worker": None if legacy_worker is None else legacy_worker.id,
+        "optimizer_worker": (None if optimizer_worker is None else optimizer_worker.id),
+        "legacy_worker_role_fit": (None if legacy_fit is None else round(legacy_fit, 2)),
+        "optimizer_worker_role_fit": (None if optimizer_fit is None else round(optimizer_fit, 2)),
+        "worker_fit_regression": regression,
+        "role_fit_sum_centi": role_fit_change,
+        "assurance_gap_change": assurance_change,
+    }
+
+
+def _legacy_llm_selector(scenario_name: str) -> dict[str, Any]:
+    return {
+        "selector": "legacy_llm",
+        "label": LEGACY_LLM_PROBE_LABEL,
+        "available": scenario_name in LEGACY_LLM_PROBE_OUTCOMES,
+        "status": LEGACY_LLM_PROBE_OUTCOMES.get(scenario_name),
+        "best_known_status": LEGACY_LLM_PROBE_OUTCOMES.get(scenario_name),
+        # The historical artifact documents outcomes only in a form we import as verified
+        # facts. Picks/partial notes exist in the artifact, but were not revalidated here, so
+        # fields that would imply PR-1 validation or degraded reasons stay null.
+        "valid": None,
+        "validator_result": (
+            "HISTORICAL_OUTCOME_ONLY" if scenario_name in LEGACY_LLM_PROBE_OUTCOMES else "UNKNOWN"
+        ),
+        "validation_problems": None,
+        "feasible": None,
+        "degraded_reasons": None,
+        "picks": None,
+        "objective": None,
+        "legacy_degradation_avoidable": None,
+        "search_complete": None,
+        "optimality_proven": False,
+        "optimality": None,
+        "elapsed_ms": None,
+        "nodes": None,
+        "search_stats": None,
+        "input_digest": None,
+        "policy_version": None,
+        "objective_version": None,
+        "documented_probe": {
+            "label": LEGACY_LLM_PROBE_LABEL,
+            "artifact": LEGACY_LLM_PROBE_SOURCE,
+            "source": LEGACY_LLM_PROBE_SOURCE,
+            "artifact_date": LEGACY_LLM_PROBE_ARTIFACT_DATE,
+            "proposer": LEGACY_LLM_PROBE_PROPOSER,
+            "totals": dict(LEGACY_LLM_PROBE_TOTALS),
+            "historical": True,
+            "live_call": False,
+            "rerun_for_pr1": False,
+            "picks": None,
+            "objective": None,
+            "input_digest": None,
+            "input_digest_note": (
+                "Historical artifact does not record a PR-1 optimizer input digest; no shared "
+                "input_digest is claimed."
+            ),
+            "policy_validation": None,
+            "policy_validation_note": (
+                "Documented probe outcome was not revalidated with the PR-1 check(), policy "
+                "version, or objective version."
+            ),
+            "note": (
+                "Historical documented LLM probe; not rerun for PR-1. Aggregated from the "
+                "scenario-lab README; not a live call and not a quality judgment. The artifact "
+                "also shows per-scenario picks and partial degraded-reason notes; those were "
+                "not imported or revalidated here, so PR-1 reports only the documented outcome "
+                "and leaves picks/objective/validation fields null."
+            ),
+        },
+    }
+
+
+def _comparison_report(
+    scenario_name: str,
+    listed: Sequence[Listed],
+    legacy_answer: Mapping[str, Any],
+    legacy_picks: Mapping[str, Any],
+    legacy_outcome: Mapping[str, Any],
+    legacy_elapsed_ms: float,
+) -> dict[str, Any]:
+    request = crew_optimizer.OptimizationRequest(listed=tuple(listed))
+    request_digest = crew_optimizer.input_digest(request)
+    legacy_answer_digest = hashlib.sha256(
+        json.dumps(legacy_answer, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode(
+            "utf-8"
+        )
+    ).hexdigest()
+    cache_key = f"{scenario_name}:{request_digest}:{legacy_answer_digest}"
+    cached = _COMPARISON_CACHE.get(cache_key)
+    if cached is not None:
+        return copy.deepcopy(cached)
+    started = time.perf_counter()
+    result = crew_optimizer.optimize(request)
+    optimizer_elapsed_ms = round((time.perf_counter() - started) * 1000.0, 3)
+    legacy_eval = crew_optimizer.evaluate_answer(legacy_answer, listed)
+    degradation_avoidable = legacy_degradation_avoidable(legacy_outcome["outcome"], result)
+    legacy_selector = {
+        "selector": "legacy_reference",
+        "label": LAB_NOTE,
+        "status": legacy_outcome["outcome"],
+        "best_known_status": legacy_outcome["outcome"],
+        "valid": legacy_outcome["valid"],
+        "validator_result": "VALID" if legacy_outcome["valid"] else "INVALID",
+        "validation_problems": list(legacy_outcome["validation_problems"]),
+        "feasible": legacy_outcome["feasible"],
+        "degraded_reasons": list(legacy_outcome["degraded_reasons"]),
+        "picks": _picks_to_json(legacy_picks, listed),
+        "objective": _objective_json(legacy_eval.objective),
+        "legacy_degradation_avoidable": degradation_avoidable,
+        "search_complete": None,
+        "optimality_proven": False,
+        "optimality": None,
+        "elapsed_ms": round(legacy_elapsed_ms, 3),
+        "nodes": None,
+        "search_stats": None,
+    }
+    optimizer_selector = {
+        "selector": "optimizer_reference",
+        "label": OPTIMIZER_LABEL,
+        "status": result.status,
+        "best_known_status": result.status,
+        "valid": (not result.validation_problems) if result.best is not None else None,
+        "validator_result": (
+            "VALID"
+            if result.best is not None and not result.validation_problems
+            else ("NO_CREW" if result.best is None else "INVALID")
+        ),
+        "validation_problems": list(result.validation_problems),
+        "feasible": (
+            result.best.assessment.feasible
+            if result.best is not None
+            else (False if result.status == "INFEASIBLE" else None)
+        ),
+        "degraded_reasons": (
+            list(result.best.assessment.degraded_reasons) if result.best is not None else []
+        ),
+        "picks": _picks_to_json(result.best.picks, listed) if result.best is not None else {},
+        "objective": _objective_json(result.best.objective) if result.best is not None else None,
+        "legacy_degradation_avoidable": degradation_avoidable,
+        "search_complete": result.search_complete,
+        "optimality_proven": result.optimality_proven,
+        "optimality": {
+            "proven": result.optimality_proven,
+            "search_complete": result.search_complete,
+            "scope": dict(result.declared_domain),
+        },
+        "elapsed_ms": optimizer_elapsed_ms,
+        "nodes": result.search_stats.nodes,
+        "search_stats": result.search_stats.as_dict(),
+        "policy_version": result.policy_version,
+        "objective_version": result.objective_version,
+        "input_digest": result.input_digest,
+        "alternatives": [_candidate_json(candidate, listed) for candidate in result.alternatives],
+    }
+    optimizer_objective = result.best.objective if result.best is not None else None
+    comparison = {
+        "objective_version": crew_optimizer.OBJECTIVE_VERSION,
+        "policy_version": crew_optimizer.POLICY_VERSION,
+        "input_digest": result.input_digest,
+        "selectors": {
+            "legacy_reference": legacy_selector,
+            "optimizer_reference": optimizer_selector,
+            "legacy_llm": _legacy_llm_selector(scenario_name),
+        },
+        "objective_delta": crew_optimizer.objective_delta(
+            legacy_eval.objective, optimizer_objective
+        ),
+        "legacy_degradation_avoidable": degradation_avoidable,
+        "legacy_degradation_avoidable_semantics": LEGACY_DEGRADATION_AVOIDABLE_SEMANTICS,
+        "outcome_transition": _outcome_transition(
+            listed, legacy_outcome["outcome"], legacy_eval, result
+        ),
+        "search_complete": result.search_complete,
+        "optimality_proven": result.optimality_proven,
+        "nodes": result.search_stats.nodes,
+        "elapsed_ms": optimizer_elapsed_ms,
+    }
+    _COMPARISON_CACHE[cache_key] = copy.deepcopy(comparison)
+    return comparison
+
+
+def report_for_world(w: World) -> dict[str, Any]:
+    scenario = w.scenario
+    listed = list(w.listed)
+    fits = _fits(listed)
+    legacy_started = time.perf_counter()
+    answer = reference_answer(listed)
+    legacy_elapsed_ms = (time.perf_counter() - legacy_started) * 1000.0
+    picks, problems = w.check(answer)
+    outcome = assess_outcome(listed, picks, problems)
+    providers, readability = _provider_json(scenario, w.profiles, listed)
+    fallback_sim = w.simulate_fallbacks()
+    unavailable = [role for role in _ROLES if not fits[role]]
+    refusals = Counter(code for row in listed for code in row.refused.values() if code)
+    picks_json = _picks_to_json(picks, listed)
+    comparison = _comparison_report(
+        scenario.name,
+        listed,
+        answer,
+        picks,
+        outcome,
+        legacy_elapsed_ms,
+    )
     role_availability = {
         role: {
             "available": bool(fits[role]),
@@ -511,6 +849,25 @@ def report_for_world(w: World) -> dict[str, Any]:
         ],
         "fallback_targets": fallback_sim["fallback_targets"],
         "outcome": outcome["outcome"],
+        "optimizer_outcome": comparison["selectors"]["optimizer_reference"]["status"],
+        "optimizer_search_complete": comparison["search_complete"],
+        "optimizer_nodes": comparison["nodes"],
+        "optimizer_pruned_primary": comparison["selectors"]["optimizer_reference"]["search_stats"][
+            "pruned_primary"
+        ],
+        "optimizer_validator_calls": comparison["selectors"]["optimizer_reference"]["search_stats"][
+            "validator_calls"
+        ],
+        "optimizer_full_validator_calls": comparison["selectors"]["optimizer_reference"][
+            "search_stats"
+        ]["full_validator_calls"],
+        "optimizer_fallback_completion_attempts": comparison["selectors"]["optimizer_reference"][
+            "search_stats"
+        ]["fallback_completion_attempts"],
+        "optimizer_budget_exhausted_reason": comparison["selectors"]["optimizer_reference"][
+            "search_stats"
+        ]["budget_exhausted_reason"],
+        "optimizer_legacy_degradation_avoidable": comparison["legacy_degradation_avoidable"],
     }
     snapshot_meta = load_snapshot().metadata()
     listed_rows = [_row_json_with_provenance(row, w.models.get(row.model)) for row in listed]
@@ -554,6 +911,7 @@ def report_for_world(w: World) -> dict[str, Any]:
             "outcome": outcome["outcome"],
             "quality": outcome["quality"],
         },
+        "comparison": comparison,
         "fallbacks": fallback_sim,
         "metrics": metrics,
     }
@@ -573,8 +931,8 @@ def _fmt(value: Any) -> str:
 
 def format_markdown(report: Mapping[str, Any]) -> str:
     """Compact Markdown/table view of one scenario report."""
-    sc = report["scenario"]
-    snap = report.get("snapshot") or {}
+    sc = cast(Mapping[str, Any], report["scenario"])
+    snap = cast(Mapping[str, Any], report.get("snapshot") or {})
     lines = [
         f"# Scenario `{sc['name']}` (lab reference, not live LLM advice)",
         "",
@@ -613,8 +971,8 @@ def format_markdown(report: Mapping[str, Any]) -> str:
                 f"{_fmt(pick['cost_band'])} | {_fmt(pick['role_fit'])} | "
                 f"{_fmt(pick['fallback'])} | {pick['quota_unreadable']} |"
             )
-    fb = report["fallbacks"]
-    handover = fb.get("handover") or {}
+    fb = cast(Mapping[str, Any], report["fallbacks"])
+    handover = cast(Mapping[str, Any], fb.get("handover") or {})
     lines += [
         "",
         f"Outcome: **{report['outcome']}** (valid={report['valid']}, "
@@ -628,6 +986,64 @@ def format_markdown(report: Mapping[str, Any]) -> str:
             else ""
         ),
         "",
+    ]
+    comparison = report.get("comparison")
+    if comparison:
+        selectors = cast(Mapping[str, Any], comparison.get("selectors", {}))
+        lines += [
+            "## Selector comparison (lab)",
+            "| Selector | Status | Valid | Legacy degradation avoidable | Search complete "
+            "| Optimality proven | Nodes | Pruned | Full validator calls | Fallback attempts "
+            "| Budget reason | Elapsed ms |",
+            "|---|---|---|---|---|---|---|---|---|---|---|---|",
+        ]
+        for key in ("legacy_reference", "optimizer_reference", "legacy_llm"):
+            selector = selectors.get(key)
+            if selector is None:
+                continue
+            selector_map = cast(Mapping[str, Any], selector)
+            stats = cast(Mapping[str, Any], selector_map.get("search_stats") or {})
+            lines.append(
+                f"| `{key}` | {selector_map.get('status') or '-'} | "
+                f"{_fmt(selector_map.get('valid'))} | "
+                f"{_fmt(selector_map.get('legacy_degradation_avoidable'))} | "
+                f"{_fmt(selector_map.get('search_complete'))} | "
+                f"{_fmt(selector_map.get('optimality_proven'))} | "
+                f"{_fmt(selector_map.get('nodes'))} | "
+                f"{_fmt(stats.get('pruned_primary'))} | "
+                f"{_fmt(stats.get('full_validator_calls'))} | "
+                f"{_fmt(stats.get('fallback_completion_attempts'))} | "
+                f"{stats.get('budget_exhausted_reason') or '-'} | "
+                f"{_fmt(selector_map.get('elapsed_ms'))} |"
+            )
+        delta = cast(Mapping[str, Any] | None, comparison.get("objective_delta"))
+        if delta:
+            lines.append(
+                f"First objective difference: `{delta.get('dimension')}`"
+                + (f" ({delta.get('field')})" if delta.get("field") else "")
+                + f" legacy={delta.get('legacy')} optimizer={delta.get('optimizer')} "
+                f"delta={delta.get('delta')} direction={delta.get('direction')} "
+                f"improved={delta.get('improved')} meaningful={delta.get('meaningful')}"
+            )
+        else:
+            lines.append("First objective difference: none (equal objective or not comparable)")
+        transition = cast(Mapping[str, Any] | None, comparison.get("outcome_transition"))
+        if transition:
+            role_fit = cast(Mapping[str, Any], transition.get("role_fit_sum_centi") or {})
+            assurance = cast(Mapping[str, Any], transition.get("assurance_gap_change") or {})
+            lines.append(
+                f"Outcome transition: {transition.get('legacy')} -> "
+                f"{transition.get('optimizer')}; worker {transition.get('legacy_worker')} "
+                f"({_fmt(transition.get('legacy_worker_role_fit'))}) -> "
+                f"{transition.get('optimizer_worker')} "
+                f"({_fmt(transition.get('optimizer_worker_role_fit'))}); "
+                f"worker_fit_regression={_fmt(transition.get('worker_fit_regression'))}; "
+                f"role_fit delta={role_fit.get('delta')} ({role_fit.get('direction')}); "
+                f"assurance resolved={assurance.get('resolved_codes')} "
+                f"added={assurance.get('added_codes')}"
+            )
+        lines.append("")
+    lines += [
         f"Stored fallback targets: {fb['fallback_targets']}",
         f"Handover stage: `{report.get('handover_stage', 'none')}`; router handover target: "
         f"{handover.get('target') or '-'} ({handover.get('reason') or '-'}; "
@@ -679,11 +1095,15 @@ def format_list_markdown(reports: Sequence[Mapping[str, Any]]) -> str:
 __all__ = [
     "CORE_ROLES",
     "LAB_NOTE",
+    "LEGACY_DEGRADATION_AVOIDABLE_SEMANTICS",
+    "LEGACY_LLM_PROBE_LABEL",
+    "OPTIMIZER_LABEL",
     "QUALITY_NOTE",
     "assess_outcome",
     "build_report",
     "format_list_markdown",
     "format_markdown",
+    "legacy_degradation_avoidable",
     "reference_answer",
     "report_for_world",
     "run_all_reports",

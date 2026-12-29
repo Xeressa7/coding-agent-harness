@@ -1,0 +1,29 @@
+Sen Openhood PR-1 uygulama kapısında "CONDITIONAL NO-GO" veren Astra'sın. İstediğin hardening pass uygulandı; commit öncesi son doğrulama kapısı. Kısa ve net hüküm ver: commit GO mu, hâlâ P0 var mı?
+
+UYGULANAN HARDENING:
+1) Exactness:
+- Fallback non-tie-break invariance kodu ve sözleşmesi doğrulandı: sabit primary için objective A(P)+T(P,F); fallback yalnızca tie_break'te; raw check fallback kısıtları rol bazında bağımsız; canonical ordering objective tie-break sırasıyla uyumlu.
+- Constraint-directed backtracking korundu (Cartesian product değil); exact completion iddiası gerekçelendirildi; readable-quota optional fallback domain dışı açıkça belirtildi.
+- Bağımsız Cartesian oracle testleri eklendi: oracle kendi primary+mandatory fallback product'ını üretip doğrudan `crew_proposal.check` çağırıyor (optimizer helper/pruning kullanmıyor), tam objective tuple ve seçilen primary+fallback picks karşılaştırılıyor. Tek mandatory fallback, çoklu mandatory fallback (main + unreadable quota), ilk kanonik aday geçersiz -> sonraki, geçerli completion yok -> sahte çözüm yok, tüm input permütasyonları aynı digest/optimum, cross-provider completeness, birden fazla geçerli completion non-tie-break invariance, readable-optional vs unreadable-mandatory ayrımı.
+- Main+worker partial pruning allowlist'i `_prunable_primary_problem` olarak açık: yalnız sabit-primary entry/capability problemleri (missing main/worker, entry hataları, main capability, worker capability); missing reviewer/designer/researcher, missing fallback, reviewer independence/capability problemleri prune edilmez. Bağımsız brute-force oracle ile pruning açık/kapalı equality testi ve `pruned_primary > 0` kontrolü.
+- `optimality_proven`: yalnız desteklenen contract + untruncated exact search tamamlanınca true; truncation'da false (geçerli incumbent varsa status korunur); unsupported policy/objective `OptimizerError`; `budget_exhausted_reason` truncation'da `primary_node_limit`, aksi null. `optimality_proven` yalnız best solution/objective kapsamında; alternatiflerin tam sıralamasını kapsamıyor.
+- `alternatives` sözleşmesi: farklı primary assignment'ların objective sırasına göre listesi; her biri kendi canonical optimal mandatory-fallback completion'ı; global next-best complete crew listesi değil; max_alternatives; truncated aramada sınırlı; testler eklendi.
+- `declared_domain` genişletildi: optimum = beyan edilen legacy lab arama alanında validator-kabul edilmiş en iyi atama; effort merdivenleri/policy v2/domain dışı deployment değil. Legacy "no worse" 17 senaryoda gözlemlenmiş sonuç notu (legacy reference domain dışı seçim yapabiliyorsa genel teorem değil). Search strategy metni aynen README'de.
+- Search stats: `pruned_primary`, `primary_prefilter_calls`, `full_validator_calls`, `fallback_completion_attempts`, `budget_exhausted_reason` eklendi; `max_nodes` yalnız primary node sınırı; elapsed yalnız scenario evaluation'da, digest parçası değil.
+2) Reporting/terminoloji:
+- `avoidable_degradation` -> `legacy_degradation_avoidable` olarak yeniden adlandırıldı; semantik: true = legacy DEGRADED'a karşı geçerli FEASIBLE witness (truncated aramada da true olabilir); false = complete declared-domain search'te FEASIBLE yok (negatif için search_complete şart); null = legacy DEGRADED değil veya truncated'da witness yok. Helpers/testler.
+- 5 outcome geçişi (claude-api-opencode-go, goat-opencode-go-claude-api, plus-opencode-go-cold, plus-opencode-go-tight-quota, pro200-opencode-go) için structured `outcome_transition`: legacy/optimizer worker modeli, role-fit skorları, worker_fit_regression, toplam role-fit delta, assurance gap değişimi. Bulgu: **beşinin tamamında worker role-fit regression var** (sadece cold değil); ör. cold Astra 62.13 -> Luna 20.72, toplam role-fit -4141 centi; claude-api-opencode-go DeepSeek 50.79 -> Claude Haiku 25.79, -1883; hepsi `same_model_critical_roles` çözüyor. README 5'li tablo.
+- README'ye Astra'nın istediği "Interpretation of FEASIBLE improvements" ve Search strategy metinleri, weak-worker karakterizasyonu, objective farkları ayrımı (5 outcome, 4 non-tie-break [3 assurance+1 role-fit], 6 tie-break-only, 2 equal), historical `legacy_llm` provenance'ı (Historical documented LLM probe; not rerun for PR-1; picks/objective/digest/policy_validation null) eklendi.
+- `objective_delta` direction/improved/better_when/meaningful alanları; tie-break `tie_break_only`, `improved=null`.
+3) Gate durumu:
+- Hedefli testler: 195 passed; ruff format --check, ruff check, pyright (üç dosya) temiz. `scenario run --json`: legacy 6/10/1/0, optimizer 11/5/1/0, 17/17 complete+optimality, 0 validation problems. Toplam: 38.763 primary, 30.462 pruned, 662 prefilter, 17.302 full validator, 15.115 fallback attempts.
+- Tam suite şu an koşuyor (sonucu commit öncesi ayrıca doğrulanacak). Sonuç değişmedi; solver correctness bug yok; format/pyright düzeltildi.
+- Değişen dosyalar: `src/openhood/core/crew_optimizer.py`, `src/openhood/scenario/evaluate.py`, `tests/test_crew_optimizer.py`, `reports/crew-optimizer-2026-12-30/README.md` + Astra brief/answer dosyaları. Production `/model advise`, check(), reference_answer(), snapshot, probe, 27 Aralık kararı değişmedi.
+
+SORULAR:
+1) Bu hardening checklist'ini karşılıyor mu? Commit edilebilir mi (GO) yoksa hâlâ P0 var mı? Varsa sadece gerçek blocking maddeleri söyle.
+2) README'deki "tüm 5 geçişte worker regression" bulgusu ve `legacy_degradation_avoidable` terminolojisi doğru mu; rapor dili hâlâ iyimser/yanıltıcı mı?
+3) Fallback exactness ve pruning gerekçesi yeterli mi; testlerin bağımsızlığı/ kapsamı hakkında son bir itiraz var mı?
+4) Commit mesajı ve sonraki adım (PR-2) için önerin ne?
+
+Format: kısa hüküm + varsa P0 listesi + GO/NO-GO; Türkçe, net, eleştirel.
