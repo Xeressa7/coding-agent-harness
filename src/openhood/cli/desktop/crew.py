@@ -1,13 +1,15 @@
 """The crew as the window shows it: a session's parts, the crew or its proposal, the candidates
 of one role and the ways to change it. Every number and reason comes from here."""
 
+import asyncio
 import math
+import time
 from typing import Any
 
 from openhood.cli import copy
 from openhood.cli.commands import ChatSession, CommandReply
 from openhood.cli.desktop.settings import plain
-from openhood.core import effort_policy
+from openhood.core import capability, effort_policy
 from openhood.core.advise_draft import parse_target_label
 from openhood.core.advise_evidence import ROLE_ORDER
 from openhood.core.advisor import Candidate, candidate_rows
@@ -22,6 +24,8 @@ from openhood.tools.subagent_progress import one_line
 JSON = dict[str, Any]
 SHOWN_ROLES = ("main", *CREW_ROLES)
 INPUT_KINDS = ("image", "video", "audio")
+MEASURES_MAX_AGE = 24 * 3600  # seconds; the benchmark table changes slowly
+MEASURES_TIMEOUT = 8.0  # the page waits for it
 
 
 def view(state: CrewState, task: int | None = None) -> JSON:
@@ -187,6 +191,7 @@ async def current(session: ChatSession) -> JSON:
     if setup.error:
         data["error"] = setup.error
     data["advise"] = await session.advise_bundle()
+    data["panel"] = panel(data["advise"], status == "on")
     return data
 
 
@@ -362,6 +367,121 @@ async def set_role(session: ChatSession, role: str, value: str) -> JSON:
     return {"ok": not reply.failed, "text": plain(reply.text)}
 
 
+def _pick(label: str | None) -> JSON | None:
+    """One `provider/model#effort` in the words of the page."""
+    spec = parse_target_label(label) if label else None
+    if spec is None:
+        return None
+    return {
+        "value": f"{spec.provider}/{spec.model}",
+        "provider": spec.provider,
+        "provider_label": copy.provider_label(spec.provider),
+        "model": spec.model,
+        "effort": spec.effort,
+    }
+
+
+def _alternative(alt: JSON) -> JSON:
+    quota, quota_detail = copy.desktop_advise_quota(alt["quota"])
+    return {
+        "value": f"{alt['provider']}/{alt['model']}",
+        "provider": alt["provider"],
+        "provider_label": copy.provider_label(alt["provider"]),
+        "name": alt["name"] or alt["model"],
+        "fit": alt["role_fit"],
+        "cost": copy.desktop_advise_cost(alt["cost"]),
+        "quota": quota,
+        "quota_detail": quota_detail,
+        "share": copy.desktop_advise_share(alt["quota"]),
+        "context": copy.desktop_advise_context(alt["context"]),
+        "efforts": alt["efforts"],
+        "suitable": not alt["refusal_code"],
+        "notes": copy.desktop_advise_notes(
+            alt["role_facts"],
+            [d["code"] for d in alt["dependencies"]],
+            regions=alt["limited_regions"],
+        ),
+    }
+
+
+def panel(bundle: JSON, working: bool) -> JSON:
+    """The evidence report as the Kadro page shows it. Nothing is ranked or chosen here: the
+    rows keep the order of the report, and what is not known is said so. `working`: the saved
+    crew has its layers open."""
+    report, draft = bundle["report"], bundle["draft"]
+    current, evaluation = report["current"], bundle["evaluation"]
+    chosen = draft["roles"] if bundle["draft_selected"] else {}
+    changes = [c for c in evaluation["diff"]["changes"] if chosen and c["kind"] != "unchanged"]
+    spares = [
+        c for c in evaluation["diff"]["fallback_changes"] if chosen and c["kind"] != "unchanged"
+    ]
+    changed = [c["role"] for c in changes]
+    replaced = {c["role"] for c in changes if c["kind"] == "changed"}
+    rows: list[JSON] = []
+    for role in SHOWN_ROLES:
+        now = _pick(current["roles"].get(role))
+        rows.append(
+            {
+                "role": role,
+                "now": now,
+                "working": role == "main" or (working and now is not None),
+                "now_spare": _pick(current["fallbacks"].get(role)),
+                "draft": _pick(chosen.get(role)),
+                "draft_spare": _pick(draft["fallbacks"].get(role)) if role in chosen else None,
+                "changed": role in changed,
+                "spare_changed": any(c["role"] == role for c in spares),
+                "deltas": [
+                    text
+                    for t in evaluation["diff"]["tradeoffs"]
+                    if t["role"] == role
+                    and role in replaced
+                    and (text := copy.desktop_advise_delta(t))
+                ],
+                "alternatives": [_alternative(a) for a in bundle["roles"][role]["alternatives"]],
+            }
+        )
+    problems = [copy.desktop_advise_problem(p) for p in bundle["check"]["problems"]]
+    return {
+        "saved": bool(current["has_crew"]),
+        "roles": rows,
+        "draft": {
+            "roles": len(chosen),
+            "changes": len({*changed, *(c["role"] for c in spares)}),
+            "main_changed": "main" in changed,
+            "only_main": changed == ["main"] and not spares,
+            "can_apply": bundle["apply_preview"]["can_apply"],
+            "problems": [
+                {"role": role, "text": text, "slot": slot}
+                for role, slot, text in dict.fromkeys(problems)
+            ]
+            if chosen
+            else [],
+        },
+    }
+
+
+def _measures_old() -> bool:
+    try:
+        return time.time() - capability.CACHE_FILE.stat().st_mtime > MEASURES_MAX_AGE
+    except OSError:
+        return True
+
+
+async def advise_refresh(session: ChatSession) -> JSON:
+    """Reads what the evidence stands on: model lists, plan windows and, once a day, the public
+    benchmark table. Never a model call, so the page asks for it by itself. What cannot be read
+    stays unknown."""
+    wanted = [session.advice()]
+    if _measures_old():
+        wanted.append(capability.refresh_openrouter(timeout=MEASURES_TIMEOUT))
+    await asyncio.gather(*wanted, return_exceptions=True)
+    await session.roles.refresh_quota()
+    return {
+        "ok": True,
+        "panel": panel(await session.advise_bundle(), session.crew_status() == "on"),
+    }
+
+
 def _answer(reply: CommandReply) -> JSON:
     return {"ok": not reply.failed, "text": plain(reply.text)}
 
@@ -382,9 +502,41 @@ async def advise_draft(session: ChatSession, role: str, value: str) -> JSON:
     spec = parse_target_label(value)
     if role not in ROLE_ORDER or spec is None:
         return _refused(copy.ADVISE_USAGE)
-    reply = await session.run(f"/model advise draft {role} {spec.label}")
+    return await _draft(session, f"{role} {spec.label}")
+
+
+async def advise_fallback(session: ChatSession, role: str, value: str) -> JSON:
+    """Who stands in for a role of the draft when its quota runs out; no value: nobody."""
+    role, value = role.strip(), value.strip()
+    spec = parse_target_label(value)
+    if role not in ROLE_ORDER or (value and spec is None):
+        return _refused(copy.ADVISE_USAGE)
+    return await _draft(session, f"fallback {role} {spec.label}" if spec else
+                        f"fallback clear {role}")  # fmt: skip
+
+
+async def advise_clear(session: ChatSession, role: str) -> JSON:
+    """Takes one role out of the draft."""
+    role = role.strip()
+    if role not in ROLE_ORDER:
+        return _refused(copy.ADVISE_USAGE)
+    return await _draft(session, f"clear {role}")
+
+
+async def advise_reset(session: ChatSession) -> JSON:
+    """The draft back to the crew as it is saved: nothing is changed."""
+    return await _draft(session, "reset")
+
+
+async def _draft(session: ChatSession, words: str) -> JSON:
+    """One change of the draft, through the terminal's own command. The page gets the new state
+    with the answer."""
+    reply = await session.run(f"/model advise draft {words}")
     ok = not reply.failed and reply.text != copy.ADVISE_USAGE
-    return {"ok": ok, "text": plain(reply.text), "data": reply.data}
+    out: JSON = {"ok": ok, "text": plain(reply.text), "data": reply.data}
+    if reply.data is not None:
+        out["panel"] = panel(reply.data, session.crew_status() == "on")
+    return out
 
 
 async def advise_apply(session: ChatSession, include_main: bool = False) -> JSON:
@@ -392,7 +544,15 @@ async def advise_apply(session: ChatSession, include_main: bool = False) -> JSON
     suffix = " main" if include_main else ""
     reply = await session.run(f"/model advise apply{suffix}")
     ok = not reply.failed and reply.text != copy.ADVISE_USAGE
-    return {"ok": ok, "text": plain(reply.text), "data": reply.data}
+    text, data = plain(reply.text), reply.data
+    out: JSON = {"ok": ok, "text": text, "data": data}
+    if not ok and data is not None:  # refused with the fresh state: one sentence, not the panel
+        stale = data["error"] == copy.ADVISE_STALE_PREVIEW
+        out["text"] = copy.DESKTOP_ADVISE_STALE if stale else copy.DESKTOP_ADVISE_BLOCKED
+        out["panel"] = panel(data, session.crew_status() == "on")
+    elif not ok and reply.text in (copy.ADVISE_NO_DRAFT, copy.ADVISE_EMPTY_DRAFT):
+        out["text"] = copy.DESKTOP_ADVISE_EMPTY
+    return out
 
 
 def dismiss(session: ChatSession) -> JSON:

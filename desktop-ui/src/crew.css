@@ -213,7 +213,53 @@ button.cr-row.dark { background-color: var(--cr-night); }
 .cr-levels button { background: none; border: 0; border-bottom: 1.5px solid transparent; padding: 0 0 3px; color: var(--muted); cursor: pointer; }
 .cr-levels button[aria-pressed="true"] { color: var(--text); font-weight: 600; border-bottom-color: var(--accent); }
 
+/* Kadro without a proposal: the roles on the left, the models of the chosen one on the right */
+.cr-adv-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px 32px; flex-wrap: wrap; }
+.cr-adv-head .cr-actions { margin-top: 0; }
+.cr-adv-head .muted { margin-top: 4px; }
+.cr-adv { display: grid; grid-template-columns: 330px minmax(0, 1fr); gap: 0 40px; align-items: start; margin-top: 8px; }
+.cr-adv > section > h2 { margin-bottom: 8px; }
+.cr-adv-role { display: flex; align-items: flex-start; gap: 14px; width: 100%; padding: 10px 12px; background: none; border: 0; text-align: left; font: inherit; color: inherit; cursor: pointer; }
+.cr-adv-role:hover { background: var(--surface); }
+.cr-adv-role[aria-pressed="true"] { background: var(--surface); box-shadow: inset 2px 0 0 var(--accent); }
+.cr-adv-role > span:last-child { min-width: 0; flex: 1; }
+.cr-adv-role b { font-family: var(--font-mono); font-stretch: 90%; font-size: var(--f3); font-weight: 600; margin-right: 6px; }
+.cr-adv-now { display: block; margin-top: 2px; font-family: var(--font-mono); font-stretch: 85%; font-size: 12px; overflow-wrap: anywhere; }
+.cr-adv-now small { font-family: var(--font-ui); font-stretch: 100%; font-size: 12px; color: var(--muted); }
+.cr-adv-now.none { font-family: var(--font-ui); font-stretch: 100%; color: var(--muted); }
+.cr-adv-now.old { color: var(--muted); text-decoration: line-through; }
+.cr-adv-now.next { color: var(--accent); }
+.cr-adv-now.next small { color: var(--accent); }
+.cr-adv-detail { min-width: 0; }
+.cr-adv-chosen { display: flex; flex-direction: column; gap: 10px; padding: 2px 0 10px; }
+.cr-adv-chosen .mono { margin-left: 8px; font-size: 12px; font-stretch: 85%; }
+.cr-adv-chosen .cr-u { color: var(--text-2); }
+.cr-levels button:disabled { cursor: default; }
+.cr-adv-delta { color: var(--text-2); }
+.cr-adv-list { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; }
+.cr-adv-list > div { width: 100%; }
+.cr-adv-list .cr-columns, .cr-adv-list .cr-option { grid-template-columns: 14px minmax(0, 1fr) 118px 78px 108px 72px; gap: 0 16px; }
+.cr-adv-list .cr-columns > .cap { white-space: nowrap; }
+.cr-adv-list .cr-columns > :nth-child(n + 3), .cr-adv-num { text-align: right; }
+.cr-adv-num { padding-top: 2px; font-family: var(--font-mono); font-stretch: 85%; font-size: 12px; white-space: nowrap; }
+.cr-adv-num.unknown { font-family: var(--font-ui); font-stretch: 100%; color: var(--muted); }
+.cr-adv-num small { display: block; font-family: var(--font-ui); font-stretch: 100%; font-size: var(--f2); color: var(--muted); }
+.cr-adv-num.fit { display: flex; align-items: center; justify-content: flex-end; gap: 8px; height: 20px; }
+.cr-adv-num.fit > i { width: 56px; height: 3px; background: var(--surface-3); display: block; }
+.cr-adv-num.fit > i > i { display: block; height: 100%; background: var(--text-2); }
+.cr-option.unfit .cr-name b, .cr-option.unfit .cr-adv-num { color: var(--muted); }
+.cr-adv-list .cr-extra { color: var(--text-2); }
+.cr-draft { position: sticky; bottom: -40px; z-index: 3; display: flex; align-items: flex-end; justify-content: space-between; gap: 12px 32px; flex-wrap: wrap; margin-top: 8px; padding: 14px 18px; background: var(--surface-2); box-shadow: 0 -1px 0 var(--accent); }
+.cr-draft > div:first-child { flex: 1; min-width: 280px; display: flex; flex-direction: column; gap: 6px; }
+.cr-draft .cap { color: var(--accent); margin-right: 8px; }
+.cr-draft ul { margin: 2px 0 0; }
+.cr-adv-problem { padding: 1px 0; background: none; border: 0; border-bottom: 1px solid transparent; font: inherit; color: var(--text); text-align: left; cursor: pointer; }
+.cr-adv-problem:hover { border-bottom-color: var(--text); }
+.cr-adv-main { display: flex; align-items: baseline; gap: 10px; cursor: pointer; }
+.cr-adv-main input { accent-color: var(--accent); }
+
 @container crew (max-width: 900px) {
+  .cr-adv { grid-template-columns: minmax(0, 1fr); gap: 18px 0; }
   .cr-parts { grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); }
   .cr-round { padding-left: 0; }
   .cr-row { grid-template-columns: 48px minmax(0, 1fr) auto; row-gap: 2px; }

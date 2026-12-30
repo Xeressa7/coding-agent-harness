@@ -1,13 +1,14 @@
-// Settings > Kadro. No crew until you ask for one; then the proposal to accept or drop; then the
-// crew at work. The sidecar says which of these it is, and tells when that changes.
-import { useState } from "react";
+// Settings > Kadro: who has which job and the draft to change it (CrewAdvise), or a model's proposal
+// to accept or drop. The sidecar says which of these it is, and tells when that changes.
+import { useEffect, useState } from "react";
 import { post } from "./api";
+import { CrewAdvise, type Send } from "./CrewAdvise";
 import { Head, ROLES } from "./CrewArt";
 import { CrewDrawer } from "./CrewDrawer";
 import { lost, quota, thinking } from "./crewText";
 import { useApp } from "./ctx";
 import { L, T } from "./texts";
-import type { CrewRole, CrewSetup, Outcome } from "./types";
+import type { AdvisePanel, AdviseReply, CrewRole, CrewSetup, Outcome } from "./types";
 import { useResource } from "./ui";
 
 const UNSURE = "openhood.crew.plan-unknown";
@@ -22,6 +23,25 @@ export function CrewSetupView({ session }: { session: string | undefined }) {
   // "Bilmiyorum" is remembered in this window only: the sidecar has nothing to record.
   const [unsure, setUnsure] = useState<string[]>(() => JSON.parse(localStorage.getItem(UNSURE) ?? "[]") as string[]);
   const busy = Boolean(session && app.sessions[session]?.working);
+  // The state that came with the last answer, until the next read of the page.
+  const [panel, setPanel] = useState<AdvisePanel | null>(null);
+  useEffect(() => setPanel(null), [data]);
+  // The page itself is read offline: the model lists and plan windows are asked for once.
+  const [read, setRead] = useState<string | null>(null);
+  const here = session ?? "";
+  useEffect(() => {
+    let left = false;
+    post("/api/crew/advise/refresh", {}, { session })
+      .catch(() => undefined)
+      .then(() => reload())
+      .finally(() => {
+        if (!left) setRead(here);
+      });
+    return () => {
+      left = true;
+    };
+  }, [here, session, reload]);
+  const [asking, setAsking] = useState(false);
 
   if (!data) {
     return failed ? (
@@ -48,6 +68,27 @@ export function CrewSetupView({ session }: { session: string | undefined }) {
     } finally {
       setSending(false);
     }
+  };
+  const send: Send = async (path, body) => {
+    setSending(true);
+    setStatus(null);
+    try {
+      const reply = await post<AdviseReply>(`/api/crew/${path}`, body, { session });
+      if (!reply.ok) setStatus(reply);
+      if (reply.panel) setPanel(reply.panel);
+      else await reload();
+      if (path === "role" || path === "advise/apply") app.bump();
+      return reply;
+    } catch (e) {
+      setStatus({ ok: false, text: lost(e) });
+      return null;
+    } finally {
+      setSending(false);
+    }
+  };
+  // A saved crew that was turned off comes back as it is, through the same check.
+  const reopen = async () => {
+    if ((await send("advise/reset", {}))?.ok) await send("advise/apply", { include_main: false });
   };
   const button = (path: "propose" | "apply" | "dismiss" | "off", text: string, kind: "btn primary" | "btn" | "cr-u") => (
     <button type="button" className={kind} disabled={sending || busy} onClick={() => void act(path)}>
@@ -81,6 +122,11 @@ export function CrewSetupView({ session }: { session: string | undefined }) {
   const rows = ROLES.flatMap((role) => data.roles.filter((r) => r.role === role));
   const edited = rows.find((r) => r.role === editing);
 
+  const on = data.status === "on";
+  const shown = panel ?? data.panel;
+  const locked = sending || busy;
+  const alert = refusal && <p className="cr-status errc" role="alert">{refusal}</p>;
+
   return (
     <div className="cr cr-setup">
       {data.status === "thinking" ? (
@@ -88,17 +134,11 @@ export function CrewSetupView({ session }: { session: string | undefined }) {
           <span className="spin" aria-hidden="true" />
           {T("DESKTOP_CREW_COMPARING")}
         </p>
-      ) : data.status === "proposed" || data.status === "on" ? (
+      ) : data.status === "proposed" ? (
         <>
-          {data.status === "on" && (
-            <p className="cr-lead" role="status">
-              <span className="lamp" aria-hidden="true" />
-              {T("DESKTOP_CREW_ON")}
-            </p>
-          )}
           <div role="status">
             {proposedBy}
-            {data.status === "proposed" && <p className="muted">{T("DESKTOP_CREW_PROPOSAL")}</p>}
+            <p className="muted">{T("DESKTOP_CREW_PROPOSAL")}</p>
           </div>
           <ul className="plain cr-crew">
             {rows.map((row) => (
@@ -128,26 +168,39 @@ export function CrewSetupView({ session }: { session: string | undefined }) {
             ))}
           </ul>
           <div className="cr-actions">
-            {data.status === "on" ? (
-              button("off", "DESKTOP_CREW_TURN_OFF", "btn")
-            ) : (
-              <>
-                {button("apply", "DESKTOP_CREW_ACCEPT", "btn primary")}
-                {button("propose", "DESKTOP_CREW_AGAIN", "btn")}
-                {button("dismiss", "DESKTOP_CREW_CANCEL", "cr-u")}
-              </>
-            )}
+            {button("apply", "DESKTOP_CREW_ACCEPT", "btn primary")}
+            {button("propose", "DESKTOP_CREW_AGAIN", "btn")}
+            {button("dismiss", "DESKTOP_CREW_CANCEL", "cr-u")}
           </div>
         </>
       ) : (
         <>
-          <p className="cr-lead">{T("DESKTOP_CREW_INTRO")}</p>
-          {ask ? (
+          <div className="cr-adv-head">
+            <div role="status">
+              <p className="cr-lead">
+                {on && <span className="lamp" aria-hidden="true" />}
+                {T(on ? "DESKTOP_CREW_ON" : shown.saved ? "DESKTOP_ADVISE_SAVED" : "DESKTOP_ADVISE_ALONE")}
+              </p>
+              <p className="muted">{T("DESKTOP_ADVISE_HOW")}</p>
+            </div>
+            <div className="cr-actions">
+              {on && button("off", "DESKTOP_CREW_TURN_OFF", "cr-u")}
+              {!on && shown.saved && (
+                <button type="button" className="btn" disabled={locked} onClick={() => void reopen()}>
+                  {T("DESKTOP_CREW_TURN_ON")}
+                </button>
+              )}
+              <button type="button" className="btn" disabled={locked} title={T("DESKTOP_ADVISE_ASK")} onClick={() => (ask && !asking ? setAsking(true) : void act("propose"))}>
+                {T("DESKTOP_CREW_PROPOSE")}
+              </button>
+            </div>
+          </div>
+          {asking && ask && (
             <div role="group" aria-labelledby="cr-plan">
               <p id="cr-plan">{T("DESKTOP_CREW_PLAN_QUESTION").replace("{provider}", L("DESKTOP_CONN_NAMES", ask.provider))}</p>
               <div className="cr-actions">
                 {ask.options.map((option) => (
-                  <button key={option} type="button" className="chip cr-plan" disabled={sending || busy} onClick={() => void tell(ask.provider, option)}>
+                  <button key={option} type="button" className="chip cr-plan" disabled={locked} onClick={() => void tell(ask.provider, option)}>
                     {option}
                   </button>
                 ))}
@@ -156,12 +209,12 @@ export function CrewSetupView({ session }: { session: string | undefined }) {
                 </button>
               </div>
             </div>
-          ) : (
-            <div className="cr-actions">{button("propose", "DESKTOP_CREW_PROPOSE", "btn primary")}</div>
           )}
+          {alert}
+          <CrewAdvise panel={shown} reasons={data.roles} reading={read !== here} locked={locked} send={send} />
         </>
       )}
-      {refusal && <p className="cr-status errc" role="alert">{refusal}</p>}
+      {(data.status === "thinking" || data.status === "proposed") && alert}
       {busy && <p className="muted">{T("CREW_BUSY")}</p>}
 
       {edited && (

@@ -629,6 +629,24 @@ class DesktopService:
 
         return await self._change_crew(session_id, change, share=False)
 
+    async def advise_fallback(self, session_id: str | None, role: str, value: str) -> JSON | None:
+        async def change(session: ChatSession) -> JSON:
+            return await crew_data.advise_fallback(session, role, value)
+
+        return await self._change_crew(session_id, change, share=False)
+
+    async def advise_clear(self, session_id: str | None, role: str) -> JSON | None:
+        async def change(session: ChatSession) -> JSON:
+            return await crew_data.advise_clear(session, role)
+
+        return await self._change_crew(session_id, change, share=False)
+
+    async def advise_refresh(self, session_id: str | None) -> JSON:
+        return await crew_data.advise_refresh(self._crew_session(session_id))
+
+    async def advise_reset(self, session_id: str | None) -> JSON | None:
+        return await self._change_crew(session_id, crew_data.advise_reset, share=False)
+
     async def advise_apply(self, session_id: str | None, include_main: bool = False) -> JSON | None:
         async def change(session: ChatSession) -> JSON:
             return await crew_data.advise_apply(session, include_main)

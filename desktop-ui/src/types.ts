@@ -465,7 +465,68 @@ export interface CrewRow extends CrewChoice {
   unlimited: boolean;
 }
 
+/** The advise report as the Kadro page shows it (cli/desktop/crew.py `panel`). */
+export interface AdvisePick {
+  value: string;
+  provider: string;
+  provider_label: string;
+  model: string;
+  effort: string | null;
+}
+
+export interface AdviseAlternative {
+  value: string;
+  provider: string;
+  provider_label: string;
+  name: string;
+  /** 0-100; null when this model was never measured for the role. */
+  fit: number | null;
+  cost: string;
+  quota: string;
+  quota_detail: string;
+  /** What one task takes from the month's plan; empty when unknown. */
+  share: string;
+  context: string;
+  efforts: string[];
+  suitable: boolean;
+  notes: string[];
+}
+
+export interface AdviseRow {
+  role: CrewRole;
+  now: AdvisePick | null;
+  /** The role is at work: the leader always, the others while the crew is on. */
+  working: boolean;
+  now_spare: AdvisePick | null;
+  draft: AdvisePick | null;
+  draft_spare: AdvisePick | null;
+  changed: boolean;
+  spare_changed: boolean;
+  /** How the drafted model differs from the one at work, one phrase each. */
+  deltas: string[];
+  alternatives: AdviseAlternative[];
+}
+
+export interface AdvisePanel {
+  /** A crew is in the settings, open or not. */
+  saved: boolean;
+  roles: AdviseRow[];
+  draft: {
+    roles: number;
+    changes: number;
+    main_changed: boolean;
+    only_main: boolean;
+    can_apply: boolean;
+    problems: { role: CrewRole | ""; text: string; slot: "model" | "spare" }[];
+  };
+}
+
+export interface AdviseReply extends Outcome {
+  panel?: AdvisePanel;
+}
+
 export interface CrewSetup {
+  panel: AdvisePanel;
   status: "none" | "thinking" | "proposed" | "on";
   proposed_by: { provider: string; model: string } | null;
   roles: CrewRow[];

@@ -4815,6 +4815,211 @@ def advise_evidence_panel(
     return "\n".join(lines)
 
 
+# Kadro page: who has which job, the measured alternatives, and a draft to apply.
+DESKTOP_ADVISE_ALONE = "Kadro yok. Şu an her işi lider tek başına yapıyor."
+DESKTOP_ADVISE_SAVED = "Kayıtlı kadron kapalı. Şu an her işi lider tek başına yapıyor."
+DESKTOP_ADVISE_HOW = "Bir rol seç, modelleri karşılaştır, istediğini taslağa koy."
+DESKTOP_ADVISE_READING = "Modeller ve kotalar okunuyor"
+DESKTOP_ADVISE_ROLES = "Kim ne yapıyor"
+DESKTOP_ADVISE_NOBODY = "kimse yok, işi lider yapıyor"
+DESKTOP_ADVISE_CLOSED = "kadro kapalı"
+DESKTOP_ADVISE_REMOVED = "kadrodan çıkıyor"
+DESKTOP_ADVISE_SLOT = "Ne seçiyorsun"
+DESKTOP_ADVISE_SLOT_MODEL = "Asıl model"
+DESKTOP_ADVISE_SLOT_SPARE = "Kota biterse"
+DESKTOP_ADVISE_SPARE_FIRST = "Önce bu role bir model seç, sonra yedeğini seçebilirsin."
+DESKTOP_ADVISE_SPARE_NOTE = "Yedek başka bir sağlayıcıdan olur, yalnız kota bitince devreye girer."
+DESKTOP_ADVISE_SPARE_NONE = "Başka sağlayıcıda bağlı model yok."
+DESKTOP_ADVISE_COLUMNS = {
+    "fit": "Ölçülen uyum",
+    "cost": "Örnek iş",
+    "quota": "Kota",
+    "context": "Bağlam",
+}
+DESKTOP_ADVISE_COLUMN_TIPS = {
+    "fit": "Bu role yakın ölçümlerden 0-100 puan. Görev başarısı garantisi değildir.",
+    "cost": "Örnek bir işin liste fiyatı. Senin işin daha az ya da daha çok tutabilir.",
+    "quota": "Sağlayıcıdan okunan plan kullanımı. İş başına pay, ayın planından bir işin aldığı.",
+    "context": "Modelin bir seferde okuyabildiği token sayısı.",
+}
+DESKTOP_ADVISE_NOTE = (
+    "Ölçülen uyum görev başarısı garantisi değildir. Sıra öneri değildir, seçim senin."
+)
+DESKTOP_ADVISE_IN_DRAFT = "taslakta"
+DESKTOP_ADVISE_SHOW_UNFIT = "Uygun olmayanları göster"
+DESKTOP_ADVISE_HIDE_UNFIT = "Uygun olmayanları gizle"
+DESKTOP_ADVISE_REMOVE = "Kadrodan çıkar"
+DESKTOP_ADVISE_REMOVE_SPARE = "Yedeği kaldır"
+DESKTOP_ADVISE_DRAFT = "Taslak"
+DESKTOP_ADVISE_DRAFT_NOTE = "Henüz hiçbir ayar yazılmadı."
+DESKTOP_ADVISE_PROBLEMS = "Uygulamadan önce çözmen gerekenler"
+DESKTOP_ADVISE_WARNINGS = "Kadro kuralları bu lider için şunu söylüyor"
+DESKTOP_ADVISE_WITH_MAIN = "Lideri de değiştir"
+DESKTOP_ADVISE_MAIN_STAYS = "İşaretlemezsen lider aynı kalır."
+DESKTOP_ADVISE_APPLY = "Kadroyu uygula"
+DESKTOP_ADVISE_APPLY_MAIN = "Lideri değiştir"
+DESKTOP_ADVISE_DISCARD = "Taslağı sil"
+DESKTOP_ADVISE_ASK = "İstersen kadroyu bir modele de önertebilirsin. Bu, kotandan bir çağrı harcar."
+DESKTOP_ADVISE_STALE = (
+    "Kotalar ya da modeller bu arada değişti, bu yüzden hiçbir ayar yazılmadı. "
+    "Güncel hali burada, uygunsa yeniden uygula."
+)
+DESKTOP_ADVISE_BLOCKED = "Hiçbir ayar yazılmadı. Önce taslaktaki sorunları çöz."
+DESKTOP_ADVISE_EMPTY = "Taslak boş. Önce bir role model seç."
+DESKTOP_ADVISE_UNKNOWN = "bilinmiyor"
+DESKTOP_ADVISE_UNMEASURED = "ölçülmemiş"
+DESKTOP_ADVISE_UNREADABLE = "okunamıyor"
+
+_ADVISE_REFUSALS = (  # how the verifier says it -> the role fact it means
+    ("not part of the user's plan", "not_included"),
+    ("under ", "exhausted"),
+    ("trains on prompts", "training"),
+    ("no image input", "needs_image"),
+    ("image input unknown", "image_unknown"),
+    ("no web", "no_web"),
+)
+
+
+def _advise_usd(value: float) -> str:
+    text = f"{value:.2f}" if value >= 0.01 or value == 0 else f"{value:.4f}"
+    return "$" + text.replace(".", ",")
+
+
+def desktop_advise_cost(cost: Mapping[str, Any]) -> str:
+    if cost["status"] != "known" or cost["reference_task_usd"] is None:
+        return DESKTOP_ADVISE_UNKNOWN
+    return "ücretsiz" if cost["band"] == "free" else _advise_usd(cost["reference_task_usd"])
+
+
+def desktop_advise_share(quota: Mapping[str, Any]) -> str:
+    """What one task takes from the month's plan; empty when nobody says."""
+    share = quota["month_share_pct"]
+    return f"iş başına ~%{decimal(share, 1 if share >= 1 else 2)}" if share else ""
+
+
+def desktop_advise_quota(quota: Mapping[str, Any]) -> tuple[str, str]:
+    """(the word in the column, everything that was read)."""
+    if quota["status"] == "unreadable":
+        return DESKTOP_ADVISE_UNREADABLE, ""
+    if quota["status"] != "readable":
+        return DESKTOP_ADVISE_UNKNOWN, ""
+    if quota["unlimited"] is True:
+        return "sınır yok", ""
+    full = [(w["label"], w["percent"]) for w in quota["windows"] if w["percent"] is not None]
+    known = [f"{label} %{percent:.0f} dolu" for label, percent in full]
+    left = sorted(quota["tasks_left"].items(), key=lambda item: item[1])
+    known += [f"{label} ~{count} iş" for label, count in left]
+    if left:
+        short = f"~{left[0][1]} iş kaldı"
+    elif full:
+        short = f"%{max(percent for _, percent in full):.0f} dolu"
+    else:
+        short = DESKTOP_ADVISE_UNKNOWN
+    return short, " · ".join(known)
+
+
+def desktop_advise_context(tokens: int | None) -> str:
+    if tokens is None:
+        return DESKTOP_ADVISE_UNKNOWN
+    if tokens >= 1_000_000:
+        return f"{decimal(tokens / 1_000_000).removesuffix(',0')}M"
+    return f"{tokens // 1000}K"
+
+
+def desktop_advise_notes(
+    facts: Sequence[str], dependencies: Sequence[str], *, regions: bool
+) -> list[str]:
+    """What speaks against a candidate, in the words of the evidence panel."""
+    return [
+        *(ADVISE_ROLE_FACTS.get(code, code) for code in facts),
+        *(_advise_dependency_word(code) for code in dependencies),
+        *(["her bölgede yok"] if regions else []),
+    ]
+
+
+def desktop_advise_delta(item: Mapping[str, Any]) -> str:
+    """One difference to the model that has the role now; empty for what the page shows anyway."""
+    before, after = item["before"], item["after"]
+    match item["kind"]:
+        case "role_fit":
+            if not item["comparable"]:
+                return "ölçülen uyum karşılaştırılamıyor"
+            return f"ölçülen uyum {before:.0f} → {after:.0f}"
+        case "cost":
+            if not item["comparable"]:
+                return "maliyet karşılaştırılamıyor"
+            return f"örnek iş {_advise_usd(before)} → {_advise_usd(after)}"
+        case "quota":
+            if not item["comparable"]:
+                return "kota karşılaştırılamıyor"
+            return f"plan doluluğu %{before:.0f} → %{after:.0f}"
+        case "effort":
+            words = DESKTOP_CREW_EFFORTS
+            old, new = (words.get(level or "", level) for level in (before, after))
+            return f"düşünme {old} → {new}"
+        case _:
+            return ""
+
+
+def desktop_advise_problem(problem: str) -> tuple[str, str, str]:
+    """(role, "model" or "spare": which choice solves it, sentence) for a problem the verifier
+    names; its own words when it is a new one."""
+    head, colon, rest = problem.partition(": ")
+    role = head.removesuffix(" fallback").removesuffix(" yedeği")
+    if not colon or role not in ROLE_CREW_LABELS:
+        return "", "model", problem
+    spare = head != role
+    slot = "spare" if spare or "a fallback" in rest else "model"
+    who = ROLE_CREW_LABELS[role]
+    name = f"{who} yedeği" if spare else who
+    model = re.search(r"[\w.-]+/[^\s')]+", rest)
+    which = model.group(0).rstrip(":,") if model else ""
+    if rest == "missing":
+        text = "model seçilmedi"
+    elif "is not an id from the list" in rest:
+        text = f"{which} bağlı sağlayıcıların listesinde yok"
+    elif "is not allowed" in rest:
+        why = rest.partition("(")[2]
+        fact = next((code for start, code in _ADVISE_REFUSALS if why.startswith(start)), "")
+        text = f"{which} bu işe uygun değil" + (f", {ADVISE_ROLE_FACTS[fact]}" if fact else "")
+    elif rest.startswith("effort of "):
+        text = f"{which} seçtiğin düşünme düzeyini desteklemiyor"
+    elif rest.startswith("a fallback from another provider"):
+        text = "kota biterse yerine geçecek, başka sağlayıcıdan bir yedek seç"
+    elif rest.startswith("a fallback is required"):
+        text = "kotası okunamıyor, başka sağlayıcıdan bir yedek seç"
+    elif rest.startswith("must be from another provider"):
+        text = "asıl modelle aynı sağlayıcıdan olamaz"
+    elif rest.startswith("must be another model family"):
+        both = "leader and worker" in rest
+        than = "liderden ve işçiden" if both else "liderden" if "leader" in rest else "işçiden"
+        text = f"{than} farklı bir model ailesinden olmalı"
+    elif rest.startswith("leader is weaker than worker"):
+        text = "ortak ölçümlerde işçiden zayıf kalıyor"
+    elif rest.startswith("leader is too far below"):
+        text = "ortak ölçümü adaylardaki en yüksek ölçümün çok altında"
+    elif "no verified benchmark score" in rest:
+        text = "bu modelin ölçümü yok, ölçülmüş adaylar var"
+    elif rest.startswith("a same-cost candidate"):
+        text = f"aynı maliyette ölçülen uyumu daha yüksek bir aday var ({which})"
+    elif rest.startswith("takes half the work"):
+        text = f"işin yarısını yapar, uyumu yakın ve daha ucuz bir aday var ({which})"
+    elif rest.startswith("reviewer is much weaker"):
+        text = "ortak ölçümlerde işçiden çok zayıf kalıyor"
+    elif rest.startswith("for your chosen leader and worker"):
+        text = (
+            "bu lider ve işçiyle uygun, bağımsız bir aday yok, "
+            "denetçiyi çıkar ya da onları değiştir"
+        )
+    elif "kullanılabilirlik bilinmiyor" in rest:
+        text = f"{which} şu an kullanılabilir mi bilinmiyor"
+    elif "kullanılamıyor" in rest:
+        text = f"{which} şu an kullanılamıyor"
+    else:
+        text = rest
+    return role, slot, f"{name}: {text}."
+
+
 def split_warning(text: str) -> tuple[str, str]:
     """Splits a leading warning line (`! ...`) off a window text so a front end can color it."""
     first, _, rest = text.partition("\n")

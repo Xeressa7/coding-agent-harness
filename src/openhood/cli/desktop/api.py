@@ -284,6 +284,22 @@ def create_desktop_app(service: DesktopService, token: str, port: int | None = N
     async def crew_advise_draft(role: Text, value: Text, session: str | None = None) -> Any:
         return found(await service.advise_draft(session, role, value))
 
+    @app.post("/api/crew/advise/fallback")
+    async def crew_advise_fallback(role: Text, value: Text, session: str | None = None) -> Any:
+        return found(await service.advise_fallback(session, role, value))
+
+    @app.post("/api/crew/advise/clear")
+    async def crew_advise_clear(role: Text, session: str | None = None) -> Any:
+        return found(await service.advise_clear(session, role))
+
+    @app.post("/api/crew/advise/refresh")
+    async def crew_advise_refresh(session: str | None = None) -> JSON:
+        return await service.advise_refresh(session)
+
+    @app.post("/api/crew/advise/reset")
+    async def crew_advise_reset(session: str | None = None) -> Any:
+        return found(await service.advise_reset(session))
+
     @app.post("/api/crew/advise/apply")
     async def crew_advise_apply(
         include_main: Annotated[bool, Body(embed=True)] = False,
