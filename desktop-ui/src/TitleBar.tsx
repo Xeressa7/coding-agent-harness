@@ -52,7 +52,7 @@ export function TitleBar() {
         )}
         <span className="grow" />
         {session && view === "work" && (
-          <div className="modesw" role="group" aria-label={T("DESKTOP_MODE_GROUP")}>
+          <div className="modesw" role="group" aria-label={T("DESKTOP_MODE_GROUP")} title={T("DESKTOP_MODE_TIP")}>
             <button type="button" aria-pressed={mode === "sade"} onClick={() => setMode("sade")}>
               {T("DESKTOP_TERM_MODE_SADE")}
             </button>

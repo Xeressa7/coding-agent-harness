@@ -16,6 +16,10 @@ export function setMode(next: Mode): void {
   listeners.forEach((fn) => fn());
 }
 
+export function toggleMode(): void {
+  setMode(read() === "hood" ? "sade" : "hood");
+}
+
 export function useMode(): Mode {
   return useSyncExternalStore((fn) => {
     listeners.add(fn);

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AppContext, type App as AppState, type Route } from "./ctx";
 import { connect, get, listen, post, del, themeUrl, type Push } from "./api";
 import { ConnectDialog } from "./ConnectDialog";
+import { toggleMode } from "./mode";
 import { notifyChange } from "./notify";
 import { Palette } from "./Palette";
 import { CustomPage, MemoryPage } from "./Pages";
@@ -112,19 +113,24 @@ export default function App() {
   }, []);
   open.current = (id) => go({ page: "session", id, view: "work" });
 
-  // Ctrl+K (Cmd+K on a Mac) opens the command palette from anywhere.
+  // Ctrl+P (Cmd+P on a Mac) opens the command palette from anywhere. Ctrl+K switches Sade and Kaput,
+  // only where the title bar shows that switch: elsewhere the change would go unseen.
+  const working = route.page === "session" && route.view === "work";
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
-        event.preventDefault();
-        setPalette((on) => !on);
-      }
+      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return;
+      const key = event.key.toLowerCase();
+      if (key !== "p" && key !== "k") return;
+      event.preventDefault();
+      if (event.repeat) return; // a held key acts once
+      if (key === "p") setPalette((on) => !on);
+      else if (working) toggleMode();
     };
     window.addEventListener("keydown", onKey);
     return () => {
       window.removeEventListener("keydown", onKey);
     };
-  }, []);
+  }, [working]);
 
   // A session in front that this window has not read yet (opened from another place).
   useEffect(() => {
