@@ -4,6 +4,7 @@ of one role and the ways to change it. Every number and reason comes from here."
 import asyncio
 import math
 import time
+from collections.abc import Awaitable, Mapping
 from typing import Any
 
 from openhood.cli import copy
@@ -404,7 +405,7 @@ def _alternative(alt: JSON) -> JSON:
     }
 
 
-def panel(session: ChatSession, bundle: JSON) -> JSON:
+def panel(session: ChatSession, bundle: Mapping[str, Any]) -> JSON:
     """The evidence report as the Kadro page shows it. Nothing is ranked or chosen here: the
     rows keep the order of the report, and what is not known is said so."""
     working = session.crew_status() == "on"
@@ -413,7 +414,7 @@ def panel(session: ChatSession, bundle: JSON) -> JSON:
     shared = SHARED_ROLE in configured
     report, draft = bundle["report"], bundle["draft"]
     current, evaluation = report["current"], bundle["evaluation"]
-    chosen = draft["roles"] if bundle["draft_selected"] else {}
+    chosen: JSON = draft["roles"] if bundle["draft_selected"] else {}
     changes = [c for c in evaluation["diff"]["changes"] if chosen and c["kind"] != "unchanged"]
     spares = [
         c for c in evaluation["diff"]["fallback_changes"] if chosen and c["kind"] != "unchanged"
@@ -476,7 +477,7 @@ async def advise_refresh(session: ChatSession) -> JSON:
     """Reads what the evidence stands on: model lists, plan windows and, once a day, the public
     benchmark table. Never a model call, so the page asks for it by itself. What cannot be read
     stays unknown."""
-    wanted = [session.advice()]
+    wanted: list[Awaitable[object]] = [session.advice()]
     if _measures_old():
         wanted.append(capability.refresh_openrouter(timeout=MEASURES_TIMEOUT))
     await asyncio.gather(*wanted, return_exceptions=True)
