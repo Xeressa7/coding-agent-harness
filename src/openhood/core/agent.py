@@ -778,15 +778,17 @@ class Agent:
         task.add_done_callback(lambda _: queue.put_nowait(None))
         try:
             while True:
-                if self._parts is None:
+                if self._parts is None and self._roles is None:
                     item = await queue.get()
-                else:  # a child's progress goes out while this waits
+                else:  # child progress or role decisions go out while this waits
                     try:
                         item = await asyncio.wait_for(queue.get(), PART_POLL_SECONDS)
                     except TimeoutError:
                         item = ()
-                    for part in self._drain_parts(step):
-                        yield part
+                for decision in self._drain_roles():
+                    yield decision
+                for part in self._drain_parts(step):
+                    yield part
                 if item is None:
                     break
                 if not item:
@@ -797,6 +799,8 @@ class Agent:
                 finally:
                     if ack is not None and not ack.done():
                         ack.set_result(None)
+            for decision in self._drain_roles():  # before what follows the work
+                yield decision
             for part in self._drain_parts(step):  # before what follows the work
                 yield part
             out.value = task.result()

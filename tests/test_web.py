@@ -1,18 +1,29 @@
 """Web ön yüzü: tek sayfa + WebSocket'in CLI/TUI ile aynı çekirdeği sürdüğünü doğrular."""
 
+import asyncio
 import json
+import os
+import shlex
+import sys
+import threading
+import time
 from collections.abc import AsyncGenerator, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import httpx
+import pytest
+from fastapi import WebSocket
 from fastapi.testclient import TestClient
 from starlette.testclient import WebSocketTestSession
 
-from openhood.cli.web import create_app
+from openhood.cli.web import _Inbox, _run_turn, create_app  # pyright: ignore[reportPrivateUsage]
+from openhood.core.agent import Agent
 from openhood.core.anatomy import get_preset
-from openhood.core.events import TaskStarted
-from openhood.core.session_log import read_session
+from openhood.core.events import Event, TaskFinished, TaskStarted
+from openhood.core.permissions import PermissionMode
+from openhood.core.session_log import SessionLogger, read_session
+from openhood.environments.local import find_bash
 from openhood.llm.scripted import ScriptedLLM
 from openhood.messages import (
     AssistantMessage,
@@ -22,6 +33,7 @@ from openhood.messages import (
     ToolCall,
     ToolSpec,
 )
+from openhood.tools import subagent_harnesses
 from openhood.tools.ask_user import NO_ANSWER
 
 
@@ -410,3 +422,276 @@ def test_the_page_blocks_submit_while_a_task_or_prompt_is_active() -> None:
     assert "busy = true" in page and "busy = false" in page
     assert "if (!text || busy" in page
     assert "sendButton.disabled" in page
+
+
+def wait_for_log_task_finished(logs: Path) -> list[Any]:
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        files = list(logs.glob("*.jsonl"))
+        if files:
+            events = read_session(files[0])
+            if events and isinstance(events[-1], TaskFinished):
+                return events
+        time.sleep(0.02)
+    raise AssertionError("the turn did not log a TaskFinished event")
+
+
+def test_disconnect_during_a_permission_wait_logs_a_cancelled_turn(tmp_path: Path) -> None:
+    logs = tmp_path / "kayit"
+    model = ScriptedLLM([write_call("c1", "a.txt", "x"), AssistantMessage(text="tamam")])
+    app = create_app(get_preset("files"), tmp_path, "kural", lambda: model, log_dir=logs)
+    client = TestClient(app, base_url="http://127.0.0.1")
+
+    with client.websocket_connect("ws://127.0.0.1/ws") as ws:
+        ws.send_json({"task": "yaz"})
+        while recv(ws)["kind"] != "permission_requested":
+            pass
+
+    events = wait_for_log_task_finished(logs)
+    assert isinstance(events[-1], TaskFinished) and events[-1].reason == "cancelled"
+    assert events[-1].steps == 1
+    assert not (tmp_path / "a.txt").exists()
+    assert len(model.received) == 1  # the cancelled turn asked no further model call
+
+
+class SlowModel:
+    def __init__(self) -> None:
+        self.started = threading.Event()
+        self.cancelled = threading.Event()
+
+    async def complete(self, history: object, tools: object = ()) -> AssistantMessage:
+        self.started.set()
+        try:
+            await asyncio.sleep(10)
+        except asyncio.CancelledError:
+            self.cancelled.set()
+            raise
+        return AssistantMessage(text="geç bitti")
+
+
+def test_disconnect_during_a_model_wait_cancels_the_turn_and_logs_it(tmp_path: Path) -> None:
+    logs = tmp_path / "kayit"
+    model = SlowModel()
+    app = create_app(get_preset("raw"), tmp_path, "kural", lambda: model, log_dir=logs)
+    client = TestClient(app, base_url="http://127.0.0.1")
+
+    with client.websocket_connect("ws://127.0.0.1/ws") as ws:
+        ws.send_json({"task": "yavaş"})
+        while recv(ws)["kind"] != "model_started":
+            pass
+        assert model.started.wait(5)
+
+    events = wait_for_log_task_finished(logs)
+    assert isinstance(events[-1], TaskFinished) and events[-1].reason == "cancelled"
+    assert events[-1].steps == 1
+    assert model.cancelled.wait(2)
+    assert not any(isinstance(event, TaskFinished) and event.reason == "done" for event in events)
+
+
+class DummyWebSocket:
+    def __init__(self) -> None:
+        self.sent: list[dict[str, Any]] = []
+
+    async def send_text(self, text: str) -> None:
+        self.sent.append(json.loads(text))
+
+    async def receive_json(self) -> Any:
+        await asyncio.sleep(3600)
+
+
+def run_async(scenario: Any) -> None:
+    async def bounded() -> None:
+        await asyncio.wait_for(scenario(), 10)
+
+    asyncio.run(bounded())
+
+
+def test_disconnect_racing_task_finished_logs_only_one_finish(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        log = SessionLogger(tmp_path / "kayit" / "s.jsonl")
+        dummy = DummyWebSocket()
+        inbox = _Inbox(cast(WebSocket, dummy))
+
+        class RaceAgent:
+            async def run(
+                self, task: str, images: Sequence[object] = ()
+            ) -> AsyncGenerator[Event, bool | str | None]:
+                yield TaskStarted(task=task)
+                inbox.closed.set()
+                await asyncio.sleep(0)
+                try:
+                    yield TaskFinished(reason="done", steps=1)
+                except asyncio.CancelledError:
+                    yield TaskFinished(reason="cancelled", steps=1)
+                    raise
+
+        try:
+            await _run_turn(
+                cast(WebSocket, dummy),
+                cast(Agent, RaceAgent()),
+                "iş",
+                log,
+                inbox,
+                "model-x",
+            )
+        finally:
+            await inbox.close()
+        events = read_session(log.path)
+        assert [event.reason for event in events if isinstance(event, TaskFinished)] == ["done"]
+
+    run_async(scenario)
+
+
+def test_disconnect_before_task_started_synthesizes_started_and_finished(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        log = SessionLogger(tmp_path / "kayit" / "s.jsonl")
+        dummy = DummyWebSocket()
+        inbox = _Inbox(cast(WebSocket, dummy))
+        entered = asyncio.Event()
+
+        class SlowStartAgent:
+            async def run(
+                self, task: str, images: Sequence[object] = ()
+            ) -> AsyncGenerator[Event, bool | str | None]:
+                entered.set()
+                await asyncio.sleep(10)
+                yield TaskStarted(task=task)  # pragma: no cover
+
+        turn = asyncio.create_task(
+            _run_turn(
+                cast(WebSocket, dummy),
+                cast(Agent, SlowStartAgent()),
+                "iş",
+                log,
+                inbox,
+                "model-x",
+            )
+        )
+        await asyncio.wait_for(entered.wait(), 5)
+        inbox.closed.set()
+        try:
+            await asyncio.wait_for(turn, 5)
+        finally:
+            await inbox.close()
+        events = read_session(log.path)
+        assert isinstance(events[0], TaskStarted)
+        assert (events[0].task, events[0].model) == ("iş", "model-x")
+        assert isinstance(events[-1], TaskFinished)
+        assert (events[-1].reason, events[-1].steps) == ("cancelled", 0)
+
+    run_async(scenario)
+
+
+def alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def wait_for_pid(pid_file: Path, seconds: float = 5) -> int:
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if pid_file.exists() and pid_file.read_text(encoding="utf-8").strip():
+            return int(pid_file.read_text(encoding="utf-8").strip())
+        time.sleep(0.02)
+    raise AssertionError(f"{pid_file} was not written")
+
+
+def wait_until_dead(pid: int, seconds: float = 5) -> None:
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if not alive(pid):
+            return
+        time.sleep(0.02)
+    raise AssertionError(f"process {pid} is still running")
+
+
+WEB_CHILD = """\
+import json, os, time
+from pathlib import Path
+Path(os.environ["FAKE_PID"]).write_text(str(os.getpid()), encoding="utf-8")
+print(json.dumps({"kind": "task_started", "task": "x"}), flush=True)
+print(json.dumps({"kind": "model_started", "step": 1}), flush=True)
+time.sleep(60)
+"""
+
+
+def test_disconnect_stops_a_background_subagent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    script = tmp_path / "child.py"
+    script.write_text(WEB_CHILD, encoding="utf-8")
+    monkeypatch.setattr(subagent_harnesses, "OPENHOOD_COMMAND", [sys.executable, str(script)])
+    pid_file = tmp_path / "child.pid"
+    monkeypatch.setenv("FAKE_PID", str(pid_file))
+    call = ToolCall(
+        id="c1",
+        name="agent",
+        arguments=json.dumps({"harness": "openhood", "prompt": "x", "background": True}),
+    )
+    model = ScriptedLLM(
+        [
+            AssistantMessage(tool_calls=(call,)),
+            AssistantMessage(text="bitti"),
+            AssistantMessage(text="bitti"),
+        ]
+    )
+    app = create_app(
+        get_preset("files+subagents"),
+        tmp_path,
+        "kural",
+        lambda: model,
+        permission_mode=PermissionMode.BYPASS,
+    )
+    client = TestClient(app, base_url="http://127.0.0.1")
+
+    with client.websocket_connect("ws://127.0.0.1/ws") as ws:
+        ws.send_json({"task": "iş"})
+        while recv(ws)["kind"] != "task_finished":
+            pass
+        pid = wait_for_pid(pid_file)
+        assert alive(pid)
+        ws.close()
+        wait_until_dead(pid)
+
+
+@pytest.mark.skipif(find_bash() is None, reason="bash yok")
+def test_disconnect_stops_a_background_job(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from openhood.tools import bash as bash_tool
+
+    monkeypatch.setattr(bash_tool, "BACKGROUND_FIRST_SECONDS", 0.1)
+    pid_file = tmp_path / "job.pid"
+    command = f"echo $$ > {shlex.quote(str(pid_file))}; sleep 60"
+    call = ToolCall(
+        id="c1",
+        name="bash",
+        arguments=json.dumps({"command": command, "background": True}),
+    )
+    model = ScriptedLLM(
+        [
+            AssistantMessage(tool_calls=(call,)),
+            AssistantMessage(text="bitti"),
+            AssistantMessage(text="bitti"),
+        ]
+    )
+    app = create_app(
+        get_preset("bash"),
+        tmp_path,
+        "kural",
+        lambda: model,
+        permission_mode=PermissionMode.BYPASS,
+    )
+    client = TestClient(app, base_url="http://127.0.0.1")
+
+    with client.websocket_connect("ws://127.0.0.1/ws") as ws:
+        ws.send_json({"task": "iş"})
+        while recv(ws)["kind"] != "task_finished":
+            pass
+        pid = wait_for_pid(pid_file)
+        assert alive(pid)
+        ws.close()
+        wait_until_dead(pid)

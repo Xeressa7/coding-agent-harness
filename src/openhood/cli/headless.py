@@ -22,10 +22,18 @@ from typing import Any
 from httpx import HTTPError
 
 from openhood.cli import copy
-from openhood.core.events import Event, ModelReplied, TaskFinished, ToolFinished
+from openhood.core.events import (
+    ContextCompacted,
+    Event,
+    ModelReplied,
+    SubagentPart,
+    TaskFinished,
+    ToolFinished,
+)
 from openhood.llm.base import ContextOverflowError, LLMError
 from openhood.llm.chatgpt_auth import AuthError
 from openhood.llm.pricing import total_cost
+from openhood.tools.subagent import LIVE_PREFIX
 from openhood.tools.subagent_harnesses import PROVIDER_ERROR
 
 DENIED_CONTENT = "Permission denied; the tool was not run."
@@ -65,6 +73,38 @@ def error_kind_of(error: Exception) -> str | None:
 def _total(values: list[int | None]) -> int | None:
     known = [v for v in values if v is not None]
     return sum(known) if known else None
+
+
+FINAL_PART_PHASES = ("done", "failed", "stopped")
+
+
+def _run_cost(events: Sequence[Event]) -> float | None:
+    """Total USD of model replies, compactions, each sub-agent part's final cost and live-agent
+    results (ToolFinished details), with pricing.total_cost semantics: known pieces are summed,
+    unknown ones skipped, None only when no priced piece exists.
+
+    Part progress events are snapshots, never added on top of the final event; repeated final
+    events for one part count once. A live result can be read more than once (agent_output):
+    count its details once per agent.
+    """
+    pieces: list[float | None] = []
+    parts: dict[str, SubagentPart] = {}
+    live: dict[str, float] = {}
+    for event in events:
+        if isinstance(event, ModelReplied | ContextCompacted):
+            pieces.append(event.cost_usd)
+        elif isinstance(event, SubagentPart) and event.phase in FINAL_PART_PHASES:
+            parts[event.part_id] = event
+        elif isinstance(event, ToolFinished):
+            harness = event.details.get("harness")
+            if isinstance(harness, str) and harness.startswith(LIVE_PREFIX):
+                key = str(event.details.get("agent_id") or f"call:{event.call.id}")
+                cost = event.details.get("total_cost_usd")
+                if isinstance(cost, int | float) and not isinstance(cost, bool):
+                    live[key] = float(cost)
+    pieces.extend(part.cost_usd for part in parts.values())
+    pieces.extend(live.values())
+    return total_cost(pieces)
 
 
 def usage_totals(events: Sequence[Event]) -> dict[str, int | None]:
@@ -120,8 +160,9 @@ def result_object(
         "session_id": session_id,
         "num_turns": finish.steps if finish is not None else 0,
         "duration_ms": duration_ms,
-        # sum of priced steps (llm/pricing.py); None when the model has no known price
-        "total_cost_usd": total_cost(e.cost_usd for e in events if isinstance(e, ModelReplied)),
+        # known model replies, compactions, final sub-agent parts and live results
+        # (llm/pricing.py); None only when no included piece has a known price
+        "total_cost_usd": _run_cost(events),
         "usage": usage_totals(events),
         "log_path": log_path,
         "permission_denials": denied,

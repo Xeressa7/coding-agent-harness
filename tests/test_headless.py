@@ -1,6 +1,10 @@
 """`-p --output-format json|stream-json` and `--session`: machine-readable single turns."""
 
+import asyncio
 import json
+import sys
+import time
+from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
@@ -10,9 +14,18 @@ from typer.testing import CliRunner
 from openhood.cli import app as cli
 from openhood.cli import copy
 from openhood.cli.headless import result_object
+from openhood.core.events import (
+    ContextCompacted,
+    Event,
+    ModelReplied,
+    SubagentPart,
+    ToolFinished,
+)
+from openhood.core.session_log import read_session
 from openhood.llm.responses import ResponsesError
 from openhood.llm.scripted import ScriptedLLM
-from openhood.messages import AssistantMessage, ToolCall, UserMessage
+from openhood.messages import AssistantMessage, ToolCall, ToolResult, UserMessage
+from openhood.tools import subagent_harnesses
 
 
 def install_model(monkeypatch: pytest.MonkeyPatch, model: object) -> None:
@@ -335,3 +348,228 @@ def test_a_refused_tool_finished_is_a_permission_denial(content: str, outcome: s
     assert result["permission_denied"] is True
     assert result["permission_denials"] == ["write_file"]
     assert result["is_error"] is True
+
+
+def part(phase: str, cost: float | None, part_id: str = "p1") -> SubagentPart:
+    return SubagentPart(
+        step=1,
+        part_id=part_id,
+        call_id=f"c-{part_id}",
+        phase=phase,  # type: ignore[arg-type]
+        role="worker",
+        title="parça",
+        harness="openhood",
+        cost_usd=cost,
+    )
+
+
+def total(events: Sequence[Event]) -> float | None:
+    result = result_object(events, session_id=None, log_path=None, duration_ms=1)
+    return result["total_cost_usd"]
+
+
+def test_total_cost_adds_the_final_child_cost_and_ignores_progress_snapshots() -> None:
+    events = [
+        ModelReplied(step=1, text="", cost_usd=0.30),
+        part("progress", 0.20),
+        part("done", 0.50),
+    ]
+    assert total(events) == pytest.approx(0.80)
+
+
+def test_total_cost_counts_failed_and_stopped_parts_once_without_duplicate_finals() -> None:
+    events = [
+        ModelReplied(step=1, text="", cost_usd=0.10),
+        part("progress", 0.90, "p1"),
+        part("failed", 0.30, "p1"),
+        part("failed", 0.30, "p1"),  # repeated final record
+        part("progress", 0.70, "p2"),
+        part("stopped", 0.20, "p2"),
+        part("stopped", 0.20, "p2"),
+    ]
+    assert total(events) == pytest.approx(0.60)
+
+
+def test_total_cost_includes_a_priced_context_compaction() -> None:
+    events = [
+        ModelReplied(step=1, text="", cost_usd=0.30),
+        ContextCompacted(
+            step=1,
+            trigger="auto",
+            tokens_before=1000,
+            tokens_after=200,
+            summary="özet",
+            cost_usd=0.25,
+        ),
+        part("done", 0.45),
+    ]
+    assert total(events) == pytest.approx(1.0)
+
+
+def test_total_cost_sums_known_pieces_and_skips_unknown_ones() -> None:
+    assert total([]) is None
+    assert (
+        total(
+            [
+                ModelReplied(step=1, text="", cost_usd=None),
+                ContextCompacted(
+                    step=1,
+                    trigger="auto",
+                    tokens_before=10,
+                    tokens_after=5,
+                    summary="özet",
+                    cost_usd=None,
+                ),
+                part("done", None),
+            ]
+        )
+        is None
+    )
+    assert total([ModelReplied(step=1, text="", cost_usd=0.30), part("done", None)]) == (
+        pytest.approx(0.30)
+    )
+    assert total([ModelReplied(step=1, text="", cost_usd=None), part("done", 0.50)]) == (
+        pytest.approx(0.50)
+    )
+    assert total(
+        [
+            ModelReplied(step=1, text="", cost_usd=0.30),
+            ContextCompacted(
+                step=1,
+                trigger="auto",
+                tokens_before=10,
+                tokens_after=5,
+                summary="özet",
+                cost_usd=None,
+            ),
+            part("done", None, "p1"),
+            part("failed", 0.25, "p2"),
+        ]
+    ) == pytest.approx(0.55)
+
+
+def test_total_cost_does_not_count_a_progress_only_child_cost() -> None:
+    events = [
+        ModelReplied(step=1, text="", cost_usd=0.30),
+        part("progress", 0.20),
+        part("done", 0.50),
+        part("progress", 0.90),
+    ]
+    assert total(events) == pytest.approx(0.80)
+
+
+def finished_agent(call_id: str, details: dict[str, object]) -> ToolFinished:
+    return ToolFinished(
+        call=ToolCall(id=call_id, name="agent", arguments="{}"),
+        result=ToolResult(tool_call_id=call_id, content="", is_error=False),
+        details=details,
+    )
+
+
+def test_total_cost_includes_live_agent_results_once_without_regular_subagent_details() -> None:
+    events = [
+        finished_agent(
+            "c1",
+            {"harness": "openhood-live:live-1", "agent_id": "a1", "total_cost_usd": 0.40},
+        ),
+        finished_agent(  # agent_output read again: same agent, counted once
+            "c2",
+            {"harness": "openhood-live:live-1", "agent_id": "a1", "total_cost_usd": 0.40},
+        ),
+        finished_agent(  # regular sub-agent cost is carried by SubagentPart
+            "c3",
+            {"harness": "openhood", "agent_id": "a2", "total_cost_usd": 9.0},
+        ),
+        finished_agent(
+            "c4",
+            {"harness": "openhood-live:live-2", "total_cost_usd": 0.15},  # foreground has no id
+        ),
+    ]
+    assert total(events) == pytest.approx(0.55)
+
+
+def test_live_agent_cost_is_not_erased_by_a_later_costless_stop_or_output_read() -> None:
+    events = [
+        finished_agent(
+            "c1",
+            {"harness": "openhood-live:live-1", "agent_id": "a1", "total_cost_usd": 0.40},
+        ),
+        finished_agent(  # agent_stop: harness carries no total_cost_usd
+            "c2",
+            {"harness": "openhood-live:live-1", "agent_id": "a1"},
+        ),
+        finished_agent(  # a second costless output read must not erase it either
+            "c3",
+            {"harness": "openhood-live:live-1", "agent_id": "a1"},
+        ),
+    ]
+    assert total(events) == pytest.approx(0.40)
+    assert total(list(reversed(events))) == pytest.approx(0.40)
+
+
+COST_CHILD = """\
+import json, os, time
+from pathlib import Path
+
+def say(**fields):
+    print(json.dumps(fields), flush=True)
+
+say(kind="task_started", task="wait", provider="openai", model="gpt-6-luna", effort="low")
+say(kind="model_started", step=1)
+say(kind="model_replied", step=1, text="", cost_usd=0.25,
+    usage={"input_tokens": 100, "output_tokens": 10})
+Path(os.environ["FAKE_READY"]).write_text("go", encoding="utf-8")
+time.sleep(60)
+"""
+
+
+class CostChildModel:
+    """Starts a background child that reports cost and stays unfinished until the turn ends."""
+
+    def __init__(self, ready: Path) -> None:
+        self.ready = ready
+        self.calls = 0
+
+    async def complete(self, history: object, tools: object = ()) -> AssistantMessage:
+        self.calls += 1
+        if self.calls == 1:
+            arguments = json.dumps({"harness": "openhood", "prompt": "wait", "background": True})
+            return AssistantMessage(
+                tool_calls=(ToolCall(id="c1", name="agent", arguments=arguments),)
+            )
+        deadline = time.monotonic() + 10
+        while not self.ready.exists():
+            assert time.monotonic() < deadline, "background child did not report its cost"
+            await asyncio.sleep(0.02)
+        return AssistantMessage(text="bitti")
+
+
+def test_print_json_counts_a_background_child_stopped_when_the_turn_ends(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    script = tmp_path / "cost_child.py"
+    script.write_text(COST_CHILD, encoding="utf-8")
+    ready = tmp_path / "ready"
+    monkeypatch.setattr(subagent_harnesses, "OPENHOOD_COMMAND", [sys.executable, str(script)])
+    monkeypatch.setenv("FAKE_READY", str(ready))
+    install_model(monkeypatch, CostChildModel(ready))
+
+    result = run(
+        "-p",
+        "iş",
+        "--output-format",
+        "json",
+        "--anatomy",
+        "files+subagents",
+        "--allow",
+        "agent",
+    )
+
+    assert result.exit_code == 0, result.output
+    data = json.loads(result.stdout)
+    assert data["result"] == "bitti"
+    assert data["total_cost_usd"] == pytest.approx(0.25)
+    events = read_session(Path(data["log_path"]))
+    stopped = [e for e in events if isinstance(e, SubagentPart) and e.phase == "stopped"]
+    assert stopped and stopped[-1].cost_usd == pytest.approx(0.25)

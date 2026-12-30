@@ -877,7 +877,14 @@ def run_once(
                 errors.print(Text(copy.failure_line(exc), style="h.error"))
                 return None
             finally:
-                await session.aclose()
+                try:
+                    # Finish background parts before result_object reads the events.
+                    await session.stop_children()
+                    for event in session.flush_parts():
+                        if sink is not None:
+                            sink(event)
+                finally:
+                    await session.aclose()
 
     started = time.perf_counter()
     outcome: TurnOutcome | None = None

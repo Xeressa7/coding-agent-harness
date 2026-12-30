@@ -5,6 +5,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
+from test_crew import child  # noqa: F401  # pyright: ignore[reportUnusedImport]
 
 from openhood.cli import copy
 from openhood.cli.commands import ChatSession
@@ -734,8 +735,8 @@ def test_a_claude_child_neither_marks_a_model_broken_nor_books_the_plan_ledger()
 
     rig = Rig(plan={"window_hours": 5, "budget_usd": 1.0})
     launch = rig.router.subagent_launch("openhood")
-    child = SubagentResult("claude", "error", True, "", total_cost_usd=0.5)
-    rig.router.child_done(child, launch.token)
+    result = SubagentResult("claude", "error", True, "", total_cost_usd=0.5)
+    rig.router.child_done(result, launch.token)
     assert rig.router.quota().used == 0 and rig.router.resolve("worker").target is not None
     mine = SubagentResult("openhood", "error", True, "", total_cost_usd=0.5, error_kind="provider")
     rig.router.child_done(mine, launch.token)
@@ -1121,3 +1122,86 @@ def test_the_attached_model_forms_count_as_pinned(tmp_path: Path, pin: str) -> N
         tmp_path, "bash+subagents+model_roles", subagent_args={"openhood": [pin]}
     )
     assert session._role_launch("openhood").flags == []  # type: ignore[reportPrivateUsage]
+
+
+async def test_the_role_decision_is_published_before_the_child_finishes(child: Path) -> None:  # noqa: F811
+    import asyncio
+
+    from test_crew import agent_call, crew_session, script_of
+
+    from openhood.core.events import SubagentPart, ToolFinished
+
+    project = child / "roller"
+    project.mkdir()
+    session = crew_session(
+        project,
+        script_of(agent_call("wait", role="worker", title="Rol")),
+        [],
+        "files+subagents+model_roles",
+    )
+    seen: list[Event] = []
+
+    async def run() -> None:
+        async for event in session.agent.run("iş"):
+            seen.append(event)
+            if isinstance(event, HarnessIntervened) and event.layer == "model_roles":
+                (child / "gate").write_text("go", encoding="utf-8")
+
+    try:
+        await asyncio.wait_for(run(), 30)
+    finally:
+        (child / "gate").write_text("go", encoding="utf-8")
+        await session.aclose(own_only=True)
+
+    decisions = [
+        i
+        for i, event in enumerate(seen)
+        if isinstance(event, HarnessIntervened) and event.layer == "model_roles"
+    ]
+    done = next(
+        i
+        for i, event in enumerate(seen)
+        if isinstance(event, SubagentPart) and event.phase == "done"
+    )
+    finished = next(i for i, event in enumerate(seen) if isinstance(event, ToolFinished))
+    assert len(decisions) == 1
+    assert decisions[0] < done < finished
+    event = seen[decisions[0]]
+    assert isinstance(event, HarnessIntervened) and event.data
+    assert event.data["role"] == "worker"
+
+
+async def test_role_decision_drains_during_a_pump_without_subagent_parts(tmp_path: Path) -> None:
+    import asyncio
+
+    rig = Rig()
+    gate = asyncio.Event()
+
+    class Blocking:
+        async def complete(
+            self, history: Sequence[Message], tools: Sequence[ToolSpec] = ()
+        ) -> AssistantMessage:
+            await asyncio.wait_for(gate.wait(), 5)
+            return AssistantMessage(
+                text="Fix the broken parser in the project\n=== ENGLISH ===\nFix the parser"
+            )
+
+    rig.built[Target("openai", "gpt-6-luna")] = Blocking()  # type: ignore[assignment]
+    main = ScriptedLLM([AssistantMessage(text="done")])
+    agent = make_agent(tmp_path, main, rig, "files+prompt_refine+model_roles")
+    assert agent._parts is None  # type: ignore[reportPrivateUsage]
+    seen: list[Event] = []
+
+    async def run() -> None:
+        async for event in agent.run("duzelt su bozuk ayristiriciyi lutfen"):
+            seen.append(event)
+            if isinstance(event, HarnessIntervened) and event.layer == "model_roles":
+                gate.set()  # only reachable if the decision drains while the role call waits
+
+    await asyncio.wait_for(run(), 10)
+    decisions = [
+        event
+        for event in seen
+        if isinstance(event, HarnessIntervened) and event.layer == "model_roles"
+    ]
+    assert len(decisions) == 1 and decisions[0].action == "route"

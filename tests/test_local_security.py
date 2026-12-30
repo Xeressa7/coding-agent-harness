@@ -125,6 +125,9 @@ def test_worktree_add_does_not_run_the_post_checkout_hook(
 posix_bash = pytest.mark.skipif(
     find_bash() is None or sys.platform == "win32", reason="needs bash and POSIX"
 )
+linux_bash = pytest.mark.skipif(
+    find_bash() is None or not sys.platform.startswith("linux"), reason="needs bash on Linux"
+)
 
 
 @pytest.mark.parametrize(
@@ -188,7 +191,7 @@ def _sleeping(seconds: int) -> list[int]:
     return [int(p) for p in out.split()]
 
 
-@posix_bash
+@linux_bash
 async def test_shutdown_kills_kept_and_escaped_children(tmp_path: Path) -> None:
     env = LocalEnvironment(tmp_path)
     await env.run("sleep 7311 >/dev/null 2>&1 &", 10)  # kept: output redirected
@@ -202,7 +205,7 @@ async def test_shutdown_kills_kept_and_escaped_children(tmp_path: Path) -> None:
     assert not marked_pids(env._run_id)
 
 
-@posix_bash
+@linux_bash
 async def test_an_escaped_process_holding_the_pipe_is_really_stopped(tmp_path: Path) -> None:
     env = LocalEnvironment(tmp_path)
 
@@ -396,7 +399,7 @@ def test_git_environment_keeps_what_git_needs(monkeypatch: pytest.MonkeyPatch) -
     assert env["GIT_SSH_COMMAND"] == "ssh -i x" and env["LANG"] == "C" and "HOME" in env
 
 
-@posix_bash
+@linux_bash
 async def test_a_detached_process_does_not_keep_a_background_job_running(
     tmp_path: Path,
 ) -> None:
