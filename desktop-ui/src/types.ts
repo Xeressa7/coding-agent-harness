@@ -185,6 +185,10 @@ export interface Review {
     removed: number;
     revertable: boolean;
     rejectText: string;
+    /** How many changed places can be decided one by one; 0: only the whole file. */
+    hunks: number;
+    keptHunks: string[];
+    rejectHunkText: string;
   }[];
   decided: string;
   rejectRestText: string;

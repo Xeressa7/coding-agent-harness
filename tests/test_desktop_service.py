@@ -303,6 +303,36 @@ async def test_review_lists_the_change_accepts_it_or_puts_the_file_back(writing:
 
 
 @pytest.mark.anyio
+async def test_putting_the_rest_back_spares_the_kept_place_of_a_file(writing: Api) -> None:
+    lines = [f"satir {n}\n" for n in range(30)]
+    file = writing.service.active / "uzun.txt"
+    file.write_bytes("".join(lines).encode())
+    session_id = (await writing.post("/api/sessions", text="not yaz"))["id"]
+    await until(lambda: writing.service.session(session_id)["state"] == "waiting")  # type: ignore[index]
+    first, second = [*lines], [*lines]
+    first[2] = second[2] = "iki\n"
+    second[25] = "yirmi bes\n"
+    file.write_bytes("".join(second).encode())  # as a shell command of the task would
+    await writing.post(f"/api/sessions/{session_id}/permission", choice="allow")
+    await writing.settled(session_id)
+    url = f"/api/sessions/{session_id}/review"
+    item = next(i for i in (await writing.get(url))["items"] if i["path"] == "uzun.txt")
+    assert item["hunks"] == 2 and item["keptHunks"] == []
+    hunks = (await writing.get(f"{url}/file", path="uzun.txt"))["hunks"]
+    await writing.post(f"{url}/accept", path="uzun.txt", hunk=hunks[0])
+    item = next(i for i in (await writing.get(url))["items"] if i["path"] == "uzun.txt")
+    assert item["keptHunks"] == hunks[:1] and item["kept"] is False
+    stale = await writing.post(f"{url}/reject", path="uzun.txt", hunk="yok")
+    assert stale["error"] == copy.desktop_reject_failed(copy.DESKTOP_REJECT_STALE)
+
+    assert (await writing.post(f"{url}/reject-rest"))["error"] is None
+    assert file.read_bytes() == "".join(first).encode()
+    assert not (writing.service.active / "notlar.txt").exists()
+    left = (await writing.get(url))["items"]
+    assert [(i["path"], i["kept"]) for i in left] == [("uzun.txt", True)]
+
+
+@pytest.mark.anyio
 async def test_the_terminal_runs_the_users_command_and_locks_while_a_task_runs(api: Api) -> None:
     session_id = (await api.post("/api/sessions", text="merhaba"))["id"]
     await api.settled(session_id)

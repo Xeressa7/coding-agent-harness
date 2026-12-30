@@ -68,10 +68,20 @@ def diff_lines(old: str, new: str, *, context: int = CONTEXT) -> list[DiffLine]:
     """Changed hunks with `context` unchanged lines around them; "gap" rows between hunks.
 
     Matching is quadratic; a very large change is matched with autojunk to bound the time."""
+    return group_rows(old, new, diff_groups(old, new, context=context))
+
+
+def diff_groups(old: str, new: str, *, context: int = CONTEXT) -> "list[list[Opcode]]":
+    """The changed places as line ranges, each with its unchanged lines around it."""
+    matcher = _Matcher(split_lines(old), split_lines(new))
+    return [list(group) for group in matcher.get_grouped_opcodes(context)]
+
+
+def group_rows(old: str, new: str, groups: "list[list[Opcode]]") -> list[DiffLine]:
+    """The lines to draw for `diff_groups`."""
     before, after = split_lines(old), split_lines(new)
-    matcher = _Matcher(before, after)
     rows: list[DiffLine] = []
-    for index, group in enumerate(matcher.get_grouped_opcodes(context)):
+    for index, group in enumerate(groups):
         if index:
             rows.append(DiffLine("gap", 0, ""))
         for tag, i1, i2, j1, j2 in group:

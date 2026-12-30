@@ -3309,22 +3309,34 @@ DESKTOP_REVIEW_PROMPT = (
     "Son değişiklikleri incele: hataları, eksik testleri ve sadeleştirilecek yerleri listele."
 )
 DESKTOP_REVIEW_HISTORY = "Geri alınanlar"
-DESKTOP_REVIEW_STATES = {"kept": "kalıyor", "open": "karar bekliyor"}
+DESKTOP_REVIEW_STATES = {
+    "kept": "kalıyor",
+    "some": "bir kısmı kalıyor",
+    "open": "karar bekliyor",
+}
 DESKTOP_REVIEW_WHAT = "Ne değişti"
 DESKTOP_REVIEW_SHARE = "Harness'ın payı"
 DESKTOP_REVIEW_COMPARE = "Bu katmanlar kapalı olsaydı"
 DESKTOP_REVIEW_FOOT = "Geri aldığın değişiklik diskte görev öncesi hâline döner."
-DESKTOP_REVIEW_DECISIONS = {"accepted": "Kabul edildi", "rejected": "Geri alındı"}
+DESKTOP_REVIEW_DECISIONS = {
+    "accepted": "Kabul edildi",
+    "rejected": "Geri alındı",
+    "part": "Bir parçası geri alındı",
+}
 DESKTOP_REVIEW_OFF = "Bu oturumda değişiklikler izlenmiyor (geri alma noktası kapalı)."
 DESKTOP_REVIEW_RUNNING = "Görev sürerken inceleme yapılmaz. Görev bitince değişiklikler burada."
 DESKTOP_REVIEW_REVERTING = "Bir dosya geri alınıyor. Bitince görevi yeniden başlat."
 DESKTOP_ACCEPT = "Kalsın"
 DESKTOP_ACCEPT_ALL = "Hepsi kalsın"
+DESKTOP_ACCEPT_FILE = "Dosya kalsın"
 DESKTOP_REJECT = "Geri al"
 DESKTOP_REJECT_REST = "Hepsini geri al"
 DESKTOP_REJECT_REST_YES = "Dosyaları geri al"
 DESKTOP_REJECT_TITLE = "Değişikliği geri al"
 DESKTOP_REJECT_YES = "Dosyayı geri al"
+DESKTOP_REJECT_HUNK_TITLE = "Parçayı geri al"
+DESKTOP_REJECT_STALE = "dosya bu arada değişmiş. Yeni hâline bakıp tekrar dene."
+DESKTOP_REJECT_LINKED = "dosya bir bağlantının arkasında, yalnız bütün olarak geri alınır."
 DESKTOP_CHANGE_STATUS = {"A": "yeni", "M": "değişti", "D": "silindi"}
 DESKTOP_CHANGE_NOTES = {
     "binary": "İkili dosya, içeriği gösterilmiyor.",
@@ -3725,6 +3737,13 @@ def desktop_review_broken(reason: str) -> str:
 
 def desktop_reject_text(path: str) -> str:
     return f"`{path}` görevden önceki hâline döner. Bu işlem geri alınamaz."
+
+
+def desktop_reject_hunk_text(path: str) -> str:
+    return (
+        f"`{path}` içindeki bu parça görevden önceki hâline döner. "
+        "Dosyanın kalanına dokunulmaz. Bu işlem geri alınamaz."
+    )
 
 
 def desktop_reject_existed(path: str) -> str:

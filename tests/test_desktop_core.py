@@ -6,6 +6,7 @@ Pencere (Electron) bunları `DesktopService` üzerinden görür, testi `test_des
 import asyncio
 import json
 import os
+import threading
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -17,11 +18,13 @@ from openhood.cli import copy
 from openhood.cli.commands import ChatSession
 from openhood.cli.desktop.inside import context_marks
 from openhood.cli.desktop.opened import MAX_TEXT, Opened
+from openhood.cli.desktop.review import analyse
 from openhood.cli.desktop.runner import PermissionChoice, run_task
 from openhood.cli.desktop.service import _message_json
 from openhood.cli.desktop.tab import Tab
 from openhood.cli.desktop.viewmodel import PermissionAsk, QuestionAsk, SessionView
 from openhood.core.anatomy import Anatomy, get_preset
+from openhood.core.checkpoints import FileChange
 from openhood.core.events import (
     ContextCompacted,
     HarnessIntervened,
@@ -670,6 +673,137 @@ async def test_reject_puts_one_file_back_and_never_while_a_task_runs(tmp_path: P
     assert await tab.reject("../baska.txt") is not None  # not a listed change: refused
 
 
+PLACES = [f"satir {n}\n" for n in range(40)]
+
+
+def change_of(old: str, new: str, status: str = "M") -> FileChange:
+    return FileChange("a.txt", status, old, new, "id")
+
+
+def with_lines(lines: list[str], **changed: str) -> str:
+    """The lines with some of them replaced: `n3="uc\\n"`."""
+    return "".join(changed.get(f"n{n}", line) for n, line in enumerate(lines))
+
+
+def test_taking_one_place_back_leaves_the_others_byte_for_byte() -> None:
+    from openhood.cli.desktop.hunks import without
+
+    old = "".join(PLACES)
+    new = with_lines(PLACES, n2="", n20="yirmi\nek\n", n39="son")
+    first, middle, last = analyse(change_of(old, new)).hunks
+    assert without(change_of(old, new), [first]) == with_lines(PLACES, n20="yirmi\nek\n", n39="son")
+    assert without(change_of(old, new), [middle]) == with_lines(PLACES, n2="", n39="son")
+    assert without(change_of(old, new), [last, first]) == with_lines(PLACES, n20="yirmi\nek\n")
+    assert without(change_of(old, new), [first, middle, last]) == old
+    after = analyse(change_of(old, without(change_of(old, new), [first]))).hunks
+    assert [h.key for h in after] == [middle.key, last.key]  # decisions about them stay valid
+
+
+def test_taking_a_place_back_keeps_the_line_endings_of_the_file() -> None:
+    from openhood.cli.desktop.hunks import without
+
+    windows = [line.replace("\n", "\r\n") for line in PLACES]
+    old, new = "".join(windows), with_lines(windows, n2="iki\r\n", n20="yirmi\r\n")
+    change = change_of(old, new)
+    assert without(change, analyse(change).hunks[:1]) == with_lines(windows, n20="yirmi\r\n")
+    # the whole file became \\n: the line that returns does not bring \\r\\n into it
+    change = change_of(old, new.replace("\r\n", "\n"))
+    assert without(change, analyse(change).hunks[:1]) == with_lines(PLACES, n20="yirmi\n")
+
+
+def test_a_line_returning_after_an_unended_last_line_does_not_join_it() -> None:
+    from openhood.cli.desktop.hunks import without
+
+    change = change_of("".join(PLACES), with_lines(PLACES, n2="iki\n", n38="satir 38", n39=""))
+    last = analyse(change).hunks[-1]
+    assert without(change, [last]) == with_lines(PLACES, n2="iki\n")
+
+
+def test_a_file_that_cannot_be_written_back_exactly_has_no_places() -> None:
+    from openhood.cli.desktop.review import MAX_ROWS
+
+    old = "".join(PLACES)
+    broken = with_lines(PLACES, n2="\ufffd\n", n20="yirmi\n")
+    assert analyse(change_of(old, broken)).hunks == () and analyse(change_of(old, broken)).rows
+    assert analyse(change_of(old, broken, "T")).hunks == ()
+    long = with_lines(PLACES, n2="iki\n", n20="".join(f"b{n}\n" for n in range(MAX_ROWS)))
+    found = analyse(change_of(old, long))
+    assert [found.shown(i) for i in range(len(found.hunks))] == [True, False]  # the second is cut
+
+
+@pytest.mark.anyio
+async def test_the_places_of_a_file_are_kept_and_put_back_one_by_one(tmp_path: Path) -> None:
+    file = tmp_path / "a.txt"
+    file.write_bytes("".join(PLACES).encode())
+    new = with_lines(PLACES, n2="iki\n", n20="yirmi\n", n37="otuz yedi\n")
+    tab = Tab(chat_session(tmp_path, overwrite_script("a.txt", new)))
+    tab.send("üç yeri değiştir")
+    await settle(lambda: tab.state == "waiting")
+    tab.choose_permission("allow")
+    await settle(lambda: not tab.running)
+    await tab.refresh_review()
+    review = tab.review
+    first, middle, last = (h.key for h in analyse(review.items[0]).hunks)
+
+    review.accept("a.txt", first)
+    await tab.refresh_review()
+    assert review.kept == [] and review.kept_hunks(review.items[0]) == {first}
+    review.accept("a.txt", "yok")  # an unknown place changes nothing
+    assert review.kept_hunks(review.items[0]) == {first}
+
+    assert await tab.reject("a.txt", [middle]) is None
+    assert file.read_bytes().decode() == with_lines(PLACES, n2="iki\n", n37="otuz yedi\n")
+    assert review.kept_hunks(review.items[0]) == {first}  # the decision stays
+    assert await tab.reject("a.txt", [middle]) is not None  # gone: nothing to put back
+
+    review.accept("a.txt", last)
+    assert review.items == [] and [c.path for c in review.kept] == ["a.txt"]
+    review.undecide("a.txt", last)
+    assert [c.path for c in review.items] == ["a.txt"] and review.kept == []
+
+    seen = file.read_bytes()
+    file.write_bytes(seen + b"elle\n")  # the user wrote into it meanwhile
+    failed = await tab.reject("a.txt", [last])
+    assert failed == copy.desktop_reject_failed(copy.DESKTOP_REJECT_STALE)
+    assert file.read_bytes() == seen + b"elle\n"
+    file.write_bytes(seen)
+    assert await tab.reject("a.txt", [last]) is None
+    assert await tab.reject("a.txt", [first]) is None  # the last one: the file is as it was
+    assert file.read_bytes() == "".join(PLACES).encode()
+    assert review.items == [] and review.kept == []
+    assert [d.verdict for d in review.history] == ["rejected", "part", "accepted", "part"]
+
+
+@pytest.mark.anyio
+async def test_a_decision_made_while_the_folder_is_read_counts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "a.txt").write_bytes(b"bir\n")
+    tab = Tab(chat_session(tmp_path, overwrite_script("a.txt", "iki\n")))
+    tab.send("yaz")
+    await settle(lambda: tab.state == "waiting")
+    tab.choose_permission("allow")
+    await settle(lambda: not tab.running)
+    await tab.refresh_review()
+    points = tab.session.checkpoints
+    assert points is not None
+    read, reading, go = points.changes, threading.Event(), threading.Event()
+
+    def slow() -> list[FileChange]:
+        found = read()
+        reading.set()
+        go.wait(5)
+        return found
+
+    monkeypatch.setattr(points, "changes", slow)
+    again = asyncio.create_task(tab.refresh_review())
+    await settle(reading.is_set)
+    tab.review.accept("a.txt")
+    go.set()
+    await again
+    assert tab.review.items == [] and [c.path for c in tab.review.kept] == ["a.txt"]
+
+
 @pytest.mark.anyio
 async def test_each_tab_reviews_only_its_own_session(tmp_path: Path) -> None:
     a = Tab(chat_session(tmp_path, overwrite_script("a.txt", "a\n")))
@@ -1018,7 +1152,6 @@ def page_count(page: object) -> int:
 
 
 def test_repeated_lines_take_the_counts_only_path() -> None:
-    from openhood.cli.desktop.review import analyse
     from openhood.core.checkpoints import FileChange
 
     def lines(prefix: str) -> str:

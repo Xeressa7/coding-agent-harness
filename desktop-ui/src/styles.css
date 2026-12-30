@@ -363,6 +363,7 @@ kbd { font-family: var(--font-mono); font-size: var(--f1); padding: 1px 5px; box
 .pm { display: inline-flex; gap: 6px; font-family: var(--font-mono); font-stretch: 85%; font-size: var(--f1); white-space: nowrap; }
 .fstate { width: 9px; height: 9px; box-shadow: inset 0 0 0 1.5px var(--muted); }
 .fstate.kept { background: var(--okt); box-shadow: none; }
+.fstate.some { background: linear-gradient(135deg, var(--okt) 50%, transparent 50%); }
 .rv-diff { padding: 0 14px 0 10px; }
 .rv-diff section { margin-bottom: 26px; }
 .dv-h { display: flex; align-items: center; gap: 14px; padding: 10px 8px; position: sticky; top: 0; background: var(--bg); z-index: 1; }
@@ -373,7 +374,9 @@ kbd { font-family: var(--font-mono); font-size: var(--f1); padding: 1px 5px; box
 .hact button:hover:not(:disabled) { background: var(--surface-3); color: var(--text); }
 .hact button:disabled { opacity: .5; cursor: default; }
 .hact button[aria-pressed="true"] { background: var(--surface-3); color: var(--okt); font-weight: 600; }
-.hunk.diff { margin: 0 0 14px; padding: 6px 0; background: var(--surface); content-visibility: auto; contain-intrinsic-size: auto 200px; }
+.hunk { margin: 0 0 14px; padding: 6px 0; background: var(--surface); content-visibility: auto; contain-intrinsic-size: auto 200px; }
+.hunk .diff { padding: 0; }
+.hunk-h { display: flex; justify-content: flex-end; padding: 2px 8px 6px; }
 .hunk .diff-row { grid-template-columns: 48px 48px 22px minmax(0, 1fr); }
 .rv-wait { height: 160px; }
 .rv-end { height: 30vh; }

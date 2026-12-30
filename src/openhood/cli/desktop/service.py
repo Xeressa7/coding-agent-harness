@@ -13,7 +13,7 @@ not produce a message per token.
 import asyncio
 import time
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -942,11 +942,14 @@ class DesktopService:
         entry = self._entry(session_id)
         if entry is None:
             return None
-        tab = entry.tab
+        if not self._folder_busy(entry.tab):
+            await entry.tab.refresh_review()
+        return self._review_json(entry)
+
+    def _review_json(self, entry: Open) -> JSON:
+        """The review as it was last read, with the decisions of now."""
+        tab, review = entry.tab, entry.tab.review
         busy = self._folder_busy(tab)
-        if not busy:
-            await tab.refresh_review()
-        review = tab.review
         items: list[JSON] = []
         kept = {c.path for c in review.kept}
         for change in review.all:
@@ -966,6 +969,9 @@ class DesktopService:
                     "removed": removed,
                     "revertable": change.revertable,
                     "rejectText": copy.desktop_reject_text(change.path),
+                    "hunks": len(analysis.hunks),
+                    "keptHunks": sorted(review.kept_hunks(change)),
+                    "rejectHunkText": copy.desktop_reject_hunk_text(change.path),
                 }
             )
         return {
@@ -974,7 +980,8 @@ class DesktopService:
             "items": [] if busy else items,
             "decided": copy.desktop_review_decided(len(items), len(kept)),
             "rejectRestText": copy.desktop_reject_rest_text(
-                sum(c.revertable for c in review.items), len(kept)
+                sum(c.revertable for c in review.items),
+                len(kept) + sum(bool(review.kept_hunks(c)) for c in review.items),
             ),
             "commands": _commands_text(tab.view),
             "harness": _harness_share(tab.view),
@@ -1003,45 +1010,55 @@ class DesktopService:
             "rows": _rows(analysis.rows),
             "cut": copy.desktop_diff_cut(len(analysis.rows), analysis.cut) if analysis.cut else "",
             "tooLong": analysis.too_long,
+            # one key per block of `rows`; "" for a block that is cut or cannot be decided alone
+            "hunks": [h.key if analysis.shown(i) else "" for i, h in enumerate(analysis.hunks)],
         }
 
-    def accept(self, session_id: str, path: str | None, keep: bool = True) -> bool:
-        """Keeps one change (None: all of them); `keep=False` takes that decision back."""
+    def accept(
+        self, session_id: str, path: str | None, keep: bool = True, hunk: str | None = None
+    ) -> JSON | None:
+        """Keeps one change (None: all of them) or one place of it; `keep=False` takes that
+        decision back. The review after it: only a mark changed, so the folder is not read."""
         entry = self._entry(session_id)
         if entry is None:
-            return False
+            return None
         if path is None:
             entry.tab.review.accept_all()
         elif keep:
-            entry.tab.review.accept(path)
+            entry.tab.review.accept(path, hunk)
         else:
-            entry.tab.review.undecide(path)
+            entry.tab.review.undecide(path, hunk)
         self._touch(entry)
         self.publish({"type": "sidebar"})
-        return True
+        return self._review_json(entry)
 
-    async def reject(self, session_id: str, path: str) -> str | None:
-        """Puts one file back; the error text, or None when it worked."""
+    async def reject(
+        self, session_id: str, path: str, only: Collection[str] | None = None
+    ) -> str | None:
+        """Puts one file, or `only` these places of it, back; the error text, or None."""
         entry = self._entry(session_id)
         if entry is None:
             return copy.desktop_reject_failed(path)
         error = (
             copy.DESKTOP_REVIEW_RUNNING
             if self._folder_busy(entry.tab)
-            else await entry.tab.reject(path)
+            else await entry.tab.reject(path, only)
         )
         self._touch(entry)
         self.publish({"type": "sidebar"})
         return error
 
     async def reject_rest(self, session_id: str) -> str | None:
-        """Puts back every file the user did not keep; the errors, or None when all worked."""
+        """Puts back every change the user did not keep; the errors, or None when all worked."""
         entry = self._entry(session_id)
         if entry is None:
             return copy.desktop_reject_failed(session_id)
         errors: list[str] = []
-        for path in [c.path for c in entry.tab.review.items if c.revertable]:
-            error = await self.reject(session_id, path)
+        review = entry.tab.review
+        for change in [c for c in review.items if c.revertable]:
+            kept = review.kept_hunks(change)
+            rest = {h.key for h in analyse(change).hunks} - kept
+            error = await self.reject(session_id, change.path, rest if kept else None)
             if error is not None:
                 errors.append(error)
             if error == copy.DESKTOP_REVIEW_RUNNING:  # a task started: the rest waits

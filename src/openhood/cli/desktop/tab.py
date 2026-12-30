@@ -8,7 +8,7 @@ question prompts, so a background tab can wait for an answer while another one w
 
 import asyncio
 import contextlib
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from pathlib import Path
 from typing import ClassVar, Literal
 
@@ -202,14 +202,15 @@ class Tab:
         if not self.working:
             await self.review.refresh(self.session)
 
-    async def reject(self, path: str) -> str | None:
-        """Puts one file back as it was before the session; the error text, or None."""
+    async def reject(self, path: str, only: Collection[str] | None = None) -> str | None:
+        """Puts one file (or `only` these places of it) back as it was before the session; the
+        error text, or None."""
         if self.working:
             return copy.DESKTOP_REVIEW_RUNNING
         folder = self.session.root
         Tab._reverting.append(folder)  # no task may start in this folder until the file is back
         try:
-            return await self.review.reject(self.session, path)
+            return await self.review.reject(self.session, path, only)
         finally:
             Tab._reverting.remove(folder)
 

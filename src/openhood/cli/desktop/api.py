@@ -150,12 +150,15 @@ def create_desktop_app(service: DesktopService, token: str, port: int | None = N
         session_id: str,
         path: Annotated[str | None, Body()] = None,
         keep: Annotated[bool, Body()] = True,
+        hunk: Annotated[str | None, Body()] = None,
     ) -> JSON:
-        return {"ok": service.accept(session_id, path, keep)}
+        return found(service.accept(session_id, path, keep, hunk))
 
     @app.post("/api/sessions/{session_id}/review/reject")
-    async def reject(session_id: str, path: Text) -> JSON:
-        return {"error": await service.reject(session_id, path)}
+    async def reject(
+        session_id: str, path: Text, hunk: Annotated[str | None, Body()] = None
+    ) -> JSON:
+        return {"error": await service.reject(session_id, path, None if hunk is None else [hunk])}
 
     @app.post("/api/sessions/{session_id}/review/reject-rest")
     async def reject_rest(session_id: str) -> JSON:

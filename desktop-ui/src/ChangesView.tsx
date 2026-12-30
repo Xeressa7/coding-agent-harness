@@ -1,6 +1,7 @@
 // The review: every file this session changed, one diff under the other, with keep or put back for
-// each. Beside it what the agent said it did and what the harness did meanwhile. Keeping a file only
-// marks it (it is on disk already); putting it back asks first and happens at once.
+// each changed place and for the whole file. Beside it what the agent said it did and what the
+// harness did meanwhile. Keeping only marks a change (it is on disk already); putting it back asks
+// first and happens at once.
 import { useEffect, useRef, useState } from "react";
 import { post } from "./api";
 import { useApp } from "./ctx";
@@ -16,6 +17,8 @@ interface Detail {
   rows: DiffRow[];
   cut: string;
   tooLong: boolean;
+  /** One key per box of `rows`; "" for a box that cannot be decided alone. */
+  hunks: string[];
 }
 
 type Item = Review["items"][number];
@@ -30,7 +33,10 @@ export function ChangesView({ session }: { session: Session }) {
   const [working, setWorking] = useState(false);
   const diffs = useRef<HTMLDivElement>(null);
   const jumped = useRef(false); // the list chose the file: scrolling follows again once the reader scrolls
-  const { data: review, reload } = useResource<Review>(`/api/sessions/${session.id}/review`, {}, session.changes + (session.running ? 1000 : 0));
+  const { data, reload } = useResource<Review>(`/api/sessions/${session.id}/review`, {}, session.changes + (session.running ? 1000 : 0));
+  const [marked, setMarked] = useState<Review | null>(null); // the answer to a "keep", until the folder is read again
+  useEffect(() => setMarked(null), [data, session.id]);
+  const review = data && (marked ?? data);
 
   useEffect(() => {
     setError("");
@@ -76,21 +82,29 @@ export function ChangesView({ session }: { session: Session }) {
     jumped.current = false;
   };
 
-  const act = async (path: string, body: Record<string, unknown>) => {
+  const putBack = async (path: string, body: Record<string, unknown>) => {
     setWorking(true);
     try {
-      const reply = await post<{ error?: string | null }>(`/api/sessions/${session.id}/review/${path}`, body);
+      const reply = await post<{ error: string | null }>(`/api/sessions/${session.id}/review/${path}`, body);
       setError(reply.error ?? "");
     } finally {
+      await reload(); // what is shown is on disk again before the next decision
       setWorking(false);
-      reload();
     }
   };
-  const reject = async (item: Item) => {
-    if (await confirm({ title: T("DESKTOP_REJECT_TITLE"), text: item.rejectText, yes: T("DESKTOP_REJECT_YES"), no: T("DESKTOP_CLOSE_NO") })) await act("reject", { path: item.path });
+  const mark = async (body: Record<string, unknown>) => {
+    setError("");
+    setMarked(await post<Review>(`/api/sessions/${session.id}/review/accept`, body));
   };
+  const reject = async (item: Item, hunk?: string) => {
+    const words = hunk
+      ? { title: T("DESKTOP_REJECT_HUNK_TITLE"), text: item.rejectHunkText, yes: T("DESKTOP_REJECT_HUNK_TITLE") }
+      : { title: T("DESKTOP_REJECT_TITLE"), text: item.rejectText, yes: T("DESKTOP_REJECT_YES") };
+    if (await confirm({ ...words, no: T("DESKTOP_CLOSE_NO") })) await putBack("reject", { path: item.path, hunk: hunk ?? null });
+  };
+  const keep = (item: Item, on: boolean, hunk?: string) => void mark({ path: item.path, keep: on, hunk: hunk ?? null });
   const rejectRest = async () => {
-    if (await confirm({ title: T("DESKTOP_REJECT_REST"), text: review.rejectRestText, yes: T("DESKTOP_REJECT_REST_YES"), no: T("DESKTOP_CLOSE_NO") })) await act("reject-rest", {});
+    if (await confirm({ title: T("DESKTOP_REJECT_REST"), text: review.rejectRestText, yes: T("DESKTOP_REJECT_REST_YES"), no: T("DESKTOP_CLOSE_NO") })) await putBack("reject-rest", {});
   };
 
   return (
@@ -114,10 +128,11 @@ export function ChangesView({ session }: { session: Session }) {
             {review.items.length} {T("DESKTOP_HEAD_FILES_CHANGED")}
           </h3>
           {review.items.map((item) => {
-            const state = L("DESKTOP_REVIEW_STATES", item.kept ? "kept" : "open");
+            const decided = item.kept ? "kept" : item.keptHunks.length > 0 ? "some" : "open";
+            const state = L("DESKTOP_REVIEW_STATES", decided);
             return (
               <button key={item.path} type="button" className={item.path === current ? "frow bk" : "frow"} aria-current={item.path === current} title={`${item.path} · ${item.status} · ${state}`} onClick={() => go(item.path)}>
-                <span className={item.kept ? "fstate kept" : "fstate"} role="img" aria-label={state} />
+                <span className={`fstate ${decided}`} role="img" aria-label={state} />
                 <span className="fn">{short(item.path)}</span>
                 <Counts item={item} />
               </button>
@@ -133,18 +148,24 @@ export function ChangesView({ session }: { session: Session }) {
                 <Counts item={item} />
                 {item.code !== "M" && <span className="t2">{item.status}</span>}
                 <span className="grow" />
-                <div className="hact">
-                  <button type="button" disabled={working || !item.revertable} onClick={() => void reject(item)}>
-                    <Icon name="back" size={12} />
-                    {T("DESKTOP_REJECT")}
-                  </button>
-                  <button type="button" disabled={working} aria-pressed={item.kept} onClick={() => void act("accept", { path: item.path, keep: !item.kept })}>
-                    <Icon name="check" size={12} />
-                    {T("DESKTOP_ACCEPT")}
-                  </button>
-                </div>
+                {/* a file with one changed place is decided there */}
+                {item.hunks !== 1 && (
+                  <Decide
+                    back={T(item.hunks ? "DESKTOP_REJECT_YES" : "DESKTOP_REJECT")}
+                    keep={T(item.hunks ? "DESKTOP_ACCEPT_FILE" : "DESKTOP_ACCEPT")}
+                    kept={item.kept}
+                    disabled={working}
+                    fixed={!item.revertable}
+                    onBack={() => void reject(item)}
+                    onKeep={() => keep(item, !item.kept)}
+                  />
+                )}
               </header>
-              {item.note ? <p className="muted">{item.note}</p> : <FileDiff session={session.id} item={item} />}
+              {item.note ? (
+                <p className="muted">{item.note}</p>
+              ) : (
+                <FileDiff session={session.id} item={item} disabled={working} onBack={(hunk) => void reject(item, hunk)} onKeep={(hunk, on) => keep(item, on, hunk)} />
+              )}
             </section>
           ))}
           <div className="rv-end" />
@@ -156,7 +177,7 @@ export function ChangesView({ session }: { session: Session }) {
         <span className="t2">{T("DESKTOP_REVIEW_FOOT")}</span>
         <span className="grow" />
         <Button kind="ghost" disabled={working || !open.some((i) => i.revertable)} onClick={() => void rejectRest()}>{T("DESKTOP_REJECT_REST")}</Button>
-        <Button kind="primary" disabled={working || open.length === 0} onClick={() => void act("accept", { path: null })}>{T("DESKTOP_ACCEPT_ALL")}</Button>
+        <Button kind="primary" disabled={working || open.length === 0} onClick={() => void mark({ path: null })}>{T("DESKTOP_ACCEPT_ALL")}</Button>
       </footer>
     </div>
   );
@@ -171,8 +192,42 @@ function Counts({ item }: { item: Item }) {
   );
 }
 
+interface DecideProps {
+  back: string;
+  keep: string;
+  kept: boolean;
+  disabled: boolean;
+  /** It cannot be put back, only kept. */
+  fixed: boolean;
+  onBack: () => void;
+  onKeep: () => void;
+}
+
+function Decide({ back, keep, kept, disabled, fixed, onBack, onKeep }: DecideProps) {
+  return (
+    <div className="hact">
+      <button type="button" disabled={disabled || fixed} onClick={onBack}>
+        <Icon name="back" size={12} />
+        {back}
+      </button>
+      <button type="button" disabled={disabled} aria-pressed={kept} onClick={onKeep}>
+        <Icon name="check" size={12} />
+        {keep}
+      </button>
+    </div>
+  );
+}
+
+interface FileDiffProps {
+  session: string;
+  item: Item;
+  disabled: boolean;
+  onBack: (hunk: string) => void;
+  onKeep: (hunk: string, on: boolean) => void;
+}
+
 /** A file's diff, asked for when it comes into sight: a session may have changed hundreds. */
-function FileDiff({ session, item }: { session: string; item: Item }) {
+function FileDiff({ session, item, disabled, onBack, onKeep }: FileDiffProps) {
   const box = useRef<HTMLDivElement>(null);
   const [seen, setSeen] = useState(false);
   useEffect(() => {
@@ -181,10 +236,26 @@ function FileDiff({ session, item }: { session: string; item: Item }) {
     watch.observe(box.current);
     return () => watch.disconnect();
   }, [seen]);
-  const { data } = useResource<Detail>(seen ? `/api/sessions/${session}/review/file` : null, { path: item.path, v: item.version });
+  const { data: fresh } = useResource<Detail>(seen ? `/api/sessions/${session}/review/file` : null, { path: item.path, v: item.version });
+  // While the file is read again its last diff stays, so the page does not jump.
+  const last = useRef<Detail | null>(null);
+  useEffect(() => {
+    if (fresh) last.current = fresh;
+  }, [fresh]);
+  const data = fresh ?? last.current;
   if (!data) return <div ref={box} className="rv-wait" />;
   if (data.tooLong) return <p className="muted">{L("DESKTOP_CHANGE_NOTES", "long")}</p>;
-  return <SplitDiff rows={data.rows} cut={data.cut} />;
+  const head = (place: number) => {
+    const hunk = data.hunks[place];
+    if (!hunk) return null;
+    const kept = item.keptHunks.includes(hunk);
+    return (
+      <div className="hunk-h">
+        <Decide back={T("DESKTOP_REJECT")} keep={T("DESKTOP_ACCEPT")} kept={kept} disabled={disabled || !fresh} fixed={!item.revertable} onBack={() => onBack(hunk)} onKeep={() => onKeep(hunk, !kept)} />
+      </div>
+    );
+  };
+  return <SplitDiff rows={data.rows} cut={data.cut} head={head} />;
 }
 
 function Side({ session, review }: { session: Session; review: Review }) {
@@ -230,7 +301,7 @@ function Side({ session, review }: { session: Session; review: Review }) {
 }
 
 function Reverted({ items }: { items: Review["history"] }) {
-  const back = items.filter((entry) => entry.verdict === "rejected").slice(0, 8);
+  const back = items.filter((entry) => entry.verdict !== "accepted").slice(0, 8);
   if (back.length === 0) return null;
   return (
     <div className="history">
