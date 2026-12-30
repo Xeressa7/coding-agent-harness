@@ -1,0 +1,109 @@
+{
+  "schema_version": "frozen-pr2-golden-v1",
+  "source_commit": "69ac163",
+  "pr1_frozen_commit": "ebeaf6c",
+  "not_a_new_golden": true,
+  "historical_snapshot_protocol_v1_commit": "3fda3c9",
+  "provenance_note": "Historical verification snapshot anchored to source commit 69ac163; recorded during internal protocol-v1 work and unchanged by the v1.1 errata. It is not a new golden artifact.",
+  "canonicalization": "sha256(json.dumps(report, sort_keys=True, separators=(',',':'), ensure_ascii=False))",
+  "report_sha256": "9a6e2887e1a3fc42c2c7455ec5481f4c63e12a811a5c309ca0c7fa6b2b6a5c5e",
+  "scenario_analysis_sha256": {
+    "both-held-no-fallback": "169d5e6f1d0cfc093dddc0da14931df50f05a53d0031f72a3e8a2fde24cc2089",
+    "claude-api-local-ollama": "bef9693fd38485c30e35ba386bc1381c3f2582b62fbca517229b4adc16b5c552",
+    "claude-api-opencode-go": "f4bb530a43ba94c417126887a3ca4c284a7eba31b1fff514ce46eed76c126600",
+    "goat-opencode-go-claude-api": "9d5ca5fb16325f93c56c4eddcb79e42d0e6f4cafa374252d4e153d9a22f45370",
+    "goat-opencode-go-vision-gap": "5eb20b76e8285f8a5c2214e69f5e9f94ad50a3991ed55b42c4158e832a51c546",
+    "goat-plus": "bb64e0ea2724d82eb48dd7cddf7708686d24de6c8cab6bab7cfb8cb82fed4fae",
+    "google-ultra-opencode-go": "bbe9b8fbd611b6b83e0ecb31215f6fc853a85d12214c0a7bfe5871db2b52ec94",
+    "plus-claude-api": "661e2845aa10dbb4ca0e2d376d0712d3799c86cb6ee9f5458b296240dd17e62c",
+    "plus-google-ultra-claude-api": "b1c87a2ed4a2b46f0f04488b3faf56f8720ab9011188d7d64b0bb715aaf33ba9",
+    "plus-opencode-go-cold": "6f02916f4ed54865fa44eeead8d649ac8936eff67816918915efdf58db29c6fb",
+    "plus-opencode-go-tight-quota": "d2f68457b87a333774bedad8f5134053ee019989dc21d1721808c57c273db342",
+    "pro200-claude-api": "44b81acab2c6bfad202217470fdc4c1484efaabbefe128c5ceb70d1d71861173",
+    "pro200-leader-exhausted-fallback": "8d40e7155096f6703f5ce11654f7f39201cfceed43899af26b8b7b6f29940ec4",
+    "pro200-mid-task-handover": "9db331bc777ad51ef5d8b0b4bef3cdc50779346b924ee021ec41e96506667b7a",
+    "pro200-opencode-go": "30bb4ed1f8c6034c86654483c998152e16ef3185a6ed026d9ca3bac3f442c50a",
+    "single-chatgpt-plus": "86d82ad397c1ac5aba0bdd1a2e9ba4f3f7f6021bad243a544d7a52839c3fe743",
+    "single-opencode-go": "d5b55f7adf68d94b070d9883f03bb466a72ba1cc46fdb1a1ee9f79010393ad87"
+  },
+  "scenario_selection_guardrail_sha256": {
+    "both-held-no-fallback": "eb695a49552307ae02aa78efeb4ad6afcdddde59d67ef0f996818a3c4738058a",
+    "claude-api-local-ollama": "70134fe720edef5b952bbd9c07ebb91211a246abb8cdc3ec63569f84a0aaaa34",
+    "claude-api-opencode-go": "371748b60326d97994b58469e36e6c78730dacd88007de85a6f9f44b9119ad3a",
+    "goat-opencode-go-claude-api": "3d0190b4df2a7134a68bfed57b2c883337f495923416eb457225d76b6efab9e0",
+    "goat-opencode-go-vision-gap": "e85c59881f97d32223e7c6bc51a5f33381502ec45bba79adaf6e0a9146b7fbde",
+    "goat-plus": "dda291051a853897587b50d0522485a0f98bccb3a701dfb99fbf0ad134cb5c5f",
+    "google-ultra-opencode-go": "aeea370484b483a0863e905eb66e4c6c13c13adf7d14eedf431d210cfbc12f9e",
+    "plus-claude-api": "f4956dccee55ec52731a6b1c7efb861f492d49e5e13e6ae1636bf8a03776b4b1",
+    "plus-google-ultra-claude-api": "41ddbfc411b33916ba0114e0ce090bdedf248b7bf177575d12a19ae828d36f9a",
+    "plus-opencode-go-cold": "0ea89264b21a37f61183c32500f385549d92cdab645eff92944126a188892e28",
+    "plus-opencode-go-tight-quota": "0ea89264b21a37f61183c32500f385549d92cdab645eff92944126a188892e28",
+    "pro200-claude-api": "a353596544bc8fd09b0f75ac4973beff7de2ba442e8f026101c17d0dee027235",
+    "pro200-leader-exhausted-fallback": "132c95ae3995bd087aad02e1d186f2c50c939a6cb5169c9c0c7ac04415482058",
+    "pro200-mid-task-handover": "a353596544bc8fd09b0f75ac4973beff7de2ba442e8f026101c17d0dee027235",
+    "pro200-opencode-go": "94b50d6367565dc0491076c600c9af1bca926eb55e3f88ab9f7ec9357a842925",
+    "single-chatgpt-plus": "1c6626766f49fc370ac737fea655ab1536a9c3a0f4b46fa807ba1e1842eb4ceb",
+    "single-opencode-go": "52011630e4667b48f63f9f0c22efd32f05780af08b12f7697eadcc6e319eb612"
+  },
+  "invariants": {
+    "frozen_scenarios": 17,
+    "unique_profiles": 12,
+    "visible_alias_profiles": 3,
+    "frozen_unique_evaluations": 204,
+    "legacy_reference": {
+      "FEASIBLE": 6,
+      "DEGRADED": 10,
+      "INFEASIBLE": 1,
+      "INVALID": 0
+    },
+    "legacy_optimizer_L": {
+      "FEASIBLE": 11,
+      "DEGRADED": 5,
+      "INFEASIBLE": 1,
+      "INVALID": 0
+    },
+    "complete_enumeration": 17,
+    "optimality_proven": 17,
+    "total_admissible_assignments": 2056,
+    "total_known_worker_fit_assignments": 1768,
+    "total_unknown_worker_fit_assignments": 288,
+    "scenarios_with_unknown_worker_fit": 4,
+    "unknown_worker_fit_scenarios": [
+      "claude-api-local-ollama",
+      "goat-plus",
+      "google-ultra-opencode-go",
+      "plus-google-ultra-claude-api"
+    ],
+    "transitions_degraded_to_feasible": 5,
+    "transition_scenarios": [
+      "claude-api-opencode-go",
+      "goat-opencode-go-claude-api",
+      "plus-opencode-go-cold",
+      "plus-opencode-go-tight-quota",
+      "pro200-opencode-go"
+    ],
+    "transition_min_regret_centi": {
+      "claude-api-opencode-go": 2500,
+      "goat-opencode-go-claude-api": 2500,
+      "plus-opencode-go-cold": 4141,
+      "plus-opencode-go-tight-quota": 4141,
+      "pro200-opencode-go": 4141
+    },
+    "positive_exact_minimum_regret": "5/5",
+    "regret_2500_cases": 2,
+    "regret_4141_cases": 3,
+    "L_reaches_best_known_feasible": "11/11",
+    "objective_selection_gap": "0/11",
+    "L_vs_K_selection_difference_scenarios": 1,
+    "L_vs_K_difference_scenario_names": [
+      "google-ultra-opencode-go"
+    ],
+    "L_reaches_Fs_star_feasible_selections": 11,
+    "total_feasible_assignments": 988,
+    "total_degraded_assignments": 1068,
+    "total_known_feasible_assignments": 940,
+    "total_unknown_feasible_assignments": 48,
+    "total_comparable_cost_assignments": 1448,
+    "total_incomparable_cost_assignments": 608
+  }
+}

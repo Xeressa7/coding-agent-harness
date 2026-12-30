@@ -9,7 +9,7 @@ time per process.
 from __future__ import annotations
 
 import copy
-from collections.abc import Generator
+from collections.abc import Generator, Mapping
 from contextlib import contextmanager
 from typing import Any
 
@@ -133,15 +133,26 @@ class World:
 
 
 @contextmanager
-def world(scenario: Scenario) -> Generator[World, None, None]:
-    """Apply `scenario`, yield the built world, restore every touched global on exit."""
-    models = load_models()
-    profiles = load_providers(models=models)
+def world(
+    scenario: Scenario,
+    *,
+    models: Mapping[str, ModelSpec] | None = None,
+    profiles: Mapping[str, ProviderProfile] | None = None,
+) -> Generator[World, None, None]:
+    """Apply `scenario`, yield the built world, restore every touched global on exit.
+
+    Optional lab-only model/profile overrides let synthetic suites materialize their own
+    records without touching production tables; when omitted the default path is unchanged.
+    """
+    chosen_models: Mapping[str, ModelSpec] = load_models() if models is None else models
+    chosen_profiles: Mapping[str, ProviderProfile] = (
+        load_providers(models=dict(chosen_models)) if profiles is None else profiles
+    )
     snapshot = _Snapshot()
     try:
-        builder.apply(scenario, profiles, models)
-        built = builder.build_listed(scenario, profiles, models)
-        yield World(scenario, profiles, models, built)
+        builder.apply(scenario, chosen_profiles, dict(chosen_models))
+        built = builder.build_listed(scenario, chosen_profiles, dict(chosen_models))
+        yield World(scenario, dict(chosen_profiles), dict(chosen_models), built)
     finally:
         snapshot.restore()
 

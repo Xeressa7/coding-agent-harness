@@ -114,6 +114,75 @@ def tradeoff_command(
         typer.echo(format_tradeoff_markdown(report))
 
 
+# --- PR-3 lab-only synthetic evaluation commands (explicit opt-in; defaults unchanged) ---
+
+synthetic_app = typer.Typer(
+    add_completion=False,
+    no_args_is_help=True,
+    help="PR-3 sentetik değerlendirme laboratuvarı (lab-only; production değil).",
+)
+
+
+@synthetic_app.command("run")
+def synthetic_run_command(
+    json_output: Annotated[bool, typer.Option("--json", help="JSON çıktısı")] = False,
+) -> None:
+    """Frozen 32 senaryo × 12 profili lab-only değerlendir."""
+    from openhood.scenario.synthetic.manifest import load_suite
+    from openhood.scenario.synthetic.runner import evaluate_suite, evaluation_artifact
+
+    evaluation = evaluate_suite(load_suite())
+    payload = evaluation_artifact(evaluation)
+    if json_output:
+        typer.echo(json.dumps(payload, ensure_ascii=False, indent=2))
+        return
+    typer.echo(
+        f"synthetic scenarios={payload['scenario_count']} profiles={payload['profile_count']} "
+        f"evaluations={payload['evaluation_count']} missing={payload['missing_evaluation_count']} "
+        f"errors={payload['error_count']} result_fingerprint={payload['result_fingerprint']}"
+    )
+    typer.echo(f"manifest_sha256={payload['manifest_sha256']}")
+
+
+@synthetic_app.command("report")
+def synthetic_report_command(
+    json_output: Annotated[bool, typer.Option("--json", help="JSON çıktısı")] = False,
+) -> None:
+    """PR-3 sentetik rapor (13 bölüm Markdown veya JSON artifact)."""
+    from openhood.scenario.synthetic.report import (
+        format_synthetic_markdown,
+        synthetic_report,
+    )
+
+    report = synthetic_report()
+    if json_output:
+        typer.echo(json.dumps(report, ensure_ascii=False, indent=2))
+        return
+    typer.echo(format_synthetic_markdown(report))
+
+
+@synthetic_app.command("manifest")
+def synthetic_manifest_command(
+    json_output: Annotated[bool, typer.Option("--json", help="JSON çıktısı")] = False,
+) -> None:
+    """Frozen sentetik manifest bilgisi."""
+    from openhood.scenario.synthetic.manifest import load_suite, manifest_hash
+    from openhood.scenario.synthetic.report import manifest_artifact
+
+    suite = load_suite()
+    artifact = manifest_artifact(suite)
+    if json_output:
+        typer.echo(json.dumps(artifact, ensure_ascii=False, indent=2))
+        return
+    typer.echo(
+        f"suite={suite.suite_id} scenarios={len(suite.records)} "
+        f"manifest_sha256={manifest_hash(suite)} protocol_commit={suite.protocol_commit}"
+    )
+
+
+app.add_typer(synthetic_app, name="synthetic")
+
+
 @app.command("probe")
 def probe_command(
     names: Annotated[list[str] | None, typer.Argument(help="Senaryo adları; boşsa tümü")] = None,
