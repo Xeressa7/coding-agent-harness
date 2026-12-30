@@ -24,6 +24,7 @@ from pathlib import Path
 
 from openhood.cli import copy
 from openhood.cli.commands import ChatSession
+from openhood.cli.desktop.review import worth_review
 from openhood.cli.desktop.tab import Tab
 from openhood.cli.layer_menu import build_menu
 from openhood.core.checkpoints import CheckpointUnavailable, FileChange
@@ -389,7 +390,8 @@ class Comparison:
         points = arm.session.checkpoints if arm.session is not None else None
         if points is not None and points.broken is None:
             try:
-                arm.changes = await asyncio.to_thread(points.changes)
+                found = await asyncio.to_thread(points.changes)
+                arm.changes = [c for c in found if worth_review(c)]
             except CheckpointUnavailable:
                 arm.changes = []
         if self.check and not arm.by_user:

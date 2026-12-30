@@ -87,9 +87,17 @@ def create_desktop_app(service: DesktopService, token: str, port: int | None = N
     async def session(session_id: str) -> JSON:
         return found(service.session(session_id))
 
+    @app.get("/api/sessions/{session_id}/tool/{n}")
+    async def tool_row(session_id: str, n: int) -> JSON:
+        return found(service.tool_row(session_id, n))
+
     @app.post("/api/sessions/{session_id}/send")
     async def send(session_id: str, text: Text) -> JSON:
         return {"ok": service.send(session_id, text)}
+
+    @app.post("/api/sessions/{session_id}/take-back")
+    async def take_back(session_id: str, text: Text) -> JSON:
+        return {"ok": service.take_back(session_id, text)}
 
     @app.post("/api/sessions/{session_id}/stop")
     async def stop(session_id: str) -> JSON:
@@ -138,12 +146,23 @@ def create_desktop_app(service: DesktopService, token: str, port: int | None = N
         return found(service.review_file(session_id, path))
 
     @app.post("/api/sessions/{session_id}/review/accept")
-    async def accept(session_id: str, path: Annotated[str | None, Body(embed=True)] = None) -> JSON:
-        return {"ok": service.accept(session_id, path)}
+    async def accept(
+        session_id: str,
+        path: Annotated[str | None, Body()] = None,
+        keep: Annotated[bool, Body()] = True,
+        hunk: Annotated[str | None, Body()] = None,
+    ) -> JSON:
+        return found(service.accept(session_id, path, keep, hunk))
 
     @app.post("/api/sessions/{session_id}/review/reject")
-    async def reject(session_id: str, path: Text) -> JSON:
-        return {"error": await service.reject(session_id, path)}
+    async def reject(
+        session_id: str, path: Text, hunk: Annotated[str | None, Body()] = None
+    ) -> JSON:
+        return {"error": await service.reject(session_id, path, None if hunk is None else [hunk])}
+
+    @app.post("/api/sessions/{session_id}/review/reject-rest")
+    async def reject_rest(session_id: str) -> JSON:
+        return {"error": await service.reject_rest(session_id)}
 
     # ---------------------------------------------------------------- terminal
 
@@ -202,8 +221,8 @@ def create_desktop_app(service: DesktopService, token: str, port: int | None = N
     # ---------------------------------------------------------------- tasks, memory, custom
 
     @app.get("/api/tasks")
-    async def tasks(kind: str = "all", q: str = "") -> JSON:
-        return service.tasks(kind, q)
+    async def tasks() -> JSON:
+        return service.tasks()
 
     @app.get("/api/memory")
     async def memory(q: str = "") -> JSON:
@@ -233,9 +252,15 @@ def create_desktop_app(service: DesktopService, token: str, port: int | None = N
 
     @app.post("/api/settings/layers")
     async def set_layers(
-        on: Annotated[list[str], Body(embed=True)], session: str | None = None
+        on: Annotated[list[str], Body()],
+        pack: Annotated[str | None, Body()] = None,
+        session: str | None = None,
     ) -> JSON:
-        return {"text": service.set_layers(session, on)}
+        return await service.set_layers(session, on, pack)
+
+    @app.get("/api/layers")
+    async def layers(session: str | None = None) -> JSON:
+        return await service.layers(session)
 
     @app.post("/api/settings/theme")
     async def set_theme(value: Text) -> JSON:

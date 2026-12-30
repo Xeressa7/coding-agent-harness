@@ -1,4 +1,4 @@
-// The command palette (Ctrl+K): one box to reach a session, a page, a view of the open session or
+// The command palette (Ctrl+P): one box to reach a session, a page, a view of the open session or
 // an action. Sessions come from the same search the left rail uses.
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useApp, type Route } from "./ctx";
@@ -16,8 +16,8 @@ interface Entry {
 }
 
 const PAGES: { page: Route["page"]; icon: IconName; text: string }[] = [
-  { page: "projects", icon: "folder", text: "DESKTOP_NAV_PROJECTS" },
   { page: "tasks", icon: "tasks", text: "DESKTOP_NAV_TASKS" },
+  { page: "layers", icon: "layers", text: "DESKTOP_NAV_LAYERS" },
   { page: "memory", icon: "memory", text: "DESKTOP_NAV_MEMORY" },
   { page: "custom", icon: "sliders", text: "DESKTOP_NAV_CUSTOM" },
   { page: "settings", icon: "settings", text: "DESKTOP_NAV_SETTINGS" },

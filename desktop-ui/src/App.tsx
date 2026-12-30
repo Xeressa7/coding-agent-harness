@@ -2,13 +2,15 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AppContext, type App as AppState, type Route } from "./ctx";
 import { connect, get, listen, post, del, themeUrl, type Push } from "./api";
 import { ConnectDialog } from "./ConnectDialog";
+import { toggleMode } from "./mode";
 import { notifyChange } from "./notify";
 import { Palette } from "./Palette";
-import { HomePage } from "./HomePage";
-import { CustomPage, MemoryPage, ProjectsPage, TasksPage } from "./Pages";
+import { CustomPage, MemoryPage } from "./Pages";
 import { Rail } from "./Rail";
 import { SessionView } from "./SessionView";
 import { SettingsView } from "./SettingsView";
+import { TasksView } from "./TasksView";
+import { LayersView } from "./LayersView";
 import { TitleBar } from "./TitleBar";
 import { loadTexts, T } from "./texts";
 import type { Connections, Home, Session } from "./types";
@@ -106,23 +108,33 @@ export default function App() {
 
   const go = useCallback((next: Route) => {
     setRoute(next);
+    setSeed(undefined); // a suggestion is for the page it opened, not for every later visit
     if (next.page === "session") setFront(next.id);
   }, []);
   open.current = (id) => go({ page: "session", id, view: "work" });
 
-  // Ctrl+K (Cmd+K on a Mac) opens the command palette from anywhere.
+  // Ctrl+P (Cmd+P on a Mac) opens the command palette from anywhere, Ctrl+, the settings. Ctrl+K
+  // switches Sade and Kaput, only where the title bar shows that switch: elsewhere the change
+  // would go unseen.
+  const working = route.page === "session" && route.view === "work";
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
-        event.preventDefault();
-        setPalette((on) => !on);
-      }
+      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return;
+      const key = event.key.toLowerCase();
+      if (key !== "p" && key !== "k" && key !== ",") return;
+      event.preventDefault();
+      if (event.repeat) return; // a held key acts once
+      if (key === "p") setPalette((on) => !on);
+      else if (key === ",") {
+        setPalette(false);
+        go({ page: "settings" });
+      } else if (working) toggleMode();
     };
     window.addEventListener("keydown", onKey);
     return () => {
       window.removeEventListener("keydown", onKey);
     };
-  }, []);
+  }, [working, go]);
 
   // A session in front that this window has not read yet (opened from another place).
   useEffect(() => {
@@ -181,10 +193,9 @@ export default function App() {
         <Rail project={header.project} path={header.path} branch={header.branch} />
         <main className="main">
           {!link && <div className="banner" role="alert">{T("DESKTOP_LINK_LOST")}</div>}
-          {route.page === "home" && <HomePage />}
+          {(route.page === "home" || route.page === "tasks") && <TasksView writing={route.page === "home" ? route : undefined} />}
           {route.page === "session" && session && <SessionView session={session} view={route.view} />}
-          {route.page === "projects" && <ProjectsPage />}
-          {route.page === "tasks" && <TasksPage />}
+          {route.page === "layers" && <LayersView />}
           {route.page === "memory" && <MemoryPage />}
           {route.page === "custom" && <CustomPage />}
           {route.page === "settings" && <SettingsView />}

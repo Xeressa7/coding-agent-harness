@@ -6,18 +6,26 @@ Pencere (Electron) bunları `DesktopService` üzerinden görür, testi `test_des
 import asyncio
 import json
 import os
+import threading
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from openhood.cli import copy
 from openhood.cli.commands import ChatSession
+from openhood.cli.desktop.inside import context_marks
+from openhood.cli.desktop.opened import MAX_TEXT, Opened
+from openhood.cli.desktop.review import analyse
 from openhood.cli.desktop.runner import PermissionChoice, run_task
+from openhood.cli.desktop.service import _message_json
 from openhood.cli.desktop.tab import Tab
 from openhood.cli.desktop.viewmodel import PermissionAsk, QuestionAsk, SessionView
-from openhood.core.anatomy import get_preset
+from openhood.cli.diff_view import diff_lines
+from openhood.core.anatomy import Anatomy, get_preset
+from openhood.core.checkpoints import FileChange
 from openhood.core.events import (
     ContextCompacted,
     HarnessIntervened,
@@ -35,7 +43,7 @@ from openhood.core.events import (
 from openhood.llm.base import ModelInfo
 from openhood.llm.providers import get_provider
 from openhood.llm.scripted import ScriptedLLM
-from openhood.messages import AssistantMessage, ToolCall, ToolResult
+from openhood.messages import AssistantMessage, TokenUsage, ToolCall, ToolResult
 
 NOW = datetime.now(UTC)
 
@@ -124,6 +132,105 @@ def test_touched_files_plan_and_the_permission_request_come_from_events() -> Non
     assert view.permission is not None and view.permission.summary == "b.py"
     view.apply(started("write_file", "write", path="b.py"))
     assert view.permission is None
+
+
+def test_a_plan_call_keeps_its_own_steps_in_the_chat() -> None:
+    view = SessionView()
+    first = [{"step": "Bak", "status": "in_progress"}, {"step": "Yaz", "status": "pending"}]
+    second = [{"step": "Bak", "status": "completed"}, {"step": "Yaz", "status": "completed"}]
+    for i, steps in enumerate((first, second)):
+        plan = ToolCall(id=f"p{i}", name="update_plan", arguments="{}")
+        view.apply(ToolStarted(call=plan, category="plan", timestamp=NOW))
+        assert view.messages[-1].tool is not None and view.messages[-1].tool.plan == []
+        view.apply(
+            ToolFinished(
+                call=plan,
+                result=ToolResult(tool_call_id=plan.id, content="ok"),
+                duration_seconds=0.1,
+                details={"steps": steps},
+                timestamp=NOW,
+            )
+        )
+    plans = [m.tool.plan for m in view.messages if m.tool]
+    assert plans[0] == [("Bak", "in_progress"), ("Yaz", "pending")]  # an old row stays as it was
+    assert plans[1] == [("Bak", "completed"), ("Yaz", "completed")]
+    row = _message_json(view.messages[0], 0)
+    assert row["plan"]["text"] == "0 / 2 iş bitti"
+    assert row["plan"]["steps"][0] == {"step": "Bak", "status": "in_progress"}
+    assert _message_json(view.messages[1], 0)["plan"]["text"] == "2 işin hepsi bitti"
+
+
+def _opened(name: str, details: dict[str, object], content: str = "ok", **more: Any) -> Opened:
+    """The row of one finished call, opened."""
+    view = SessionView()
+    asked = ToolCall(id="c", name=name, arguments=json.dumps(more.get("args", {})))
+    view.apply(ToolStarted(call=asked, category="write", timestamp=NOW))
+    row = view.messages[-1].tool
+    assert row is not None and row.open() is None  # nothing to show while it runs
+    result = ToolResult(tool_call_id="c", content=content, is_error=more.get("error", False))
+    full = more.get("full")
+    view.apply(
+        ToolFinished(call=asked, result=result, details=details, full_content=full, timestamp=NOW)
+    )
+    shown = row.open()
+    assert shown is not None
+    return shown
+
+
+def test_an_opened_edit_shows_its_diff_with_the_lines_of_the_file() -> None:
+    args = {"path": "a.py", "old_text": "a\nb\nc", "new_text": "a\nB\nc"}
+    shown = _opened("edit_file", {"line": 40, "replaced": 3}, args=args)
+    assert [(r.kind, r.number, r.text) for r in shown.rows] == [
+        ("ctx", 40, "a"),
+        ("del", 41, "b"),
+        ("add", 41, "B"),
+        ("ctx", 42, "c"),
+    ]
+    assert shown.notes == (copy.desktop_row_places(3),)
+    failed = _opened("edit_file", {}, "old_text not found", args=args, error=True)
+    assert failed.rows == [] and failed.text == "old_text not found"  # no change was made
+
+
+def test_an_edit_row_counts_the_lines_that_changed_not_the_text_it_sent() -> None:
+    view = SessionView()
+    args = {"path": "a.py", "old_text": "a\nc", "new_text": "a\nb\nc"}
+    asked = ToolCall(id="c", name="edit_file", arguments=json.dumps(args))
+    view.apply(ToolStarted(call=asked, category="write", timestamp=NOW))
+    details = {"line": 1, "added": 6, "removed": 4, "replaced": 2}  # what the tool reports
+    result = ToolResult(tool_call_id="c", content="ok")
+    view.apply(ToolFinished(call=asked, result=result, details=details, timestamp=NOW))
+    row = view.messages[-1].tool
+    assert row is not None and (row.added, row.removed) == (2, 0)
+
+
+def test_an_opened_write_is_a_diff_only_for_a_new_file() -> None:
+    args = {"path": "a.py", "content": "x\ny\n"}
+    new = _opened("write_file", {"created": True}, args=args)
+    assert [(r.kind, r.number, r.text) for r in new.rows] == [("add", 1, "x"), ("add", 2, "y")]
+    over = _opened("write_file", {"created": False}, args=args)  # the old text is not in the event
+    assert over.rows == [] and over.text == "x\ny\n"
+    assert over.notes == (copy.DESKTOP_ROW_REWRITTEN,)
+
+
+def test_a_long_result_keeps_the_end_of_a_command_and_the_start_of_the_rest() -> None:
+    long = "baş" + "x" * MAX_TEXT + "son"
+    ran = _opened("bash", {"exit_code": 1}, "kısa", full=long)
+    assert ran.text.endswith("son") and len(ran.text) == MAX_TEXT
+    assert ran.notes == (copy.DESKTOP_ROW_CUT_START,)
+    read = _opened("read_file", {}, long)
+    assert read.text.startswith("baş") and read.notes == (copy.DESKTOP_ROW_CUT_END,)
+    assert _opened("read_file", {}, "kısa").notes == ()
+
+
+def test_tool_rows_are_numbered_even_when_call_ids_repeat() -> None:
+    view = SessionView()
+    for text in ("bir", "iki"):
+        same = ToolCall(id="call_0", name="read_file", arguments="{}")
+        view.apply(ToolStarted(call=same, category="read", timestamp=NOW))
+        result = ToolResult(tool_call_id="call_0", content=text)
+        view.apply(ToolFinished(call=same, result=result, timestamp=NOW))
+    rows = [m.tool for m in view.messages if m.tool]
+    assert [(r.n, r.text) for r in rows] == [(1, "bir"), (2, "iki")]
 
 
 def test_question_message_lists_its_options() -> None:
@@ -295,8 +402,6 @@ async def test_tab_send_reports_whether_the_message_was_taken(tmp_path: Path) ->
     tab = Tab(chat_session(tmp_path, write_script("a.txt")))
     assert tab.send("a yaz") is True
     await settle(lambda: tab.state == "waiting")
-    assert tab.send("beklemede") is False  # the task is still running
-    assert [m.text for m in tab.view.messages if m.kind == "user"] == ["a yaz"]
     tab.choose_permission("allow")
     await settle(lambda: not tab.running)
     Tab._reverting.append(tmp_path)  # pyright: ignore[reportPrivateUsage]
@@ -305,6 +410,92 @@ async def test_tab_send_reports_whether_the_message_was_taken(tmp_path: Path) ->
         assert not tab.running
     finally:
         Tab._reverting.remove(tmp_path)  # pyright: ignore[reportPrivateUsage]
+
+
+def said(tab: Tab) -> list[str]:
+    return [m.text for m in tab.view.messages if m.kind == "user"]
+
+
+@pytest.mark.anyio
+async def test_a_message_sent_mid_task_reaches_the_agent_at_its_next_step(tmp_path: Path) -> None:
+    tab = Tab(chat_session(tmp_path, write_script("a.txt")))
+    tab.send("a yaz")
+    await settle(lambda: tab.state == "waiting")
+    assert tab.send("kısa tut") is True
+    assert tab.view.queued == ["kısa tut"] and said(tab) == ["a yaz"]  # not read yet
+    tab.choose_permission("allow")
+    await settle(lambda: not tab.running)
+    assert tab.view.queued == [] and said(tab) == ["a yaz", "kısa tut"]
+    assert tab.view.task == 1  # the same task, not a second one
+    assert "kısa tut" in str(tab.session.agent.history)
+    assert '"steered"' in tab.log_path.read_text(encoding="utf-8")
+
+
+@pytest.mark.anyio
+async def test_messages_the_task_ended_without_reading_become_the_next_tasks(
+    tmp_path: Path,
+) -> None:
+    script = [AssistantMessage(text=f"cevap {n}") for n in (1, 2, 3)]
+    ends: list[bool] = []
+    tab = Tab(chat_session(tmp_path, script), lambda: ends.append(tab.running))
+    tab.send("bir")
+    tab.view.queued += ["iki", "üç"]  # written after the agent's last step
+    await settle(lambda: not tab.running)
+    assert said(tab) == ["bir", "iki", "üç"] and tab.view.queued == []
+    assert tab.view.task == 3
+    assert ends == [True, True, False]  # the window never sees the session idle in between
+
+
+@pytest.mark.anyio
+async def test_after_a_stop_the_queue_waits_for_the_next_task(tmp_path: Path) -> None:
+    script = [*write_script("a.txt")[:1], *(AssistantMessage(text="tamam") for _ in range(2))]
+    tab = Tab(chat_session(tmp_path, script))
+    tab.send("a yaz")
+    await settle(lambda: tab.state == "waiting")
+    tab.send("sonra bunu yap")
+    tab.stop()
+    await settle(lambda: not tab.running)
+    assert tab.view.queued == ["sonra bunu yap"] and said(tab) == ["a yaz"]
+    tab.send("devam")
+    await settle(lambda: not tab.running)
+    assert said(tab) == ["a yaz", "devam", "sonra bunu yap"] and tab.view.queued == []
+
+
+@pytest.mark.anyio
+async def test_after_an_error_the_queue_waits(tmp_path: Path) -> None:
+    tab = Tab(chat_session(tmp_path, write_script("a.txt")[:1]))  # no reply is left for step 2
+    tab.send("a yaz")
+    await settle(lambda: tab.state == "waiting")
+    tab.view.queued.append("sıradaki")  # came too late for the agent to read
+    tab.choose_permission("allow")
+    await settle(lambda: not tab.running)
+    assert tab.view.messages[-1].kind == "error"
+    assert tab.view.queued == ["sıradaki"] and said(tab) == ["a yaz"]
+
+
+@pytest.mark.anyio
+async def test_a_queued_message_can_be_taken_back_until_the_agent_reads_it(tmp_path: Path) -> None:
+    tab = Tab(chat_session(tmp_path, write_script("a.txt")))
+    tab.send("a yaz")
+    await settle(lambda: tab.state == "waiting")
+    tab.send("vazgeçtim")
+    tab.send("bunu oku")
+    assert tab.take_back("vazgeçtim") is True and tab.view.queued == ["bunu oku"]
+    tab.choose_permission("allow")
+    await settle(lambda: not tab.running)
+    assert said(tab) == ["a yaz", "bunu oku"]
+    assert tab.take_back("bunu oku") is False
+    assert "vazgeçtim" not in str(tab.session.agent.history)
+
+
+@pytest.mark.anyio
+async def test_closing_a_tab_does_not_start_its_queue(tmp_path: Path) -> None:
+    tab = Tab(chat_session(tmp_path, write_script("a.txt")))
+    tab.send("a yaz")
+    await settle(lambda: tab.state == "waiting")
+    tab.send("sıradaki")
+    await tab.aclose()
+    assert not tab.running and said(tab) == ["a yaz"]
 
 
 @pytest.mark.anyio
@@ -409,7 +600,7 @@ def overwrite_script(path: str, content: str) -> list[AssistantMessage]:
 
 
 @pytest.mark.anyio
-async def test_review_lists_what_the_task_changed_and_accept_hides_it(tmp_path: Path) -> None:
+async def test_review_lists_what_the_task_changed_and_keeps_the_decision(tmp_path: Path) -> None:
     (tmp_path / "eski.txt").write_bytes(b"bir\n")
     tab = Tab(chat_session(tmp_path, overwrite_script("eski.txt", "iki\n")))
     await tab.refresh_review()
@@ -427,12 +618,36 @@ async def test_review_lists_what_the_task_changed_and_accept_hides_it(tmp_path: 
     assert tab.review.items[0].old == "bir\n"
 
     tab.review.accept("eski.txt")
-    assert tab.review.items == []
+    assert tab.review.items == [] and [c.path for c in tab.review.kept] == ["eski.txt"]
     await tab.refresh_review()
     assert tab.review.items == []  # still decided after reading again
+    assert tab.review.get("eski.txt") is not None  # and its diff can still be read
+    tab.review.undecide("eski.txt")
+    assert [c.path for c in tab.review.items] == ["eski.txt"] and tab.review.kept == []
+    tab.review.accept("eski.txt")
     (tmp_path / "eski.txt").write_bytes(b"uc\n")  # changed again: it needs a new look
     await tab.refresh_review()
-    assert [c.path for c in tab.review.items] == ["eski.txt"]
+    assert [c.path for c in tab.review.items] == ["eski.txt"] and tab.review.kept == []
+
+
+@pytest.mark.anyio
+async def test_review_leaves_pythons_cache_files_out(tmp_path: Path) -> None:
+    tab = Tab(chat_session(tmp_path, overwrite_script("a.txt", "a\n")))
+    tab.send("yaz")
+    await settle(lambda: tab.state == "waiting")
+    tab.choose_permission("allow")
+    await settle(lambda: not tab.running)
+    for name in (
+        "__pycache__/a.cpython-312.pyc",
+        "src/__pycache__/b.pyc",
+        "__pycache__/not.txt",
+        "c.pyc",
+    ):
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"\0x")
+    await tab.refresh_review()
+    assert {c.path for c in tab.review.items} == {"a.txt", "__pycache__/not.txt", "c.pyc"}
 
 
 @pytest.mark.anyio
@@ -459,6 +674,180 @@ async def test_reject_puts_one_file_back_and_never_while_a_task_runs(tmp_path: P
     assert await tab.reject("../baska.txt") is not None  # not a listed change: refused
 
 
+def marks(old: str, new: str) -> list[tuple[str, list[str]]]:
+    """Each changed line's sign and its marked words; the pieces always make up the line."""
+    from openhood.cli.desktop.words import changed_words
+
+    rows = tuple(diff_lines(old, new))
+    words = changed_words(rows)
+    assert all("".join(text for text, _ in words[i]) == rows[i].text for i in words)
+    return [
+        (row.kind, [text for text, changed in words.get(i, ()) if changed])
+        for i, row in enumerate(rows)
+        if row.kind in {"add", "del"}
+    ]
+
+
+def test_only_the_changed_words_of_a_replaced_line_are_marked() -> None:
+    assert marks("    return 1\n", "    return 100\n") == [("del", ["1"]), ("add", ["100"])]
+    assert marks("f(a, b)\n", "f(a, b, c=1)\n") == [("del", []), ("add", [", c=1"])]
+    assert marks("ağaç çiz\n", "ağaç sil 🌳\n") == [("del", ["çiz"]), ("add", ["sil 🌳"])]
+    # the space between two words that stayed is not marked
+    assert marks("alfa beta\n", "alfa, (beta\n") == [("del", []), ("add", [", ("])]
+    assert marks("  a = b\n", "    a = b\n") == [("del", ["  "]), ("add", ["    "])]
+
+
+def test_a_line_is_compared_with_the_one_that_replaced_it() -> None:
+    # an added line stands before the replacement, and one without a likeness gets no marks
+    assert marks("    return 6\n", "    # altıncı\n    return 600\n") == [
+        ("del", ["6"]),
+        ("add", []),
+        ("add", ["600"]),
+    ]
+    assert marks("import os\n", "class Kutu:\n") == [("del", []), ("add", [])]
+    assert marks("", "yeni\n") == [("add", [])]
+
+
+def test_a_rewritten_block_or_a_huge_line_is_not_compared() -> None:
+    from openhood.cli.desktop.words import MAX_LINE
+
+    many = "".join(f"x = {n}\n" for n in range(40))
+    assert all(not words for _, words in marks(many, many.replace("x", "y")))
+    line = "a " * MAX_LINE
+    assert marks(f"{line}1\n", f"{line}2\n") == [("del", []), ("add", [])]
+
+
+PLACES = [f"satir {n}\n" for n in range(40)]
+
+
+def change_of(old: str, new: str, status: str = "M") -> FileChange:
+    return FileChange("a.txt", status, old, new, "id")
+
+
+def with_lines(lines: list[str], **changed: str) -> str:
+    """The lines with some of them replaced: `n3="uc\\n"`."""
+    return "".join(changed.get(f"n{n}", line) for n, line in enumerate(lines))
+
+
+def test_taking_one_place_back_leaves_the_others_byte_for_byte() -> None:
+    from openhood.cli.desktop.hunks import without
+
+    old = "".join(PLACES)
+    new = with_lines(PLACES, n2="", n20="yirmi\nek\n", n39="son")
+    first, middle, last = analyse(change_of(old, new)).hunks
+    assert without(change_of(old, new), [first]) == with_lines(PLACES, n20="yirmi\nek\n", n39="son")
+    assert without(change_of(old, new), [middle]) == with_lines(PLACES, n2="", n39="son")
+    assert without(change_of(old, new), [last, first]) == with_lines(PLACES, n20="yirmi\nek\n")
+    assert without(change_of(old, new), [first, middle, last]) == old
+    after = analyse(change_of(old, without(change_of(old, new), [first]))).hunks
+    assert [h.key for h in after] == [middle.key, last.key]  # decisions about them stay valid
+
+
+def test_taking_a_place_back_keeps_the_line_endings_of_the_file() -> None:
+    from openhood.cli.desktop.hunks import without
+
+    windows = [line.replace("\n", "\r\n") for line in PLACES]
+    old, new = "".join(windows), with_lines(windows, n2="iki\r\n", n20="yirmi\r\n")
+    change = change_of(old, new)
+    assert without(change, analyse(change).hunks[:1]) == with_lines(windows, n20="yirmi\r\n")
+    # the whole file became \\n: the line that returns does not bring \\r\\n into it
+    change = change_of(old, new.replace("\r\n", "\n"))
+    assert without(change, analyse(change).hunks[:1]) == with_lines(PLACES, n20="yirmi\n")
+
+
+def test_a_line_returning_after_an_unended_last_line_does_not_join_it() -> None:
+    from openhood.cli.desktop.hunks import without
+
+    change = change_of("".join(PLACES), with_lines(PLACES, n2="iki\n", n38="satir 38", n39=""))
+    last = analyse(change).hunks[-1]
+    assert without(change, [last]) == with_lines(PLACES, n2="iki\n")
+
+
+def test_a_file_that_cannot_be_written_back_exactly_has_no_places() -> None:
+    from openhood.cli.desktop.review import MAX_ROWS
+
+    old = "".join(PLACES)
+    broken = with_lines(PLACES, n2="\ufffd\n", n20="yirmi\n")
+    assert analyse(change_of(old, broken)).hunks == () and analyse(change_of(old, broken)).rows
+    assert analyse(change_of(old, broken, "T")).hunks == ()
+    long = with_lines(PLACES, n2="iki\n", n20="".join(f"b{n}\n" for n in range(MAX_ROWS)))
+    found = analyse(change_of(old, long))
+    assert [found.shown(i) for i in range(len(found.hunks))] == [True, False]  # the second is cut
+
+
+@pytest.mark.anyio
+async def test_the_places_of_a_file_are_kept_and_put_back_one_by_one(tmp_path: Path) -> None:
+    file = tmp_path / "a.txt"
+    file.write_bytes("".join(PLACES).encode())
+    new = with_lines(PLACES, n2="iki\n", n20="yirmi\n", n37="otuz yedi\n")
+    tab = Tab(chat_session(tmp_path, overwrite_script("a.txt", new)))
+    tab.send("üç yeri değiştir")
+    await settle(lambda: tab.state == "waiting")
+    tab.choose_permission("allow")
+    await settle(lambda: not tab.running)
+    await tab.refresh_review()
+    review = tab.review
+    first, middle, last = (h.key for h in analyse(review.items[0]).hunks)
+
+    review.accept("a.txt", first)
+    await tab.refresh_review()
+    assert review.kept == [] and review.kept_hunks(review.items[0]) == {first}
+    review.accept("a.txt", "yok")  # an unknown place changes nothing
+    assert review.kept_hunks(review.items[0]) == {first}
+
+    assert await tab.reject("a.txt", [middle]) is None
+    assert file.read_bytes().decode() == with_lines(PLACES, n2="iki\n", n37="otuz yedi\n")
+    assert review.kept_hunks(review.items[0]) == {first}  # the decision stays
+    assert await tab.reject("a.txt", [middle]) is not None  # gone: nothing to put back
+
+    review.accept("a.txt", last)
+    assert review.items == [] and [c.path for c in review.kept] == ["a.txt"]
+    review.undecide("a.txt", last)
+    assert [c.path for c in review.items] == ["a.txt"] and review.kept == []
+
+    seen = file.read_bytes()
+    file.write_bytes(seen + b"elle\n")  # the user wrote into it meanwhile
+    failed = await tab.reject("a.txt", [last])
+    assert failed == copy.desktop_reject_failed(copy.DESKTOP_REJECT_STALE)
+    assert file.read_bytes() == seen + b"elle\n"
+    file.write_bytes(seen)
+    assert await tab.reject("a.txt", [last]) is None
+    assert await tab.reject("a.txt", [first]) is None  # the last one: the file is as it was
+    assert file.read_bytes() == "".join(PLACES).encode()
+    assert review.items == [] and review.kept == []
+    assert [d.verdict for d in review.history] == ["rejected", "part", "accepted", "part"]
+
+
+@pytest.mark.anyio
+async def test_a_decision_made_while_the_folder_is_read_counts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "a.txt").write_bytes(b"bir\n")
+    tab = Tab(chat_session(tmp_path, overwrite_script("a.txt", "iki\n")))
+    tab.send("yaz")
+    await settle(lambda: tab.state == "waiting")
+    tab.choose_permission("allow")
+    await settle(lambda: not tab.running)
+    await tab.refresh_review()
+    points = tab.session.checkpoints
+    assert points is not None
+    read, reading, go = points.changes, threading.Event(), threading.Event()
+
+    def slow() -> list[FileChange]:
+        found = read()
+        reading.set()
+        go.wait(5)
+        return found
+
+    monkeypatch.setattr(points, "changes", slow)
+    again = asyncio.create_task(tab.refresh_review())
+    await settle(reading.is_set)
+    tab.review.accept("a.txt")
+    go.set()
+    await again
+    assert tab.review.items == [] and [c.path for c in tab.review.kept] == ["a.txt"]
+
+
 @pytest.mark.anyio
 async def test_each_tab_reviews_only_its_own_session(tmp_path: Path) -> None:
     a = Tab(chat_session(tmp_path, overwrite_script("a.txt", "a\n")))
@@ -479,7 +868,7 @@ def log_line(**record: object) -> str:
 
 
 def test_task_history_reads_outcome_cost_and_cut_off_tasks(tmp_path: Path) -> None:
-    from openhood.cli.desktop.tasks import scan_tasks, totals
+    from openhood.cli.desktop.tasks import kind_of, scan_tasks
 
     started = {"kind": "task_started", "timestamp": "2026-12-15T10:00:00"}
     lines = [
@@ -502,9 +891,61 @@ def test_task_history_reads_outcome_cost_and_cut_off_tasks(tmp_path: Path) -> No
     assert first.cost == pytest.approx(0.03)
     assert by_text["ikinci (düzeltilmiş)"].cost is None  # no price known
     assert by_text["üçüncü"].reason is None
-    count = totals(found)
-    assert (count.total, count.done, count.stopped, count.problems) == (3, 1, 1, 1)
+    assert sorted(kind_of(t) for t in found) == ["done", "problem", "stopped"]
     assert scan_tasks(tmp_path / "yok") == []
+
+
+def test_task_history_marks_the_steps_where_the_harness_came_in_or_a_tool_failed(
+    tmp_path: Path,
+) -> None:
+    from openhood.cli.desktop.tasks import scan_tasks
+
+    def tool(name: str, path: str, *, error: bool = False, **details: object) -> str:
+        made = {"id": "c", "name": name, "arguments": json.dumps({"path": path})}
+        result = {"call_id": "c", "content": "x", "is_error": error}
+        return log_line(kind="tool_finished", call=made, result=result, details=details)
+
+    log = tmp_path / "a.jsonl"
+    lines = [
+        log_line(kind="task_started", timestamp="2026-12-15T10:00:00", task="iş"),
+        log_line(kind="harness_intervened", step=0, layer="checkpoint", action="save"),
+        log_line(kind="harness_intervened", step=0, layer="agents_md", action="add"),
+        log_line(kind="model_started", step=1),
+        tool("edit_file", "a.py"),
+        tool("write_file", "a.py"),
+        log_line(kind="model_started", step=2),
+        tool("edit_file", "b.py", error=True),
+        log_line(kind="model_started", step=3),
+        tool("bash", "", exit_code=1),
+        tool("read_file", "c.py"),
+        log_line(kind="harness_intervened", step=3, layer="loop_guard", action="warn"),
+        # a part's own events are inside one record: they are not the task's
+        log_line(kind="subagent_part", step=3, event={"kind": "task_finished", "reason": "error"}),
+    ]
+    log.write_text("".join(lines), encoding="utf-8")
+    (task,) = scan_tasks(tmp_path)
+    assert (task.reason, task.steps, task.files) == (None, 3, 1)  # still open: the last step seen
+    assert (task.harness, task.failed) == ((0, 3), (2, 3))
+    assert dict(task.layers) == {"agents_md": 1, "loop_guard": 1}  # a checkpoint is no layer
+
+    with log.open("a", encoding="utf-8") as stream:  # the log grew: it is read again
+        stream.write(log_line(kind="task_finished", reason="done", steps=4, duration_seconds=2))
+    (task,) = scan_tasks(tmp_path)
+    assert (task.reason, task.steps, task.seconds) == ("done", 4, 2.0)
+
+
+def test_a_task_that_ended_says_when_and_how() -> None:
+    now = datetime(2026, 1, 1, 9, 0)
+    assert copy.desktop_day(datetime(2026, 1, 1, 1, 0), now) == "bugün"
+    assert copy.desktop_day(datetime(2025, 12, 31, 23, 0), now) == "dün"
+    assert copy.desktop_day(datetime(2025, 12, 12), now) == "12 Aralık 2025"
+    assert copy.desktop_day(datetime(2026, 3, 5), datetime(2026, 3, 9)) == "5 Mart"
+    today = datetime.now()
+    assert copy.desktop_task_sub("done", today, 4, 3) == "bugün · 3 dosya düzenlendi"
+    assert copy.desktop_task_sub("done", today, 4, 0) == "bugün"
+    assert copy.desktop_task_sub("cancelled", today, 13, 3) == "bugün · 13. adımda sen durdurdun"
+    assert copy.desktop_task_sub(None, today, 0, 0) == "bugün · yarım kaldı"
+    assert copy.desktop_task_line(8, 2, 0) == "8 adım, harness 2 adımda araya girdi"
 
 
 @pytest.mark.anyio
@@ -515,22 +956,10 @@ async def test_settings_data_comes_from_the_session_and_shows_no_key(tmp_path: P
     data = await settings_data.load(session)
     assert "luna" in data.model
     assert "`" not in data.model
-    assert data.layers is not None and any(row.name == "loop_guard" for row in data.layers.rows)
     names = {c.name for c in data.connections}
     assert {"chatgpt", "anthropic"} <= names
     secrets = " ".join(f"{c.name} {c.label}" for c in data.connections)
     assert "sk-" not in secrets
-
-    # a layer change goes through the session's own rules and is reported in words
-    before = session.anatomy_layers()
-    flipped = (
-        frozenset(before) - {"loop_guard"}
-        if "loop_guard" in before
-        else (frozenset(before) | {"loop_guard"})
-    )
-    text = settings_data.set_layers(session, flipped)
-    assert text and ("loop_guard" in session.anatomy_layers()) != ("loop_guard" in before)
-    assert settings_data.set_layers(session, flipped) == copy.DESKTOP_SETTINGS_NO_CHANGE
 
 
 def bash_script(command: str) -> list[AssistantMessage]:
@@ -701,7 +1130,7 @@ def test_git_status_is_read_into_branch_and_changed_files() -> None:
 def test_read_git_of_a_real_folder_and_of_one_that_is_no_repository(tmp_path: Path) -> None:
     import subprocess
 
-    from openhood.cli.desktop.overview import project_overview, read_git
+    from openhood.cli.desktop.overview import read_git
 
     plain = tmp_path / "plain"
     plain.mkdir()
@@ -712,12 +1141,6 @@ def test_read_git_of_a_real_folder_and_of_one_that_is_no_repository(tmp_path: Pa
     (repo / "a.txt").write_text("x", encoding="utf-8")
     info = read_git(repo)
     assert info is not None and info.branch == "main" and info.changed == ("a.txt",)
-    from datetime import datetime
-
-    now = datetime.now()
-    overview = project_overview(repo, [now, now.replace(year=2020)])
-    assert (overview.sessions, overview.last_work) == (2, now)
-    assert project_overview(plain, []).last_work is None
 
 
 def test_project_list_remembers_forgets_and_survives_a_broken_file(tmp_path: Path) -> None:
@@ -758,27 +1181,14 @@ def test_project_list_remembers_forgets_and_survives_a_broken_file(tmp_path: Pat
     assert load_projects(file) == []
 
 
-def test_tasks_are_grouped_and_searched_by_their_outcome_and_words(tmp_path: Path) -> None:
-    from openhood.cli.desktop.tasks import TaskRecord, filter_tasks, kind_of
+def test_tasks_are_grouped_by_their_outcome(tmp_path: Path) -> None:
+    from openhood.cli.desktop.tasks import TaskRecord, kind_of
 
-    def task(text: str, reason: str | None) -> TaskRecord:
-        return TaskRecord(tmp_path / f"{text}.jsonl", text, reason, 1, 1.0, None, datetime.now())
+    def kind(reason: str | None) -> str:
+        return kind_of(TaskRecord(tmp_path, "iş", reason, 1, 1.0, None, datetime.now()))
 
-    tasks = [
-        task("login testi yaz", "done"),
-        task("login hatasını düzelt", "error"),
-        task("belge çevir", "cancelled"),
-        task("yarım iş", None),
-        task("adım sınırı", "max_steps"),
-    ]
-    assert [kind_of(t) for t in tasks] == ["done", "problem", "stopped", "problem", "problem"]
-    assert len(filter_tasks(tasks)) == 5
-    assert [t.text for t in filter_tasks(tasks, "done")] == ["login testi yaz"]
-    assert len(filter_tasks(tasks, "problem")) == 3
-    assert [t.text for t in filter_tasks(tasks, "stopped")] == ["belge çevir"]
-    assert len(filter_tasks(tasks, "all", "LOGIN")) == 2  # case does not matter
-    assert [t.text for t in filter_tasks(tasks, "problem", "login")] == ["login hatasını düzelt"]
-    assert filter_tasks(tasks, "all", "yok böyle") == []
+    assert [kind(r) for r in ("done", "cancelled")] == ["done", "stopped"]
+    assert {kind(r) for r in ("error", "step_limit", None)} == {"problem"}
 
 
 def page_count(page: object) -> int:
@@ -786,7 +1196,6 @@ def page_count(page: object) -> int:
 
 
 def test_repeated_lines_take_the_counts_only_path() -> None:
-    from openhood.cli.desktop.review import analyse
     from openhood.core.checkpoints import FileChange
 
     def lines(prefix: str) -> str:
@@ -1082,6 +1491,16 @@ def test_a_manual_summary_does_not_fill_in_an_older_failed_row() -> None:
     assert [i.n for i in view.interventions] == [1]
 
 
+def test_the_review_texts_count_files_commands_and_steps() -> None:
+    assert copy.desktop_review_decided(5, 3) == "5 dosyadan 3 tanesi kalıyor"
+    assert copy.desktop_review_decided(5, 0) == "5 dosya karar bekliyor"
+    assert copy.desktop_review_decided(5, 5) == "5 dosyanın hepsi kalıyor"
+    assert "Kalsın dediklerine" in copy.desktop_reject_rest_text(2, 1)
+    assert "Kalsın dediklerine" not in copy.desktop_reject_rest_text(2, 0)
+    assert copy.desktop_review_commands(3, 1) == "3 komut çalıştı, 1 tanesi hata koduyla bitti"
+    assert copy.desktop_harness_share(26, 9) == "Son görevin 26 adımından 9 tanesinde araya girdi."
+
+
 def test_models_and_checkpoints_are_counted_from_the_events() -> None:
     view = SessionView()
     now = datetime.now(UTC)
@@ -1108,6 +1527,76 @@ def test_an_unnamed_reply_counts_for_the_main_model_of_its_task() -> None:
         for step in range(replies):
             view.apply(ModelReplied(step=step, text="x", timestamp=now))
     assert view.models == {"go · glm": 3, "go · luna": 1}
+
+
+def test_the_strip_has_a_notch_per_step_of_the_last_task_only() -> None:
+    view = SessionView()
+    now = datetime.now(UTC)
+
+    def stepped_in(step: int, layer: str) -> HarnessIntervened:
+        return HarnessIntervened(step=step, layer=layer, action="warn", summary="x", timestamp=now)
+
+    view.apply(TaskStarted(task="a", timestamp=now))
+    view.apply(stepped_in(0, "checkpoint"))  # not in the harness list, so not on the strip
+    view.apply(stepped_in(0, "agents_md"))
+    for step in (1, 2):
+        view.apply(ModelStarted(step=step, timestamp=now))
+    view.apply(stepped_in(3, "compaction"))  # comes before the model call of its step
+    view.apply(ModelStarted(step=3, timestamp=now))
+    view.apply(ModelReplied(step=3, text="bitti", timestamp=now))
+    assert [(s.n, s.marks) for s in view.strip] == [(0, [2]), (1, []), (2, []), (3, [3])]
+    assert [(m.kind, m.step, m.n) for m in view.messages] == [("note", 3, 3), ("agent", 3, 0)]
+
+    view.apply(TaskStarted(task="b", timestamp=now))
+    view.apply(ModelStarted(step=1, timestamp=now))
+    assert [s.n for s in view.strip] == [0, 1]
+    assert {m.task for m in view.messages} == {1} and view.task == 2  # old rows: another task
+
+
+def test_a_step_of_the_strip_is_named_in_words() -> None:
+    assert copy.desktop_step_label(0, []) == "Görevin başı"
+    text = copy.desktop_step_label(5, ["Döngü koruması", "Döngü koruması"])
+    assert text == "Adım 5, harness 2 kez araya girdi: Döngü koruması"
+    assert (
+        copy.desktop_step_label(2, [], 9.84, 26_100)
+        == "Adım 2 · model 9,8 sn · bağlam 26 bin token"
+    )
+
+
+def test_a_step_keeps_what_the_open_strip_draws() -> None:
+    view = SessionView()
+    view.apply(TaskStarted(task="a", provider="openai", model="ana", timestamp=NOW))
+    view.apply(ModelStarted(step=1, timestamp=NOW))
+    usage = TokenUsage(input_tokens=900, output_tokens=100)
+    reply = ModelReplied(
+        step=1, text="", usage=usage, duration_seconds=2.5, cost_usd=0.25, timestamp=NOW
+    )
+    view.apply(reply)
+    job = TokenUsage(input_tokens=5, output_tokens=5)
+    side = {"provider": "x", "model": "ucuz", "side": True}
+    view.apply(reply.model_copy(update={**side, "usage": job, "duration_seconds": 9.0}))
+    ran = call("bash", command="false")
+    view.apply(ToolStarted(call=ran, category="exec", timestamp=NOW))
+    assert not view.strip[1].tools[0].bad
+    result = ToolResult(tool_call_id=ran.id, content="exit code: 1")
+    details = {"exit_code": 1}
+    view.apply(ToolFinished(call=ran, result=result, details=details, timestamp=NOW))
+    step = view.strip[1]
+    assert (step.seconds, step.context) == (2.5, 1000)  # a side job is not the step's own call
+    assert [(t.verb, t.status, t.bad) for t in step.tools] == [("exec", "done", True)]
+    assert view.model_costs == {"openai · ana": 0.25, "x · ucuz": 0.25}
+
+
+def test_the_window_marks_only_the_layers_that_are_open() -> None:
+    both = Anatomy(name="x", context_prune=True, compaction=True)
+    marks = context_marks(both, 200_000)
+    assert [(m["layer"], m["percent"]) for m in marks] == [
+        ("context_prune", 30),
+        ("compaction", 85),
+    ]
+    assert context_marks(Anatomy(name="x", context_prune=False, compaction=False), 200_000) == []
+    assert context_marks(both, None) == []
+    assert [m["layer"] for m in context_marks(both, 32_000)] == ["compaction"]  # past the window
 
 
 def test_the_context_gauge_is_short_and_never_says_zero_for_a_little() -> None:

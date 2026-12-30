@@ -1089,7 +1089,7 @@ async def test_escape_closes_the_window_without_changing_anything(tmp_path: Path
         # The cursor starts on the first layer row, not on a group heading.
         await until(pilot, lambda: screen.current_row() is not None, "the cursor row")
         row = screen.current_row()
-        assert row is not None and row.name == "context_prune"
+        assert row is not None and row.name == "agents_md"
         await pilot.press("down", "escape")
         await until(pilot, lambda: not isinstance(app.screen, LayerScreen), "the window to close")
         assert app.session.anatomy.name == "files"
@@ -1100,12 +1100,13 @@ async def test_layer_menu_escape_drops_the_changes_and_a_applies_them(tmp_path: 
     async with app.run_test(size=(120, 40)) as pilot:
         await app.submit("/anatomy")
         await until(pilot, lambda: isinstance(app.screen, LayerScreen), "the layer window")
-        await pilot.press("space", "escape")  # context_prune switched, then dropped
+        # context_prune, below the five instruction layers: switched, then dropped
+        await pilot.press(*["down"] * 5, "space", "escape")
         await until(pilot, lambda: not isinstance(app.screen, LayerScreen), "the window to close")
         assert not app.session.anatomy.context_prune
         await app.submit("/anatomy")
         await until(pilot, lambda: isinstance(app.screen, LayerScreen), "the layer window")
-        await pilot.press("space", "a")
+        await pilot.press(*["down"] * 5, "space", "a")
         await until(pilot, lambda: app.session.anatomy.context_prune, "the layer to apply")
 
 
@@ -1117,7 +1118,7 @@ async def test_layer_menu_switches_layers_and_applies_them_once_on_close(tmp_pat
         screen = app.screen
         assert isinstance(screen, LayerScreen)
         await until(pilot, lambda: screen.current_row() is not None, "the cursor row")
-        await pilot.press("space")  # context_prune: runtime layer, applies at once
+        await pilot.press(*["down"] * 5, "space")  # context_prune: a runtime layer
         await pilot.press("down", "down", "down", "down", "space")  # memory: changes the prompt
         await until(
             pilot,

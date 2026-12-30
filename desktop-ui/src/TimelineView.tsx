@@ -1,7 +1,7 @@
 // The session's tasks in order. Each one lists the files it changed (click for the diff) and has
 // a way back: the project folder returns to how it was before that task, and that task and the
 // later ones leave the timeline. The snapshot is taken before every task, so this is task by task.
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { post } from "./api";
 import { useConfirm } from "./Dialog";
 import { DiffView } from "./DiffView";
@@ -16,12 +16,27 @@ interface Detail {
   tooLong: boolean;
 }
 
-export function TimelineView({ session }: { session: Session }) {
+/** Asks, then takes the folder back to before that task; `onDone` gets the answer in words. */
+export function useRestore(sessionId: string, onDone: (text: string) => void): [ReactNode, (index: number, text: string) => Promise<void>] {
   const [dialog, confirm] = useConfirm();
+  const restore = async (index: number, text: string) => {
+    if (!(await confirm({ title: T("DESKTOP_TIMELINE_RESTORE_TITLE"), text, yes: T("DESKTOP_TIMELINE_RESTORE_YES"), no: T("DESKTOP_CLOSE_NO") }))) return;
+    const reply = await post<{ ok: boolean; text: string }>(`/api/sessions/${sessionId}/timeline/restore`, { index });
+    onDone(reply.text);
+  };
+  return [dialog, restore];
+}
+
+export function TimelineView({ session }: { session: Session }) {
   const [picked, setPicked] = useState<{ index: number; path: string } | null>(null);
   const [message, setMessage] = useState("");
   const tick = session.messages.length * 2 + (session.running ? 1 : 0);
   const { data, reload } = useResource<Timeline>(`/api/sessions/${session.id}/timeline`, {}, tick);
+  const [dialog, restore] = useRestore(session.id, (text) => {
+    setMessage(text);
+    setPicked(null);
+    reload();
+  });
   const { data: detail } = useResource<Detail>(
     picked ? `/api/sessions/${session.id}/timeline/file` : null,
     picked ? { index: String(picked.index), path: picked.path } : {},
@@ -45,14 +60,6 @@ export function TimelineView({ session }: { session: Session }) {
       </div>
     );
   }
-
-  const restore = async (index: number, text: string) => {
-    if (!(await confirm({ title: T("DESKTOP_TIMELINE_RESTORE_TITLE"), text, yes: T("DESKTOP_TIMELINE_RESTORE_YES"), no: T("DESKTOP_CLOSE_NO") }))) return;
-    const reply = await post<{ ok: boolean; text: string }>(`/api/sessions/${session.id}/timeline/restore`, { index });
-    setMessage(reply.text);
-    setPicked(null);
-    reload();
-  };
 
   return (
     <div className="timeline split">

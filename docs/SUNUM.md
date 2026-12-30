@@ -76,7 +76,7 @@ makinede de açılır. Model olarak `opencode-go/glm-5.3` ile denendi (Ayarlar >
    **Arka planda** düğmesi var.
 5. **Dosyalar:** proje ağacı, önizleme ve git geçmişi. Yalnız okunur.
 6. **Özelleştirme:** ajanın gördüğü skill'ler, talimat dosyaları ve kancalar.
-7. **Kenar çubuğu:** oturumlarda arama, duruma göre gruplar (Senden bekliyor, Çalışıyor,
+7. **Kenar çubuğu:** oturumlarda arama, duruma göre gruplar (Seni bekliyor, Çalışıyor,
    Boşta), sağ tıkla sabitleme.
 
 ![Değişiklik paneli](gorseller/masaustu-degisiklik-paneli.png)

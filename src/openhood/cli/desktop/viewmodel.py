@@ -13,9 +13,10 @@ text, so it is not shown).
 import json
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
-from typing import Literal, cast
+from typing import Any, Literal, cast
 
 from openhood.cli import copy
+from openhood.cli.desktop.opened import Opened, edit_counts, kept_text, opened
 from openhood.cli.summary import WorkSummary
 from openhood.cli.tool_rows import call_target
 from openhood.core.crew import CrewState
@@ -29,6 +30,7 @@ from openhood.core.events import (
     ModelTextDelta,
     PermissionRequested,
     QuestionAsked,
+    Steered,
     TaskFinished,
     TaskStarted,
     ToolFinished,
@@ -71,6 +73,25 @@ class ToolRun:
     seconds: float | None = None
     added: int | None = None
     removed: int | None = None
+    plan: list[tuple[str, str]] = field(default_factory=lambda: [])  # update_plan: (step, status)
+    n: int = 0  # running number in the session (call ids may repeat): opening a row asks by it
+    done: ToolFinished | None = None  # how it ended: what the opened row is built from
+    text: str = ""  # what came back, at most `opened.MAX_TEXT` characters of it
+    cut: bool = False
+
+    def open(self) -> Opened | None:
+        """What the row shows when it is opened; None while the call runs."""
+        if self.done is None:
+            return None
+        failed = self.status == "failed"
+        return opened(self.done.call, self.done.details, self.text, failed=failed, cut=self.cut)
+
+    @property
+    def bad(self) -> bool:
+        """It did not work out: the call failed, or its command ended with an error code (which
+        is no tool error)."""
+        code = _count(self.done.details.get("exit_code")) if self.done is not None else None
+        return self.status == "failed" or bool(code)
 
 
 @dataclass
@@ -79,6 +100,21 @@ class Message:
     text: str
     tool: ToolRun | None = None
     layer: str = ""  # a note a harness layer left: which one
+    n: int = 0  # that intervention's running number: the same row of the harness list
+    task: int = 0  # which task of the session it came from, and at which step of it
+    step: int | None = None  # None: not from a task's events (the user's text, an old transcript)
+
+
+@dataclass
+class StepMark:
+    """One notch of the step strip: a model step (0 is the task's start), the interventions
+    (their running numbers) that came at it, and for the open strip what the step was made of."""
+
+    n: int
+    marks: list[int] = field(default_factory=lambda: [])
+    seconds: float | None = None  # how long the model took
+    context: int | None = None  # tokens in the window after its reply, as the provider counted
+    tools: list[ToolRun] = field(default_factory=lambda: [])
 
 
 @dataclass(frozen=True)
@@ -177,6 +213,14 @@ class CommandRun:
     seconds: float | None = None
 
 
+def _plan_steps(steps: object) -> list[tuple[str, str]]:
+    """The steps update_plan reports in its details: what to do and how far it is."""
+    if not isinstance(steps, list):
+        return []
+    rows = [cast(dict[str, Any], s) for s in cast(list[object], steps) if isinstance(s, dict)]
+    return [(str(r.get("step", "")), str(r.get("status", ""))) for r in rows]
+
+
 def _count(value: object) -> int | None:
     """A line count a tool reported, or None (a bool is no count)."""
     return value if isinstance(value, int) and not isinstance(value, bool) else None
@@ -216,9 +260,16 @@ class SessionView:
     flow: list[FlowItem] = field(default_factory=lambda: [])
     interventions: list[Intervention] = field(default_factory=lambda: [])
     models: dict[str, int] = field(default_factory=lambda: {})  # "provider · model" -> calls
+    model_costs: dict[str, float] = field(default_factory=lambda: {})  # the same, where known
     _main: tuple[str | None, str | None] = field(default=(None, None), repr=False)
     checkpoints: int = 0  # how many times the folder's state was saved before a task
     _seen: int = field(default=0, repr=False)  # interventions seen so far (numbers the rows)
+    strip: list[StepMark] = field(default_factory=lambda: [])  # steps of the last task, from 0 on
+    task: int = 0  # tasks started so far: step numbers begin again with each one
+    _at: int = field(default=0, repr=False)  # the step the task is at
+    request: str = ""  # the last task in the person's words
+    _spent: float = field(default=0.0, repr=False)  # the session's cost when the task started
+    _rows: int = field(default=0, repr=False)  # tool rows so far (numbers them), never reset
     calls: list[CallUse] = field(default_factory=lambda: [])
     crew: CrewState = field(default_factory=CrewState)  # leader and delegated parts
     status: str = ""
@@ -226,6 +277,7 @@ class SessionView:
     permission: PermissionAsk | None = None
     asked: int = 0  # permissions asked so far, never reset: tells one card from the next
     question: QuestionAsk | None = None
+    queued: list[str] = field(default_factory=lambda: [])  # written mid-task, not seen yet
     changed: Callable[[], None] = field(default=lambda: None, repr=False)
     _reply: Message | None = field(default=None, repr=False)
 
@@ -246,7 +298,7 @@ class SessionView:
             self.messages.append(Message("user" if role == copy.ROLE_USER else "agent", text))
         self._notify()
 
-    def _count_model(self, maker: str | None, model: str | None) -> None:
+    def _count_model(self, maker: str | None, model: str | None, cost: float | None) -> None:
         """One more call answered by this model. An event names it only when calls are routed: with
         no name it was the task's main model (an old record has neither: not counted)."""
         if not model:
@@ -254,6 +306,8 @@ class SessionView:
         if model:
             name = f"{maker} · {model}" if maker else model
             self.models[name] = self.models.get(name, 0) + 1
+            if cost is not None:
+                self.model_costs[name] = self.model_costs.get(name, 0.0) + cost
 
     def _close_compaction(self, done: ContextCompacted) -> None:
         """The summary is written: the compaction row that opened it now knows what it did."""
@@ -284,6 +338,9 @@ class SessionView:
         self.flow.clear()
         self.interventions.clear()
         self.models.clear()
+        self.model_costs.clear()
+        self.strip.clear()
+        self._at, self._spent = 0, 0.0
         self._main = (None, None)
         self.checkpoints = 0
         self._seen = 0
@@ -291,6 +348,7 @@ class SessionView:
         self.crew.reset()
         self.permission = None
         self.question = None
+        self.queued.clear()
         self.running = False
         self._reply = None
         self.status = ""
@@ -299,14 +357,27 @@ class SessionView:
 
     def apply(self, event: Event) -> None:
         self.crew.apply(event)
+        before = len(self.messages)
         match event:
-            case TaskStarted(provider=maker, model=model):
+            case TaskStarted(task=task, request=request, provider=maker, model=model):
+                self.request = request or task
                 self._main = (maker, model)
+                self.task += 1
+                self._at = 0
+                self._spent = self.summary.cost or 0.0
+                self.strip = [StepMark(0)]
                 self.stages.clear()
                 self.flow.clear()
                 self.running = True
                 self._open_stage("analyze")
-            case ModelStarted():
+            case Steered(step=at, text=text):  # the agent has it: from the queue to the chat
+                if text in self.queued:
+                    self.queued.remove(text)
+                self._reply = None
+                self.messages.append(Message("user", text, step=at))
+            case ModelStarted(step=at):
+                self._at = at
+                self._reach(at)
                 self._reply = None
                 self.status = copy.ACTIVITY_THINKING
             case ModelTextDelta(text=text):
@@ -318,14 +389,22 @@ class SessionView:
             case ModelReasoningDelta():
                 self.status = copy.ACTIVITY_THINKING  # the reasoning text itself is not shown
             case ModelReplied(
-                text=text, usage=usage, cost_usd=cost, side=side, provider=maker, model=model
+                text=text,
+                usage=usage,
+                cost_usd=cost,
+                side=side,
+                provider=maker,
+                model=model,
+                duration_seconds=seconds,
             ):
-                self._count_model(maker, model)
+                self._count_model(maker, model, cost)
                 tokens = None
                 if usage is not None and (usage.input_tokens is not None or usage.output_tokens):
                     tokens = (usage.input_tokens or 0) + (usage.output_tokens or 0)
                 self.calls.append(CallUse(self.summary.model_calls + 1, cost, tokens))
                 del self.calls[:-MAX_CALLS]
+                if not side and (mark := self._mark()) is not None:
+                    mark.seconds, mark.context = seconds, tokens
                 if not side:  # a job's call leaves the open reply as it is
                     if self._reply is None and text:
                         self.messages.append(Message("agent", text))
@@ -356,7 +435,11 @@ class SessionView:
                 if verb != "ask":  # a question has its own card
                     target = summary or call_target(call)
                     shown = "agent" if call.name == "agent" else verb
-                    self.messages.append(Message("tool", target, ToolRun(call.id, shown, target)))
+                    self._rows += 1
+                    line = ToolRun(call.id, shown, target, n=self._rows)
+                    self.messages.append(Message("tool", target, line))
+                    if (mark := self._mark()) is not None:
+                        mark.tools.append(line)
                 if call.name == "bash":
                     self.commands.append(CommandRun(call.id, _command_of(call)))
                     del self.commands[:-MAX_COMMANDS]
@@ -388,6 +471,13 @@ class SessionView:
                         _count(details.get("added")),
                         _count(details.get("removed")),
                     )
+                    if row.added is not None and (real := edit_counts(call, details)):
+                        row.added, row.removed = real
+                    whole = done.full_content or result.content
+                    row.text, row.cut = kept_text(call.name, whole)
+                    row.done = done
+                    if call.name == "update_plan" and not result.is_error:
+                        row.plan = _plan_steps(details.get("steps"))
                 if result.is_error and self.stages:
                     self.stages[-1].status = "failed"
                 run = next((c for c in reversed(self.commands) if c.call_id == call.id), None)
@@ -404,7 +494,7 @@ class SessionView:
                         seconds,
                     )
             case ContextCompacted() as done:
-                self._count_model(done.provider, done.model)
+                self._count_model(done.provider, done.model, done.cost_usd)
                 self._close_compaction(done)
             case HarnessIntervened(step=at, layer=layer, summary=summary, action=action):
                 text = copy.intervention_text(layer, summary, event.data)
@@ -412,13 +502,15 @@ class SessionView:
                     self.checkpoints += 1
                 self._seen += 1
                 self.interventions.append(Intervention(at, layer, text, action, n=self._seen))
+                if self.running and layer != "checkpoint":  # the harness list leaves it out too
+                    self._reach(at)
+                    self.strip[at].marks.append(self._seen)
                 del self.interventions[:-MAX_INTERVENTIONS]
                 if layer in CHAT_LAYERS:
                     note = copy.native_intervention(layer, text)
                     # A skipped step (a summary that failed) made no cut: it is a plain note.
-                    self.messages.append(
-                        Message("note", note, layer="" if action == "skip" else layer)
-                    )
+                    kept = "" if action == "skip" else layer
+                    self.messages.append(Message("note", note, layer=kept, n=self._seen, step=at))
                 self.flow.append(FlowItem("note", detail=copy.native_intervention(layer, text)))
                 del self.flow[:-MAX_FLOW]
                 if layer == "memory":
@@ -427,6 +519,10 @@ class SessionView:
                 self._finish(reason, error)
             case _:
                 pass
+        for message in self.messages[before:]:
+            message.task = self.task
+            if message.step is None:
+                message.step = self._at
         self.summary.update(event)
         self._notify()
 
@@ -434,6 +530,20 @@ class SessionView:
         self.question = None
 
     # ------------------------------------------------------------------ helpers
+
+    def _mark(self) -> StepMark | None:
+        """The notch of the step the task is at; None outside a task."""
+        return self.strip[self._at] if self._at < len(self.strip) else None
+
+    @property
+    def task_cost(self) -> float | None:
+        """What the last task cost so far; None while no price is known."""
+        return None if self.summary.cost is None else self.summary.cost - self._spent
+
+    def _reach(self, step: int) -> None:
+        """The strip has a notch for every step up to this one (index = step number)."""
+        while len(self.strip) <= step:
+            self.strip.append(StepMark(len(self.strip)))
 
     def _open_stage(self, key: str) -> Stage:
         if self.stages and self.stages[-1].status == "running":
