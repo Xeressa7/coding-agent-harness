@@ -17,7 +17,6 @@ from openhood.core.crew_proposal import Proposal, fact_against, family, tasks_le
 from openhood.core.roles import CREW_ROLES, SHARED_ROLE, Target, parse_target
 from openhood.llm import plans, pricing
 from openhood.llm.base import ModelInfo
-from openhood.llm.providers import PROVIDERS
 from openhood.tools.subagent_progress import one_line
 
 JSON = dict[str, Any]
@@ -316,9 +315,17 @@ def _refused(text: str) -> JSON:
     return {"ok": False, "text": text}
 
 
-def _efforts(target: Target) -> tuple[str, ...]:
-    facts = pricing.live_facts(target.provider, target.model)
-    return PROVIDERS[target.provider].efforts or (facts.efforts if facts else ())
+def _efforts(session: ChatSession, target: Target) -> list[str]:
+    """The levels the drawer offers for this model: what is offered must also be accepted."""
+    provider, model = target.provider, target.model
+    info = next((m for m in getattr(session, "_models", {}).get(provider, ()) if m.slug == model),
+                None)  # fmt: skip
+    rows = candidate_rows(provider, session.served(provider))
+    if (row := next((r for r in rows if r.model == model), None)) is not None:
+        return _row_efforts(row, info)
+    facts = pricing.live_facts(provider, model)
+    served = [e.name for e in info.efforts] if info is not None else None
+    return list(effort_policy.supported_efforts(provider, facts.efforts if facts else (), served))
 
 
 async def set_role(session: ChatSession, role: str, value: str) -> JSON:
@@ -330,7 +337,7 @@ async def set_role(session: ChatSession, role: str, value: str) -> JSON:
         target = parse_target(value)
     except ValueError:
         return _refused(copy.crew_bad_model(value))
-    known = _efforts(target)
+    known = _efforts(session, target)
     # For the leader of a provider with no fixed levels, `/effort` checks the level itself.
     if target.effort and target.effort not in known and not (role == "main" and not known):
         return _refused(copy.crew_bad_model(value))

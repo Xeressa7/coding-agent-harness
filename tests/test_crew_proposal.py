@@ -102,7 +102,7 @@ def session_for(
         load_prompt=lambda anatomy: "talimat",
         sessions_dir=root.with_name(root.name + "-logs"),
         role_ready=lambda name: (name in ready, "anahtar yok"),
-        save_roles=lambda roles, main, layers, spares: saved.append(
+        save_roles=lambda roles, main, layers, spares=None: saved.append(
             (roles, main, tuple(layers), spares)
         ),
         close_layers=lambda layers: closed.append(tuple(layers)),
@@ -733,6 +733,28 @@ async def test_desktop_candidate_efforts_use_served_model_info(window: Window) -
     assert data is not None
     row = next(r for r in data["candidates"] if r["model"] == "gpt-6.2-sol")
     assert row["efforts"] == ["medium", "high"]
+
+
+async def test_a_level_the_drawer_offers_is_accepted_and_survives_the_settings(
+    window: Window, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session = window.service._spare  # pyright: ignore
+    monkeypatch.setattr(session.roles, "ready", lambda name: (name in ("openai", "chatgpt"), ""))
+    levels = [Effort(name=n, description="") for n in ("low", "medium", "high")]
+    session._models["chatgpt"] = [ModelInfo(slug="gpt-6.2-sol", display_name="sol", efforts=levels)]
+    data = await drawer.candidates(session, "worker")
+    assert data is not None
+    row = next(r for r in data["candidates"] if r["value"] == "chatgpt/gpt-6.2-sol")
+    assert row["efforts"] == ["low", "medium", "high"]
+    for level in row["efforts"]:
+        value = f"{row['value']}#{level}"
+        assert (await drawer.set_role(session, "worker", value))["ok"] is True
+        assert window.saved[-1][0] == {"worker": value}
+        config = parse_config({"worker": value})
+        assert config.problems == ()
+        assert config.roles["worker"] == Target("chatgpt", "gpt-6.2-sol", level)
+    refused = await drawer.set_role(session, "worker", "chatgpt/gpt-6.2-sol#ultra")
+    assert refused["ok"] is False
 
 
 async def test_reviewer_candidates_mark_leader_and_worker_families(
