@@ -8,7 +8,11 @@ from __future__ import annotations
 import ast
 import json
 from pathlib import Path
+from typing import Any
 
+import pytest
+
+from openhood.cli import copy
 from openhood.core import advise_draft, advise_evidence
 
 
@@ -655,3 +659,65 @@ def test_production_advise_modules_do_not_import_lab_or_objective_code() -> None
     for path in sorted(production):
         bad = _forbidden_imports(path.read_text(encoding="utf-8"), path)
         assert not bad, (path.relative_to(root), bad)
+
+
+def reviewer_draft(reviewer: str, **scores: Any) -> advise_draft.DraftEvaluation:
+    """Leader gpt, worker deepseek and one of three reviewers; every role is filled."""
+    snap = snapshot(
+        model("p1", "gpt-lead", core=90.0),
+        model("p1", "gpt-other", core=88.0),
+        model("p2", "deepseek-worker", core=80.0),
+        model("p2", "glm-weak", core=50.0, **scores),
+    )
+    return advise_draft.evaluate(
+        snap,
+        draft(
+            ("main", "p1/gpt-lead"),
+            ("worker", "p2/deepseek-worker"),
+            ("reviewer", reviewer),
+            fallbacks={"main": "p2/deepseek-worker"},
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    ("reviewer", "said"),
+    [
+        ("p2/glm-weak", "reviewer: reviewer is much weaker than worker"),
+        ("p1/gpt-other", "reviewer: must be another model family than"),
+    ],
+)
+def test_a_judgement_about_the_reviewer_warns_and_does_not_block(reviewer: str, said: str) -> None:
+    ev = reviewer_draft(reviewer)
+    assert ev.preview.can_apply is True and ev.preview.blockers == ()
+    assert any(p.startswith(said) for p in ev.preview.warnings)
+    # The verifier itself is as strict as before: a model's own proposal is held to it.
+    assert not ev.check.ok and set(ev.preview.warnings) == set(ev.check.problems)
+    for problem in ev.preview.warnings:
+        role, _slot, text = copy.advise_warning(problem)
+        assert role == "reviewer" and text.startswith("Denetçi") and " is " not in text
+
+
+def test_a_reviewer_that_cannot_run_still_blocks() -> None:
+    for code in ("exhausted", "training", "not_included"):
+        ev = reviewer_draft("p2/glm-weak", role_refusals={"reviewer": code})
+        assert ev.preview.can_apply is False and ev.preview.warnings == ()
+        assert any("is not allowed" in p for p in ev.preview.blockers)
+    level = reviewer_draft("p2/glm-weak#ultra")
+    assert level.preview.can_apply is False
+    assert any("effort of" in p for p in level.preview.blockers)
+    unknown = reviewer_draft("p2/nobody")
+    assert unknown.preview.can_apply is False
+
+
+def test_rules_about_other_roles_still_block_next_to_a_reviewer_warning() -> None:
+    problems = (
+        "main: leader is weaker than worker on shared coding/agentic evidence",
+        "main: leader has no verified benchmark score while scored candidates exist",
+        "reviewer: a fallback is required, the quota of p2 cannot be read",
+        "reviewer: for your chosen leader and worker no candidate is both capable and independent",
+    )
+    assert advise_draft.split_reviewer_warnings(problems) == (problems, ())
+    weak = "reviewer fallback: reviewer is much weaker than worker on shared evidence"
+    blocking, warnings = advise_draft.split_reviewer_warnings((*problems, weak))
+    assert blocking == problems[:3] and warnings == (problems[3], weak)

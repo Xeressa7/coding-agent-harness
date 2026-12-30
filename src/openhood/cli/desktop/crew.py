@@ -4,7 +4,7 @@ of one role and the ways to change it. Every number and reason comes from here."
 import asyncio
 import math
 import time
-from collections.abc import Awaitable, Mapping
+from collections.abc import Awaitable, Mapping, Sequence
 from typing import Any
 
 from openhood.cli import copy
@@ -405,6 +405,10 @@ def _alternative(alt: JSON) -> JSON:
     }
 
 
+def _notices(found: Sequence[tuple[str, str, str]]) -> list[JSON]:
+    return [{"role": role, "text": text, "slot": slot} for role, slot, text in dict.fromkeys(found)]
+
+
 def panel(session: ChatSession, bundle: Mapping[str, Any]) -> JSON:
     """The evidence report as the Kadro page shows it. Nothing is ranked or chosen here: the
     rows keep the order of the report, and what is not known is said so."""
@@ -446,7 +450,11 @@ def panel(session: ChatSession, bundle: Mapping[str, Any]) -> JSON:
                 "alternatives": [_alternative(a) for a in bundle["roles"][role]["alternatives"]],
             }
         )
-    problems = [copy.desktop_advise_problem(p) for p in bundle["check"]["problems"]]
+    warned = bundle["apply_preview"]["warnings"]
+    problems = [
+        copy.desktop_advise_problem(p) for p in bundle["check"]["problems"] if p not in warned
+    ]
+    warnings = [copy.advise_warning(p) for p in warned]
     return {
         "saved": bool(current["has_crew"]),
         "roles": rows,
@@ -456,12 +464,8 @@ def panel(session: ChatSession, bundle: Mapping[str, Any]) -> JSON:
             "main_changed": "main" in changed,
             "only_main": changed == ["main"] and not spares,
             "can_apply": bundle["apply_preview"]["can_apply"],
-            "problems": [
-                {"role": role, "text": text, "slot": slot}
-                for role, slot, text in dict.fromkeys(problems)
-            ]
-            if chosen
-            else [],
+            "problems": _notices(problems) if chosen else [],
+            "warnings": _notices(warnings) if chosen else [],
         },
     }
 

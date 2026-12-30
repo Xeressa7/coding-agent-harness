@@ -255,6 +255,7 @@ button.cr-row.dark { background-color: var(--cr-night); }
 .cr-draft .cap { color: var(--accent); margin-right: 8px; }
 .cr-draft ul { margin: 2px 0 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 2px 24px; }
 .cr-adv-problem { padding: 1px 0; background: none; border: 0; border-bottom: 1px solid transparent; font: inherit; color: var(--text); text-align: left; cursor: pointer; }
+.cr-adv-heads-up .cr-adv-problem { color: var(--text-2); }
 .cr-adv-problem:hover { border-bottom-color: var(--text); }
 .cr-adv-main { display: flex; align-items: baseline; gap: 10px; cursor: pointer; }
 .cr-adv-main input { accent-color: var(--accent); }

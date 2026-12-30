@@ -33,6 +33,29 @@ from openhood.core.advise_evidence import (
 
 REQUIRED_LAYERS = ("model_roles", "subagents")
 
+# What the verifier says about how good a reviewer is, not about whether it can run. The person
+# picking the crew has the last word on these; a model's own proposal stays under the full check.
+_REVIEWER_JUDGEMENTS = (
+    "must be another model family than ",
+    "reviewer is much weaker than worker ",
+    "has no verified benchmark score ",
+)
+_REVIEWER_HINT = "reviewer: for your chosen leader and worker no candidate "
+
+
+def split_reviewer_warnings(problems: Sequence[str]) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """(what blocks an apply, what is only a warning). The verifier's closing hint follows the
+    judgements it sums up; next to a real blocker alone it stays one."""
+    judged = {
+        p
+        for p in problems
+        if p.startswith(("reviewer: ", "reviewer fallback: "))
+        and p.partition(": ")[2].startswith(_REVIEWER_JUDGEMENTS)
+    }
+    if judged:
+        judged |= {p for p in problems if p.startswith(_REVIEWER_HINT)}
+    return tuple(p for p in problems if p not in judged), tuple(p for p in problems if p in judged)
+
 
 @dataclass(frozen=True)
 class TargetSpec:
@@ -191,6 +214,7 @@ class ApplyPreview:
     role_changes: tuple[RoleChange, ...]
     fallback_changes: tuple[RoleChange, ...]
     blockers: tuple[str, ...]
+    warnings: tuple[str, ...]  # said to the user, never a reason to refuse
     can_apply: bool
 
     @property
@@ -641,7 +665,8 @@ def _preview(
     draft_main = all_roles.get("main")
     main = draft_main if include_main else None
     fallbacks = {r: v for r, v in _normal_roles(draft.fallbacks).items() if r in all_roles}
-    blockers = list(check.problems)
+    blocking, warnings = split_reviewer_warnings(check.problems)
+    blockers = list(blocking)
     if not selected:
         blockers.append("draft_not_selected")
     if not draft.roles:
@@ -661,6 +686,7 @@ def _preview(
         role_changes=tuple(c for c in diff.changes if c.kind != "unchanged"),
         fallback_changes=tuple(c for c in diff.fallback_changes if c.kind != "unchanged"),
         blockers=tuple(blockers),
+        warnings=warnings,
         can_apply=not blockers,
     )
 

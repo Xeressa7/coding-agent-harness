@@ -5,7 +5,7 @@ import { useState, type KeyboardEvent } from "react";
 import { Head } from "./CrewArt";
 import { thinking } from "./crewText";
 import { L, T, table } from "./texts";
-import type { AdvisePanel, AdvisePick, AdviseReply, AdviseRow, CrewRole, CrewRow } from "./types";
+import type { AdviseNotice, AdvisePanel, AdvisePick, AdviseReply, AdviseRow, CrewRole, CrewRow } from "./types";
 
 type Slot = "model" | "spare";
 /** Posts one change below /api/crew and tells what came back; null when there was no answer. */
@@ -236,6 +236,25 @@ function Known({ text, detail, under }: { text: string; detail?: string; under?:
   );
 }
 
+/** Each one leads to the choice it is about. */
+function Notices({ list, onShow }: { list: AdviseNotice[]; onShow: (role: CrewRole, slot: Slot) => void }) {
+  return (
+    <ul className="plain">
+      {list.map(({ role, slot, text }) => (
+        <li key={text}>
+          {role ? (
+            <button type="button" className="cr-adv-problem" onClick={() => onShow(role, slot)}>
+              {text}
+            </button>
+          ) : (
+            text
+          )}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 /** What the draft changes, what stands in its way, and the one button that writes it. */
 function DraftBar(props: { panel: AdvisePanel; locked: boolean; opening: boolean; send: Send; onShow: (role: CrewRole, slot: Slot) => void; onFresh: () => void }) {
   const { panel, locked, send, onShow } = props;
@@ -256,6 +275,7 @@ function DraftBar(props: { panel: AdvisePanel; locked: boolean; opening: boolean
     if (reply?.ok) setWithMain(false);
   };
   const problems = alone && !crewOn ? [] : draft.problems;
+  const warnings = alone && !crewOn ? [] : draft.warnings;
   return (
     <section className="cr-draft" aria-label={T("DESKTOP_ADVISE_DRAFT")}>
       <div>
@@ -265,19 +285,13 @@ function DraftBar(props: { panel: AdvisePanel; locked: boolean; opening: boolean
         {problems.length > 0 && (
           <div role="status">
             <p className={alone ? "muted" : "warn-line"}>{T(alone ? "DESKTOP_ADVISE_WARNINGS" : "DESKTOP_ADVISE_PROBLEMS")}</p>
-            <ul className="plain">
-              {problems.map((p) => (
-                <li key={p.text}>
-                  {p.role ? (
-                    <button type="button" className="cr-adv-problem" onClick={() => onShow(p.role as CrewRole, p.slot)}>
-                      {p.text}
-                    </button>
-                  ) : (
-                    p.text
-                  )}
-                </li>
-              ))}
-            </ul>
+            <Notices list={problems} onShow={onShow} />
+          </div>
+        )}
+        {warnings.length > 0 && (
+          <div role="status" className="cr-adv-heads-up">
+            <p className="muted">{T("DESKTOP_ADVISE_HEADS_UP")}</p>
+            <Notices list={warnings} onShow={onShow} />
           </div>
         )}
         {draft.main_changed && !alone && (

@@ -519,8 +519,16 @@ export interface AdvisePanel {
     main_changed: boolean;
     only_main: boolean;
     can_apply: boolean;
-    problems: { role: CrewRole | ""; text: string; slot: "model" | "spare" }[];
+    /** What blocks an apply, and what is only worth knowing. */
+    problems: AdviseNotice[];
+    warnings: AdviseNotice[];
   };
+}
+
+export interface AdviseNotice {
+  role: CrewRole | "";
+  text: string;
+  slot: "model" | "spare";
 }
 
 export interface AdviseReply extends Outcome {

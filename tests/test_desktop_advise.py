@@ -2,7 +2,7 @@
 refusal says. Fake model lists, no network, no model call."""
 
 from collections.abc import AsyncIterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -149,6 +149,36 @@ async def test_a_blocked_or_empty_draft_is_refused_without_terminal_words(page: 
     blocked = await page.post("advise/apply", include_main=False)
     assert blocked["ok"] is False and blocked["text"] == copy.DESKTOP_ADVISE_BLOCKED
     assert blocked["panel"]["draft"]["problems"]
+
+
+async def test_a_reviewer_the_rules_doubt_is_applied_with_a_warning(
+    page: Page, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base = snapshot_for(page.session)
+    lead, worker = base.models
+    models = (
+        replace(lead, core_score=90.0),
+        replace(worker, core_score=80.0),
+        replace(lead, model="weak", name="weak", core_score=40.0),
+    )
+
+    async def snapshot() -> Any:
+        return replace(base, models=models)
+
+    monkeypatch.setattr(page.session, "_advise_snapshot", snapshot)
+    for role, value in (("main", "openai/lead"), ("worker", "openai/worker"),
+                        ("reviewer", "openai/weak")):  # fmt: skip
+        reply = await page.post("advise/draft", role=role, value=value)
+    draft = reply["panel"]["draft"]
+    assert draft["can_apply"] is True and draft["problems"] == []
+    weak = "Denetçi: bu model işçiden zayıf görünüyor. Yine de seçebilirsin."
+    assert {"role": "reviewer", "slot": "model", "text": weak} in draft["warnings"]
+    panel = (await page.session.run("/model advise")).text
+    assert weak in panel and copy.ADVISE_ONLY_WARNINGS in panel and "much weaker" not in panel
+    assert (await page.post("advise/apply", include_main=False))["ok"] is True
+    assert page.saved[-1][0]["reviewer"] == "openai/weak"
+    # What was picked by hand is what runs.
+    assert page.session.roles.resolve("reviewer").model.model == "weak"
 
 
 async def test_a_role_without_a_pick_runs_on_the_shared_side_job_model(page: Page) -> None:

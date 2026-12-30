@@ -4189,6 +4189,7 @@ ADVISE_CHECK_LABELS = {
     "unverified": "kanıt eksik, doğrulanamadı",
     "policy_problems": "check sorun bildirdi",
 }
+ADVISE_ONLY_WARNINGS = "engel yok, denetçi için uyarı var"
 ADVISE_SOURCE_LABELS = {
     "user": "kullanıcı taslağı",
     "current": "mevcut kadro",
@@ -4707,9 +4708,16 @@ def _advise_draft_section(
         ]
         if omitted:
             lines.append(f"- Seçilmemiş roller: {', '.join(omitted)}")
-    check = evaluation.check
-    lines.append(f"- check: {ADVISE_CHECK_LABELS.get(check.status, check.status)}")
-    lines += [f"  - {problem}" for problem in check.problems]
+    check, warnings = evaluation.check, evaluation.preview.warnings
+    blocking = [problem for problem in check.problems if problem not in warnings]
+    if warnings and not blocking:
+        lines.append(f"- check: {ADVISE_ONLY_WARNINGS}")
+    else:
+        lines.append(f"- check: {ADVISE_CHECK_LABELS.get(check.status, check.status)}")
+    lines += [f"  - {problem}" for problem in blocking]
+    if warnings:
+        lines.append(f"- {DESKTOP_ADVISE_HEADS_UP}:")
+        lines += [f"  - {advise_warning(problem)[2]}" for problem in warnings]
     changed = [change for change in evaluation.diff.changes if change.kind != "unchanged"]
     if changed:
         lines.append("- Değişen roller:")
@@ -4850,6 +4858,7 @@ DESKTOP_ADVISE_REMOVE_SPARE = "Yedeği kaldır"
 DESKTOP_ADVISE_DRAFT = "Taslak"
 DESKTOP_ADVISE_DRAFT_NOTE = "Henüz hiçbir ayar yazılmadı."
 DESKTOP_ADVISE_PROBLEMS = "Uygulamadan önce çözmen gerekenler"
+DESKTOP_ADVISE_HEADS_UP = "Bilmen iyi olur, engel değil"
 DESKTOP_ADVISE_WARNINGS = "Kadro kuralları bu lider için şunu söylüyor"
 DESKTOP_ADVISE_WITH_MAIN = "Lideri de değiştir"
 DESKTOP_ADVISE_MAIN_STAYS = "İşaretlemezsen lider aynı kalır."
@@ -4960,6 +4969,31 @@ def desktop_advise_delta(item: Mapping[str, Any]) -> str:
             return f"düşünme {old} → {new}"
         case _:
             return ""
+
+
+def advise_warning(problem: str) -> tuple[str, str, str]:
+    """(role, "model" or "spare", sentence) for what the verifier holds against a reviewer the
+    user may still choose."""
+    head, _, rest = problem.partition(": ")
+    spare = head.endswith(" fallback")
+    role = head.removesuffix(" fallback")
+    name = (
+        f"{ROLE_CREW_LABELS.get(role, role)} yedeği" if spare else ROLE_CREW_LABELS.get(role, role)
+    )
+    still = "Yine de seçebilirsin."
+    if rest.startswith("must be another model family"):
+        if "leader and worker" in rest:
+            whose = "liderin ya da işçinin ailesinden"
+        else:
+            whose = "liderle aynı aileden" if "leader" in rest else "işçiyle aynı aileden"
+        text = f"{whose}, aynı hatayı ikisi de kaçırabilir. {still}"
+    elif rest.startswith("reviewer is much weaker"):
+        text = f"bu model işçiden zayıf görünüyor. {still}"
+    elif rest.startswith("has no verified benchmark score"):
+        text = f"bu modelin ölçümü yok, ne kadar iyi denetlediği bilinmiyor. {still}"
+    else:
+        text = "bu lider ve işçiyle bütün kurallara uyan bir aday yok."
+    return role, "spare" if spare else "model", f"{name}: {text}"
 
 
 def desktop_advise_problem(problem: str) -> tuple[str, str, str]:
