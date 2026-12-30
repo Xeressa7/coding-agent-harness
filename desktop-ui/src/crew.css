@@ -219,6 +219,8 @@ button.cr-row.dark { background-color: var(--cr-night); }
 .cr-adv-head .muted { margin-top: 4px; }
 .cr-adv { display: grid; grid-template-columns: 356px minmax(0, 1fr); gap: 0 36px; align-items: start; margin-top: 8px; }
 .cr-adv > section > h2 { margin-bottom: 8px; }
+/* The model list is long: the roles stay in view beside it. */
+.cr-adv > section:first-child { position: sticky; top: 0; }
 .cr-adv-role { display: flex; align-items: flex-start; gap: 14px; width: 100%; padding: 10px 12px; background: none; border: 0; text-align: left; font: inherit; color: inherit; cursor: pointer; }
 .cr-adv-role:hover { background: var(--surface); }
 .cr-adv-role[aria-pressed="true"] { background: var(--surface); box-shadow: inset 2px 0 0 var(--accent); }
@@ -262,6 +264,7 @@ button.cr-row.dark { background-color: var(--cr-night); }
 
 @container crew (max-width: 900px) {
   .cr-adv { grid-template-columns: minmax(0, 1fr); gap: 18px 0; }
+  .cr-adv > section:first-child { position: static; }
   .cr-parts { grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); }
   .cr-round { padding-left: 0; }
   .cr-row { grid-template-columns: 48px minmax(0, 1fr) auto; row-gap: 2px; }
