@@ -30,6 +30,7 @@ from openhood.core.events import (
     ModelTextDelta,
     PermissionRequested,
     QuestionAsked,
+    Steered,
     TaskFinished,
     TaskStarted,
     ToolFinished,
@@ -276,6 +277,7 @@ class SessionView:
     permission: PermissionAsk | None = None
     asked: int = 0  # permissions asked so far, never reset: tells one card from the next
     question: QuestionAsk | None = None
+    queued: list[str] = field(default_factory=lambda: [])  # written mid-task, not seen yet
     changed: Callable[[], None] = field(default=lambda: None, repr=False)
     _reply: Message | None = field(default=None, repr=False)
 
@@ -346,6 +348,7 @@ class SessionView:
         self.crew.reset()
         self.permission = None
         self.question = None
+        self.queued.clear()
         self.running = False
         self._reply = None
         self.status = ""
@@ -367,6 +370,11 @@ class SessionView:
                 self.flow.clear()
                 self.running = True
                 self._open_stage("analyze")
+            case Steered(step=at, text=text):  # the agent has it: from the queue to the chat
+                if text in self.queued:
+                    self.queued.remove(text)
+                self._reply = None
+                self.messages.append(Message("user", text, step=at))
             case ModelStarted(step=at):
                 self._at = at
                 self._reach(at)

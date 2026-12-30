@@ -191,12 +191,27 @@ async def test_a_task_waits_for_permission_then_writes_and_shows_its_work(writin
 
 
 @pytest.mark.anyio
+async def test_a_message_sent_mid_task_is_shown_as_queued_and_can_be_taken_back(
+    writing: Api,
+) -> None:
+    session_id = (await writing.post("/api/sessions", text="not yaz"))["id"]
+    await until(lambda: writing.service.session(session_id)["state"] == "waiting")  # type: ignore[index]
+    path = f"/api/sessions/{session_id}"
+    assert (await writing.post(f"{path}/send", text="ikinci"))["ok"] is True
+    shown = await writing.get(path)
+    assert shown["queued"] == ["ikinci"] and shown["task"] == 1
+    assert [m["text"] for m in shown["messages"] if m["kind"] == "user"] == ["not yaz"]
+    assert (await writing.post(f"{path}/take-back", text="ikinci"))["ok"] is True
+    assert (await writing.post(f"{path}/take-back", text="ikinci"))["ok"] is False
+    assert (await writing.get(path))["queued"] == []
+    await writing.post(f"{path}/permission", choice="deny")
+    await writing.settled(session_id)
+
+
+@pytest.mark.anyio
 async def test_start_and_send_report_when_a_message_is_refused(writing: Api) -> None:
     session_id = (await writing.post("/api/sessions", text="not yaz"))["id"]
     await until(lambda: writing.service.session(session_id)["state"] == "waiting")  # type: ignore[index]
-    assert (await writing.post(f"/api/sessions/{session_id}/send", text="ikinci"))["ok"] is False
-    shown = await writing.get(f"/api/sessions/{session_id}")
-    assert [m["text"] for m in shown["messages"] if m["kind"] == "user"] == ["not yaz"]
     await writing.post(f"/api/sessions/{session_id}/permission", choice="deny")
     await writing.settled(session_id)
 

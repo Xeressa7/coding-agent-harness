@@ -83,6 +83,10 @@ export interface Session {
   title: string;
   state: "idle" | "running" | "waiting";
   running: boolean;
+  /** Tasks started so far. */
+  task: number;
+  /** Written while a task ran, not read by the agent yet. */
+  queued: string[];
   /** The task runs, or a background part of it still does. */
   working: boolean;
   status: string;

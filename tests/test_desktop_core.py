@@ -398,8 +398,6 @@ async def test_tab_send_reports_whether_the_message_was_taken(tmp_path: Path) ->
     tab = Tab(chat_session(tmp_path, write_script("a.txt")))
     assert tab.send("a yaz") is True
     await settle(lambda: tab.state == "waiting")
-    assert tab.send("beklemede") is False  # the task is still running
-    assert [m.text for m in tab.view.messages if m.kind == "user"] == ["a yaz"]
     tab.choose_permission("allow")
     await settle(lambda: not tab.running)
     Tab._reverting.append(tmp_path)  # pyright: ignore[reportPrivateUsage]
@@ -408,6 +406,92 @@ async def test_tab_send_reports_whether_the_message_was_taken(tmp_path: Path) ->
         assert not tab.running
     finally:
         Tab._reverting.remove(tmp_path)  # pyright: ignore[reportPrivateUsage]
+
+
+def said(tab: Tab) -> list[str]:
+    return [m.text for m in tab.view.messages if m.kind == "user"]
+
+
+@pytest.mark.anyio
+async def test_a_message_sent_mid_task_reaches_the_agent_at_its_next_step(tmp_path: Path) -> None:
+    tab = Tab(chat_session(tmp_path, write_script("a.txt")))
+    tab.send("a yaz")
+    await settle(lambda: tab.state == "waiting")
+    assert tab.send("kısa tut") is True
+    assert tab.view.queued == ["kısa tut"] and said(tab) == ["a yaz"]  # not read yet
+    tab.choose_permission("allow")
+    await settle(lambda: not tab.running)
+    assert tab.view.queued == [] and said(tab) == ["a yaz", "kısa tut"]
+    assert tab.view.task == 1  # the same task, not a second one
+    assert "kısa tut" in str(tab.session.agent.history)
+    assert '"steered"' in tab.log_path.read_text(encoding="utf-8")
+
+
+@pytest.mark.anyio
+async def test_messages_the_task_ended_without_reading_become_the_next_tasks(
+    tmp_path: Path,
+) -> None:
+    script = [AssistantMessage(text=f"cevap {n}") for n in (1, 2, 3)]
+    ends: list[bool] = []
+    tab = Tab(chat_session(tmp_path, script), lambda: ends.append(tab.running))
+    tab.send("bir")
+    tab.view.queued += ["iki", "üç"]  # written after the agent's last step
+    await settle(lambda: not tab.running)
+    assert said(tab) == ["bir", "iki", "üç"] and tab.view.queued == []
+    assert tab.view.task == 3
+    assert ends == [True, True, False]  # the window never sees the session idle in between
+
+
+@pytest.mark.anyio
+async def test_after_a_stop_the_queue_waits_for_the_next_task(tmp_path: Path) -> None:
+    script = [*write_script("a.txt")[:1], *(AssistantMessage(text="tamam") for _ in range(2))]
+    tab = Tab(chat_session(tmp_path, script))
+    tab.send("a yaz")
+    await settle(lambda: tab.state == "waiting")
+    tab.send("sonra bunu yap")
+    tab.stop()
+    await settle(lambda: not tab.running)
+    assert tab.view.queued == ["sonra bunu yap"] and said(tab) == ["a yaz"]
+    tab.send("devam")
+    await settle(lambda: not tab.running)
+    assert said(tab) == ["a yaz", "devam", "sonra bunu yap"] and tab.view.queued == []
+
+
+@pytest.mark.anyio
+async def test_after_an_error_the_queue_waits(tmp_path: Path) -> None:
+    tab = Tab(chat_session(tmp_path, write_script("a.txt")[:1]))  # no reply is left for step 2
+    tab.send("a yaz")
+    await settle(lambda: tab.state == "waiting")
+    tab.view.queued.append("sıradaki")  # came too late for the agent to read
+    tab.choose_permission("allow")
+    await settle(lambda: not tab.running)
+    assert tab.view.messages[-1].kind == "error"
+    assert tab.view.queued == ["sıradaki"] and said(tab) == ["a yaz"]
+
+
+@pytest.mark.anyio
+async def test_a_queued_message_can_be_taken_back_until_the_agent_reads_it(tmp_path: Path) -> None:
+    tab = Tab(chat_session(tmp_path, write_script("a.txt")))
+    tab.send("a yaz")
+    await settle(lambda: tab.state == "waiting")
+    tab.send("vazgeçtim")
+    tab.send("bunu oku")
+    assert tab.take_back("vazgeçtim") is True and tab.view.queued == ["bunu oku"]
+    tab.choose_permission("allow")
+    await settle(lambda: not tab.running)
+    assert said(tab) == ["a yaz", "bunu oku"]
+    assert tab.take_back("bunu oku") is False
+    assert "vazgeçtim" not in str(tab.session.agent.history)
+
+
+@pytest.mark.anyio
+async def test_closing_a_tab_does_not_start_its_queue(tmp_path: Path) -> None:
+    tab = Tab(chat_session(tmp_path, write_script("a.txt")))
+    tab.send("a yaz")
+    await settle(lambda: tab.state == "waiting")
+    tab.send("sıradaki")
+    await tab.aclose()
+    assert not tab.running and said(tab) == ["a yaz"]
 
 
 @pytest.mark.anyio

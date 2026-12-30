@@ -271,6 +271,8 @@ kbd { font-family: var(--font-mono); font-size: var(--f1); padding: 1px 5px; box
 .note { color: var(--muted); font-size: var(--f3); } .note.err { color: var(--err); }
 .composer-wrap { padding: 0 32px 20px; }
 .composer-wrap .composer { max-width: 780px; margin: 0 auto; }
+.queued { display: flex; align-items: center; gap: 12px; max-width: 780px; margin: 0 auto; padding: 4px 10px 4px 18px; font-size: var(--f3); color: var(--text-2); }
+.queued .t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .composer-bar .chip { display: inline-flex; align-items: center; gap: 8px; height: 28px; padding: 0 9px; background: none; color: var(--text-2); font-size: 12px; white-space: nowrap; max-width: 320px; overflow: hidden; text-overflow: ellipsis; }
 .composer-bar .chip:hover { background: var(--surface-2); color: var(--text); }
 .composer-bar .chip { min-width: 0; } .composer-bar .chip b { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text); font-family: var(--font-mono); font-stretch: 85%; font-size: var(--f2); font-weight: 500; }

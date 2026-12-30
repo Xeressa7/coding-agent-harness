@@ -95,6 +95,10 @@ def create_desktop_app(service: DesktopService, token: str, port: int | None = N
     async def send(session_id: str, text: Text) -> JSON:
         return {"ok": service.send(session_id, text)}
 
+    @app.post("/api/sessions/{session_id}/take-back")
+    async def take_back(session_id: str, text: Text) -> JSON:
+        return {"ok": service.take_back(session_id, text)}
+
     @app.post("/api/sessions/{session_id}/stop")
     async def stop(session_id: str) -> JSON:
         return {"ok": service.stop(session_id)}

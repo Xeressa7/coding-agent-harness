@@ -93,7 +93,7 @@ export function WorkView({ session }: { session: Session }) {
   }, [session.id]);
   useEffect(() => {
     if (session.running) toEnd(); // a new task starts the steps again
-  }, [session.running]);
+  }, [session.running, session.task]);
   const [dialog, confirm] = useConfirm();
   const [answering, setAnswering] = useState(false);
   const [answeredKey, setAnsweredKey] = useState<string | null>(null);
@@ -123,6 +123,11 @@ export function WorkView({ session }: { session: Session }) {
     } catch {
       return false;
     }
+  };
+  const [seed, setSeed] = useState<{ text: string; n: number; before: boolean }>();
+  const takeBack = async (text: string) => {
+    const reply = await post<{ ok: boolean }>(`/api/sessions/${session.id}/take-back`, { text }).catch(() => null);
+    if (reply?.ok) setSeed({ text, n: Date.now(), before: true });
   };
   const answer = async (option: string): Promise<void> => {
     if (locked) return;
@@ -337,11 +342,20 @@ export function WorkView({ session }: { session: Session }) {
         </div>
 
         <div className="composer-wrap">
+          {session.queued.map((text, index) => (
+            <div key={index} className="queued" title={T(session.running ? "DESKTOP_QUEUED_TIP" : "DESKTOP_QUEUED_HELD_TIP")}>
+              <span className="cap">{T(session.running ? "DESKTOP_QUEUED" : "DESKTOP_QUEUED_HELD")}</span>
+              <span className="t">{text}</span>
+              <button type="button" className="btn sm ghost" onClick={() => void takeBack(text)} title={T("DESKTOP_QUEUED_EDIT_TIP")}>
+                {T("DESKTOP_QUEUED_EDIT")}
+              </button>
+            </div>
+          ))}
           <Composer
             onSend={send}
             placeholder={asking ? T("DESKTOP_QUESTION_PLACEHOLDER") : T("DESKTOP_COMPOSER_PLACEHOLDER")}
-            disabled={locked || (session.running && !asking)}
-            hint={T("DESKTOP_COMPOSER_BUSY")}
+            disabled={locked}
+            seed={seed}
             errorText={T("DESKTOP_SESSION_GONE")}
             stop={session.running && !asking ? { onStop: () => void post(`/api/sessions/${session.id}/stop`) } : null}
             chips={

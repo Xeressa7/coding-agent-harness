@@ -414,6 +414,8 @@ class DesktopService:
             "title": tab.title,
             "state": tab.state,
             "running": tab.running,
+            "task": view.task,
+            "queued": list(view.queued),
             "status": view.status,
             "project": tab.session.root.name,
             "path": str(tab.session.root),
@@ -632,6 +634,10 @@ class DesktopService:
             return False
         self._touch(entry)
         return True
+
+    def take_back(self, session_id: str, text: str) -> bool:
+        entry = self._entry(session_id)
+        return entry is not None and entry.tab.take_back(text)
 
     def stop(self, session_id: str) -> bool:
         entry = self._entry(session_id)

@@ -85,10 +85,12 @@ class Tab:
         return any(same_folder(root, folder) for folder in cls._reverting)
 
     def send(self, text: str) -> bool:
-        """A message: the answer to a pending question, else the start of a task.
+        """A message: the answer to a pending question, a word to the running task, else the
+        start of a task.
 
-        True when it was taken (answered, or a task started); False while a task runs or a file
-        in this folder is being put back, so the window can keep the text and say so.
+        The agent reads a word mid-task at its next step; if the task ends first, it is the next
+        task. False when the message was not taken (a file in this folder is being put back right
+        now), so the window can keep the text and say so.
         """
         if self._answer is not None:
             future = self._answer
@@ -100,11 +102,23 @@ class Tab:
             future.set_result(answer)
             return True
         if self._task is not None:
-            return False
+            self.view.queued.append(text)
+            self.session.agent.steer(text)
+            self.view.changed()
+            return True
         if self.reverting(self.session.root):
             self.view.add_note(copy.DESKTOP_REVIEW_REVERTING, error=True)
             return False
         self._task = asyncio.ensure_future(self._run(text))
+        return True
+
+    def take_back(self, text: str) -> bool:
+        """A queued message goes back to the user; False once the agent has read it."""
+        if text not in self.view.queued:
+            return False
+        self.view.queued.remove(text)
+        self.session.agent.unsteer(text)
+        self.view.changed()
         return True
 
     def stop(self) -> None:
@@ -226,6 +240,7 @@ class Tab:
     # ------------------------------------------------------------------ the task
 
     async def _run(self, text: str) -> None:
+        ended = False
         try:
             if self.session.setup.locked():
                 self.view.status = copy.CREW_CHANGING
@@ -236,9 +251,12 @@ class Tab:
             except asyncio.CancelledError:
                 self.view.add_user(text)  # stopped before it began: the message stays
                 raise
-            await run_task(self.session, self.view, text, self)
+            ended = await run_task(self.session, self.view, text, self)
         finally:
             self._task = None
+            # After a stop or an error the queue waits for the user instead of running on.
+            if ended and self.view.queued and not self.reverting(self.session.root):
+                self.send(self.view.queued.pop(0))
             self._finished()
             if self.session.parts_busy and (self._parts is None or self._parts.done()):
                 self._parts = asyncio.ensure_future(self._follow_parts())
