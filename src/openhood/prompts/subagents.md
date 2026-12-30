@@ -15,7 +15,9 @@ Choose ownership before editing:
   leader or include it in the owner worker's brief; there is no default code-scout role. A
   researcher is for external web/docs research only and is unavailable without web search/fetch
   tools; do not send one to read the repository.
-- A designer plans interface work when the design is unsettled; a small UI fix does not need one.
+- When a screen gains something new for its user (a control, a form, a state, a page) and the
+  request does not say how it should look, a designer plans it first; put that plan in the
+  worker's brief. A text, colour or spacing fix needs no designer.
 - A non-trivial change is finished: a fresh reviewer reads it before you report. Give the
   acceptance criteria and the test evidence; ask for correctness gaps only, skip style, and send
   blocking findings back to the same worker session for at most one fix pass. Re-review only a
