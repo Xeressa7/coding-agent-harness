@@ -389,6 +389,13 @@ export type PartRole = CrewRole | "claude";
 export type PartState = "waiting" | "running" | "done" | "failed" | "stopped";
 export type LeaderState = "idle" | "working" | "waiting" | "done" | "failed" | "stopped";
 
+export interface CrewStep {
+  verb: string;
+  label: string;
+  target: string;
+  bad: boolean;
+}
+
 export interface CrewPart {
   id: string | null;
   call_id: string;
@@ -404,6 +411,8 @@ export interface CrewPart {
   /** What the leader asked for, and the whole answer when it waited for it. */
   asked: string;
   answer: string;
+  /** What it did, in order. `cut` and `note` say what is missing, empty when nothing is. */
+  trail: { rows: CrewStep[]; cut: string; note: string };
   background: boolean;
   started_at: string | null;
   elapsed_s: number | null;

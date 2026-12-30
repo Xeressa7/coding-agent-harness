@@ -1716,6 +1716,18 @@ DESKTOP_CREW_PICK_TASK = "Görev seç"
 DESKTOP_CREW_FLOW = "İşin akışı"
 DESKTOP_CREW_ASKED = "İstenen"
 DESKTOP_CREW_REPLY = "Cevap"
+DESKTOP_CREW_STEPS = "Yaptıkları"
+DESKTOP_CREW_STEPS_PARTIAL = "Canlı bilgiden derlendi, bazı adımlar eksik olabilir."
+
+
+def crew_steps_cut(count: int) -> str:
+    return f"Daha önceki {count} adım burada yok."
+
+
+def crew_files_read(count: int) -> str:
+    return f"{count} dosya okudu"
+
+
 DESKTOP_CREW_NO_REPLY = "Henüz cevap yok."
 DESKTOP_CREW_CONCLUSION = "Sonuç"
 DESKTOP_CREW_MORE = "Tamamını göster"

@@ -2,31 +2,142 @@
 of one role and the ways to change it. Every number and reason comes from here."""
 
 import asyncio
+import functools
+import json
 import math
 import time
 from collections.abc import Awaitable, Mapping, Sequence
-from typing import Any
+from datetime import datetime
+from pathlib import Path
+from typing import Any, NamedTuple
 
 from openhood.cli import copy
 from openhood.cli.commands import ChatSession, CommandReply
 from openhood.cli.desktop.settings import plain
+from openhood.cli.desktop.viewmodel import verb_of
 from openhood.core import capability, effort_policy
 from openhood.core.advise_draft import parse_target_label
 from openhood.core.advise_evidence import ROLE_ORDER
 from openhood.core.advisor import Candidate, candidate_rows
 from openhood.core.anatomy import researcher_has_web
-from openhood.core.crew import CrewState
+from openhood.core.crew import MAX_ACTIONS, CrewState
 from openhood.core.crew_proposal import Proposal, fact_against, family, tasks_left
 from openhood.core.roles import CREW_ROLES, SHARED_ROLE, Target, parse_target
 from openhood.llm import plans, pricing
 from openhood.llm.base import ModelInfo
-from openhood.tools.subagent_progress import one_line
+from openhood.tools.base import short
+from openhood.tools.subagent_progress import ACTION_WIDTH, one_line
 
 JSON = dict[str, Any]
 SHOWN_ROLES = ("main", *CREW_ROLES)
 INPUT_KINDS = ("image", "video", "audio")
 MEASURES_MAX_AGE = 24 * 3600  # seconds; the benchmark table changes slowly
 MEASURES_TIMEOUT = 8.0  # the page waits for it
+
+
+# A live report names the tool but not its category, which picks the icon.
+_CATEGORY = {
+    "read_file": "read",
+    "list_dir": "read",
+    "skill": "read",
+    "search": "search",
+    "glob": "search",
+    "edit_file": "write",
+    "write_file": "write",
+    "delete_file": "write",
+    "bash": "exec",
+    "fetch_url": "network",
+}
+
+
+class _Call(NamedTuple):
+    tool: str
+    target: str
+    category: str | None = None
+    failed: bool = False
+
+
+@functools.lru_cache(maxsize=32)
+def _logged(path: str, size: int) -> tuple[tuple[datetime, _Call], ...]:
+    """Every tool call in a child's own log. `size` only keys the cache. The lines are filtered
+    as text first: most of a log is streamed text."""
+    calls: dict[str, tuple[datetime, _Call]] = {}
+    with Path(path).open(encoding="utf-8") as lines:
+        for line in lines:
+            if '"kind":"tool_' not in line[:120]:
+                continue
+            try:
+                event = json.loads(line)
+                name, key = event["call"]["name"], event["call"]["id"]
+                if event["kind"] == "tool_started":
+                    target = short(event.get("summary") or "", ACTION_WIDTH)
+                    call = _Call(name, target, event.get("category"))
+                    calls[key] = (datetime.fromisoformat(event["timestamp"]), call)
+                elif event["kind"] == "tool_finished" and event["result"]["is_error"]:
+                    if key in calls:
+                        at, call = calls[key]
+                        calls[key] = (at, call._replace(failed=True))
+            except (ValueError, KeyError, TypeError):
+                continue  # a line cut short by a crash
+    return tuple(calls.values())
+
+
+def _own_calls(part: JSON) -> list[_Call]:
+    """An ended part's calls from its own log; empty when the log is not known or gone. A
+    follow-up writes on in the same log, so only the part's own time counts."""
+    path = Path(part["log_path"])
+    if path.suffix != ".jsonl" or not part["started_at"] or not part["ended_at"]:
+        return []
+    try:
+        logged = _logged(str(path), path.stat().st_size)
+    except (OSError, UnicodeDecodeError):
+        return []
+    start, end = (datetime.fromisoformat(part[key]) for key in ("started_at", "ended_at"))
+    return [call for at, call in logged if start <= at <= end]
+
+
+def _trail(part: JSON) -> JSON:
+    """What the part did, in order: from its own log once it ended, from its live reports until
+    then. Reads in a row share a line."""
+    calls = _own_calls(part)
+    cut = part["actions_cut"]
+    running = part["state"] == "running"
+    partial = not calls and bool(part["actions"]) and not running
+    if calls:
+        calls = [c for i, c in enumerate(calls) if i == 0 or c != calls[i - 1]]
+        cut = max(0, len(calls) - MAX_ACTIONS)
+        calls = calls[cut:]
+    else:
+        calls = [_Call(tool, target) for tool, target in part["actions"]]
+    rows: list[JSON] = []
+    reads: list[str] = []
+    for index, call in enumerate(calls):
+        form = "failed" if call.failed else "done"
+        if running and index == len(calls) - 1:
+            form = "running"
+        if call.tool == "read_file" and form == "done":
+            if call.target in reads:
+                continue
+            reads.append(call.target)
+            if len(reads) > 1:
+                rows[-1]["label"] = copy.crew_files_read(len(reads))
+                rows[-1]["target"] = ", ".join(reads)
+                continue
+        else:
+            reads = []
+        rows.append(
+            {
+                "verb": verb_of(call.tool, call.category or _CATEGORY.get(call.tool)),
+                "label": copy.tool_verb(call.tool, form),
+                "target": "" if call.target == call.tool else call.target,
+                "bad": call.failed,
+            }
+        )
+    return {
+        "rows": rows,
+        "cut": copy.crew_steps_cut(cut) if cut else "",
+        "note": copy.DESKTOP_CREW_STEPS_PARTIAL if partial else "",
+    }
 
 
 def view(state: CrewState, task: int | None = None) -> JSON:
@@ -52,6 +163,9 @@ def view(state: CrewState, task: int | None = None) -> JSON:
         part["role_label"] = copy.role_name(part["role"])
         part["state_label"] = copy.PART_STATE_LABELS[part["state"]]
         part["provider_label"] = copy.provider_label(part["provider"] or "")
+        part["trail"] = _trail(part)
+        for key in ("actions", "actions_cut", "log_path", "ended_at"):  # only the trail needs them
+            del part[key]
     data["notes"] = [
         {
             "code": note["code"],

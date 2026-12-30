@@ -195,7 +195,7 @@ class FlowItem:
 _VERB_OF_TOOL = {"ask_user": "ask", "update_plan": "plan"}
 
 
-def _verb_of(name: str, category: str | None) -> str:
+def verb_of(name: str, category: str | None) -> str:
     return _VERB_OF_TOOL.get(name) or (category if category in copy.DESKTOP_FLOW_DONE else "other")
 
 
@@ -428,13 +428,13 @@ class SessionView:
                 self.flow.append(
                     FlowItem(
                         "step",
-                        _verb_of(call.name, category),
+                        verb_of(call.name, category),
                         summary or call_target(call),
                         call_id=call.id,
                     )
                 )
                 del self.flow[:-MAX_FLOW]
-                verb = _verb_of(call.name, category)
+                verb = verb_of(call.name, category)
                 if verb != "ask":  # a question has its own card
                     target = summary or call_target(call)
                     shown = "agent" if call.name == "agent" else verb

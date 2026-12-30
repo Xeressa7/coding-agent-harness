@@ -13,6 +13,7 @@ from openhood.tools.subagent_harnesses import SubagentResult, build_result, toke
 Phase = Literal["started", "progress", "done", "failed", "stopped"]
 ACTION_WIDTH = 80
 RESULT_WIDTH = 160
+MAX_UNREAD = 16  # progress updates one part may have waiting: a burst of calls, not a flood
 
 
 @dataclass(frozen=True)
@@ -42,7 +43,8 @@ class PartUpdate:
 
 class PartFeed:
     """Updates waiting to be read. Thread-safe, never blocks the writer: a part's unread progress
-    is replaced by the newer one, so a slow reader sees at most one per part."""
+    is replaced by the newer one, except that up to MAX_UNREAD different actions wait in line, so
+    a step that opens several files shows each of them."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -60,9 +62,16 @@ class PartFeed:
             elif update.phase != "progress":
                 self._running.discard(update.part_id)
             if update.phase == "progress":
-                for index, queued in enumerate(self._queue):
-                    if queued.part_id == update.part_id and queued.phase == "progress":
-                        self._queue[index] = update
+                waiting = [
+                    i
+                    for i, queued in enumerate(self._queue)
+                    if queued.part_id == update.part_id and queued.phase == "progress"
+                ]
+                if waiting:
+                    last = self._queue[waiting[-1]]
+                    same = (last.tool, last.action) == (update.tool, update.action)
+                    if same or not last.tool or len(waiting) >= MAX_UNREAD:
+                        self._queue[waiting[-1]] = update
                         return
             self._queue.append(update)
 

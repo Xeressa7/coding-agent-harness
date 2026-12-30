@@ -17,12 +17,13 @@ import pytest
 
 from openhood.cli import copy
 from openhood.cli.commands import ChatSession
+from openhood.cli.desktop import crew as crew_page
 from openhood.cli.desktop.api import create_desktop_app
 from openhood.cli.desktop.service import DesktopService
 from openhood.core.advisor import AdvisorInputs, advise, candidate_rows
 from openhood.core.agent import Agent
 from openhood.core.anatomy import get_preset
-from openhood.core.crew import CrewState, crew_view
+from openhood.core.crew import MAX_ACTIONS, CrewState, crew_view
 from openhood.core.events import (
     Event,
     ModelReplied,
@@ -552,9 +553,7 @@ async def test_the_crew_view_is_pushed_and_follows_a_child_after_the_turn(
             if message["type"] == "crew":
                 pushed.append(message["data"])
         return (
-            bool(pushed)
-            and bool(pushed[-1]["parts"])
-            and pushed[-1]["parts"][0]["state"] == "done"
+            bool(pushed) and bool(pushed[-1]["parts"]) and pushed[-1]["parts"][0]["state"] == "done"
         )
 
     await until(done)
@@ -795,3 +794,90 @@ def test_a_saved_log_tells_the_same_story_again(tmp_path: Path) -> None:
         state.apply(event)
     state.settle()
     assert state.view()["flow"] == crew_view(story())["flow"]
+
+
+# ---------------------------------------------------------------- what a part did
+
+
+def trail(events: list[Event], *, settled: bool = False) -> Any:
+    state = CrewState()
+    for event in events:
+        state.apply(event)
+    if settled:
+        state.settle()
+    return crew_page.view(state)["parts"][0]["trail"]
+
+
+def moves(*actions: tuple[str, str]) -> list[Event]:
+    """A task whose one worker reported these calls and still runs."""
+    call = hand("a", "worker", "Yaz")
+    begun = [TaskStarted(task="iş", timestamp=at(0)), reply(1, call)]
+    steps = [part("progress", part_id="p", call_id="a", tool=t, action=x) for t, x in actions]
+    return [*begun, part("started", part_id="p", call_id="a"), *steps]
+
+
+def test_the_steps_grow_in_order_while_the_part_runs() -> None:
+    reads = [("read_file", "a.py"), ("read_file", "a.py"), ("read_file", "b.py")]
+    shown = trail(moves(*reads, ("edit_file", "a.py")))
+    assert [(r["verb"], r["label"], r["target"]) for r in shown["rows"]] == [
+        ("read", "2 dosya okudu", "a.py, b.py"),
+        ("write", "Düzenliyor", "a.py"),
+    ]
+    assert (shown["cut"], shown["note"]) == ("", "")
+
+
+def test_only_the_latest_steps_are_kept_and_the_rest_counted() -> None:
+    shown = trail(moves(*[("edit_file", f"{i}.py") for i in range(MAX_ACTIONS + 5)]))
+    assert len(shown["rows"]) == MAX_ACTIONS and shown["rows"][0]["target"] == "5.py"
+    assert shown["cut"] == copy.crew_steps_cut(5)
+
+
+def test_a_slow_reader_loses_no_action() -> None:
+    feed = PartFeed()
+    first = PartUpdate("p", "a", "worker", "t", "openhood")
+    feed.push(first)
+    a, b = ("read_file", "a.py"), ("read_file", "b.py")
+    for (tool, action), cost in ((("", ""), 0.1), (a, 0.1), (a, 0.2), (b, 0.2)):
+        feed.push(replace(first, phase="progress", tool=tool, action=action, cost_usd=cost))
+    assert [(u.action, u.cost_usd) for u in feed.drain()] == [
+        ("", None),
+        ("a.py", 0.2),
+        ("b.py", 0.2),
+    ]
+
+
+@pytest.mark.parametrize("background", [False, True])
+def test_a_reopened_session_reads_the_steps_from_the_childs_own_log(
+    tmp_path: Path, background: bool
+) -> None:
+    log = SessionLogger(tmp_path / "child.jsonl")
+    calls = [("read_file", "old.py", 0, False), ("read_file", "a.py", 3, False),
+             ("search", "“x”", 3, False), ("edit_file", "a.py", 3, True)]  # fmt: skip
+    for n, (name, target, second, failed) in enumerate(calls):  # old.py: before a follow-up
+        call = ToolCall(id=f"k{n}", name=name, arguments="{}")
+        log.write(ToolStarted(call=call, category="read", summary=target, timestamp=at(second)))
+        result = {"tool_call_id": call.id, "content": "x", "is_error": failed}
+        log.write(ToolFinished.model_validate({"call": call, "result": result}))
+    events = moves(("read_file", "a.py"))
+    events[2:] = [e.model_copy(update={"timestamp": at(2)}) for e in events[2:]]
+    ended = part("done", part_id="p", call_id="a", tool="read_file", action="a.py")
+    events.append(ended.model_copy(update={"timestamp": at(8)}))
+    named: dict[str, Any] = {"log_path": str(log.path)}
+    agent = hand("a", "worker", "Yaz")
+    if background:
+        events.append(told(agent, "").model_copy(update={"details": {"agent_id": "a1"}}))
+        agent, named["agent_id"] = ToolCall(id="o", name="agent_output", arguments="{}"), "a1"
+    events.append(told(agent, "tamam").model_copy(update={"details": named}))
+
+    shown = trail(events, settled=True)
+    assert [(r["label"], r["target"], r["bad"]) for r in shown["rows"]] == [
+        ("Okudu", "a.py", False),
+        ("Aradı", "“x”", False),
+        ("Düzenleyemedi", "a.py", True),
+    ]
+    assert shown["note"] == ""
+
+    log.path.unlink()
+    left = trail(events, settled=True)
+    assert [r["target"] for r in left["rows"]] == ["a.py"]
+    assert left["note"] == copy.DESKTOP_CREW_STEPS_PARTIAL
