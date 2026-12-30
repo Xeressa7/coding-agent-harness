@@ -68,7 +68,7 @@ function RoleButton({ row, on, saved, onPick }: { row: AdviseRow; on: boolean; s
             {idle && saved ? <small> · {T("DESKTOP_ADVISE_CLOSED")}</small> : row.shared ? null : <small> · {thinking(row.now.effort)}</small>}
           </span>
         ) : (
-          !row.draft && <span className="cr-adv-now none">{T("DESKTOP_ADVISE_NOBODY")}</span>
+          !row.draft && <span className="cr-adv-now none">{T(row.role === "main" ? "DESKTOP_ADVISE_UNKNOWN" : "DESKTOP_ADVISE_NOBODY")}</span>
         )}
         {row.shared && !row.changed && <span className="muted cr-adv-shared">{T("DESKTOP_ADVISE_SHARED")}</span>}
         {row.changed && (
