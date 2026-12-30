@@ -113,24 +113,28 @@ export default function App() {
   }, []);
   open.current = (id) => go({ page: "session", id, view: "work" });
 
-  // Ctrl+P (Cmd+P on a Mac) opens the command palette from anywhere. Ctrl+K switches Sade and Kaput,
-  // only where the title bar shows that switch: elsewhere the change would go unseen.
+  // Ctrl+P (Cmd+P on a Mac) opens the command palette from anywhere, Ctrl+, the settings. Ctrl+K
+  // switches Sade and Kaput, only where the title bar shows that switch: elsewhere the change
+  // would go unseen.
   const working = route.page === "session" && route.view === "work";
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return;
       const key = event.key.toLowerCase();
-      if (key !== "p" && key !== "k") return;
+      if (key !== "p" && key !== "k" && key !== ",") return;
       event.preventDefault();
       if (event.repeat) return; // a held key acts once
       if (key === "p") setPalette((on) => !on);
-      else if (working) toggleMode();
+      else if (key === ",") {
+        setPalette(false);
+        go({ page: "settings" });
+      } else if (working) toggleMode();
     };
     window.addEventListener("keydown", onKey);
     return () => {
       window.removeEventListener("keydown", onKey);
     };
-  }, [working]);
+  }, [working, go]);
 
   // A session in front that this window has not read yet (opened from another place).
   useEffect(() => {

@@ -3296,7 +3296,7 @@ DESKTOP_LAYER_PACKS = {
 DESKTOP_TAB_STATE = {
     "idle": "Boşta",
     "running": "Çalışıyor",
-    "waiting": "Senden bekliyor",
+    "waiting": "Seni bekliyor",
 }
 DESKTOP_REVIEW_TITLE = "Değişiklikler"
 DESKTOP_REVIEW_NONE = "İncelenecek değişiklik yok."
@@ -3590,6 +3590,7 @@ DESKTOP_COMPARE_UNKNOWN_LAYER = "Bilinmeyen katman"
 DESKTOP_PALETTE_PLACEHOLDER = "Oturum, sayfa ya da işlem ara"
 DESKTOP_PALETTE_TITLE = "Komut paleti"
 DESKTOP_PALETTE_TIP = "Komut paleti (Ctrl+P)"
+DESKTOP_SETTINGS_TIP = "Ayarlar (Ctrl+,)"
 DESKTOP_PALETTE_EMPTY = "Sonuç yok"
 DESKTOP_PALETTE_ACTIONS = "İşlemler"
 DESKTOP_PALETTE_PAGES = "Sayfalar"
@@ -3601,7 +3602,7 @@ DESKTOP_NOTIFY_NOTE = (
 )
 DESKTOP_NOTIFY_ON = "Bildirim gönder"
 DESKTOP_NOTIFY_DONE = "Bitti"
-DESKTOP_NOTIFY_WAITING = "İzin bekliyor"
+DESKTOP_NOTIFY_WAITING = "Seni bekliyor"
 DESKTOP_SPLIT_OPEN = "Yan yana göster"
 DESKTOP_SPLIT_CLOSE = "Yan paneli kapat"
 DESKTOP_SPLIT_PICK = "Yan panel"

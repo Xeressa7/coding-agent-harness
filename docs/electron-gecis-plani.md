@@ -1,6 +1,7 @@
 # Masaüstü: PySide6'dan Electron'a geçiş planı
 
-Durum: **Aşama 0 bitti (aşağıda sonuç), devam kararı bekliyor.** Tasarım taslağı: oturum odaklı sol ray, oturumun
+Durum: **Geçiş bitti (Aşama 0-6, 2026-12-15).** Güncel tasarım `docs/tasarim/masaustu/` altındadır.
+Bu belge geçişin planı ve sonuçlarıdır. İlk tasarım taslağı: oturum odaklı sol ray, oturumun
 içinde Sohbet / Değişiklikler / Terminal / Dosyalar sekmeleri, üstte model ve maliyet çubuğu.
 
 ## Neden

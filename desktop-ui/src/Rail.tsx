@@ -77,7 +77,7 @@ export function Rail({ project, path, branch }: { project: string; path: string;
         ))}
       </div>
 
-      <button type="button" className={`srow ${page === "settings" ? "on" : ""}`} onClick={() => app.go({ page: "settings" })}>
+      <button type="button" className={`srow ${page === "settings" ? "on" : ""}`} onClick={() => app.go({ page: "settings" })} title={T("DESKTOP_SETTINGS_TIP")}>
         <Icon name="set" size={16} />
         {T("DESKTOP_NAV_SETTINGS")}
       </button>
