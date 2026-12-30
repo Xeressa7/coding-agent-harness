@@ -23,6 +23,7 @@ from openhood.cli.desktop.runner import PermissionChoice, run_task
 from openhood.cli.desktop.service import _message_json
 from openhood.cli.desktop.tab import Tab
 from openhood.cli.desktop.viewmodel import PermissionAsk, QuestionAsk, SessionView
+from openhood.cli.diff_view import diff_lines
 from openhood.core.anatomy import Anatomy, get_preset
 from openhood.core.checkpoints import FileChange
 from openhood.core.events import (
@@ -671,6 +672,49 @@ async def test_reject_puts_one_file_back_and_never_while_a_task_runs(tmp_path: P
     assert (tmp_path / "yeni.txt").exists()  # the other change is untouched
     assert [c.path for c in tab.review.items] == ["yeni.txt"]
     assert await tab.reject("../baska.txt") is not None  # not a listed change: refused
+
+
+def marks(old: str, new: str) -> list[tuple[str, list[str]]]:
+    """Each changed line's sign and its marked words; the pieces always make up the line."""
+    from openhood.cli.desktop.words import changed_words
+
+    rows = tuple(diff_lines(old, new))
+    words = changed_words(rows)
+    assert all("".join(text for text, _ in words[i]) == rows[i].text for i in words)
+    return [
+        (row.kind, [text for text, changed in words.get(i, ()) if changed])
+        for i, row in enumerate(rows)
+        if row.kind in {"add", "del"}
+    ]
+
+
+def test_only_the_changed_words_of_a_replaced_line_are_marked() -> None:
+    assert marks("    return 1\n", "    return 100\n") == [("del", ["1"]), ("add", ["100"])]
+    assert marks("f(a, b)\n", "f(a, b, c=1)\n") == [("del", []), ("add", [", c=1"])]
+    assert marks("ağaç çiz\n", "ağaç sil 🌳\n") == [("del", ["çiz"]), ("add", ["sil 🌳"])]
+    # the space between two words that stayed is not marked
+    assert marks("alfa beta\n", "alfa, (beta\n") == [("del", []), ("add", [", ("])]
+    assert marks("  a = b\n", "    a = b\n") == [("del", ["  "]), ("add", ["    "])]
+
+
+def test_a_line_is_compared_with_the_one_that_replaced_it() -> None:
+    # an added line stands before the replacement, and one without a likeness gets no marks
+    assert marks("    return 6\n", "    # altıncı\n    return 600\n") == [
+        ("del", ["6"]),
+        ("add", []),
+        ("add", ["600"]),
+    ]
+    assert marks("import os\n", "class Kutu:\n") == [("del", []), ("add", [])]
+    assert marks("", "yeni\n") == [("add", [])]
+
+
+def test_a_rewritten_block_or_a_huge_line_is_not_compared() -> None:
+    from openhood.cli.desktop.words import MAX_LINE
+
+    many = "".join(f"x = {n}\n" for n in range(40))
+    assert all(not words for _, words in marks(many, many.replace("x", "y")))
+    line = "a " * MAX_LINE
+    assert marks(f"{line}1\n", f"{line}2\n") == [("del", []), ("add", [])]
 
 
 PLACES = [f"satir {n}\n" for n in range(40)]

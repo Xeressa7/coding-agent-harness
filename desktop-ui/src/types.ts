@@ -4,6 +4,8 @@ export interface DiffRow {
   kind: "add" | "del" | "ctx" | "gap";
   number: number;
   text: string;
+  /** The text in pieces, true for a changed one; only on a line that replaced a similar one. */
+  parts?: [string, boolean][];
 }
 
 export interface Git {

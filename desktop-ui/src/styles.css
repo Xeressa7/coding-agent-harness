@@ -408,6 +408,8 @@ kbd { font-family: var(--font-mono); font-size: var(--f1); padding: 1px 5px; box
 .diff { font-family: var(--font-mono); font-size: var(--f2); font-stretch: 85%; line-height: 1.6; padding: 4px 0 20px; }
 .diff-row { display: grid; grid-template-columns: 52px 18px 1fr; white-space: pre-wrap; overflow-wrap: anywhere; }
 .diff-row.add { background: var(--add-bg); } .diff-row.del { background: var(--del-bg); }
+.diff-row mark { color: inherit; }
+.diff-row.add mark { background: color-mix(in srgb, var(--ok) 32%, transparent); } .diff-row.del mark { background: color-mix(in srgb, var(--err) 34%, transparent); }
 .diff-row.gap { color: var(--muted); }
 .diff-no { text-align: right; padding-right: 10px; color: var(--muted); user-select: none; }
 .diff-sign { color: var(--muted); user-select: none; }

@@ -52,6 +52,7 @@ from openhood.cli.desktop.tasks import (
 )
 from openhood.cli.desktop.terminal import job_rows, stop_job
 from openhood.cli.desktop.viewmodel import Intervention, Message, SessionView
+from openhood.cli.desktop.words import changed_words
 from openhood.cli.diff_view import DiffLine, edit_diff
 from openhood.cli.layer_menu import build_menu, layer_names
 from openhood.cli.summary import cost_text, elapsed
@@ -76,7 +77,13 @@ SUBSCRIBER_QUEUE = 256  # pushes a slow window may fall behind before old ones a
 
 def _rows(rows: list[DiffLine]) -> list[JSON]:
     # "note" rows are for the terminal only: the desktop knows add/del/ctx/gap
-    return [{"kind": r.kind, "number": r.number, "text": r.text} for r in rows if r.kind != "note"]
+    shown = tuple(r for r in rows if r.kind != "note")
+    words = changed_words(shown)
+    return [
+        {"kind": r.kind, "number": r.number, "text": r.text}
+        | ({"parts": words[index]} if index in words else {})
+        for index, r in enumerate(shown)
+    ]
 
 
 def _intervention_json(i: Intervention) -> JSON:

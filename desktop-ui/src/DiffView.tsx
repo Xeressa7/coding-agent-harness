@@ -1,6 +1,16 @@
 import type { ReactNode } from "react";
 import type { DiffRow } from "./types";
 
+/** The line's text; the words that changed inside it are marked. */
+function Text({ row }: { row: DiffRow }) {
+  if (!row.parts) return <>{row.text || " "}</>;
+  return (
+    <>
+      {row.parts.map(([text, changed], index) => (changed ? <mark key={index}>{text}</mark> : text))}
+    </>
+  );
+}
+
 /** A file's changed lines: numbers, a sign and the text, tinted from the theme's own colours. */
 export function DiffView({ rows, cut }: { rows: DiffRow[]; cut?: string }) {
   return (
@@ -9,7 +19,7 @@ export function DiffView({ rows, cut }: { rows: DiffRow[]; cut?: string }) {
         <div key={index} className={`diff-row ${row.kind}`} role="row">
           <span className="diff-no">{row.kind === "gap" ? "" : row.number}</span>
           <span className="diff-sign">{row.kind === "add" ? "+" : row.kind === "del" ? "−" : ""}</span>
-          <span className="diff-text">{row.kind === "gap" ? "⋯" : row.text || " "}</span>
+          <span className="diff-text">{row.kind === "gap" ? "⋯" : <Text row={row} />}</span>
         </div>
       ))}
       {cut && <p className="muted small pad">{cut}</p>}
@@ -42,7 +52,7 @@ export function SplitDiff({ rows, cut, head }: { rows: DiffRow[]; cut?: string; 
                 <span className="diff-no">{old}</span>
                 <span className="diff-no">{now}</span>
                 <span className="diff-sign">{row.kind === "add" ? "+" : row.kind === "del" ? "−" : ""}</span>
-                <span className="diff-text">{row.text || " "}</span>
+                <span className="diff-text"><Text row={row} /></span>
               </div>
             ))}
           </div>
