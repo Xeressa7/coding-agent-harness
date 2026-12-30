@@ -15,7 +15,6 @@ from openhood.core import capacity as gate
 from openhood.core.advisor import LEADER_ORDER, AdvisorInputs, advise
 from openhood.core.anatomy import get_preset
 from openhood.core.config import Settings
-from openhood.core.events import HarnessIntervened
 from openhood.core.roles import (
     PROFILES,
     PlanConfig,
@@ -635,52 +634,43 @@ def advise_session(
     )
 
 
-async def test_model_advise_shows_the_panel_and_logs_the_event(tmp_path: Path) -> None:
+async def test_model_advise_shows_the_panel_without_writing_or_logging_an_event(
+    tmp_path: Path,
+) -> None:
+    from openhood.core.session_log import read_session
+
     saved: list[Any] = []
     session = advise_session(tmp_path, saved)
     reply = await session.run("/model advise --rules")
-    assert "chatgpt/gpt-6.2-sol" in reply.text and "deepseek-v4.1-flash" in reply.text
-    assert "kimi-k3.1-pro" in reply.text
+    assert "**Model kanıt paneli**" in reply.text
+    assert "chatgpt/" in reply.text and "opencode-go/" in reply.text
     assert saved == []  # showing never writes
     assert session.roles.config.roles == {}
-    logged = [e for e in _logged(session) if isinstance(e, HarnessIntervened)]
-    (event,) = [e for e in logged if e.action == "advise"]
-    assert event.layer == "model_roles" and (event.data or {})["choice"] == "shown"
+    assert reply.data is not None and reply.data["draft_selected"] is False
+    assert reply.data["current_check"]["status"] == "no_crew"
+    assert reply.data["check"]["status"] == "no_crew"
+    events = read_session(session.log.path) if session.log.path.exists() else []
+    assert not [e for e in events if getattr(e, "action", "") == "advise"]
 
 
-async def test_model_advise_apply_writes_the_roles_and_keeps_the_main_model(
-    tmp_path: Path,
-) -> None:
+async def test_model_advise_apply_refuses_without_a_selected_draft(tmp_path: Path) -> None:
     saved: list[Any] = []
     session = advise_session(tmp_path, saved)
     reply = await session.run("/model advise --rules apply")
-    roles, main = saved[0]
-    assert main is None
-    cheap = f"{GO}/deepseek-v4.1-flash"
-    same = dict.fromkeys(("compact", "refine", "worker", "researcher"), cheap)
-    assert roles == {**same, "reviewer": f"{GO}/glm-5.3"}
-    assert session.roles.config.roles["compact"] == Target(GO, "deepseek-v4.1-flash")
-    assert session.model == "gpt-6.2-sol" and "Roller yazıldı" in reply.text
-    (event,) = [e for e in _logged(session) if isinstance(e, HarnessIntervened)]
-    assert (event.data or {})["choice"] == "apply"
+    assert reply.failed and reply.text == copy.ADVISE_NO_DRAFT
+    assert saved == [] and session.roles.config.roles == {}
     assert (await session.run("/model advise nope")).text == copy.ADVISE_USAGE
 
 
-async def test_apply_main_switches_first_and_saves_nothing_when_the_switch_fails(
+async def test_apply_main_requires_a_draft_with_main_and_never_uses_legacy(
     tmp_path: Path,
 ) -> None:
     saved: list[Any] = []
     session = advise_session(tmp_path, saved, main=("chatgpt", "gpt-6-luna"), models=_models())
     reply = await session.run("/model advise --rules apply main")
+    assert reply.text == copy.ADVISE_NO_DRAFT
     assert saved == [] and session.model == "gpt-6-luna"
-    assert session.roles.config.roles == {} and copy.ADVISE_SWITCH_FAILED in reply.text
-    ok = advise_session(
-        tmp_path, saved, main=("chatgpt", "gpt-6-luna"), models=_models("gpt-6.2-sol")
-    )
-    await ok.run("/model advise --rules apply main")
-    assert ok.model == "gpt-6.2-sol"
-    (roles, main) = saved[0]
-    assert main == "chatgpt/gpt-6.2-sol" and "compact" in roles
+    assert session.roles.config.roles == {}
 
 
 def test_plan_type_is_read_from_the_saved_id_token(tmp_path: Path) -> None:
@@ -708,7 +698,7 @@ def test_core_gate_and_advisor_carry_no_user_text() -> None:
         assert not re.search("[şığüöçŞİĞÜÖÇ]", (root / name).read_text(encoding="utf-8")), name
 
 
-async def test_apply_main_rolls_the_main_model_back_when_saving_fails(tmp_path: Path) -> None:
+async def test_apply_main_refuses_without_a_draft_and_rolls_back_nothing(tmp_path: Path) -> None:
     session = advise_session(
         tmp_path, [], main=("chatgpt", "gpt-6-luna"), models=_models("gpt-6.2-sol")
     )
@@ -718,7 +708,7 @@ async def test_apply_main_rolls_the_main_model_back_when_saving_fails(tmp_path: 
 
     session._save_roles = broken  # type: ignore[reportPrivateUsage]
     reply = await session.run("/model advise --rules apply main")
-    assert copy.ADVISE_SAVE_FAILED in reply.text
+    assert reply.text == copy.ADVISE_NO_DRAFT
     assert session.model == "gpt-6-luna" and session.roles.config.roles == {}
 
 
@@ -744,12 +734,6 @@ async def test_status_shows_quota_share_and_gate_per_role(tmp_path: Path) -> Non
     auto = advise_session(tmp_path, [], main=(GO, "glm-5.3"))  # tier roles on the Go plan
     shown = (await auto.run("/status")).text
     assert "görev başı ~%0,25 aylık" in shown and copy.GATE_PASSED in shown
-
-
-def _logged(session: ChatSession) -> list[Any]:
-    from openhood.core.session_log import read_session
-
-    return list(read_session(session.log.path))
 
 
 # --- local providers: shown only when set up or answering on this machine ------------------------

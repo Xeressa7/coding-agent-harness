@@ -535,6 +535,25 @@ class DesktopService:
     async def crew(self, session_id: str | None) -> JSON:
         return await crew_data.current(self._crew_session(session_id))
 
+    async def advise(self, session_id: str | None, include_main: bool = False) -> JSON:
+        return await crew_data.advise(self._crew_session(session_id), include_main)
+
+    async def advise_draft(self, session_id: str | None, role: str, value: str) -> JSON | None:
+        async def change(session: ChatSession) -> JSON:
+            return await crew_data.advise_draft(session, role, value)
+
+        return await self._change_crew(session_id, change, share=False)
+
+    async def advise_apply(self, session_id: str | None, include_main: bool = False) -> JSON | None:
+        async def change(session: ChatSession) -> JSON:
+            return await crew_data.advise_apply(session, include_main)
+
+        return await self._change_crew(
+            session_id,
+            change,
+            main=lambda session: include_main and session.advise_draft_has_main(),
+        )
+
     async def crew_candidates(self, session_id: str | None, role: str) -> JSON | None:
         return await crew_data.candidates(self._crew_session(session_id), role)
 
@@ -594,7 +613,7 @@ class DesktopService:
         session_id: str | None,
         change: Callable[[ChatSession], Awaitable[JSON]],
         *,
-        main: bool = False,
+        main: bool | Callable[[ChatSession], bool] = False,
         share: bool = True,
         off: bool = False,
     ) -> JSON | None:
@@ -608,9 +627,10 @@ class DesktopService:
         async with session.setup:
             if self._in_use(session):  # it waited behind another change
                 return {"ok": False, "text": copy.CREW_BUSY}
+            adopt_main = main(session) if callable(main) else main
             reply = await change(session)
             if reply["ok"] and share:
-                self._share_crew(session, main, off=off)
+                self._share_crew(session, adopt_main, off=off)
         self.publish({"type": "crew_setup"})
         return reply
 

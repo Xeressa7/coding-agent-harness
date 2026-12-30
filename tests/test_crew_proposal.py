@@ -402,12 +402,14 @@ async def test_the_terminal_shows_the_proposal_and_accepts_it(tmp_path: Path, wo
     saved: list[Any] = []
     session = session_for(tmp_path / "uc", Model([answer()]), saved, [])
     refused = await session.run("/model advise apply")
-    assert refused.failed and refused.text == copy.CREW_NO_PROPOSAL
-    reply = await session.run("/model advise")
-    assert reply.title == copy.CREW_PROPOSAL_TITLE
-    assert "kodu iyi yazar" in reply.text and "openai/gpt-6.2-sol" in reply.text
-    assert "Maliyet" in reply.text and saved == []
-    done = await session.run("/model advise apply")
+    assert refused.failed and refused.text == copy.ADVISE_NO_DRAFT
+    reply = await session.run("/model advise --propose")
+    assert reply.title == copy.ADVISE_TITLE
+    assert "openai/gpt-6.2-sol" in reply.text and "openai/gpt-6.3-astra" in reply.text
+    assert reply.data is not None and reply.data["draft_selected"] is True
+    assert reply.data["draft"]["source"] == "llm" and saved == []
+    assert "kodu iyi yazar" not in reply.text  # LLM rationale is not evidence
+    done = await session.run("/model advise apply main")
     assert not done.failed and (session.model, session.effort) == ("gpt-6.3-astra", "high")
     assert saved[0][1] == "openai/gpt-6.3-astra#high"
 
@@ -491,7 +493,7 @@ def test_the_prompt_is_neutral_and_defines_roles_evidence_and_cost_aware_effort(
     assert "Context window is a requirement, not a quality score." in text
     assert "leader must be top-tier and must not be weaker than the worker" in text
     assert "omit that role from the answer" in text
-    assert "Never choose \"none\"" in text
+    assert 'Never choose "none"' in text
     assert "cheap or free models use high by default" in text
     assert "on mid-cost models use high for the leader and reviewer" in text
     assert "on expensive models use base for every role" in text
@@ -572,8 +574,7 @@ def test_a_quota_guarantee_in_a_fallback_reason_is_rejected() -> None:
     }
     (problem,) = crew_proposal.check(given, listed)[1]
     assert problem == (
-        "main fallback: quota of chatgpt/gpt-6.2-sol cannot be read, "
-        "do not promise it will last"
+        "main fallback: quota of chatgpt/gpt-6.2-sol cannot be read, do not promise it will last"
     )
     given["main"]["fallback"]["reason"] = "kota okunamıyor, riskli"
     assert crew_proposal.check(given, listed)[1] == []
@@ -715,8 +716,7 @@ async def test_desktop_researcher_candidates_are_unfit_without_web(window: Windo
     data = await drawer.candidates(session, "researcher")
     assert data is not None and data["candidates"]
     assert all(
-        row["suitable"] is False and row["reason"] == copy.CREW_NO_WEB
-        for row in data["candidates"]
+        row["suitable"] is False and row["reason"] == copy.CREW_NO_WEB for row in data["candidates"]
     )
 
 
@@ -780,8 +780,11 @@ async def test_fallbacks_are_shown_and_accepted_with_the_roles(
     replies = [answer(main=lead, reviewer=other)]
     saved: list[Any] = []
     session = session_for(tmp_path / "iki", Model(replies), saved, [], ("openai", "anthropic"))
-    reply = await session.run("/model advise")
+    reply = await session.run("/model advise --propose")
     assert "Yedek" in reply.text and "anthropic/claude-opus-5-5" in reply.text, reply.text
+    assert reply.data is not None and reply.data["draft"]["roles"]["main"].startswith(
+        "openai/gpt-6.3-astra"
+    )
     assert not (await session.run("/model advise apply")).failed
     assert saved[0][3] == {"main": "anthropic/claude-opus-5-5"}
     assert session.roles.fallback_for("main") == Target("anthropic", "claude-opus-5-5")
@@ -838,7 +841,7 @@ async def test_zen_is_left_out_when_go_is_connected(
         model = Model(["yok", "yok", "yok"])
         session = session_for(tmp_path / main, model, [], [], ("openai", "opencode", "opencode-go"))
         session.provider = get_provider(main)
-        await session.run("/model advise")
+        await session.run("/model advise --propose")
         text = model.asked[0][0].text  # type: ignore[union-attr]
         assert "- opencode-go/" in text
         assert ("- opencode/" in text) is (main == "opencode")
@@ -932,9 +935,7 @@ def test_listing_shows_bench_cost_and_effort_hint_facts() -> None:
     assert "role fit (0-100 incl. coverage):" in alpha.line
     assert "main 60 (100%)" in alpha.line and "designer 48 (55%)" in alpha.line
     assert "cost: cheap ($0.10 per task)" in alpha.line
-    hints = (
-        "effort hints: main high, worker high, researcher high, designer high, reviewer high"
-    )
+    hints = "effort hints: main high, worker high, researcher high, designer high, reviewer high"
     assert hints in alpha.line
 
     beta = by["beta-test"]
@@ -953,9 +954,7 @@ def test_without_web_tools_the_researcher_role_is_refused_for_every_model() -> N
     args = ({"openai": rows}, {}, lambda t, leader: gate.Verdict(t.provider, t.model, None), {})
     old = crew_proposal.listing(*args, Target("openai", "alpha-test"))
     assert all("researcher" not in m.refused for m in old)
-    closed = crew_proposal.listing(
-        *args, Target("openai", "alpha-test"), web=False
-    )
+    closed = crew_proposal.listing(*args, Target("openai", "alpha-test"), web=False)
     assert all(m.refused.get("researcher") == "no_web" for m in closed)
     assert all("researcher (no web search/fetch tools configured)" in m.line for m in closed)
     assert all("main" not in m.refused for m in closed)
@@ -982,8 +981,9 @@ async def test_propose_without_web_tools_omits_the_researcher(
     session = session_for(
         tmp_path / f"noweb-{anatomy_name}", model, [], [], anatomy_name=anatomy_name
     )
-    reply = await session.run("/model advise")
-    assert not reply.failed and "Araştırmacı ▸" not in reply.text
+    reply = await session.run("/model advise --propose")
+    assert not reply.failed and reply.data is not None
+    assert reply.data["draft"]["source"] == "llm"
     assert session.crew_setup.proposal is not None
     assert "researcher" not in session.crew_setup.proposal.picks
     sent = model.asked[0][0].text  # type: ignore[union-attr]
@@ -1005,8 +1005,9 @@ async def test_propose_includes_the_researcher_when_the_web_helper_is_true(
     }
     model = Model([json.dumps(picks, ensure_ascii=False)])
     session = session_for(tmp_path / "web", model, [], [], anatomy_name="full")
-    reply = await session.run("/model advise")
-    assert not reply.failed and "Araştırmacı ▸" in reply.text
+    reply = await session.run("/model advise --propose")
+    assert not reply.failed and reply.data is not None
+    assert reply.data["draft"]["roles"]["researcher"] == "openai/gpt-6-luna"
     assert session.crew_setup.proposal is not None
     assert "researcher" in session.crew_setup.proposal.picks
     sent = model.asked[0][0].text  # type: ignore[union-attr]
@@ -1023,9 +1024,7 @@ async def test_manual_researcher_assignment_is_refused_without_web(
 
 def _cap_list(*specs: tuple[str, float | None]) -> list[crew_proposal.Listed]:
     return [
-        crew_proposal.Listed(
-            "openai", model, model, ("low", "medium", "high"), {}, core_score=core
-        )
+        crew_proposal.Listed("openai", model, model, ("low", "medium", "high"), {}, core_score=core)
         for model, core in specs
     ]
 
@@ -1074,9 +1073,10 @@ def test_the_leader_must_clear_the_top_scored_floor_or_have_a_verified_score() -
     assert problem == "main: leader has no verified benchmark score while scored candidates exist"
 
     no_scores = _cap_list(("alpha-lead", None), ("beta-worker", None), ("gamma-review", None))
-    assert crew_proposal.check(
-        _cap_answer("alpha-lead", "beta-worker", "gamma-review"), no_scores
-    )[1] == []
+    assert (
+        crew_proposal.check(_cap_answer("alpha-lead", "beta-worker", "gamma-review"), no_scores)[1]
+        == []
+    )
 
 
 def test_accepting_a_whole_crew_drops_a_role_the_proposal_left_out(settings_file: Path) -> None:
@@ -1217,21 +1217,17 @@ def test_the_reviewer_must_not_fall_much_below_the_worker_on_shared_evidence() -
     problems = crew_proposal.check(
         _cap_answer("alpha-lead", "beta-worker", "gamma-review"), listed
     )[1]
-    assert any(
-        p.startswith("reviewer:") and "much weaker than worker" in p for p in problems
-    )
+    assert any(p.startswith("reviewer:") and "much weaker than worker" in p for p in problems)
 
     fine = _cap_list(("alpha-lead", 60), ("beta-worker", 60), ("gamma-review", 48))
-    assert crew_proposal.check(
-        _cap_answer("alpha-lead", "beta-worker", "gamma-review"), fine
-    )[1] == []
-    below = _cap_list(("alpha-lead", 60), ("beta-worker", 60), ("gamma-review", 47))
-    problems = crew_proposal.check(
-        _cap_answer("alpha-lead", "beta-worker", "gamma-review"), below
-    )[1]
-    assert any(
-        p.startswith("reviewer:") and "much weaker than worker" in p for p in problems
+    assert (
+        crew_proposal.check(_cap_answer("alpha-lead", "beta-worker", "gamma-review"), fine)[1] == []
     )
+    below = _cap_list(("alpha-lead", 60), ("beta-worker", 60), ("gamma-review", 47))
+    problems = crew_proposal.check(_cap_answer("alpha-lead", "beta-worker", "gamma-review"), below)[
+        1
+    ]
+    assert any(p.startswith("reviewer:") and "much weaker than worker" in p for p in problems)
 
 
 def test_an_unverified_reviewer_is_rejected_when_a_scored_candidate_exists() -> None:
@@ -1244,16 +1240,15 @@ def test_an_unverified_reviewer_is_rejected_when_a_scored_candidate_exists() -> 
 
     no_scores = _cap_list(("alpha-lead", None), ("beta-worker", None),
                           ("gamma-review", None), ("delta-alt", None))  # fmt: skip
-    assert crew_proposal.check(
-        _cap_answer("alpha-lead", "beta-worker", "gamma-review"), no_scores
-    )[1] == []
+    assert (
+        crew_proposal.check(_cap_answer("alpha-lead", "beta-worker", "gamma-review"), no_scores)[1]
+        == []
+    )
 
 
 def test_an_unverified_reviewer_fallback_is_rejected_when_scored_alternatives_exist() -> None:
     def listed(provider: str, model: str, core: float | None) -> crew_proposal.Listed:
-        return crew_proposal.Listed(
-            provider, model, model, ("high",), {}, core_score=core
-        )
+        return crew_proposal.Listed(provider, model, model, ("high",), {}, core_score=core)
 
     rows = [
         listed("openai", "alpha", 60.0),

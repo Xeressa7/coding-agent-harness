@@ -12,11 +12,13 @@ import pytest
 
 from openhood.cli import app, copy
 from openhood.cli.commands import ChatSession
+from openhood.core import advise_evidence
 from openhood.core.advisor import AdvisorInputs, advise, candidate_rows
 from openhood.core.anatomy import get_preset
 from openhood.core.config import Settings
 from openhood.core.roles import PlanConfig, Target, activate_plan_table, parse_config
 from openhood.llm import live_plans, plan_table, plans, pricing
+from openhood.llm.base import ModelInfo
 from openhood.llm.limits import LimitWindow
 from openhood.llm.opencode import CatalogModel, list_opencode_models
 from openhood.llm.providers import get_provider
@@ -260,46 +262,182 @@ def session_for(tmp_path: Path, saved: list[Any], anatomy: str = "bash", **kw: A
         load_prompt=lambda anatomy: "talimat",
         sessions_dir=tmp_path / "logs",
         role_ready=lambda name: (name == GO, ""),
-        save_roles=lambda roles, main, layers: saved.append((roles, main, layers)),
+        save_roles=lambda roles, main, layers, fallbacks=None: saved.append(
+            (roles, main, layers, fallbacks)
+        ),
         **kw,
     )
+
+
+def prime_models(
+    session: ChatSession, slugs: tuple[str, ...] = ("glm-5.3", "hy4-flash", "deepseek-v4.1-flash")
+) -> None:
+    """Pretend the provider lists were already loaded; advise must not fetch them itself."""
+    session._models[GO] = [ModelInfo(slug=s, display_name=s) for s in slugs]  # pyright: ignore[reportPrivateUsage]
+
+
+async def draft_crew(
+    session: ChatSession,
+    *,
+    main: str = "glm-5.3",
+    worker: str = "hy4-flash",
+    reviewer: str = "deepseek-v4.1-flash",
+) -> None:
+    live()
+    prime_models(session)
+    for role, slug in (("main", main), ("worker", worker), ("reviewer", reviewer)):
+        reply = await session.run(f"/model advise draft {role} {GO}/{slug}")
+        assert not reply.failed, reply.text
+
+
+async def test_advise_snapshot_marks_served_current_model_available_without_cached_row(
+    tmp_path: Path,
+) -> None:
+    live()
+    session = session_for(tmp_path / "served", [])
+    session.model = "served-only"
+    prime_models(session, ("served-only", "hy4-flash"))
+    snap = await session._advise_snapshot()  # pyright: ignore[reportPrivateUsage]
+    current = snap.model(GO, "served-only")
+    assert current is not None
+    assert current.availability == "available" and current.availability_code == ""
+    main = {a.model: a for a in advise_evidence.inspect(snap).roles["main"].alternatives}
+    assert main["served-only"].availability == "available" and main["served-only"].eligible
+    crew = {
+        "main": f"{GO}/served-only",
+        "worker": f"{GO}/hy4-flash",
+        "reviewer": f"{GO}/hy4-flash",
+    }
+    check = advise_evidence.check_roles(snap, crew)
+    assert not any("kullanılabilirlik" in p or "not an id" in p for p in check.problems)
+
+
+async def test_advise_draft_uses_served_only_model_absent_cached_plan_row(tmp_path: Path) -> None:
+    live()
+    saved: list[Any] = []
+    session = session_for(tmp_path / "served-draft", saved)
+    prime_models(session, ("served-only", "hy4-flash", "deepseek-v4.1-flash"))
+    snap = await session._advise_snapshot()  # pyright: ignore[reportPrivateUsage]
+    evidence = snap.model(GO, "served-only")
+    assert evidence is not None
+    assert evidence.availability == "available" and evidence.availability_code == ""
+    assert evidence.name == "served-only"
+    for role, slug in (
+        ("main", "served-only"),
+        ("worker", "hy4-flash"),
+        ("reviewer", "deepseek-v4.1-flash"),
+    ):
+        reply = await session.run(f"/model advise draft {role} {GO}/{slug}")
+        assert not reply.failed, reply.text
+    compare = await session.run("/model advise compare")
+    assert compare.data is not None
+    assert compare.data["check"]["status"] == "check_passed", compare.data["check"]["problems"]
+    assert compare.data["apply_preview"]["can_apply"] is True
+    alt = next(
+        a for a in compare.data["roles"]["main"]["alternatives"] if a["model"] == "served-only"
+    )
+    assert alt["availability"] == "available" and alt["availability_code"] == ""
+    assert alt["refusal_code"] == ""
+    done = await session.run("/model advise apply main")
+    assert not done.failed, done.text
+    assert saved and saved[0][1] == f"{GO}/served-only"
+    session.close(own_only=True)
+
+
+async def test_advise_snapshot_excludes_non_chat_served_models(tmp_path: Path) -> None:
+    live()
+    session = session_for(tmp_path / "nonchat", [])
+    prime_models(session, ("glm-5.3", "hy4-flash", "jev-1.16", "text-embedding-3-small"))
+    snap = await session._advise_snapshot()  # pyright: ignore[reportPrivateUsage]
+    assert snap.model(GO, "jev-1.16") is None
+    assert snap.model(GO, "text-embedding-3-small") is None
+    alt = next(
+        (
+            a
+            for a in advise_evidence.inspect(snap).roles["worker"].alternatives
+            if a.model == "jev-1.16"
+        ),
+        None,
+    )
+    assert alt is None
+    crew = {"main": f"{GO}/glm-5.3", "worker": f"{GO}/jev-1.16"}
+    check = advise_evidence.check_roles(snap, crew)
+    assert not check.ok
+    session.close(own_only=True)
+
+
+async def test_advise_snapshot_marks_known_list_missing_model_unavailable(tmp_path: Path) -> None:
+    live()
+    session = session_for(tmp_path / "missing", [])
+    session.model = "missing-model"
+    prime_models(session, ("glm-5.3", "hy4-flash"))
+    snap = await session._advise_snapshot()  # pyright: ignore[reportPrivateUsage]
+    model = snap.model(GO, "missing-model")
+    assert model is not None
+    assert model.availability == "unavailable" and model.availability_code == "not_listed"
+    alt = {a.model: a for a in advise_evidence.inspect(snap).roles["main"].alternatives}[
+        "missing-model"
+    ]
+    assert alt.availability == "unavailable" and alt.availability_code == "not_listed"
+    assert alt.refusal_code == "unavailable"
+    crew = {
+        "main": f"{GO}/missing-model",
+        "worker": f"{GO}/hy4-flash",
+        "reviewer": f"{GO}/hy4-flash",
+    }
+    check = advise_evidence.check_roles(snap, crew)
+    assert check.status == "policy_problems"
+    assert any("kullanılamıyor" in p and "not_listed" in p for p in check.problems)
+    assert not any("is not an id" in p for p in check.problems)
 
 
 async def test_apply_opens_the_layers_keeps_the_others_and_says_so(tmp_path: Path) -> None:
     saved: list[Any] = []
     session = session_for(tmp_path, saved, "bash+loop_guard")
     before = set(session.anatomy_layers())
-    reply = await session.run("/model advise --rules apply")
+    await draft_crew(session)
+    reply = await session.run("/model advise apply")
+    assert not reply.failed, reply.text
     assert set(session.anatomy_layers()) == before | {"model_roles", "subagents"}
     assert "agent" in [spec.name for spec in session.tools.specs()]
-    assert session.agent._anatomy == session.anatomy  # type: ignore[reportPrivateUsage]
+    assert session.agent._anatomy == session.anatomy  # pyright: ignore[reportPrivateUsage]
     assert not session.anatomy_chosen  # a later save keeps the saved pack, not this run's
-    ((_, main, layers),) = saved
-    assert main is None and layers == ("model_roles", "subagents")
-    assert copy.advise_layers_opened(
-        [copy.LAYER_TITLES["model_roles"], copy.LAYER_TITLES["subagents"]]
-    ) in (reply.text)
+    ((roles, main, layers, fallbacks),) = saved
+    assert main is None and layers == ("model_roles", "subagents") and fallbacks == {}
+    assert roles == {
+        "worker": f"{GO}/hy4-flash",
+        "reviewer": f"{GO}/deepseek-v4.1-flash",
+    }
+    assert (
+        copy.advise_layers_opened(
+            [copy.LAYER_TITLES["model_roles"], copy.LAYER_TITLES["subagents"]]
+        )
+        in reply.text
+    )
 
 
 async def test_apply_says_nothing_about_layers_that_were_open(tmp_path: Path) -> None:
     saved: list[Any] = []
     session = session_for(tmp_path, saved, "bash+model_roles+subagents")
     tools = session.tools
-    reply = await session.run("/model advise --rules apply")
-    assert session.tools is tools
-    assert "Katman" not in reply.text
+    await draft_crew(session)
+    reply = await session.run("/model advise apply")
+    assert not reply.failed, reply.text
+    assert saved and saved[0][1] is None and session.tools is tools
+    assert "Katman açıldı" not in reply.text
 
 
 async def test_apply_opens_nothing_when_saving_fails(tmp_path: Path) -> None:
     session = session_for(tmp_path, [])
+    await draft_crew(session)
 
     def broken(*args: Any) -> None:
         raise OSError("disk full")
 
     session._save_roles = broken  # type: ignore[reportPrivateUsage]
     anatomy, tools, permissions = session.anatomy, session.tools, session.permissions
-    reply = await session.run("/model advise --rules apply")
-    assert copy.ADVISE_SAVE_FAILED in reply.text
+    reply = await session.run("/model advise apply")
+    assert reply.failed and copy.ADVISE_SAVE_FAILED in reply.text
     assert (session.anatomy, session.tools, session.permissions) == (anatomy, tools, permissions)
     assert session.agent._anatomy == anatomy  # type: ignore[reportPrivateUsage]
     assert not session.anatomy_chosen
@@ -312,13 +450,14 @@ async def test_apply_writes_nothing_when_the_layers_cannot_be_opened(
     saved: list[Any] = []
     session = session_for(tmp_path, saved)
     anatomy, tools = session.anatomy, session.tools
+    await draft_crew(session)
 
     def broken(picked: Any) -> Any:
         raise OSError("no tools")
 
     monkeypatch.setattr(session, "_build_tools", broken)
-    reply = await session.run("/model advise --rules apply")
-    assert copy.ADVISE_LAYERS_FAILED in reply.text
+    reply = await session.run("/model advise apply")
+    assert reply.failed and copy.ADVISE_LAYERS_FAILED in reply.text
     assert saved == [] and session.anatomy == anatomy and session.tools is tools
     assert session.roles.config.roles == {}
 
@@ -335,9 +474,10 @@ def test_saved_settings_get_roles_and_layers_in_one_write(monkeypatch: pytest.Mo
 
 
 async def test_an_applied_explicit_role_is_routed(tmp_path: Path) -> None:
-    live()
     session = session_for(tmp_path, [])
-    await session.run("/model advise --rules apply")
+    await draft_crew(session)
+    reply = await session.run("/model advise apply")
+    assert not reply.failed, reply.text
     route = session.roles.resolve("worker")
     assert route.action == "route" and route.target == Target(GO, "hy4-flash")
 

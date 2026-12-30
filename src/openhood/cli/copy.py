@@ -4048,12 +4048,85 @@ WATCH_NOT_FOUND = "Bulunamadı"
 
 
 # --- /model advise ----------------------------------------
-ADVISE_TITLE = "Model önerisi"
+ADVISE_TITLE = "Model kanıt paneli"
 ADVISE_USAGE = (
-    "Kullanım: `/model advise` modelden kadro önerisi ister, `/model advise apply` öneriyi "
-    "kabul eder, `/model advise --rules` kurala göre hesaplanan paneli gösterir, "
-    "`/model advise --yenile` benchmark karnesini tazeler."
+    "Kullanım: `/model advise` kanıt panelini gösterir. "
+    "Taslak: `/model advise draft <rol> <sağlayıcı/model[#efor]>`, "
+    "`/model advise draft clear`, `/model advise draft reset`, `/model advise compare`. "
+    "Yazma: `/model advise apply` yalnız yan rolleri yazar. Ana model için "
+    "`/model advise apply main`. "
+    "LLM taslağı yalnız açık istekle: `/model advise --propose`. "
+    "`--rules` aynı panelin diğer adıdır. `--yenile` benchmark karnesini tazeler."
 )
+ADVISE_ONLY_MAIN = (
+    "Taslakta ana modelden başka rol yok. Düz `apply` ana modeli değiştirmez. "
+    "Ana model için `/model advise apply main` kullan."
+)
+ADVISE_MAIN_NOT_SWITCHED = (
+    "Ana model değişmedi. Ana modeli de yazmak için `/model advise apply main` kullan."
+)
+ADVISE_NO_DRAFT = (
+    "Seçilmiş taslak yok. Önce `/model advise draft ...` ya da "
+    "`/model advise draft reset` ile taslak oluştur."
+)
+ADVISE_EMPTY_DRAFT = (
+    "Taslak boş. Önce `/model advise draft <rol> <sağlayıcı/model[#efor]>` ile rol ekle."
+)
+ADVISE_MAIN_NOT_SELECTED = (
+    "Taslakta ana model yok. `/model advise draft main <sağlayıcı/model>` ile ekle."
+)
+ADVISE_STALE_PREVIEW = (
+    "Girdiler ya da taslak değişti. Taze önizleme aşağıda, yazmak için yeniden uygula."
+)
+ADVISE_PANEL_NOTE = (
+    "Ölçülen rol uyumu 0-100 puandır ve görev başarısı garantisi değildir. "
+    "Bilinmeyen kanıt sıfır sayılmaz, bilinmeyen maliyet ücretsiz sayılmaz, "
+    "okunamayan kota sınırsız ya da tükenmiş sayılmaz."
+)
+ADVISE_DRAFT_NOTE = "LLM taslağı yalnız taslaktır. Gerekçe ölçülmüş kanıt gibi sunulmaz."
+ADVISE_STALE_LLM_DRAFT = (
+    "Bu taslak önceki bir LLM çağrısından, yeni taslak çağrısı sonuç vermedi, bayat olabilir."
+)
+ADVISE_NO_LLM = "Bu panel LLM çağırmadı."
+ADVISE_NO_LLM_RESULT = "Bu panel LLM sonucu kullanmadı, deterministik kanıt paneli gösteriliyor."
+ADVISE_CHECK_LABELS = {
+    "no_crew": "kayıtlı kadro yok",
+    "check_passed": "check sorun bildirmedi",
+    "incomplete": "taslak eksik, doğrulanamadı",
+    "unverified": "kanıt eksik, doğrulanamadı",
+    "policy_problems": "check sorun bildirdi",
+}
+ADVISE_SOURCE_LABELS = {
+    "user": "kullanıcı taslağı",
+    "current": "mevcut kadro",
+    "llm": "LLM taslağı",
+    "empty": "boş taslak",
+}
+ADVISE_ROLE_FACTS = {
+    "training": "eğitimde kullanır",
+    "not_included": "plan kademesinde yok",
+    "exhausted": "kota yetersiz",
+    "image_unknown": "görsel girdi bilinmiyor",
+    "needs_image": "görsel girdi almıyor",
+    "no_web": "web aracı yapılandırılmamış",
+    "unavailable": "kullanılamıyor",
+    "availability_unknown": "kullanılabilirlik bilinmiyor",
+}
+ADVISE_DEPENDENCY_LABELS = {
+    "reviewer_family_same_as_leader": "denetçi liderle aynı aileden",
+    "reviewer_family_same_as_worker": "denetçi işçiyle aynı aileden",
+    "reviewer_family_same_as_leader_and_worker": "denetçi liderle ve işçiyle aynı aileden",
+    "reviewer_family_independent": "denetçi ailesi bağımsız",
+    "reviewer_missing": "denetçi seçilmedi",
+    "main_fallback_missing": "ana model için başka sağlayıcıdan yedek yok",
+    "fallback_required": "kota okunamıyor, başka sağlayıcıdan yedek gerekli",
+    "fallback_same_provider": "yedek aynı sağlayıcıdan olamaz",
+    "fallback_unknown": "yedek model bu anlık görüntüde yok",
+    "fallback_invalid": "yedek adı geçersiz",
+    "fallback_from_other_provider": "yedek başka sağlayıcıdan",
+    "designer_unavailable": "görsel girdi alan tasarımcı adayı yok",
+}
+ADVISE_NOTHING_PANEL = "Bağlı sağlayıcı yok. `/connect` ile bir plan ya da anahtar ekle."
 ADVISE_NOTHING = "Bağlı sağlayıcı yok. `/connect` ile bir plan ya da anahtar ekle."
 ADVISE_NO_LEADER = "Lider için uygun model yok."
 ADVISE_NO_SIDE = "Yan işler için uygun model yok."
@@ -4316,6 +4389,335 @@ def advise_panel(advice: "Advice", when: datetime, layer_on: bool) -> str:
     return "\n".join(lines)
 
 
+def _advise_role(role: str) -> str:
+    return ADVISE_ROLE_LABELS.get(role, role)
+
+
+def _advise_fit(score: float | None) -> str:
+    return "—" if score is None else f"{score:.0f}"
+
+
+def _advise_cost_text(cost: Any) -> str:
+    if cost.status != "known":
+        return "bilinmiyor"
+    band = cost.band if cost.band and cost.band != "unknown" else "fiyat biliniyor"
+    if cost.band == "free":
+        return "ücretsiz (yerel)" if cost.reference_task_usd == 0 else "ücretsiz"
+    usd = cost.reference_task_usd
+    price = f" (${usd:.2f}/referans görev)" if usd is not None else ""
+    plan = f" · plan {cost.plan}" if cost.plan else ""
+    return f"{band}{price}{plan}"
+
+
+def _advise_quota_text(quota: Any) -> str:
+    if quota.status == "unreadable":
+        return "okunamıyor"
+    if quota.status != "readable":
+        return "bilinmiyor"
+    if quota.unlimited is True:
+        return "kota sınırı yok"
+    parts: list[str] = []
+    readable = [w for w in quota.windows if w.percent is not None]
+    if readable:
+        parts += [f"{w.label} %{w.percent:.0f} dolu" for w in readable]
+    if quota.tasks_left:
+        parts += [f"{k} ~{v} iş" for k, v in quota.tasks_left.items()]
+    if quota.month_share_pct is not None:
+        parts.append(f"görev başı ~%{quota.month_share_pct:g} pay")
+    return ", ".join(parts) if parts else "okunabilir"
+
+
+def _advise_fact_words(codes: Sequence[str]) -> str:
+    return ", ".join(ADVISE_ROLE_FACTS.get(code, code) for code in codes)
+
+
+def _advise_dependency_word(code: str) -> str:
+    return ADVISE_DEPENDENCY_LABELS.get(code, code)
+
+
+def advise_blocked(status: str, blockers: Sequence[str]) -> str:
+    head = ADVISE_CHECK_LABELS.get(status, "bu taslak doğrulanamadı")
+    details: list[str] = []
+    for blocker in blockers:
+        if blocker == "empty_draft":
+            details.append("taslak boş")
+        elif blocker == "draft_not_selected":
+            details.append(
+                "seçilmiş taslak yok, bu yalnız önizleme, yazmak için önce "
+                "`/model advise draft ...` ya da `/model advise draft reset`"
+            )
+        elif blocker == "main_not_selected":
+            details.append("ana model taslakta yok")
+        elif blocker == "main_not_in_plain_apply":
+            details.append(
+                "taslakta yalnız ana model var; düz `apply` ana modeli yazmaz, "
+                "`/model advise apply main` kullan"
+            )
+        else:
+            details.append(blocker)
+    return "\n".join([f"Yazılmadı: {head}.", *[f"- {d}" for d in details]])
+
+
+def advise_tradeoff(item: Any) -> str:
+    role = _advise_role(item.role)
+    if item.kind == "role_fit":
+        if not item.comparable:
+            return f"{role}: role-fit karşılaştırılamıyor, kanıt eksik ya da kapsamlar farklı"
+        delta = item.delta or 0.0
+        word = "daha yüksek" if delta > 0 else "daha düşük" if delta < 0 else "aynı"
+        scope = "model düzeyi" if item.scope == "model-level" else "efor düzeyi"
+        sign = f"{delta:+g}"
+        return (
+            f"{role}: ölçülmüş role-fit {sign} puan {word} "
+            f"({scope}, 0-100, görev başarısı garantisi değil)"
+        )
+    if item.kind == "cost":
+        if not item.comparable:
+            return f"{role}: maliyet bilinmiyor, ücretsiz sayılmaz"
+        delta = item.delta or 0.0
+        word = "daha yüksek" if delta > 0 else "daha düşük" if delta < 0 else "aynı"
+        return f"{role}: maliyet {delta:+.2f}$ {word} (referans görev, garanti değil)"
+    if item.kind == "quota":
+        if not item.comparable:
+            return f"{role}: kota okunamıyor, sınırsız ya da tükenmiş sayılmaz"
+        delta = item.delta or 0.0
+        word = "daha yüksek" if delta > 0 else "daha düşük" if delta < 0 else "aynı"
+        return f"{role}: okunmuş kota kullanımı {delta:+g} puan {word}"
+    if item.kind == "effort":
+        return f"{role}: efor {item.before or 'varsayılan'} → {item.after or 'varsayılan'}"
+    if item.kind == "family":
+        return f"{role}: model ailesi {item.before} → {item.after}"
+    return f"{role}: taslak üyeliği değişti"
+
+
+def _advise_current_section(report: Any) -> list[str]:
+    current = report.current
+    lines = ["**Mevcut kadro**"]
+    if not current.crew_exists():
+        lines.append("- Kayıtlı kadro yok. Taslak boş başlar, roller kendiliğinden doldurulmaz.")
+    shown = 0
+    for role in ("main", "worker", "researcher", "designer", "reviewer"):
+        label = current.roles.get(role)
+        if not label:
+            continue
+        if role == "main" and not current.crew_exists():
+            lines.append(f"- Ana model: `{label}`")
+            shown += 1
+            continue
+        shown += 1
+        spare = current.fallbacks.get(role)
+        tail = f" · yedek `{spare}`" if spare else ""
+        lines.append(f"- {_advise_role(role)}: `{label}`{tail}")
+    if current.crew_exists() and shown == 0:
+        lines.append("- Rol yok.")
+    on = [label_of(LAYER_TITLES, layer) for layer, value in sorted(current.layers.items()) if value]
+    lines.append(f"- Katmanlar: {', '.join(on) if on else 'kapalı'}")
+    check = report.current_check
+    lines.append(f"- check: {ADVISE_CHECK_LABELS.get(check.status, check.status)}")
+    lines += [f"  - {problem}" for problem in check.problems]
+    return lines
+
+
+def _advise_alternatives_section(report: Any) -> list[str]:
+    lines = ["", "**Rol alternatifleri**"]
+    for role in ("main", "worker", "researcher", "designer", "reviewer"):
+        evidence = report.roles.get(role)
+        lines.append(f"**{_advise_role(role)}**")
+        if evidence is None or not evidence.alternatives:
+            lines.append("- Bağlı model yok.")
+            continue
+        for alt in evidence.alternatives:
+            fit = _advise_fit(alt.role_fit)
+            scope = {
+                "model-level": "model düzeyi",
+                "effort": "efor düzeyi",
+                "missing": "kanıt yok",
+            }.get(alt.effort_scope, alt.effort_scope)
+            proof = f"ölçülmüş ({scope})" if alt.evidence_status == "measured" else "kanıt yok"
+            if alt.effort_scope == "model-level":
+                proof = "ölçülmüş, model düzeyi"
+            efforts = ", ".join(alt.efforts) if alt.efforts else "yok"
+            bits = [
+                f"uyum {fit}",
+                proof,
+                f"maliyet {_advise_cost_text(alt.cost)}",
+                f"kota {_advise_quota_text(alt.quota)}",
+                f"efor {efforts}",
+            ]
+            if alt.core_score is not None:
+                bits.append(f"çekirdek {alt.core_score:.0f}")
+            if alt.availability != "available":
+                word = "kullanılamıyor" if alt.availability == "unavailable" else "durum bilinmiyor"
+                code = f" ({alt.availability_code})" if alt.availability_code else ""
+                bits.append(f"{word}{code}")
+            notes: list[str] = []
+            if alt.refusal_code:
+                notes.append(f"rol engeli: {_advise_fact_words([alt.refusal_code])}")
+            if alt.role_facts and not alt.refusal_code:
+                notes.append(_advise_fact_words(alt.role_facts))
+            if alt.training:
+                notes.append("eğitimde kullanır")
+            if alt.limited_regions:
+                notes.append("her bölgede yok")
+            if alt.inputs is None:
+                notes.append("girdi bilinmiyor")
+            elif "image" in alt.inputs:
+                notes.append("görsel alır")
+            if alt.dependencies:
+                notes += [_advise_dependency_word(d.code) for d in alt.dependencies]
+            marker = " · şu an" if evidence.current == alt.label else ""
+            tail = f" · {' · '.join(notes)}" if notes else ""
+            lines.append(f"- `{alt.label}` · {' · '.join(bits)}{marker}{tail}")
+    lines += ["", ADVISE_PANEL_NOTE]
+    return lines
+
+
+def _advise_draft_section(
+    evaluation: Any, draft: Any, selected: bool, *, error: str = ""
+) -> list[str]:
+    lines = ["", "**Taslak değerlendirmesi**"]
+    source = ADVISE_SOURCE_LABELS.get(draft.source, draft.source)
+    state = "seçilmiş taslak" if selected else "henüz seçilmedi, önizleme"
+    lines.append(f"- Kaynak: {source} · {state}")
+    if draft.source == "llm":
+        lines.append(f"- {ADVISE_DRAFT_NOTE}")
+        if error:
+            lines.append(f"- {ADVISE_STALE_LLM_DRAFT}")
+    if not draft.roles:
+        lines.append("- Taslak boş. Rol eklemek için `draft <rol> <sağlayıcı/model[#efor]>`.")
+    for role in ("main", "worker", "researcher", "designer", "reviewer"):
+        chosen = evaluation.roles.get(role)
+        if chosen is None:
+            continue
+        scope = {
+            "model-level": "model düzeyi",
+            "effort": "efor düzeyi",
+            "missing": "kanıt yok",
+        }.get(chosen.effort_scope, chosen.effort_scope)
+        proof = f"ölçülmüş, {scope}" if chosen.role_fit is not None else "kanıt yok"
+        parts = [
+            f"uyum {_advise_fit(chosen.role_fit)}",
+            proof,
+            f"maliyet {_advise_cost_text(chosen.cost)}",
+            f"kota {_advise_quota_text(chosen.quota)}",
+        ]
+        if chosen.target.effort and not chosen.effort_measured:
+            parts.append("efor ölçümü ayrı değil")
+        if chosen.role_facts:
+            parts.append(f"rol engeli: {_advise_fact_words(chosen.role_facts)}")
+        lines.append(f"- {_advise_role(role)}: `{chosen.target.label}` · " + " · ".join(parts))
+    if not draft.roles:
+        pass
+    else:
+        omitted = [
+            _advise_role(role) for role in evaluation.missing_roles if role not in draft.roles
+        ]
+        if omitted:
+            lines.append(f"- Seçilmemiş roller: {', '.join(omitted)}")
+    check = evaluation.check
+    lines.append(f"- check: {ADVISE_CHECK_LABELS.get(check.status, check.status)}")
+    lines += [f"  - {problem}" for problem in check.problems]
+    changed = [change for change in evaluation.diff.changes if change.kind != "unchanged"]
+    if changed:
+        lines.append("- Değişen roller:")
+        for change in changed:
+            before = f"`{change.before}`" if change.before else "yok"
+            after = f"`{change.after}`" if change.after else "yok"
+            word = {"added": "eklendi", "removed": "çıkarıldı", "changed": "değişti"}[change.kind]
+            lines.append(f"  - {_advise_role(change.role)}: {before} → {after} ({word})")
+    else:
+        lines.append("- Mevcut kadroyla rol farkı yok.")
+    fb_changed = [
+        change for change in evaluation.diff.fallback_changes if change.kind != "unchanged"
+    ]
+    if fb_changed:
+        lines.append("- Değişen yedekler:")
+        for change in fb_changed:
+            before = f"`{change.before}`" if change.before else "yok"
+            after = f"`{change.after}`" if change.after else "yok"
+            lines.append(f"  - {_advise_role(change.role)}: {before} → {after}")
+    for tradeoff in evaluation.tradeoffs:
+        lines.append(f"- {advise_tradeoff(tradeoff)}")
+    if evaluation.dependencies:
+        lines.append("- Kadrolar arası bağımlılıklar:")
+        lines += [
+            f"  - {_advise_role(dep.role)}: {_advise_dependency_word(dep.code)}"
+            for dep in evaluation.dependencies
+        ]
+    return lines
+
+
+def _advise_preview_section(evaluation: Any, selected: bool) -> list[str]:
+    preview = evaluation.preview
+    lines = ["", "**Uygulama önizlemesi**"]
+    if preview.selected_roles:
+        roles = ", ".join(
+            f"{_advise_role(role)} `{label}`" for role, label in preview.selected_roles.items()
+        )
+    else:
+        roles = "rol yok"
+    lines.append(f"- Yazılacak roller: {roles}")
+    if preview.main:
+        lines.append(f"- Ana model (`apply main`): `{preview.main}`")
+    elif preview.draft_main:
+        lines.append(
+            f"- Ana model: taslakta `{preview.draft_main}` var; düz `apply` ana modeli "
+            "değiştirmez, `apply main` yazar."
+        )
+    else:
+        lines.append("- Ana model: değişmiyor")
+    if preview.fallbacks:
+        spares = ", ".join(
+            f"{_advise_role(role)} `{label}`" for role, label in preview.fallbacks.items()
+        )
+    else:
+        spares = "yedek yok"
+    lines.append(f"- Yedekler: {spares}")
+    if preview.layers_to_open:
+        opened = ", ".join(label_of(LAYER_TITLES, layer) for layer in preview.layers_to_open)
+    else:
+        opened = "yeni katman yok"
+    lines.append(f"- Açılacak katmanlar: {opened}")
+    if preview.can_apply and selected:
+        lines.append("- Durum: uygulanabilir, yazmak için `/model advise apply`.")
+    else:
+        blockers = preview.blockers or ("draft_not_selected",)
+        lines.append(f"- Durum: {advise_blocked(evaluation.check.status, blockers)}")
+    return lines
+
+
+def advise_evidence_panel(
+    report: Any,
+    draft: Any,
+    evaluation: Any,
+    *,
+    selected: bool = False,
+    error: str = "",
+    llm_attempted: bool = False,
+) -> str:
+    """Four-section deterministic evidence panel (current, alternatives, draft, preview)."""
+    lines: list[str] = [f"**{ADVISE_TITLE}**"]
+    if error:
+        lines += ["", f"{g.WARN} {error}"]
+    meta = report.metadata
+    source_bits = [
+        f"kanıt {meta.capability_source or 'bilinmiyor'}",
+        meta.capability_version or "sürüm bilinmiyor",
+        meta.capability_date or "tarih bilinmiyor",
+        f"fiyat {meta.price_source or 'bilinmiyor'}",
+        meta.price_date or "tarih bilinmiyor",
+    ]
+    lines += ["", "Kaynak: " + " · ".join(source_bits)]
+    lines += [""]
+    lines += _advise_current_section(report)
+    lines += _advise_alternatives_section(report)
+    lines += _advise_draft_section(evaluation, draft, selected, error=error)
+    lines += _advise_preview_section(evaluation, selected)
+    if draft.source != "llm" or (llm_attempted and error):
+        lines += ["", ADVISE_NO_LLM_RESULT if llm_attempted else ADVISE_NO_LLM]
+    return "\n".join(lines)
+
+
 def split_warning(text: str) -> tuple[str, str]:
     """Splits a leading warning line (`! ...`) off a window text so a front end can color it."""
     first, _, rest = text.partition("\n")
@@ -4325,7 +4727,7 @@ def split_warning(text: str) -> tuple[str, str]:
 
 
 def advise_applied(roles: Mapping[str, str], main: str | None) -> str:
-    done = ", ".join(f"{ROLE_LABELS[r]} {g.CURRENT} `{m}`" for r, m in roles.items())
+    done = ", ".join(f"{ADVISE_ROLE_LABELS[r]} {g.CURRENT} `{m}`" for r, m in roles.items())
     return f"Roller yazıldı: {done}" + (f". Ana model {g.CURRENT} `{main}`" if main else "")
 
 

@@ -251,6 +251,21 @@ def create_desktop_app(service: DesktopService, token: str, port: int | None = N
     async def crew(session: str | None = None) -> JSON:
         return await service.crew(session)
 
+    @app.get("/api/crew/advise")
+    async def crew_advise(session: str | None = None, include_main: bool = False) -> JSON:
+        return await service.advise(session, include_main)
+
+    @app.post("/api/crew/advise/draft")
+    async def crew_advise_draft(role: Text, value: Text, session: str | None = None) -> Any:
+        return found(await service.advise_draft(session, role, value))
+
+    @app.post("/api/crew/advise/apply")
+    async def crew_advise_apply(
+        include_main: Annotated[bool, Body(embed=True)] = False,
+        session: str | None = None,
+    ) -> Any:
+        return found(await service.advise_apply(session, include_main))
+
     @app.get("/api/crew/candidates")
     async def crew_candidates(role: str, session: str | None = None) -> Any:
         return found(await service.crew_candidates(session, role))

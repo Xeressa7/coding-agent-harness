@@ -8,6 +8,8 @@ from openhood.cli import copy
 from openhood.cli.commands import ChatSession, CommandReply
 from openhood.cli.desktop.settings import plain
 from openhood.core import effort_policy
+from openhood.core.advise_draft import parse_target_label
+from openhood.core.advise_evidence import ROLE_ORDER
 from openhood.core.advisor import Candidate, candidate_rows
 from openhood.core.anatomy import researcher_has_web
 from openhood.core.crew import CrewState
@@ -160,7 +162,7 @@ def _crew_rows(session: ChatSession) -> list[JSON]:
 
 async def current(session: ChatSession) -> JSON:
     """The crew as it stands: nothing until asked, then the proposal, then the crew at work.
-    No model is chosen or asked here."""
+    No model is chosen or asked here. `advise` is the shared deterministic report."""
     setup, status = session.crew_setup, session.crew_status()
     rows: list[JSON] = []
     by: Target | None = None
@@ -185,6 +187,7 @@ async def current(session: ChatSession) -> JSON:
         data["cost_text"] = copy.crew_proposal_cost(proposal)
     if setup.error:
         data["error"] = setup.error
+    data["advise"] = await session.advise_bundle()
     return data
 
 
@@ -359,6 +362,30 @@ def _answer(reply: CommandReply) -> JSON:
 async def apply(session: ChatSession) -> JSON:
     """Accept the proposal."""
     return _answer(await session.accept_crew())
+
+
+async def advise(session: ChatSession, include_main: bool = False) -> JSON:
+    """The shared deterministic evidence report (same contract as the CLI)."""
+    return await session.advise_bundle(include_main=include_main)
+
+
+async def advise_draft(session: ChatSession, role: str, value: str) -> JSON:
+    """Set one role in the user's draft without writing settings."""
+    role = role.strip()
+    spec = parse_target_label(value)
+    if role not in ROLE_ORDER or spec is None:
+        return _refused(copy.ADVISE_USAGE)
+    reply = await session.run(f"/model advise draft {role} {spec.label}")
+    ok = not reply.failed and reply.text != copy.ADVISE_USAGE
+    return {"ok": ok, "text": plain(reply.text), "data": reply.data}
+
+
+async def advise_apply(session: ChatSession, include_main: bool = False) -> JSON:
+    """Apply only the complete draft the user saw and selected."""
+    suffix = " main" if include_main else ""
+    reply = await session.run(f"/model advise apply{suffix}")
+    ok = not reply.failed and reply.text != copy.ADVISE_USAGE
+    return {"ok": ok, "text": plain(reply.text), "data": reply.data}
 
 
 def dismiss(session: ChatSession) -> JSON:

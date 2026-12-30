@@ -61,7 +61,7 @@ yazılmaz, Esc ile kapanan bir pencerede açılır.
 
 | Grup | Komutlar |
 |---|---|
-| Model ve bağlantı | `/model` (bağlı bütün sağlayıcıların modelleri tek listede), `/model advise` (bir model kadro önerir; `apply` kabul eder ve gereken katmanları açar; `--rules` kurala göre hesaplanan panel), `/effort`, `/connect`, `/disconnect <ad>` |
+| Model ve bağlantı | `/model` (bağlı bütün sağlayıcıların modelleri tek listede), `/model advise` (deterministik kanıt paneli; `--rules` aynı panelin diğer adı; `draft <rol> <sağlayıcı/model[#efor]>` ve `compare` ile taslak, `apply` yalnız yan rolleri yazar, `apply main` ana model dahil; LLM taslağı yalnız açık `--propose` ile; `--yenile` benchmark karnesini tazeler), `/effort`, `/connect`, `/disconnect <ad>` |
 | Katman ve davranış | `/anatomy` (katman menüsü; ya da `/anatomy +loop_guard`, `/anatomy -memory`), `/style` (cevap üslubu: varsayılan, kısa, anlatan), `/memory`, `/permissions` (her yazmayı sor ya da sormadan çalış), `/skills`, `/design` (mimari doküman rehberi), `/tools` |
 | Oturum | `/sessions`, `/resume <arama>`, `/new` (`/clear`), `/undo` (son görevin dosya değişikliğini geri al), `/compact` (bağlamı özetleyip küçült), `/export [dosya]`, `/copy` |
 | Bilgi | `/status`, `/usage` (`/cost`), `/diff`, `/deps` (bağımlılık denetimi, modelsiz), `/inspect`, `/watch`, `/help` |

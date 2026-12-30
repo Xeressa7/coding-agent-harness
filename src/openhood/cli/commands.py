@@ -11,6 +11,7 @@ Model, effort and layer choices are saved: the next `openhood` starts with them.
 
 import asyncio
 import contextlib
+import json
 import os
 import re
 import secrets
@@ -24,7 +25,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from openhood.cli import copy
 from openhood.cli import glyphs as g
@@ -36,13 +37,14 @@ from openhood.cli.safe_text import safe_display
 from openhood.cli.themes import THEME_FILE, available, palette_for, theme_name
 from openhood.cli.tool_rows import is_blocked
 from openhood.cli.watch import WatchServer
-from openhood.core import capability, crew_proposal
+from openhood.core import advise_draft, advise_evidence, capability, crew_proposal, effort_policy
 from openhood.core import capacity as gate
 from openhood.core import model_scorecard as scorecard
 from openhood.core.advisor import (
     Advice,
     AdvisorConfig,
     AdvisorInputs,
+    Candidate,
     advise,
     candidate_rows,
 )
@@ -364,6 +366,8 @@ class CommandReply:
     # The front end gives this to the agent as a task (the typed command shows): `/<skill>`.
     task: str | None = None
     failed: bool = False  # a change that was asked for was not made
+    # Structured counterpart of a panel reply (same contract for CLI and desktop).
+    data: Mapping[str, Any] | None = None
 
 
 SOURCE_LABELS = copy.SOURCE_LABELS
@@ -624,6 +628,10 @@ class ChatSession:
         self._save_plan = save_plan
         # The window shares one object between its sessions: a proposal belongs to the app.
         self.crew_setup = crew_proposal.CrewSetup()
+        # User-selected evidence draft (core/advise_draft.py). Separate from the opt-in LLM
+        # proposal so the default path never asks a model or falls back to the old advisor.
+        self._advise_draft: advise_draft.AdviceDraft | None = None
+        self._advise_seen_fingerprint: str | None = None
         self._chatgpt_plan = chatgpt_plan
         self._login = login
         self._open_url = open_url
@@ -717,9 +725,7 @@ class ChatSession:
                 provider, model = self.provider.name, body
             else:
                 provider, model = "", ""
-            token = Unrouted(
-                role, harness, "model_pinned", provider or None, model or None
-            )
+            token = Unrouted(role, harness, "model_pinned", provider or None, model or None)
             return Launch([], token, provider or None, model or None, effort.strip() or None)
         return self.roles.subagent_launch(harness, role)
 
@@ -1426,13 +1432,609 @@ class ChatSession:
             text += f"\n{copy.scorecard_cost(done)}"
         return CommandReply(text, view="panel", title=copy.SCORECARD_TITLE)
 
+    # ------------------------------------------------------------ deterministic advice
+
+    @staticmethod
+    def _advise_label(target: Target) -> str:
+        return f"{target.provider}/{target.model}" + (f"#{target.effort}" if target.effort else "")
+
+    def _advise_current(self) -> advise_evidence.CurrentCrew:
+        configured = self.roles.config.roles
+        crew_roles = (*CREW_ROLES, SHARED_ROLE)
+        has_crew = any(role in configured for role in crew_roles)
+        roles: dict[str, str] = {
+            "main": self._advise_label(Target(self.provider.name, self.model, self.effort))
+        }
+        if has_crew:
+            for role in CREW_ROLES:
+                if role not in configured and SHARED_ROLE not in configured:
+                    continue
+                explicit = configured.get(role)
+                if isinstance(explicit, Target):
+                    target = explicit
+                else:
+                    target = self.roles.resolve(role).target
+                if target is not None:
+                    roles[role] = self._advise_label(target)
+        fallbacks = {
+            role: self._advise_label(target)
+            for role, target in self.roles.config.fallbacks.items()
+            if role in ("main", *CREW_ROLES)
+        }
+        layers = {layer: bool(getattr(self.anatomy, layer, False)) for layer in LAYERS}
+        return advise_evidence.CurrentCrew(roles, fallbacks, layers, has_crew)
+
+    def _advise_metadata(self) -> advise_evidence.SnapshotMetadata:
+        card = scorecard.load_cache()
+        cap_sources: list[str] = []
+        dates: list[str] = []
+        if card is not None:
+            cap_sources.append("scorecard")
+            dates.append(card.generated_at.astimezone(UTC).isoformat(timespec="seconds"))
+        try:
+            raw: Any = json.loads(capability.CACHE_FILE.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                raw_map = cast(dict[str, Any], raw)
+                if raw_map.get("models"):
+                    cap_sources.append("openrouter")
+                    fetched = raw_map.get("fetched")
+                    if isinstance(fetched, str):
+                        dates.append(fetched)
+        except (OSError, ValueError):
+            pass
+        table = plan_table.active().table
+        return advise_evidence.SnapshotMetadata(
+            capability_source="+".join(cap_sources) or "none",
+            capability_version=f"{capability.VERSION}/{scorecard.VERSION}",
+            capability_date=max(dates) if dates else "",
+            price_source="models.dev/plan table",
+            price_date=table.updated,
+            plan_source="plan table + live model lists"
+            if any(self.served(p) for p in PROVIDERS)
+            else "plan table",
+            notes=() if cap_sources else ("no cached capability benchmark",),
+        )
+
+    @staticmethod
+    def _advise_inputs(row: Any, info: ModelInfo | None) -> tuple[str, ...] | None:
+        inputs = row.inputs
+        if inputs is not None or info is None or info.images is None:
+            return inputs
+        return ("text", "image") if info.images else ("text",)
+
+    @staticmethod
+    def _advise_served_chat(provider: str, slug: str) -> bool:
+        """Whether a served-only slug can take a chat role, like candidate_rows' filter."""
+        if plans.is_specialized(slug) or pricing.tool_call(provider, slug) is False:
+            return False
+        facts = live_plans.models(provider).get(slug)
+        return facts is None or facts.kind == "chat"
+
+    @staticmethod
+    def _advise_served_candidate(provider: str, slug: str, info: ModelInfo | None) -> Candidate:
+        """Candidate facts for a served model the cached plan rows did not include."""
+        facts = pricing.live_facts(provider, slug) or live_plans.PlanFacts(slug)
+        cost = plans.reference_cost(provider, slug)
+        unlimited = plans.unlimited(provider, slug)
+        share = None if cost is None else plans.month_share_pct(provider, slug, cost)
+        name = facts.name or (info.display_name if info is not None else "") or slug
+        return Candidate(
+            provider,
+            slug,
+            name,
+            facts.family,
+            pricing.release_date(provider, slug) or "",
+            facts.description,
+            pricing.context_window(provider, slug),
+            facts.efforts,
+            cost,
+            0.0 if unlimited else share,
+            unlimited,
+            facts.training,
+            facts.zdr,
+            facts.limited_regions,
+            facts.featured,
+            pricing.input_types(provider, slug),
+        )
+
+    async def _advise_snapshot(self) -> advise_evidence.AdviceSnapshot:
+        """Build the pure evidence snapshot from local caches and the current session.
+
+        No LLM call and no provider request: model lists/limits already loaded are used, the
+        plan table and capability caches provide the rest. `--yenile` is the explicit refresh.
+        """
+        loaded = plan_table.load(self._plans_file) if self._plans_file else plan_table.active()
+        activate_plan_table(loaded)
+        ready: list[Provider] = [p for p in PROVIDERS.values() if self.roles.ready(p.name)[0]]
+        local_roles = {
+            value.provider
+            for value in self.roles.config.roles.values()
+            if isinstance(value, Target)
+        }
+        local_roles |= {value.provider for value in self.roles.config.fallbacks.values()}
+        connected: list[Provider] = []
+        for provider in ready:
+            if not provider.local or (
+                provider.name == self.provider.name
+                or provider.name in local_roles
+                or bool(self.served(provider.name))
+            ):
+                connected.append(provider)
+        capabilities = capability.load_capabilities()
+        held = self._limited()
+        web = researcher_has_web(self.anatomy)
+        table = plan_table.active().table
+        models: list[advise_evidence.ModelEvidence] = []
+        providers: dict[str, str] = {}
+        served_lists: dict[str, tuple[str, ...]] = {}
+        for provider in connected:
+            name = provider.name
+            kind = table.kind_of(name) or ("local" if provider.local else "unknown")
+            plan_label = (
+                self._plan_name(name)
+                if name == "chatgpt"
+                else self.roles.config.plan.opencode_go
+                if name == "opencode-go"
+                else kind
+            )
+            providers[name] = plan_label
+            served = self.served(name)
+            list_known = name in self._models
+            if list_known:
+                served_lists[name] = tuple(
+                    slug for slug in served if self._advise_served_chat(name, slug)
+                )
+            rows = candidate_rows(name, served)
+            row_names = {row.model for row in rows}
+            extras = [
+                self._advise_served_candidate(
+                    name,
+                    slug,
+                    next((m for m in self._models.get(name, ()) if m.slug == slug), None),
+                )
+                for slug in served
+                if slug not in row_names and self._advise_served_chat(name, slug)
+            ]
+            if extras:
+                rows = (*rows, *extras)
+            bands = effort_policy.cost_band(name, rows)
+            windows = self.roles.windows(name)
+            window_evidence = tuple(
+                advise_evidence.LimitWindowEvidence(
+                    w.label,
+                    w.percent,
+                    w.resets_at.astimezone(UTC).isoformat(timespec="seconds")
+                    if w.resets_at is not None
+                    else None,
+                    w.percent is not None,
+                )
+                for w in windows
+            )
+            any_readable = any(w.percent is not None for w in windows)
+            provider_unreadable = (
+                crew_proposal._subscription(name)  # pyright: ignore[reportPrivateUsage]
+                and not any_readable
+            )
+            refusal = held.get(name)
+            for row in rows:
+                info = next((m for m in self._models.get(name, ()) if m.slug == row.model), None)
+                inputs = self._advise_inputs(row, info)
+                candidate = replace(row, inputs=inputs)
+                info_efforts = [e.name for e in info.efforts] if info else None
+                efforts = effort_policy.supported_efforts(name, candidate.efforts, info_efforts)
+                target = Target(name, candidate.model)
+                capacity = self.roles.verdict(target).capacity
+                left = crew_proposal.tasks_left(capacity, windows)
+                role_refusals: dict[str, str] = {}
+                for role in advise_evidence.ROLE_ORDER:
+                    code = crew_proposal.fact_against(role, candidate, left)
+                    if not code and role == "researcher" and not web:
+                        code = "no_web"
+                    if code:
+                        role_refusals[role] = code
+                if refusal is not None:
+                    availability = "unavailable"
+                    availability_code = refusal.kind
+                    # Verifier vocabulary only: an unavailable provider cannot take a role.
+                    role_refusals = dict.fromkeys(advise_evidence.ROLE_ORDER, "exhausted")
+                elif not list_known:
+                    availability = "unknown"
+                    availability_code = "list_not_loaded"
+                elif candidate.model in served:
+                    availability = "available"
+                    availability_code = ""
+                else:
+                    availability = "unavailable"
+                    availability_code = "not_listed"
+                cap = capabilities.lookup(name, candidate.model)
+                role_scores = {
+                    role: (cap.role_score(role) if cap is not None else None)
+                    for role in advise_evidence.ROLE_ORDER
+                }
+                core = cap.core_score() if cap is not None else None
+                coverage = {
+                    role: (cap.role_coverage(role) if cap is not None else None)
+                    for role in advise_evidence.ROLE_ORDER
+                }
+                benchmarks: dict[str, float | None] = {}
+                if cap is not None:
+                    for key, value in (
+                        ("aa_intelligence", cap.aa_intelligence),
+                        ("aa_coding_agent", cap.aa_coding_agent),
+                        ("terminal_bench", cap.terminal_bench),
+                        ("design_arena_elo", cap.design_arena_elo),
+                    ):
+                        if value is not None:
+                            benchmarks[key] = value
+                cost_row = bands.get(candidate.model)
+                band = cost_row.band if cost_row is not None else "unknown"
+                if provider.local:
+                    cost = advise_evidence.CostEvidence("known", 0.0, "free", 0.0, plan_label)
+                    quota = advise_evidence.QuotaEvidence(
+                        "readable", window_evidence, left, True, None, plan_label
+                    )
+                    quota_unreadable = False
+                else:
+                    known_cost = candidate.task_usd is not None and band != "unknown"
+                    cost = advise_evidence.CostEvidence(
+                        "known" if known_cost else "unknown",
+                        candidate.task_usd if known_cost else None,
+                        band if known_cost else "unknown",
+                        candidate.task_usd if known_cost else None,
+                        plan_label,
+                    )
+                    q_status = (
+                        "readable"
+                        if any_readable
+                        else "unreadable"
+                        if provider_unreadable
+                        else "unknown"
+                    )
+                    quota = advise_evidence.QuotaEvidence(
+                        q_status,
+                        window_evidence,
+                        left,
+                        True if candidate.unlimited and q_status != "unreadable" else None,
+                        None if candidate.unlimited else candidate.month_pct,
+                        plan_label,
+                    )
+                    quota_unreadable = q_status == "unreadable"
+                models.append(
+                    advise_evidence.ModelEvidence(
+                        provider=name,
+                        model=candidate.model,
+                        name=candidate.name,
+                        family=candidate.family,
+                        efforts=efforts,
+                        inputs=inputs,
+                        context=candidate.context,
+                        training=candidate.training,
+                        limited_regions=candidate.limited_regions,
+                        release_date=candidate.release_date,
+                        availability=availability,  # pyright: ignore[reportArgumentType]
+                        availability_code=availability_code,
+                        local=provider.local,
+                        plan=plan_label,
+                        plan_included=None,
+                        role_scores=role_scores,
+                        core_score=core,
+                        role_coverage=coverage,
+                        benchmarks=benchmarks,
+                        effort_role_scores={},
+                        effort_core_scores={},
+                        role_refusals=role_refusals,
+                        quota_unreadable=quota_unreadable,
+                        cost=cost,
+                        quota=quota,
+                    )
+                )
+        current = self._advise_current()
+        known = {(m.provider, m.model) for m in models}
+        for _role, label in {**current.roles, **current.fallbacks}.items():
+            spec = advise_draft.parse_target_label(label)
+            if spec is None or (spec.provider, spec.model) in known:
+                continue
+            if spec.provider not in providers:
+                continue
+            info = next(
+                (m for m in self._models.get(spec.provider, ()) if m.slug == spec.model),
+                None,
+            )
+            kinds = pricing.input_types(spec.provider, spec.model)
+            if kinds is None and info is not None and info.images is not None:
+                kinds = ("text", "image") if info.images else ("text",)
+            inputs = kinds
+            info_efforts = [e.name for e in info.efforts] if info else None
+            facts = pricing.live_facts(spec.provider, spec.model)
+            efforts = effort_policy.supported_efforts(
+                spec.provider,
+                facts.efforts if facts else (),
+                info_efforts,
+            )
+            provider_known = spec.provider in self._models
+            provider_served = self.served(spec.provider) if provider_known else ()
+            if not provider_known:
+                model_availability = "unknown"
+                model_availability_code = "list_not_loaded"
+            elif spec.model in provider_served:
+                model_availability = "available"
+                model_availability_code = ""
+            else:
+                model_availability = "unavailable"
+                model_availability_code = "not_listed"
+            models.append(
+                advise_evidence.ModelEvidence(
+                    provider=spec.provider,
+                    model=spec.model,
+                    efforts=efforts,
+                    inputs=inputs,
+                    release_date=pricing.release_date(spec.provider, spec.model) or "",
+                    availability=model_availability,  # pyright: ignore[reportArgumentType]
+                    availability_code=model_availability_code,
+                    plan=providers.get(spec.provider, ""),
+                    cost=advise_evidence.CostEvidence(
+                        "unknown", plan=providers.get(spec.provider, "")
+                    ),
+                    quota=advise_evidence.QuotaEvidence(
+                        "unknown", plan_band=providers.get(spec.provider, "")
+                    ),
+                )
+            )
+            known.add((spec.provider, spec.model))
+        return advise_evidence.AdviceSnapshot(
+            models=tuple(models),
+            metadata=self._advise_metadata(),
+            current=current,
+            web_tools=web,
+            providers=providers,
+            served=served_lists,
+        )
+
+    def _advise_display_draft(
+        self, snapshot: advise_evidence.AdviceSnapshot
+    ) -> advise_draft.AdviceDraft:
+        if self._advise_draft is not None:
+            return self._advise_draft
+        return advise_draft.AdviceDraft.from_current(snapshot.current)
+
+    async def _advise_state(
+        self, *, include_main: bool = False
+    ) -> tuple[
+        advise_evidence.AdviceSnapshot,
+        advise_evidence.AdviceReport,
+        advise_draft.AdviceDraft,
+        advise_draft.DraftEvaluation,
+    ]:
+        snapshot = await self._advise_snapshot()
+        report = advise_evidence.inspect(snapshot, snapshot.current)
+        draft = self._advise_display_draft(snapshot)
+        selected = self._advise_draft is not None
+        evaluation = advise_draft.evaluate(
+            snapshot, draft, include_main=include_main, selected=selected
+        )
+        return snapshot, report, draft, evaluation
+
+    @staticmethod
+    def _advise_bundle(
+        report: advise_evidence.AdviceReport,
+        draft: advise_draft.AdviceDraft,
+        evaluation: advise_draft.DraftEvaluation,
+        *,
+        selected: bool,
+        error: str = "",
+    ) -> dict[str, Any]:
+        return {
+            "report": report.as_dict(),
+            "roles": {role: evidence.as_dict() for role, evidence in report.roles.items()},
+            "current_check": report.current_check.as_dict(),
+            "draft": draft.as_dict(),
+            "draft_selected": selected,
+            "evaluation": evaluation.as_dict(),
+            "check": evaluation.check.as_dict(),
+            "diff": evaluation.diff.as_dict(),
+            "tradeoffs": [t.as_dict() for t in evaluation.tradeoffs],
+            "apply_preview": {
+                **evaluation.preview.as_dict(),
+                "selected_roles": dict(evaluation.preview.selected_roles),
+            },
+            "fingerprint": evaluation.fingerprint,
+            "error": error,
+        }
+
+    async def advise_bundle(self, *, include_main: bool = False) -> dict[str, Any]:
+        """Structured report shared by the CLI panel and desktop endpoints."""
+        _, report, draft, evaluation = await self._advise_state(include_main=include_main)
+        return self._advise_bundle(
+            report, draft, evaluation, selected=self._advise_draft is not None
+        )
+
+    def advise_draft_has_main(self) -> bool:
+        """Whether the selected draft names a leader for `apply main`."""
+        return self._advise_draft is not None and "main" in self._advise_draft.roles
+
+    def _advise_reply(
+        self,
+        report: advise_evidence.AdviceReport,
+        draft: advise_draft.AdviceDraft,
+        evaluation: advise_draft.DraftEvaluation,
+        *,
+        selected: bool,
+        error: str = "",
+        failed: bool = False,
+        title: str | None = None,
+        llm_attempted: bool = False,
+    ) -> CommandReply:
+        text = copy.advise_evidence_panel(
+            report,
+            draft,
+            evaluation,
+            selected=selected,
+            error=error,
+            llm_attempted=llm_attempted,
+        )
+        return CommandReply(
+            text,
+            view="panel",
+            title=title or copy.ADVISE_TITLE,
+            failed=failed,
+            data=self._advise_bundle(report, draft, evaluation, selected=selected, error=error),
+        )
+
+    def _advise_seen(self, evaluation: advise_draft.DraftEvaluation) -> None:
+        self._advise_seen_fingerprint = evaluation.fingerprint
+
+    async def _show_advise(
+        self,
+        *,
+        select_draft: bool = False,
+        error: str = "",
+        failed: bool = False,
+        llm_attempted: bool = False,
+    ) -> CommandReply:
+        _, report, draft, evaluation = await self._advise_state()
+        selected = self._advise_draft is not None
+        if select_draft:
+            self._advise_seen(evaluation)
+        return self._advise_reply(
+            report,
+            draft,
+            evaluation,
+            selected=selected,
+            error=error,
+            failed=failed,
+            llm_attempted=llm_attempted,
+        )
+
+    async def _advise_draft_command(self, words: list[str], raw: list[str]) -> CommandReply:
+        if not words:
+            return CommandReply(copy.ADVISE_USAGE, failed=True)
+        action = words[0].casefold()
+        snapshot = await self._advise_snapshot()
+        base = self._advise_display_draft(snapshot)
+        try:
+            if action == "clear" and len(words) == 1:
+                self._advise_draft = advise_draft.AdviceDraft.empty()
+            elif action == "clear" and len(words) == 2:
+                if words[1] not in advise_evidence.ROLE_ORDER:
+                    return CommandReply(copy.ADVISE_USAGE, failed=True)
+                self._advise_draft = base.clear_role(words[1])
+            elif action == "reset" and len(words) == 1:
+                self._advise_draft = advise_draft.AdviceDraft.from_current(snapshot.current)
+            elif action == "fallback":
+                if len(words) == 3 and words[1] == "clear":
+                    if words[2] not in advise_evidence.ROLE_ORDER:
+                        return CommandReply(copy.ADVISE_USAGE, failed=True)
+                    self._advise_draft = base.clear_fallback(words[2])
+                elif len(words) == 3:
+                    self._advise_draft = base.set_fallback(words[1], raw[2])
+                else:
+                    return CommandReply(copy.ADVISE_USAGE, failed=True)
+            elif len(words) == 2 and action in advise_evidence.ROLE_ORDER:
+                self._advise_draft = base.set_role(action, raw[1])
+            else:
+                return CommandReply(copy.ADVISE_USAGE, failed=True)
+        except (ValueError, IndexError):
+            return CommandReply(copy.ADVISE_USAGE, failed=True)
+        return await self._show_advise(select_draft=True)
+
+    async def _apply_advise(self, wants_main: bool) -> CommandReply:
+        if self._advise_draft is None:
+            return CommandReply(copy.ADVISE_NO_DRAFT, failed=True)
+        if not self._advise_draft.roles:
+            return CommandReply(copy.ADVISE_EMPTY_DRAFT, failed=True)
+        if wants_main and "main" not in self._advise_draft.roles:
+            return CommandReply(copy.ADVISE_MAIN_NOT_SELECTED, failed=True)
+        if not wants_main and not any(role != "main" for role in self._advise_draft.roles):
+            return CommandReply(copy.ADVISE_ONLY_MAIN, failed=True)
+        _, report, draft, evaluation = await self._advise_state(include_main=wants_main)
+        if self._advise_seen_fingerprint != evaluation.fingerprint:
+            self._advise_seen(evaluation)
+            return self._advise_reply(
+                report,
+                draft,
+                evaluation,
+                selected=True,
+                error=copy.ADVISE_STALE_PREVIEW,
+                failed=True,
+            )
+        if not evaluation.preview.can_apply:
+            return self._advise_reply(
+                report,
+                draft,
+                evaluation,
+                selected=True,
+                error=copy.advise_blocked(evaluation.check.status, evaluation.preview.blockers),
+                failed=True,
+            )
+        preview = evaluation.preview
+        main = (
+            advise_draft.parse_target_label(preview.main)
+            if wants_main and preview.main is not None
+            else None
+        )
+        main_target = Target(main.provider, main.model, main.effort) if main is not None else None
+        problem, opened, switched = await self._apply_roles(
+            dict(preview.roles),
+            main_target,
+            with_effort=True,
+            fallbacks=dict(preview.fallbacks),
+        )
+        if problem:
+            return CommandReply(problem, failed=True)
+        self._log_advice_draft(draft, preview, "apply main" if wants_main else "apply")
+        self._advise_draft = None
+        self._advise_seen_fingerprint = None
+        note = self._with_opened(
+            copy.advise_applied(dict(preview.roles), preview.main if wants_main else None),
+            opened,
+        )
+        unchanged_main = ""
+        if (
+            not wants_main
+            and preview.draft_main
+            and preview.draft_main != evaluation.current.roles.get("main")
+        ):
+            unchanged_main = copy.ADVISE_MAIN_NOT_SWITCHED
+        return CommandReply("\n".join(x for x in (note, unchanged_main, switched) if x))
+
+    def _log_advice_draft(
+        self,
+        draft: advise_draft.AdviceDraft,
+        preview: advise_draft.ApplyPreview,
+        choice: str,
+    ) -> None:
+        self.log.write(
+            HarnessIntervened(
+                step=0,
+                layer="model_roles",
+                action="advise",
+                summary=copy.advise_summary(
+                    choice,
+                    preview.main or "-",
+                    dict(preview.selected_roles),
+                ),
+                data={
+                    "choice": choice,
+                    "source": draft.source,
+                    "roles": dict(preview.selected_roles),
+                    "main": preview.main,
+                    "fallbacks": dict(preview.fallbacks),
+                    "layers": list(preview.layers_to_open),
+                    "fingerprint": preview.fingerprint,
+                    "evidence": "deterministic",
+                },
+                timestamp=datetime.now(UTC),
+            )
+        )
+
     async def _advise(
         self, args: list[str], on_progress: Callable[[str], None] | None = None
     ) -> CommandReply:
-        """`/model advise`: asks a model for a crew; `apply` accepts it. `--rules` is the panel
-        computed by fixed rules (`--rules apply` writes it), `--yenile` rebuilds the benchmark
-        scorecard. Nothing is applied without `apply`."""
+        """`/model advise`: deterministic evidence panel; a user-selected draft is applied
+        only by `apply`. `--rules` is an alias. `--propose` explicitly asks a model for a
+        draft. `--yenile` refreshes the benchmark scorecard."""
         words = [a.casefold() for a in args]
+        raw = list(args)
         if words in (["--yenile"], ["--refresh"]):
             try:
                 return await self._scorecard(on_progress)
@@ -1441,48 +2043,55 @@ class ChatSession:
         rules = words[:1] == ["--rules"]
         if rules:
             words = words[1:]
-        if words not in ([], ["apply"], ["apply", "main"]):
-            return CommandReply(copy.ADVISE_USAGE)
-        if rules:
-            return await self._advise_rules(words)
-        if words:
-            return await self.accept_crew()
+            raw = raw[1:]
+        if words[:1] == ["--propose"]:
+            if len(words) != 1:
+                return CommandReply(copy.ADVISE_USAGE, failed=True)
+            return await self._advise_propose()
+        if not words:
+            return await self._show_advise()
+        action = words[0].casefold()
+        if action == "draft":
+            return await self._advise_draft_command(words[1:], raw[1:])
+        if action == "compare":
+            if len(words) != 1:
+                return CommandReply(copy.ADVISE_USAGE, failed=True)
+            return await self._show_advise()
+        if action == "apply":
+            if words == ["apply"]:
+                return await self._apply_advise(False)
+            if words == ["apply", "main"]:
+                return await self._apply_advise(True)
+        return CommandReply(copy.ADVISE_USAGE, failed=True)
+
+    async def _advise_propose(self) -> CommandReply:
+        """Explicit opt-in: ask a model for a draft, then evaluate it like any other draft."""
         ticket = self.begin_proposal()
         if ticket is None:
             return CommandReply(copy.CREW_ALREADY_THINKING, failed=True)
-        if on_progress is not None:
-            on_progress(copy.CREW_THINKING)
         await self.run_proposal(ticket)
         setup = self.crew_setup
-        if setup.proposal is None:
-            return CommandReply(setup.error or copy.CREW_DISMISSED, failed=True)
-        unknown = [row["provider"] for row in self.plans() if row["plan"] is None]
-        quotas = self._proposal_quotas(setup.proposal)
-        text = copy.crew_proposal_panel(setup.proposal, quotas, unknown)
-        return CommandReply(text, view="panel", title=copy.CREW_PROPOSAL_TITLE)
+        error = setup.error or ("" if setup.proposal is not None else copy.CREW_DISMISSED)
+        if setup.proposal is not None:
+            proposal = setup.proposal
+            roles: dict[str, str] = {}
+            for role, pick in proposal.picks.items():
+                if role in advise_evidence.ROLE_ORDER:
+                    roles[role] = self._advise_label(pick.target)
+            fallbacks = {
+                role: self._advise_label(pick.fallback)
+                for role, pick in proposal.picks.items()
+                if role in advise_evidence.ROLE_ORDER and pick.fallback is not None
+            }
+            self._advise_draft = advise_draft.AdviceDraft(roles, fallbacks, "llm")
+        return await self._show_advise(
+            select_draft=setup.proposal is not None,
+            error=error,
+            failed=bool(error),
+            llm_attempted=True,
+        )
 
-    async def _advise_rules(self, words: list[str]) -> CommandReply:
-        advice = await self._advice()
-        if not advice.inputs["connected"]:
-            return CommandReply(copy.ADVISE_NOTHING, failed=True)
-        if not words:
-            self._log_advice(advice, "shown")
-            when = self.roles.now().astimezone()
-            layers_on = self.anatomy.model_roles and self.anatomy.subagents
-            text = copy.advise_panel(advice, when, layers_on)
-            return CommandReply(text, view="panel", title=copy.ADVISE_TITLE)
-        roles = advice.role_map()
-        wants_main = words[1:] == ["main"]
-        no_leader = copy.ADVISE_MAIN_NO_LEADER if wants_main and advice.leader is None else ""
-        if not roles:
-            return CommandReply(f"{copy.ADVISE_APPLY_NOTHING}\n{no_leader}".rstrip(), failed=True)
-        main = advice.leader.target if wants_main and advice.leader else None
-        problem, opened, switched = await self._apply_roles(roles, main)
-        if problem:
-            return CommandReply(problem, failed=True)
-        self._log_advice(advice, "apply main" if main else "apply")
-        note = self._with_opened(copy.advise_applied(roles, main.label if main else None), opened)
-        return CommandReply("\n".join(x for x in (note, switched, no_leader) if x))
+    # ------------------------------------------------------------ old advisor (module consumers)
 
     async def _apply_roles(
         self,
