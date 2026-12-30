@@ -33,6 +33,7 @@ _LEADER_END: dict[str, LeaderState] = {
     "cancelled": "stopped",
     "step_limit": "stopped",
 }
+MAX_ACTIONS = 60  # the latest ones a part keeps; the view is pushed on every change
 
 
 @dataclass(frozen=True)
@@ -59,6 +60,10 @@ class Part:
     carried: bool = False  # still running from an earlier task
     asked: str = ""  # what the leader told it to do
     answer: str = ""  # its whole answer, when the leader waited for it
+    actions: tuple[tuple[str, str], ...] = ()  # (tool, target) in order, a repeat counts once
+    actions_cut: int = 0  # earlier ones left out of `actions`
+    agent_id: str = ""  # a background part's id for agent_output
+    log_path: str = ""  # the child's own session log, known once its result was read
 
 
 def _elapsed(start: datetime | None, end: datetime | None, now: datetime) -> float | None:
@@ -166,6 +171,7 @@ class CrewState:
                         replace(p, answer=text) if p.call_id == call.id and not p.background else p
                         for p in task.parts
                     ]
+                self._link(event)
             case SubagentPart():
                 self._part(event)
             case HarnessIntervened():
@@ -237,6 +243,29 @@ class CrewState:
             self._task.notes.append(note)
         return new
 
+    def _link(self, event: ToolFinished) -> None:
+        """Which log a part wrote: its result names it, a background part's comes later."""
+        if event.call.name not in ("agent", "agent_output"):
+            return
+        agent_id = str(event.details.get("agent_id") or "")
+        log_path = str(event.details.get("log_path") or "")
+        every = [p for t in (*self._past, self._task) for p in t.parts]
+        if event.call.name == "agent":
+            part_id = next((p.id for p in every if p.call_id == event.call.id), "")
+        else:  # ids start over when a session is resumed: the latest one is meant
+            part_id = next(
+                (p.id for p in reversed(every) if agent_id and p.agent_id == agent_id), ""
+            )
+        if not part_id:
+            return
+        for task in (*self._past, self._task):
+            task.parts = [
+                replace(p, agent_id=agent_id or p.agent_id, log_path=log_path or p.log_path)
+                if p.id == part_id
+                else p
+                for p in task.parts
+            ]
+
     def _spend(self, cost: float | None) -> None:
         if cost is not None:
             self._task.cost = (self._task.cost or 0.0) + cost
@@ -280,8 +309,15 @@ class CrewState:
         state: PartState = (
             "running" if running else cast(PartState, event.phase)  # done, failed, stopped
         )
+        action = (event.tool, event.action)
+        actions = old.actions
+        if event.tool and actions[-1:] != (action,):
+            actions = (*actions, action)
+        cut = max(0, len(actions) - MAX_ACTIONS)
         return replace(
             old,
+            actions=actions[cut:],
+            actions_cut=old.actions_cut + cut,
             id=event.part_id,
             role=event.role,
             title=event.title,
@@ -333,6 +369,10 @@ class CrewState:
                 "denials": list(p.denials),
                 "asked": p.asked,
                 "answer": p.answer,
+                "actions": [list(a) for a in p.actions],
+                "actions_cut": p.actions_cut,
+                "log_path": p.log_path,
+                "ended_at": p.ended_at.isoformat() if p.ended_at else None,
             }
             for p in shown.parts
         ]

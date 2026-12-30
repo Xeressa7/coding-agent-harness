@@ -1,13 +1,14 @@
 // The crew view of a task: the leader, then how the work unfolded from top to bottom, each hand-out
 // as a round of part cards. The sidecar pushes every change; only running time ticks here.
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { get, post } from "./api";
 import { Head, Picture, ROLES, State, type HeadMod, type PictureMod, type Tone } from "./CrewArt";
 import { duration, money, thinking } from "./crewText";
 import { useApp } from "./ctx";
 import { Markdown } from "./markdown";
 import { L, T } from "./texts";
-import { useResource } from "./ui";
+import { Icon, useResource } from "./ui";
+import { VERB_ICON } from "./verbs";
 import type { CrewPart, CrewView as Crew, LeaderState, PartState, Session } from "./types";
 
 /** A hand-out of more parts than this is shown as rows. */
@@ -60,17 +61,68 @@ function line(part: CrewPart): string {
 const who = (model: string | null, provider: string, effort: string | null) =>
   [model, provider, model ? thinking(effort) : ""].filter(Boolean).join(" · ");
 
-/** What a part was asked, what it answered and what it was refused. */
+/** A long text, a few lines until asked for all. */
+function Folded({ text, children }: { text: string; children: ReactNode }) {
+  const [all, setAll] = useState(false);
+  const long = text.length > 280 || text.split("\n").length > 4;
+  return (
+    <>
+      <div className={long && !all ? "clamped" : ""}>{children}</div>
+      {long && (
+        <button type="button" className="cr-u" aria-expanded={all} onClick={() => setAll(!all)}>
+          {all ? T("DESKTOP_CREW_LESS") : T("DESKTOP_CREW_MORE")}
+        </button>
+      )}
+    </>
+  );
+}
+
+/** What the part did, one line per action. */
+function Trail({ trail }: { trail: CrewPart["trail"] }) {
+  if (trail.rows.length === 0) return null;
+  return (
+    <>
+      <h3 className="cap">{T("DESKTOP_CREW_STEPS")}</h3>
+      {trail.cut && <p className="muted">{trail.cut}</p>}
+      <ol className="plain cr-trail">
+        {trail.rows.map((step, index) => (
+          <li key={index} className={step.bad ? "bad" : ""}>
+            <Icon name={VERB_ICON[step.verb] ?? "exec"} size={16} />
+            <b>{step.label}</b>
+            <span className="mono">{step.target}</span>
+          </li>
+        ))}
+      </ol>
+      {trail.note && <p className="muted">{trail.note}</p>}
+    </>
+  );
+}
+
+/** What a part was asked, what it did, what it answered and what it was refused. */
 function Detail({ part }: { part: CrewPart }) {
   const reply = part.answer || part.result;
+  // The newest step stays in view while the part runs, unless the reader scrolled up.
+  const box = useRef<HTMLElement>(null);
+  const atEnd = useRef(true);
+  const newest = JSON.stringify(part.trail.rows.at(-1));
+  useEffect(() => {
+    if (part.state === "running" && atEnd.current && box.current) box.current.scrollTop = box.current.scrollHeight;
+  }, [part.state, newest]);
+  const scrolled = () => {
+    const el = box.current;
+    if (el) atEnd.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+  };
   return (
-    <section className="cr-detail" aria-label={`${part.role_label}: ${part.title}`}>
+    <section ref={box} onScroll={scrolled} className="cr-detail" aria-label={`${part.role_label}: ${part.title}`}>
       {part.asked && (
         <>
           <h3 className="cap">{T("DESKTOP_CREW_ASKED")}</h3>
-          <p className="cr-asked">{part.asked}</p>
+          <Folded text={part.asked}>
+            <p className="cr-asked">{part.asked}</p>
+          </Folded>
         </>
       )}
+      <Trail trail={part.trail} />
       <h3 className="cap">{T("DESKTOP_CREW_REPLY")}</h3>
       {reply ? <Markdown text={reply} /> : <p className="muted">{T("DESKTOP_CREW_NO_REPLY")}</p>}
       {part.denials.length > 0 && (
@@ -82,21 +134,14 @@ function Detail({ part }: { part: CrewPart }) {
   );
 }
 
-/** The leader's closing words, a few lines until asked for all. */
+/** The leader's closing words. */
 function Conclusion({ text }: { text: string }) {
-  const [all, setAll] = useState(false);
-  const long = text.length > 280 || text.split("\n").length > 4;
   return (
     <div className="cr-end">
       <h2 className="cap">{T("DESKTOP_CREW_CONCLUSION")}</h2>
-      <div className={long && !all ? "clamped" : ""}>
+      <Folded text={text}>
         <Markdown text={text} />
-      </div>
-      {long && (
-        <button type="button" className="cr-u" aria-expanded={all} onClick={() => setAll(!all)}>
-          {all ? T("DESKTOP_CREW_LESS") : T("DESKTOP_CREW_MORE")}
-        </button>
-      )}
+      </Folded>
     </div>
   );
 }
@@ -222,7 +267,7 @@ export function CrewView({ session }: { session: Session }) {
     return (
       <li key={key} className={quiet ? "cr-round quiet" : "cr-round"}>
         {members.length > MAX_CARDS ? <div className="cr-rows">{members.map(row)}</div> : <div className="cr-parts">{members.map(card)}</div>}
-        {shown && <Detail part={shown} />}
+        {shown && <Detail key={keyOf(shown)} part={shown} />}
       </li>
     );
   };
