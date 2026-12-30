@@ -10,7 +10,6 @@ from pathlib import Path
 
 from openhood.cli import copy
 from openhood.cli.commands import ChatSession, Choice
-from openhood.cli.layer_menu import LayerMenu, build_menu
 from openhood.cli.themes import DESKTOP_PALETTES, desktop_theme
 from openhood.core.config import DEFAULT_SETTINGS_PATH, load_settings, save_settings
 from openhood.llm.providers import PROVIDERS, readiness
@@ -40,7 +39,6 @@ class SettingsData:
     models_note: str = ""  # why there is no list
     efforts: list[Option] = field(default_factory=lambda: [])
     efforts_note: str = ""  # why there is no list (the model has no levels)
-    layers: LayerMenu | None = None
     connections: list[Connection] = field(default_factory=lambda: [])
 
 
@@ -59,7 +57,7 @@ def plain(text: str) -> str:
 
 async def load(session: ChatSession) -> SettingsData:
     """Reads the current choices. Listing models can reach the network; a failure becomes a note."""
-    data = SettingsData(model=plain(session.label), layers=build_menu(session.anatomy))
+    data = SettingsData(model=plain(session.label))
     data.connections = [Connection(p.name, p.label, readiness(p)[0]) for p in PROVIDERS.values()]
     try:
         reply = await session.run("/model")
@@ -86,10 +84,6 @@ async def set_model(session: ChatSession, value: str) -> str:
 
 async def set_effort(session: ChatSession, value: str) -> str:
     return plain((await session.run(f"/effort {value}")).text)
-
-
-def set_layers(session: ChatSession, on: frozenset[str]) -> str:
-    return plain(session.apply_layers(on).text) or copy.DESKTOP_SETTINGS_NO_CHANGE
 
 
 def theme_options(current: str) -> list[Option]:

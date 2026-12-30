@@ -17,21 +17,44 @@ export interface ToolRow {
   verb: string;
   target: string;
   status: "running" | "done" | "failed";
+  /** It did not work out: the call failed or its command ended with an error code. */
+  bad: boolean;
   outcome: string;
   seconds: number | null;
   added: number | null;
   removed: number | null;
+  /** The row's number when it has something to show: opening it asks for `OpenedRow`. */
+  opens: number | null;
+}
+
+/** An opened tool row: a diff or a text, and what needs saying about it. */
+export interface OpenedRow {
+  rows: DiffRow[];
+  text: string;
+  notes: string[];
+}
+
+/** The agent's work plan as one call wrote it. */
+export interface Plan {
+  text: string;
+  steps: { step: string; status: string }[];
 }
 
 export interface Message {
   kind: "user" | "agent" | "note" | "error" | "question" | "tool" | "part";
   text: string;
   tool?: ToolRow;
+  /** A tool row that wrote the plan. */
+  plan?: Plan;
   /** A note a harness layer left in the conversation: which layer. */
   layer?: string;
   /** A part that started or ended: whose, and which of the two. */
   role?: PartRole;
   phase?: "started" | "done" | "failed" | "stopped";
+  /** The same intervention's number in the harness list. */
+  n?: number;
+  /** The step of the last task it came from. */
+  step?: number;
 }
 
 export interface Intervention {
@@ -47,18 +70,36 @@ export interface Intervention {
   facts: { label: string; value: string }[];
 }
 
+/** One notch of the step strip; step 0 is the task's start. `marks` are intervention numbers. */
+export interface StepMark {
+  n: number;
+  marks: number[];
+  label: string;
+  /** How long the model took, and the tokens in the window after its reply. */
+  seconds: number | null;
+  context: number | null;
+  tools: { verb: string; bad: boolean }[];
+}
+
 export interface Session {
   id: string;
   title: string;
   state: "idle" | "running" | "waiting";
   running: boolean;
+  /** Tasks started so far. */
+  task: number;
+  /** Written while a task ran, not read by the agent yet. */
+  queued: string[];
+  /** The task runs, or a background part of it still does. */
+  working: boolean;
   status: string;
   project: string;
   path: string;
   label: string;
   messages: Message[];
   interventions: Intervention[];
-  models: { name: string; calls: number }[];
+  strip: StepMark[];
+  models: { name: string; calls: number; cost: string }[];
   checkpoints: number;
   /** Latest task's total steps: leader plus every crew part. */
   steps: number;
@@ -84,8 +125,6 @@ export interface Session {
   logPath: string;
   /** Both crew layers are open: a task here is split into parts. */
   crewOn: boolean;
-  /** The task runs, or a background part of it still does. */
-  working: boolean;
 }
 
 export interface SidebarRow {
@@ -104,39 +143,43 @@ export interface Sidebar {
   searching: boolean;
 }
 
+/** A task of the working folder. `harness` and `failed` are step numbers; 0 is the task's start. */
 export interface TaskRow {
+  /** The open session; null for a task read from a saved one. */
+  id: string | null;
   key: string;
+  state: "run" | "ask" | "review" | "done" | "stopped" | "problem";
   text: string;
-  kind: "done" | "problem" | "stopped";
-  label: string;
-  meta: string;
+  sub: string;
+  steps: number;
+  harness: number[];
+  failed: number[];
+  /** The step line in words. */
+  line: string;
+  time: string;
+  cost: string;
 }
 
 export interface Home {
-  greeting: string;
-  sub: string;
-  badge: { text: string; tone: "ok" | "warn" | "active" };
   model: string;
-  project: { name: string; path: string; git: Git | null; sessions: string };
-  suggestions: { label: string; prompt: string }[];
-  activity: TaskRow[];
+  permission: string;
+  layers: string;
+  project: { name: string; path: string; shown: string; git: Git | null };
 }
 
 export interface Tasks {
-  live: { id: string; title: string; state: string; label: string; project: string }[];
-  filters: { kind: string; label: string }[];
-  summary: string;
-  history: TaskRow[];
+  open: TaskRow[];
+  done: TaskRow[];
 }
 
 export interface ProjectRow {
   path: string;
+  shown: string;
   name: string;
   exists: boolean;
   active: boolean;
   inUse: boolean;
   meta: string;
-  git: Git | null;
 }
 
 export interface Review {
@@ -144,6 +187,9 @@ export interface Review {
   message: string;
   items: {
     path: string;
+    /** Content id: another one means the file changed since. */
+    version: string;
+    kept: boolean;
     status: string;
     code: string;
     note: string;
@@ -151,8 +197,17 @@ export interface Review {
     removed: number;
     revertable: boolean;
     rejectText: string;
+    /** How many changed places can be decided one by one; 0: only the whole file. */
+    hunks: number;
+    keptHunks: string[];
+    rejectHunkText: string;
   }[];
-  totals: string;
+  decided: string;
+  rejectRestText: string;
+  /** How the last task's commands ended; "" when it ran none. */
+  commands: string;
+  /** What the harness did in the last task. */
+  harness: { text: string; layers: { layer: string; title: string; count: number; effect: string }[] } | null;
   history: { text: string; verdict: string }[];
   repo: Git | null;
 }
@@ -166,6 +221,46 @@ export interface Terminal {
   yours: { id: string; command: string; running: boolean; failed: boolean; output: string; background: boolean; state: string }[];
 }
 
+export interface LayerRow {
+  name: string;
+  title: string;
+  detail: string;
+  long: string;
+  /** "prompt": switching it resets the provider's cache. */
+  effect: string;
+  on: boolean;
+  /** How often it stepped in lately, "" when it never did. */
+  seen: string;
+  /** The experiment that measures it, "" when ordinary tasks cannot. */
+  command: string;
+}
+
+type RunLine = Pick<TaskRow, "steps" | "harness" | "failed" | "line"> & { outcome: string };
+
+/** A layer's newest experiment: closed against open. */
+export interface Measured {
+  off: { rate: number; low: number; high: number };
+  on: { rate: number; low: number; high: number };
+  line: string;
+  verdict: string;
+  why: string;
+  rows: [string, string, string][];
+  task: string;
+  pair: { off: RunLine; on: RunLine };
+}
+
+export interface Layers {
+  busy: boolean;
+  pack: string;
+  packs: { name: string; note: string; on: string[] }[];
+  default: { pack: string; on: string[] };
+  now: string;
+  groups: { key: string; label: string; note: string; rows: LayerRow[] }[];
+  measured: Record<string, Measured>;
+  /** The design guide's stages: code, name, who runs it, what happens. */
+  stages: [string, string, string, string][];
+}
+
 export interface Settings {
   busy: boolean;
   model: string;
@@ -173,7 +268,6 @@ export interface Settings {
   modelsNote: string;
   efforts: { value: string; label: string; current: boolean }[];
   effortsNote: string;
-  layers: { name: string; group: string; title: string; detail: string; long: string; effect: string; on: boolean; differs: boolean }[];
   connections: { name: string; label: string; ready: boolean }[];
   themes: { value: string; label: string; current: boolean }[];
 }
@@ -218,6 +312,8 @@ export interface ContextGauge {
 
 export interface Meter {
   context: ContextGauge | null;
+  /** Where on the window an open layer steps in by itself, in percent. */
+  marks: { layer: string; label: string; percent: number }[];
   tokens: number | null;
   cost: string;
   tokensPartial: boolean;

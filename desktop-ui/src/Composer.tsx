@@ -7,12 +7,14 @@ export function Composer(props: {
   onSend: (text: string) => Promise<boolean> | boolean;
   placeholder: string;
   disabled?: boolean;
-  hint?: string;
   errorText?: string;
   rows?: number;
-  seed?: { text: string; n: number };
+  /** `before`: put it in front of what is already written instead of replacing it. */
+  seed?: { text: string; n: number; before?: boolean };
   stop?: { onStop: () => void } | null;
   autoFocus?: boolean;
+  /** Another word on the send button (the start page starts a task). */
+  sendLabel?: string;
   /** Controls that sit at the left of the bar (the model in use); without them the bar shows the hint. */
   chips?: ReactNode;
 }) {
@@ -23,7 +25,8 @@ export function Composer(props: {
 
   useEffect(() => {
     if (props.seed) {
-      setText(props.seed.text);
+      const { text: put, before } = props.seed;
+      setText((now) => (before && now.trim() ? `${put}\n${now}` : put));
       setFailed(false);
       box.current?.focus();
     }
@@ -60,7 +63,7 @@ export function Composer(props: {
         rows={props.rows ?? 1}
         value={text}
         disabled={props.disabled || sending}
-        placeholder={props.disabled && props.hint ? props.hint : props.placeholder}
+        placeholder={props.placeholder}
         aria-label={props.placeholder}
         onChange={(e) => setText(e.target.value)}
         onKeyDown={(e) => {
@@ -74,15 +77,16 @@ export function Composer(props: {
       <div className="composer-bar">
         {props.chips ?? <span className="muted small">{props.disabled ? "" : T("DESKTOP_COMPOSER_HINT")}</span>}
         <span className="grow" />
-        {props.stop ? (
+        {props.stop && (
           <button type="button" className="stop" onClick={props.stop.onStop}>
             <i aria-hidden="true" />
             {T("NATIVE_STOP")}
           </button>
-        ) : (
+        )}
+        {(!props.stop || text.trim()) && (
           <button type="button" className="btn primary" onClick={() => void send()} disabled={props.disabled || sending || !text.trim()}>
-            {T("NATIVE_SEND")}
-            <Icon name="send" size={15} />
+            {props.sendLabel ?? T("NATIVE_SEND")}
+            {!props.sendLabel && <Icon name="send" size={15} />}
           </button>
         )}
       </div>

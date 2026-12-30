@@ -2845,6 +2845,14 @@ class ChatSession:
             self.roles.clear_fallback()
             self._rebuild()
 
+    def adopt_layers(self, source: "ChatSession") -> None:
+        """Takes over the layers another chat of this window just saved; writes no settings."""
+        if source is self or source.anatomy == self.anatomy or self.children_running:
+            return
+        chosen = self.anatomy_chosen
+        self._use_anatomy(source.anatomy)
+        self.anatomy_chosen = chosen
+
     def _open_layers(self, wanted: tuple[str, ...]) -> list[str]:
         """Opens the layers that are closed, keeping the others; returns the ones it opened."""
         closed = [layer for layer in wanted if not getattr(self.anatomy, layer)]
@@ -2853,15 +2861,17 @@ class ChatSession:
             self._use_anatomy(get_preset(compose(base, {*self.anatomy_layers(), *closed})))
         return closed
 
-    def apply_layers(self, on: frozenset[str]) -> CommandReply:
-        """The layer menu closed with this set open: switch to it and say what changed."""
+    def apply_layers(self, on: frozenset[str], pack: str | None = None) -> CommandReply:
+        """The layer menu closed with this set open: switch to it and say what changed. `pack`
+        puts the layers on another tool pack."""
         menu = build_menu(self.anatomy)
         added, removed, resets = layer_changes(menu.on, on)
-        if not added and not removed:
+        base = pack or menu.base
+        if not added and not removed and base == menu.base:
             return CommandReply()
         wanted = set(on) | (set(self.anatomy_layers()) - layer_names())
-        reply = self._anatomy(compose(menu.base, wanted))
-        if reply.failed:
+        reply = self._anatomy(compose(base, wanted))
+        if reply.failed or base != menu.base:
             return reply
         return CommandReply(copy.layers_applied(added, removed, resets))
 

@@ -8,6 +8,7 @@ import asyncio
 import json
 import sys
 from collections.abc import AsyncIterator, Awaitable, Callable
+from datetime import UTC, datetime
 from pathlib import Path
 
 import httpx
@@ -17,9 +18,16 @@ from fastapi.testclient import TestClient
 from openhood.cli import copy
 from openhood.cli.commands import ChatSession
 from openhood.cli.desktop.api import create_desktop_app
-from openhood.cli.desktop.service import JSON, DesktopService
+from openhood.cli.desktop.service import (
+    JSON,
+    DesktopService,
+    _harness_share,  # pyright: ignore[reportPrivateUsage]
+)
 from openhood.cli.desktop.tab import Tab
+from openhood.cli.desktop.viewmodel import SessionView
 from openhood.core.anatomy import get_preset
+from openhood.core.checkpoints import FileChange
+from openhood.core.events import ContextCompacted, HarnessIntervened, ModelStarted, TaskStarted
 from openhood.environments.links import remove_link
 from openhood.llm.base import LLMError, ModelInfo
 from openhood.llm.providers import Provider, get_provider
@@ -163,7 +171,8 @@ async def test_a_task_waits_for_permission_then_writes_and_shows_its_work(writin
     done = await writing.settled(session_id)
     assert (writing.service.active / "notlar.txt").read_text(encoding="utf-8") == "içerik\n"
     assert done["messages"][0] == {"kind": "user", "text": "not yaz"}
-    assert done["messages"][-1] == {"kind": "agent", "text": "bitti"}
+    assert done["messages"][-1] == {"kind": "agent", "text": "bitti", "step": 2}
+    assert [s["n"] for s in done["strip"]] == [0, 1, 2]
     assert done["permission"] is None and done["state"] == "idle"
     assert any(s["key"] == "write" for s in done["stages"])
     assert done["touched"][0]["path"].endswith("notlar.txt")
@@ -171,17 +180,38 @@ async def test_a_task_waits_for_permission_then_writes_and_shows_its_work(writin
     rows = [m for m in done["messages"] if m["kind"] == "tool"]
     assert len(rows) == 1 and rows[0]["tool"]["target"].endswith("notlar.txt")
     assert rows[0]["tool"]["status"] != "running"
-    assert done["steps"] >= 1 and "duration" in done
+    # opened, the row shows the new file's lines; the snapshot itself carries only its number
+    n = rows[0]["tool"]["opens"]
+    shown = await writing.get(f"/api/sessions/{session_id}/tool/{n}")
+    assert shown["rows"] == [{"kind": "add", "number": 1, "text": "içerik"}]
+    gone = await writing.client.get(f"/api/sessions/{session_id}/tool/99", params={"token": TOKEN})
+    assert gone.status_code == 404
+    assert done["steps"] == len(done["strip"]) - 1 >= 1 and "duration" in done
     assert isinstance(done["interventions"], list)
+
+
+@pytest.mark.anyio
+async def test_a_message_sent_mid_task_is_shown_as_queued_and_can_be_taken_back(
+    writing: Api,
+) -> None:
+    session_id = (await writing.post("/api/sessions", text="not yaz"))["id"]
+    await until(lambda: writing.service.session(session_id)["state"] == "waiting")  # type: ignore[index]
+    path = f"/api/sessions/{session_id}"
+    assert (await writing.post(f"{path}/send", text="ikinci"))["ok"] is True
+    shown = await writing.get(path)
+    assert shown["queued"] == ["ikinci"] and shown["task"] == 1
+    assert [m["text"] for m in shown["messages"] if m["kind"] == "user"] == ["not yaz"]
+    assert (await writing.post(f"{path}/take-back", text="ikinci"))["ok"] is True
+    assert (await writing.post(f"{path}/take-back", text="ikinci"))["ok"] is False
+    assert (await writing.get(path))["queued"] == []
+    await writing.post(f"{path}/permission", choice="deny")
+    await writing.settled(session_id)
 
 
 @pytest.mark.anyio
 async def test_start_and_send_report_when_a_message_is_refused(writing: Api) -> None:
     session_id = (await writing.post("/api/sessions", text="not yaz"))["id"]
     await until(lambda: writing.service.session(session_id)["state"] == "waiting")  # type: ignore[index]
-    assert (await writing.post(f"/api/sessions/{session_id}/send", text="ikinci"))["ok"] is False
-    shown = await writing.get(f"/api/sessions/{session_id}")
-    assert [m["text"] for m in shown["messages"] if m["kind"] == "user"] == ["not yaz"]
     await writing.post(f"/api/sessions/{session_id}/permission", choice="deny")
     await writing.settled(session_id)
 
@@ -256,12 +286,50 @@ async def test_review_lists_the_change_accepts_it_or_puts_the_file_back(writing:
     assert [i["path"] for i in review["items"]] == ["notlar.txt"] and review["items"][0][
         "added"
     ] == 1
+    assert review["commands"] == "" and review["items"][0]["kept"] is False
     detail = await writing.get(f"/api/sessions/{session_id}/review/file", path="notlar.txt")
     assert [r["kind"] for r in detail["rows"]] == ["add"]
+    for keep in (True, False):  # "keep" only marks the file, and can be taken back
+        await writing.post(
+            f"/api/sessions/{session_id}/review/accept", path="notlar.txt", keep=keep
+        )
+        again = await writing.get(f"/api/sessions/{session_id}/review")
+        assert [i["kept"] for i in again["items"]] == [keep]
+        assert writing.service.session(session_id)["changes"] == (0 if keep else 1)  # type: ignore[index]
     rejected = await writing.post(f"/api/sessions/{session_id}/review/reject", path="notlar.txt")
     assert rejected["error"] is None and not (writing.service.active / "notlar.txt").exists()
     again = await writing.get(f"/api/sessions/{session_id}/review")
     assert again["items"] == [] and again["history"][0]["verdict"] == "rejected"
+
+
+@pytest.mark.anyio
+async def test_putting_the_rest_back_spares_the_kept_place_of_a_file(writing: Api) -> None:
+    lines = [f"satir {n}\n" for n in range(30)]
+    file = writing.service.active / "uzun.txt"
+    file.write_bytes("".join(lines).encode())
+    session_id = (await writing.post("/api/sessions", text="not yaz"))["id"]
+    await until(lambda: writing.service.session(session_id)["state"] == "waiting")  # type: ignore[index]
+    first, second = [*lines], [*lines]
+    first[2] = second[2] = "iki\n"
+    second[25] = "yirmi bes\n"
+    file.write_bytes("".join(second).encode())  # as a shell command of the task would
+    await writing.post(f"/api/sessions/{session_id}/permission", choice="allow")
+    await writing.settled(session_id)
+    url = f"/api/sessions/{session_id}/review"
+    item = next(i for i in (await writing.get(url))["items"] if i["path"] == "uzun.txt")
+    assert item["hunks"] == 2 and item["keptHunks"] == []
+    hunks = (await writing.get(f"{url}/file", path="uzun.txt"))["hunks"]
+    await writing.post(f"{url}/accept", path="uzun.txt", hunk=hunks[0])
+    item = next(i for i in (await writing.get(url))["items"] if i["path"] == "uzun.txt")
+    assert item["keptHunks"] == hunks[:1] and item["kept"] is False
+    stale = await writing.post(f"{url}/reject", path="uzun.txt", hunk="yok")
+    assert stale["error"] == copy.desktop_reject_failed(copy.DESKTOP_REJECT_STALE)
+
+    assert (await writing.post(f"{url}/reject-rest"))["error"] is None
+    assert file.read_bytes() == "".join(first).encode()
+    assert not (writing.service.active / "notlar.txt").exists()
+    left = (await writing.get(url))["items"]
+    assert [(i["path"], i["kept"]) for i in left] == [("uzun.txt", True)]
 
 
 @pytest.mark.anyio
@@ -332,7 +400,7 @@ async def test_settings_show_connections_but_never_a_key(
     text = json.dumps(data)
     assert "cok-gizli" not in text
     assert all(set(c) == {"name", "label", "ready"} for c in data["connections"])
-    assert data["layers"] and [t["value"] for t in data["themes"]] == ["dark", "light"]
+    assert [t["value"] for t in data["themes"]] == ["dark", "light"]
 
 
 @pytest.mark.anyio
@@ -415,6 +483,7 @@ async def test_projects_open_only_where_the_window_can_and_never_remove_one_in_u
         assert (await api.post("/api/projects/open", path=str(two)))["ok"] is True
         view = await api.get("/api/projects")
         assert {p["name"]: p["active"] for p in view["projects"]} == {"bir": False, "iki": True}
+        assert {p["meta"] for p in view["projects"]} == {"henüz görev yok"}
         assert (await api.post("/api/projects/remove", path=str(two)))["ok"] is False  # active
         assert (await api.post("/api/projects/remove", path=str(one)))["ok"] is True
         started = await api.post("/api/sessions", text="iki içinde")
@@ -425,16 +494,44 @@ async def test_projects_open_only_where_the_window_can_and_never_remove_one_in_u
 
 
 @pytest.mark.anyio
+async def test_an_open_task_is_listed_while_it_wants_something(writing: Api) -> None:
+    session_id = (await writing.post("/api/sessions", text="notlar yaz"))["id"]
+    await until(lambda: writing.service.session(session_id)["state"] == "waiting")  # type: ignore[index]
+    (row,) = (await writing.get("/api/tasks"))["open"]
+    assert (row["id"], row["state"], row["text"]) == (session_id, "ask", "notlar yaz")
+    assert "notlar.txt" in row["sub"] and row["time"]
+
+    await writing.post(f"/api/sessions/{session_id}/permission", choice="allow")
+    await writing.settled(session_id)
+    await writing.service.reload()
+    review = writing.service.opened[0].tab.review  # this session keeps no checkpoints: made here
+    review.items = [FileChange("notlar.txt", "A", None, "içerik")]
+    tasks = writing.service.tasks()
+    (row,) = tasks["open"]
+    assert (row["state"], row["sub"]) == ("review", "1 dosya bakmanı bekliyor")
+    assert row["steps"] >= 2
+    assert tasks["done"] == []  # the same task is not listed twice
+
+    review.items = []  # decided
+    tasks = await writing.get("/api/tasks")
+    assert tasks["open"] == [] and [t["state"] for t in tasks["done"]] == ["done"]
+
+
+@pytest.mark.anyio
 async def test_home_tasks_memory_and_customizations_read_the_real_project(api: Api) -> None:
     session_id = (await api.post("/api/sessions", text="selam ver"))["id"]
     await api.settled(session_id)
     await api.service.reload()
     home = await api.get("/api/home")
-    assert home["stats"]["open"] == 1 and home["stats"]["done"] == 1
-    assert home["activity"][0]["text"] == "selam ver" and home["suggestions"]
-    tasks = await api.get("/api/tasks", kind="done", q="selam")
-    assert [t["text"] for t in tasks["history"]] == ["selam ver"]
-    assert (await api.get("/api/tasks", kind="problem"))["history"] == []
+    assert home["permission"] == copy.PERM_ASK and home["layers"] and "luna" in home["model"]
+    assert home["project"]["path"] == str(api.service.active)
+    tasks = await api.get("/api/tasks")
+    assert tasks["open"] == []  # an open session that wants nothing is only in the sidebar
+    (done,) = tasks["done"]
+    assert (done["text"], done["state"], done["id"]) == ("selam ver", "done", None)
+    assert done["sub"].startswith("bugün") and done["steps"] == 1 and done["time"]
+    (here,) = (await api.get("/api/projects"))["projects"]
+    assert here["active"] and here["meta"] == "1 görev · son bugün"
     memory = await api.get("/api/memory")
     assert memory["notes"] == [] and memory["note"]
     custom = await api.get("/api/customizations")
@@ -639,6 +736,7 @@ async def test_the_meter_gives_tokens_cost_and_never_blocks_on_missing_limits(ap
     meter = await api.get(f"/api/sessions/{session_id}/meter")
     assert set(meter) == {
         "context",
+        "marks",
         "tokens",
         "cost",
         "tokensPartial",
@@ -697,6 +795,47 @@ async def test_the_timeline_says_in_one_sentence_why_a_resumed_one_is_short(writ
         points.restore_problem = problem
         timeline = await writing.get(f"/api/sessions/{session_id}/timeline")
         assert timeline["note"] == text and text.count(".") == 1
+
+
+@pytest.mark.anyio
+async def test_putting_the_rest_back_leaves_what_the_user_kept(writing: Api) -> None:
+    session_id = await written(writing)
+    folder, base = writing.service.active, f"/api/sessions/{session_id}/review"
+    (folder / "diger.txt").write_text("x", encoding="utf-8")
+    assert len((await writing.get(base))["items"]) == 2
+    await writing.post(f"{base}/accept", path="notlar.txt")
+    assert (await writing.post(f"{base}/reject-rest"))["error"] is None
+    assert (folder / "notlar.txt").exists() and not (folder / "diger.txt").exists()
+    assert [(i["path"], i["kept"]) for i in (await writing.get(base))["items"]] == [
+        ("notlar.txt", True)
+    ]
+
+
+def test_the_harness_share_counts_layers_and_saved_tokens() -> None:
+    view, now = SessionView(), datetime.now(UTC)
+    assert _harness_share(view) is None
+    view.apply(TaskStarted(task="a", timestamp=now))
+    view.apply(ModelStarted(step=1, timestamp=now))
+    for layer in ("loop_guard", "loop_guard", "compaction"):
+        view.apply(
+            HarnessIntervened(step=1, layer=layer, action="start", summary="s", timestamp=now)
+        )
+    view.apply(
+        ContextCompacted(
+            step=1,
+            trigger="auto",
+            tokens_before=90_000,
+            tokens_after=12_000,
+            summary="s",
+            timestamp=now,
+        )
+    )
+    share = _harness_share(view)
+    assert share is not None and "1 adımından 1" in share["text"]
+    assert [(r["layer"], r["count"], r["effect"]) for r in share["layers"]] == [
+        ("loop_guard", 2, ""),
+        ("compaction", 1, "−78 bin token"),
+    ]
 
 
 @pytest.mark.anyio

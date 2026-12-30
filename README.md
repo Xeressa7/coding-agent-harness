@@ -134,7 +134,12 @@ Katmanlar `/anatomy` menüsünde gruplu görünür (grup adları ve sırası men
 
 | Grup | Katman | Varsayılan | Ne yapar |
 |---|---|---|---|
-| Bağlam yönetimi | `context_prune` | açık | Eski araç sonuçlarını nota çevirir |
+| Talimat | `agents_md` | açık | Proje talimat dosyasını (`AGENTS.md`, yoksa `CLAUDE.md`) ekler |
+|  | `environment` | açık | Klasör, sistem ve git durumunu bildirir |
+|  | `narrow_scope` | kapalı | En dar yerde düzeltmeyi ister |
+|  | `scope_focus` | kapalı | İsteğin dışına çıkmamayı ister |
+|  | `prompt_refine` | kapalı | Mesajı göndermeden netleştirir |
+| Bağlam | `context_prune` | açık | Eski araç sonuçlarını nota çevirir |
 |  | `compaction` | açık | Dolan bağlamı özetleyip küçültür |
 |  | `output_limit` | açık | Çok uzun araç çıktısının ortasını keser |
 |  | `output_spill` | açık | Uzun çıktıyı dosyaya yazar |
@@ -152,11 +157,6 @@ Katmanlar `/anatomy` menüsünde gruplu görünür (grup adları ve sırası men
 | Güvenlik ağları | `loop_guard` | açık | Tekrarlanan çağrıda uyarır, sonra durdurur |
 |  | `test_guard` | kapalı | Testten doğrulama silinirse uyarır |
 |  | `finish_check` | kapalı | Bitirmeden önce doğrulamayı sorar |
-| Talimat | `agents_md` | açık | Proje talimat dosyasını (`AGENTS.md`, yoksa `CLAUDE.md`) ekler |
-|  | `environment` | açık | Klasör, sistem ve git durumunu bildirir |
-|  | `narrow_scope` | kapalı | En dar yerde düzeltmeyi ister |
-|  | `scope_focus` | kapalı | İsteğin dışına çıkmamayı ister |
-|  | `prompt_refine` | kapalı | Mesajı göndermeden netleştirir |
 | Deney | `minimal_prompt` | kapalı | Kısa deney talimatı kullanır |
 
 Talimat ya da araç metnini değiştiren katmanlar sağlayıcının istem önbelleğini sıfırlar;

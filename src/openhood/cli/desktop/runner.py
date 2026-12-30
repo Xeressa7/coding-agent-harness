@@ -31,8 +31,10 @@ class Prompts(Protocol):
     async def ask_question(self, ask: QuestionAsk) -> str | None: ...
 
 
-async def run_task(session: ChatSession, view: SessionView, text: str, prompts: Prompts) -> None:
-    """One task from the user's message to its end; never raises (errors show in the view)."""
+async def run_task(session: ChatSession, view: SessionView, text: str, prompts: Prompts) -> bool:
+    """One task from the user's message to its end; never raises (errors show in the view).
+
+    False when it was stopped or failed."""
     view.add_user(text)
     seen: list[Event] = []
     try:
@@ -61,12 +63,16 @@ async def run_task(session: ChatSession, view: SessionView, text: str, prompts: 
                     send = answer
     except asyncio.CancelledError:
         _finish_cancelled(session, view, text, seen)
+        return False
     except Exception as exc:  # noqa: BLE001 - the window must not crash; the error is shown
         view.running = False
         view.permission = None
         view.question = None
         view.status = copy.error_text(exc)
         view.add_note(view.status, error=True)
+        return False
+    ends = [e.reason for e in seen if isinstance(e, TaskFinished)]
+    return bool(ends) and ends[-1] not in ("cancelled", "error")
 
 
 def _finish_cancelled(

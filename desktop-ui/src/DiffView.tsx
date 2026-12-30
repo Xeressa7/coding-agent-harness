@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import type { DiffRow } from "./types";
 
 /** A file's changed lines: numbers, a sign and the text, tinted from the theme's own colours. */
@@ -13,5 +14,41 @@ export function DiffView({ rows, cut }: { rows: DiffRow[]; cut?: string }) {
       ))}
       {cut && <p className="muted small pad">{cut}</p>}
     </div>
+  );
+}
+
+/** The same rows with both line numbers, a box per changed place; `head` is drawn above a place. */
+export function SplitDiff({ rows, cut, head }: { rows: DiffRow[]; cut?: string; head?: (place: number) => ReactNode }) {
+  const places: { row: DiffRow; old: string; now: string }[][] = [[]];
+  let shift = 0; // how far the new numbering has moved from the old one
+  for (const row of rows) {
+    if (row.kind === "gap") {
+      places.push([]);
+      continue;
+    }
+    if (row.kind === "add") shift++;
+    if (row.kind === "del") shift--;
+    const old = row.kind === "add" ? "" : String(row.kind === "del" ? row.number : row.number - shift);
+    places[places.length - 1]!.push({ row, old, now: row.kind === "del" ? "" : String(row.number) });
+  }
+  return (
+    <>
+      {places.map((place, index) => (
+        <div key={index} className="hunk">
+          {head?.(index)}
+          <div className="diff" role="table">
+            {place.map(({ row, old, now }, line) => (
+              <div key={line} className={`diff-row ${row.kind}`} role="row">
+                <span className="diff-no">{old}</span>
+                <span className="diff-no">{now}</span>
+                <span className="diff-sign">{row.kind === "add" ? "+" : row.kind === "del" ? "−" : ""}</span>
+                <span className="diff-text">{row.text || " "}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      ))}
+      {cut && <p className="muted small">{cut}</p>}
+    </>
   );
 }

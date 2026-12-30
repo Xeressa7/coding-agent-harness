@@ -1,4 +1,4 @@
-// Settings: the crew (who does which job), layers, theme and connections. The choices apply to the open
+// Settings: the crew (who does which job), theme and connections. The choices apply to the open
 // session (new sessions use them too) and are locked while a task runs. A key is never shown: a
 // provider is only "connected" or not.
 import { useState } from "react";
@@ -9,7 +9,7 @@ import type { Settings } from "./types";
 import { ConnectionsView } from "./ConnectionsView";
 import { CrewSetupView } from "./CrewSetup";
 import { canNotify, notifyOn, setNotify } from "./notify";
-import { Button, Card, Chips, Page, useResource } from "./ui";
+import { Card, Chips, Page, useResource } from "./ui";
 
 export function SettingsView() {
   const app = useApp();
@@ -18,7 +18,6 @@ export function SettingsView() {
   const [category, setCategory] = useState("crew");
   const [notices, setNotices] = useState(notifyOn());
   const [status, setStatus] = useState("");
-  const [on, setOn] = useState<string[] | null>(null);
   if (!data) return <Page title={T("DESKTOP_SETTINGS_TITLE")}><p className="muted">{T("DESKTOP_SETTINGS_LOADING")}</p></Page>;
 
   const params = { session };
@@ -28,10 +27,7 @@ export function SettingsView() {
     app.bump();
     reload();
   };
-  const layers = on ?? data.layers.filter((l) => l.on).map((l) => l.name);
-  const toggle = (name: string) => setOn(layers.includes(name) ? layers.filter((n) => n !== name) : [...layers, name]);
   const categories = Object.entries(table("DESKTOP_SETTINGS_CATEGORIES")).map(([value, label]) => ({ value, label }));
-  const groups = [...new Set(data.layers.map((l) => l.group))];
 
   return (
     <Page title={T("DESKTOP_SETTINGS_TITLE")} note={data.busy ? T("DESKTOP_SETTINGS_BUSY") : category === "crew" ? undefined : T("DESKTOP_SETTINGS_SCOPE")}>
@@ -51,25 +47,6 @@ export function SettingsView() {
         <Card title={T("DESKTOP_SETTINGS_THEME")}>
           <p className="muted small">{T("DESKTOP_SETTINGS_THEME_NOTE")}</p>
           <Chips value={data.themes.find((t) => t.current)?.value ?? ""} onPick={(value) => void change("/api/settings/theme", { value })} options={data.themes.map((t) => ({ value: t.value, label: t.label }))} />
-        </Card>
-      )}
-      {category === "layers" && (
-        <Card title={T("DESKTOP_SETTINGS_LAYERS")}>
-          <p className="muted small">{T("DESKTOP_SETTINGS_LAYERS_NOTE")}</p>
-          {groups.map((group) => (
-            <div key={group} className="layer-group">
-              <h4>{group}</h4>
-              {data.layers.filter((l) => l.group === group).map((l) => (
-                <label key={l.name} className="check layer">
-                  <input type="checkbox" disabled={data.busy} checked={layers.includes(l.name)} onChange={() => toggle(l.name)} />
-                  <span><strong>{l.title}</strong><span className="muted small"> {l.detail}</span></span>
-                </label>
-              ))}
-            </div>
-          ))}
-          <div className="row end">
-            <Button kind="primary" disabled={data.busy || on === null} onClick={() => void change("/api/settings/layers", { on: layers }).then(() => setOn(null))}>{T("DESKTOP_SETTINGS_APPLY")}</Button>
-          </div>
         </Card>
       )}
       {category === "permission" && (

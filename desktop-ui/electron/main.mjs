@@ -1,9 +1,9 @@
 // Electron main process: starts the Python sidecar (the agent core behind a loopback server),
 // waits until it answers, opens the window and makes sure the sidecar goes away with it.
-import { app, BrowserWindow, dialog, ipcMain } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, shell } from "electron";
 import { spawn, execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { createWriteStream, existsSync, mkdirSync } from "node:fs";
+import { createWriteStream, existsSync, mkdirSync, statSync } from "node:fs";
 import { createServer } from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -226,6 +226,12 @@ app.whenReady().then(async () => {
       properties: ["openDirectory"],
     });
     return picked.canceled ? null : picked.filePaths[0];
+  });
+  // Shows a folder in the file manager. Only a folder: opening a file would run it.
+  ipcMain.handle("open-folder", async (_event, folder) => {
+    if (typeof folder !== "string" || !path.isAbsolute(folder)) return false;
+    if (!statSync(folder, { throwIfNoEntry: false })?.isDirectory()) return false;
+    return (await shell.openPath(folder)) === "";
   });
   try {
     await start();

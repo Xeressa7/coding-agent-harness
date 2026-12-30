@@ -11,6 +11,8 @@ export function Rail({ project, path, branch }: { project: string; path: string;
   const { data, reload } = useResource<Sidebar>("/api/sidebar", { q: "" }, app.ticks.sidebar);
   const here = app.route.page === "session" ? app.route.id : "";
   const page = app.route.page;
+  // "New task" is not a page of its own: it opens the tasks screen with the writing box ready.
+  const onTasks = page === "home" || page === "tasks";
 
   const pick = (row: Sidebar["groups"][number]["rows"][number]) => {
     if (row.id) app.go({ page: "session", id: row.id, view: "work" });
@@ -23,7 +25,7 @@ export function Rail({ project, path, branch }: { project: string; path: string;
 
   return (
     <nav className="side" aria-label="Openhood">
-      <button type="button" className={`plate ${page === "projects" ? "on" : ""}`} onClick={() => app.go({ page: "projects" })} title={T("DESKTOP_PLATE_TIP")}>
+      <button type="button" className="plate" onClick={() => app.go({ page: "tasks" })} title={T("DESKTOP_PLATE_TIP")}>
         <span className="cap">{T("DESKTOP_PLATE_CAP")}</span>
         <b>{project}</b>
         <span className="path" title={path}>
@@ -39,13 +41,17 @@ export function Rail({ project, path, branch }: { project: string; path: string;
         </span>
       </button>
 
-      <button type="button" className={`srow ${page === "home" ? "on" : ""}`} onClick={() => app.go({ page: "home" })}>
+      <button type="button" className="srow" onClick={() => app.go({ page: "home" })}>
         <Icon name="plus" size={16} />
         {T("DESKTOP_NEW_SESSION")}
       </button>
-      <button type="button" className={`srow ${page === "tasks" ? "on" : ""}`} onClick={() => app.go({ page: "tasks" })}>
+      <button type="button" className={`srow ${onTasks ? "on" : ""}`} aria-current={onTasks ? "page" : undefined} onClick={() => app.go({ page: "tasks" })}>
         <Icon name="tasks" size={16} />
         {T("DESKTOP_NAV_TASKS")}
+      </button>
+      <button type="button" className={`srow ${page === "layers" ? "on" : ""}`} aria-current={page === "layers" ? "page" : undefined} onClick={() => app.go({ page: "layers" })}>
+        <Icon name="layers" size={16} />
+        {T("DESKTOP_NAV_LAYERS")}
       </button>
 
       <div className="side-list">
@@ -71,7 +77,7 @@ export function Rail({ project, path, branch }: { project: string; path: string;
         ))}
       </div>
 
-      <button type="button" className={`srow ${page === "settings" ? "on" : ""}`} onClick={() => app.go({ page: "settings" })}>
+      <button type="button" className={`srow ${page === "settings" ? "on" : ""}`} onClick={() => app.go({ page: "settings" })} title={T("DESKTOP_SETTINGS_TIP")}>
         <Icon name="set" size={16} />
         {T("DESKTOP_NAV_SETTINGS")}
       </button>

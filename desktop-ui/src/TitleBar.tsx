@@ -1,6 +1,7 @@
 // The title bar: the brand, the task's name and its two tabs. In the Electron window it replaces the
 // system bar (the window controls are drawn over its right end), so the empty part drags the window.
 import { useApp } from "./ctx";
+import { setMode, useMode } from "./mode";
 import { setSide, useSide } from "./side";
 import { T } from "./texts";
 import { IconButton, Mark } from "./ui";
@@ -15,6 +16,7 @@ const TABS = [
 export function TitleBar() {
   const app = useApp();
   const side = useSide();
+  const mode = useMode();
   const route = app.route;
   const session = route.page === "session" ? app.sessions[route.id] : undefined;
   const view = route.page === "session" ? route.view : undefined;
@@ -50,6 +52,17 @@ export function TitleBar() {
           </>
         )}
         <span className="grow" />
+        {session && view === "work" && (
+          <div className="modesw" role="group" aria-label={T("DESKTOP_MODE_GROUP")} title={T("DESKTOP_MODE_TIP")}>
+            <button type="button" aria-pressed={mode === "sade"} onClick={() => setMode("sade")}>
+              {T("DESKTOP_TERM_MODE_SADE")}
+            </button>
+            <button type="button" className="switch" role="switch" aria-checked={mode === "hood"} aria-label={T("DESKTOP_TERM_MODE_HOOD")} onClick={() => setMode(mode === "hood" ? "sade" : "hood")} />
+            <button type="button" aria-pressed={mode === "hood"} onClick={() => setMode("hood")}>
+              {T("DESKTOP_TERM_MODE_HOOD")}
+            </button>
+          </div>
+        )}
         {session && (
           <div className="row split-pick">
             {side && (
