@@ -501,6 +501,8 @@ export interface AdviseRow {
   draft: AdvisePick | null;
   draft_spare: AdvisePick | null;
   changed: boolean;
+  /** Nobody is picked for the role: it runs on the shared side-job model. */
+  shared: boolean;
   spare_changed: boolean;
   /** How the drafted model differs from the one at work, one phrase each. */
   deltas: string[];

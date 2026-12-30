@@ -1653,10 +1653,6 @@ DESKTOP_CREW_PER_MONTH = "ayda ~{n} iş"
 DESKTOP_CREW_UNLIMITED = "sınırsız"
 DESKTOP_CREW_NO_QUOTA = "kota okunamıyor"
 DESKTOP_CREW_TRAINING_TAG = "yazdıkların eğitimde kullanılır"
-DESKTOP_CREW_INTRO = (
-    "Kadroda lider büyük işleri her role uygun modellere dağıtır. Kadro yoksa her işi tek model "
-    "yapar."
-)
 DESKTOP_CREW_PROPOSE = "Kadro öner"
 DESKTOP_CREW_COMPARING = "Modeller karşılaştırılıyor"
 DESKTOP_CREW_PROPOSAL = (
@@ -4823,6 +4819,7 @@ DESKTOP_ADVISE_READING = "Modeller ve kotalar okunuyor"
 DESKTOP_ADVISE_ROLES = "Kim ne yapıyor"
 DESKTOP_ADVISE_NOBODY = "kimse yok, işi lider yapıyor"
 DESKTOP_ADVISE_CLOSED = "kadro kapalı"
+DESKTOP_ADVISE_SHARED = "yan işlerin ortak modeli"
 DESKTOP_ADVISE_REMOVED = "kadrodan çıkıyor"
 DESKTOP_ADVISE_SLOT = "Ne seçiyorsun"
 DESKTOP_ADVISE_SLOT_MODEL = "Asıl model"
@@ -4859,6 +4856,8 @@ DESKTOP_ADVISE_MAIN_STAYS = "İşaretlemezsen lider aynı kalır."
 DESKTOP_ADVISE_APPLY = "Kadroyu uygula"
 DESKTOP_ADVISE_APPLY_MAIN = "Lideri değiştir"
 DESKTOP_ADVISE_DISCARD = "Taslağı sil"
+DESKTOP_ADVISE_FRESH = "Baştan kur"
+DESKTOP_ADVISE_FRESH_TIP = "Taslakta yalnız şu anki lider kalır, diğer rolleri sen seçersin."
 DESKTOP_ADVISE_ASK = "İstersen kadroyu bir modele de önertebilirsin. Bu, kotandan bir çağrı harcar."
 DESKTOP_ADVISE_STALE = (
     "Kotalar ya da modeller bu arada değişti, bu yüzden hiçbir ayar yazılmadı. "
@@ -4940,6 +4939,8 @@ def desktop_advise_notes(
 def desktop_advise_delta(item: Mapping[str, Any]) -> str:
     """One difference to the model that has the role now; empty for what the page shows anyway."""
     before, after = item["before"], item["after"]
+    if item["comparable"] and before == after:
+        return ""
     match item["kind"]:
         case "role_fit":
             if not item["comparable"]:

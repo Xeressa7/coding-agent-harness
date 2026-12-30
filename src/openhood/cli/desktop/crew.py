@@ -191,7 +191,7 @@ async def current(session: ChatSession) -> JSON:
     if setup.error:
         data["error"] = setup.error
     data["advise"] = await session.advise_bundle()
-    data["panel"] = panel(data["advise"], status == "on")
+    data["panel"] = panel(session, data["advise"])
     return data
 
 
@@ -404,10 +404,13 @@ def _alternative(alt: JSON) -> JSON:
     }
 
 
-def panel(bundle: JSON, working: bool) -> JSON:
+def panel(session: ChatSession, bundle: JSON) -> JSON:
     """The evidence report as the Kadro page shows it. Nothing is ranked or chosen here: the
-    rows keep the order of the report, and what is not known is said so. `working`: the saved
-    crew has its layers open."""
+    rows keep the order of the report, and what is not known is said so."""
+    working = session.crew_status() == "on"
+    # A role nobody was picked for runs on the shared side-job model, when the settings name one.
+    configured = session.roles.config.roles
+    shared = SHARED_ROLE in configured
     report, draft = bundle["report"], bundle["draft"]
     current, evaluation = report["current"], bundle["evaluation"]
     chosen = draft["roles"] if bundle["draft_selected"] else {}
@@ -420,6 +423,7 @@ def panel(bundle: JSON, working: bool) -> JSON:
     rows: list[JSON] = []
     for role in SHOWN_ROLES:
         now = _pick(current["roles"].get(role))
+        falls_back = shared and role != "main" and role not in (chosen or configured)
         rows.append(
             {
                 "role": role,
@@ -428,7 +432,8 @@ def panel(bundle: JSON, working: bool) -> JSON:
                 "now_spare": _pick(current["fallbacks"].get(role)),
                 "draft": _pick(chosen.get(role)),
                 "draft_spare": _pick(draft["fallbacks"].get(role)) if role in chosen else None,
-                "changed": role in changed,
+                "changed": role in changed and not (falls_back and role not in configured),
+                "shared": falls_back,
                 "spare_changed": any(c["role"] == role for c in spares),
                 "deltas": [
                     text
@@ -478,7 +483,7 @@ async def advise_refresh(session: ChatSession) -> JSON:
     await session.roles.refresh_quota()
     return {
         "ok": True,
-        "panel": panel(await session.advise_bundle(), session.crew_status() == "on"),
+        "panel": panel(session, await session.advise_bundle()),
     }
 
 
@@ -516,11 +521,11 @@ async def advise_fallback(session: ChatSession, role: str, value: str) -> JSON:
 
 
 async def advise_clear(session: ChatSession, role: str) -> JSON:
-    """Takes one role out of the draft."""
+    """Takes one role out of the draft; no role: all of them."""
     role = role.strip()
-    if role not in ROLE_ORDER:
+    if role and role not in ROLE_ORDER:
         return _refused(copy.ADVISE_USAGE)
-    return await _draft(session, f"clear {role}")
+    return await _draft(session, f"clear {role}".strip())
 
 
 async def advise_reset(session: ChatSession) -> JSON:
@@ -535,7 +540,7 @@ async def _draft(session: ChatSession, words: str) -> JSON:
     ok = not reply.failed and reply.text != copy.ADVISE_USAGE
     out: JSON = {"ok": ok, "text": plain(reply.text), "data": reply.data}
     if reply.data is not None:
-        out["panel"] = panel(reply.data, session.crew_status() == "on")
+        out["panel"] = panel(session, reply.data)
     return out
 
 
@@ -549,7 +554,7 @@ async def advise_apply(session: ChatSession, include_main: bool = False) -> JSON
     if not ok and data is not None:  # refused with the fresh state: one sentence, not the panel
         stale = data["error"] == copy.ADVISE_STALE_PREVIEW
         out["text"] = copy.DESKTOP_ADVISE_STALE if stale else copy.DESKTOP_ADVISE_BLOCKED
-        out["panel"] = panel(data, session.crew_status() == "on")
+        out["panel"] = panel(session, data)
     elif not ok and reply.text in (copy.ADVISE_NO_DRAFT, copy.ADVISE_EMPTY_DRAFT):
         out["text"] = copy.DESKTOP_ADVISE_EMPTY
     return out

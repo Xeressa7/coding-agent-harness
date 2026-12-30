@@ -2,7 +2,7 @@
 // to accept or drop. The sidecar says which of these it is, and tells when that changes.
 import { useEffect, useState } from "react";
 import { post } from "./api";
-import { CrewAdvise, type Send } from "./CrewAdvise";
+import { CrewAdvise, full, type Send } from "./CrewAdvise";
 import { Head, ROLES } from "./CrewArt";
 import { CrewDrawer } from "./CrewDrawer";
 import { lost, quota, thinking } from "./crewText";
@@ -42,6 +42,7 @@ export function CrewSetupView({ session }: { session: string | undefined }) {
     };
   }, [here, session, reload]);
   const [asking, setAsking] = useState(false);
+  const [opening, setOpening] = useState(false);
 
   if (!data) {
     return failed ? (
@@ -72,6 +73,7 @@ export function CrewSetupView({ session }: { session: string | undefined }) {
   const send: Send = async (path, body) => {
     setSending(true);
     setStatus(null);
+    setOpening(false);
     try {
       const reply = await post<AdviseReply>(`/api/crew/${path}`, body, { session });
       if (!reply.ok) setStatus(reply);
@@ -88,7 +90,11 @@ export function CrewSetupView({ session }: { session: string | undefined }) {
   };
   // A saved crew that was turned off comes back as it is, through the same check.
   const reopen = async () => {
-    if ((await send("advise/reset", {}))?.ok) await send("advise/apply", { include_main: false });
+    if ((await send("advise/reset", {}))?.ok) setOpening(!(await send("advise/apply", { include_main: false }))?.ok);
+  };
+  const fresh = async () => {
+    const now = data.panel.roles.find((r) => r.role === "main")?.now;
+    if ((await send("advise/clear", { role: "" }))?.ok && now) await send("advise/draft", { role: "main", value: full(now) });
   };
   const button = (path: "propose" | "apply" | "dismiss" | "off", text: string, kind: "btn primary" | "btn" | "cr-u") => (
     <button type="button" className={kind} disabled={sending || busy} onClick={() => void act(path)}>
@@ -181,14 +187,22 @@ export function CrewSetupView({ session }: { session: string | undefined }) {
                 {on && <span className="lamp" aria-hidden="true" />}
                 {T(on ? "DESKTOP_CREW_ON" : shown.saved ? "DESKTOP_ADVISE_SAVED" : "DESKTOP_ADVISE_ALONE")}
               </p>
+              {on && data.proposed_by && <p className="muted">{T("DESKTOP_CREW_PROPOSED_BY").replace("{model}", data.proposed_by.model)}</p>}
               <p className="muted">{T("DESKTOP_ADVISE_HOW")}</p>
             </div>
             <div className="cr-actions">
               {on && button("off", "DESKTOP_CREW_TURN_OFF", "cr-u")}
               {!on && shown.saved && (
-                <button type="button" className="btn" disabled={locked} onClick={() => void reopen()}>
-                  {T("DESKTOP_CREW_TURN_ON")}
-                </button>
+                <>
+                  {shown.draft.changes === 0 && !opening && (
+                    <button type="button" className="cr-u" disabled={locked} title={T("DESKTOP_ADVISE_FRESH_TIP")} onClick={() => void fresh()}>
+                      {T("DESKTOP_ADVISE_FRESH")}
+                    </button>
+                  )}
+                  <button type="button" className="btn" disabled={locked} onClick={() => void reopen()}>
+                    {T("DESKTOP_CREW_TURN_ON")}
+                  </button>
+                </>
               )}
               <button type="button" className="btn" disabled={locked} title={T("DESKTOP_ADVISE_ASK")} onClick={() => (ask && !asking ? setAsking(true) : void act("propose"))}>
                 {T("DESKTOP_CREW_PROPOSE")}
@@ -211,7 +225,7 @@ export function CrewSetupView({ session }: { session: string | undefined }) {
             </div>
           )}
           {alert}
-          <CrewAdvise panel={shown} reasons={data.roles} reading={read !== here} locked={locked} send={send} />
+          <CrewAdvise panel={shown} reasons={data.proposed_by ? data.roles : []} reading={read !== here} locked={locked} opening={opening} send={send} onFresh={() => void fresh()} />
         </>
       )}
       {(data.status === "thinking" || data.status === "proposed") && alert}

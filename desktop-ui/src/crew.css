@@ -78,7 +78,7 @@
 .cr-head.error i { background: var(--err); }
 
 /* Kadro: a few words and, once there is a crew, one row per role */
-.cr-setup { gap: 10px; }
+.cr-setup { gap: 10px; max-width: 1240px; }
 .cr-lead { display: flex; align-items: baseline; gap: 10px; font-size: var(--f4); max-width: 76ch; }
 .cr-lead .lamp { color: var(--accent); }
 .cr-comparing { display: flex; align-items: center; gap: 10px; }
@@ -217,7 +217,7 @@ button.cr-row.dark { background-color: var(--cr-night); }
 .cr-adv-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px 32px; flex-wrap: wrap; }
 .cr-adv-head .cr-actions { margin-top: 0; }
 .cr-adv-head .muted { margin-top: 4px; }
-.cr-adv { display: grid; grid-template-columns: 330px minmax(0, 1fr); gap: 0 40px; align-items: start; margin-top: 8px; }
+.cr-adv { display: grid; grid-template-columns: 356px minmax(0, 1fr); gap: 0 36px; align-items: start; margin-top: 8px; }
 .cr-adv > section > h2 { margin-bottom: 8px; }
 .cr-adv-role { display: flex; align-items: flex-start; gap: 14px; width: 100%; padding: 10px 12px; background: none; border: 0; text-align: left; font: inherit; color: inherit; cursor: pointer; }
 .cr-adv-role:hover { background: var(--surface); }
@@ -225,7 +225,8 @@ button.cr-row.dark { background-color: var(--cr-night); }
 .cr-adv-role > span:last-child { min-width: 0; flex: 1; }
 .cr-adv-role b { font-family: var(--font-mono); font-stretch: 90%; font-size: var(--f3); font-weight: 600; margin-right: 6px; }
 .cr-adv-now { display: block; margin-top: 2px; font-family: var(--font-mono); font-stretch: 85%; font-size: 12px; overflow-wrap: anywhere; }
-.cr-adv-now small { font-family: var(--font-ui); font-stretch: 100%; font-size: 12px; color: var(--muted); }
+.cr-adv-now small { display: inline-block; white-space: pre; font-family: var(--font-ui); font-stretch: 100%; font-size: 12px; color: var(--muted); }
+.cr-adv-shared { display: block; font-size: 12px; }
 .cr-adv-now.none { font-family: var(--font-ui); font-stretch: 100%; color: var(--muted); }
 .cr-adv-now.old { color: var(--muted); text-decoration: line-through; }
 .cr-adv-now.next { color: var(--accent); }
@@ -252,7 +253,7 @@ button.cr-row.dark { background-color: var(--cr-night); }
 .cr-draft { position: sticky; bottom: -40px; z-index: 3; display: flex; align-items: flex-end; justify-content: space-between; gap: 12px 32px; flex-wrap: wrap; margin-top: 8px; padding: 14px 18px; background: var(--surface-2); box-shadow: 0 -1px 0 var(--accent); }
 .cr-draft > div:first-child { flex: 1; min-width: 280px; display: flex; flex-direction: column; gap: 6px; }
 .cr-draft .cap { color: var(--accent); margin-right: 8px; }
-.cr-draft ul { margin: 2px 0 0; }
+.cr-draft ul { margin: 2px 0 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 2px 24px; }
 .cr-adv-problem { padding: 1px 0; background: none; border: 0; border-bottom: 1px solid transparent; font: inherit; color: var(--text); text-align: left; cursor: pointer; }
 .cr-adv-problem:hover { border-bottom-color: var(--text); }
 .cr-adv-main { display: flex; align-items: baseline; gap: 10px; cursor: pointer; }

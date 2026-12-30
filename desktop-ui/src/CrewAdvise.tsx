@@ -11,9 +11,11 @@ type Slot = "model" | "spare";
 /** Posts one change below /api/crew and tells what came back; null when there was no answer. */
 export type Send = (path: string, body: object) => Promise<AdviseReply | null>;
 
-const full = (pick: AdvisePick) => (pick.effort ? `${pick.value}#${pick.effort}` : pick.value);
+export const full = (pick: AdvisePick) => (pick.effort ? `${pick.value}#${pick.effort}` : pick.value);
 
-export function CrewAdvise(props: { panel: AdvisePanel; reasons: CrewRow[]; reading: boolean; locked: boolean; send: Send }) {
+/** `opening`: a saved crew was refused as it is, so its problems are shown without a change.
+ * `onFresh` starts a draft that holds the leader only. */
+export function CrewAdvise(props: { panel: AdvisePanel; reasons: CrewRow[]; reading: boolean; locked: boolean; opening: boolean; send: Send; onFresh: () => void }) {
   const { panel, reading, locked, send } = props;
   const [role, setRole] = useState<CrewRole>("main");
   const [slot, setSlot] = useState<Slot>("model");
@@ -48,7 +50,7 @@ export function CrewAdvise(props: { panel: AdvisePanel; reasons: CrewRow[]; read
           )}
         </section>
       </div>
-      <DraftBar panel={panel} locked={locked} send={send} onShow={show} />
+      <DraftBar panel={panel} locked={locked} opening={props.opening} send={send} onShow={show} onFresh={props.onFresh} />
     </>
   );
 }
@@ -63,14 +65,15 @@ function RoleButton({ row, on, saved, onPick }: { row: AdviseRow; on: boolean; s
         {row.now ? (
           <span className={`cr-adv-now ${row.changed ? "old" : ""}`}>
             {row.now.model}
-            <small> · {idle && saved ? T("DESKTOP_ADVISE_CLOSED") : thinking(row.now.effort)}</small>
+            {idle && saved ? <small> · {T("DESKTOP_ADVISE_CLOSED")}</small> : row.shared ? null : <small> · {thinking(row.now.effort)}</small>}
           </span>
         ) : (
           !row.draft && <span className="cr-adv-now none">{T("DESKTOP_ADVISE_NOBODY")}</span>
         )}
+        {row.shared && !row.changed && <span className="muted cr-adv-shared">{T("DESKTOP_ADVISE_SHARED")}</span>}
         {row.changed && (
           <span className="cr-adv-now next">
-            {row.draft ? row.draft.model : T("DESKTOP_ADVISE_REMOVED")}
+            {row.draft ? row.draft.model : T(row.shared ? "DESKTOP_ADVISE_SHARED" : "DESKTOP_ADVISE_REMOVED")}
             {row.draft && <small> · {thinking(row.draft.effort)}</small>}
           </span>
         )}
@@ -234,11 +237,13 @@ function Known({ text, detail, under }: { text: string; detail?: string; under?:
 }
 
 /** What the draft changes, what stands in its way, and the one button that writes it. */
-function DraftBar({ panel, locked, send, onShow }: { panel: AdvisePanel; locked: boolean; send: Send; onShow: (role: CrewRole, slot: Slot) => void }) {
+function DraftBar(props: { panel: AdvisePanel; locked: boolean; opening: boolean; send: Send; onShow: (role: CrewRole, slot: Slot) => void; onFresh: () => void }) {
+  const { panel, locked, send, onShow } = props;
   const { draft } = panel;
   const [withMain, setWithMain] = useState(false);
   const main = panel.roles.find((r) => r.role === "main");
-  if (draft.changes === 0 && draft.problems.length === 0) return null;
+  const crewOn = panel.roles.some((r) => r.role !== "main" && r.working);
+  if (draft.changes === 0 && !props.opening) return null;
   // The leader alone needs no crew: it is the plain model choice of the session.
   const alone = draft.only_main && main?.draft;
   const apply = async () => {
@@ -250,7 +255,7 @@ function DraftBar({ panel, locked, send, onShow }: { panel: AdvisePanel; locked:
     const reply = await send("advise/apply", { include_main: draft.main_changed && withMain });
     if (reply?.ok) setWithMain(false);
   };
-  const problems = alone && !panel.saved ? [] : draft.problems;
+  const problems = alone && !crewOn ? [] : draft.problems;
   return (
     <section className="cr-draft" aria-label={T("DESKTOP_ADVISE_DRAFT")}>
       <div>
@@ -286,6 +291,11 @@ function DraftBar({ panel, locked, send, onShow }: { panel: AdvisePanel; locked:
         )}
       </div>
       <div className="cr-actions">
+        {panel.saved && problems.length > 0 && !alone && (
+          <button type="button" className="cr-u" disabled={locked} title={T("DESKTOP_ADVISE_FRESH_TIP")} onClick={props.onFresh}>
+            {T("DESKTOP_ADVISE_FRESH")}
+          </button>
+        )}
         <button type="button" className="cr-u" disabled={locked} onClick={() => void send("advise/reset", {})}>
           {T("DESKTOP_ADVISE_DISCARD")}
         </button>
